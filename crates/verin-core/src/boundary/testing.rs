@@ -2931,6 +2931,7 @@ mod tests {
             );
             let letter_strat = super::super::dp_fixed_len_strategy(1, 1, letter_plan);
             assert!(alloc::format!("{letter_strat:?}").contains("DpStringStrategy"));
+            let mut saw_descent = false;
             for seed in 0_u8..32_u8 {
                 let mut r = TestRunner::new_with_rng(
                     Config { cases: 1, failure_persistence: None, ..Config::default() },
@@ -2943,14 +2944,19 @@ mod tests {
                     proptest::strategy::Strategy::new_tree(&letter_strat, &mut r).unwrap();
                 assert!(!proptest::strategy::ValueTree::complicate(&mut tree));
                 let start = proptest::strategy::ValueTree::current(&tree);
-                let mut trace = alloc::vec![start.as_bytes()[0]];
+                let mut trace = alloc::vec![start];
                 while proptest::strategy::ValueTree::simplify(&mut tree) {
-                    trace.push(proptest::strategy::ValueTree::current(&tree).as_bytes()[0]);
+                    trace.push(proptest::strategy::ValueTree::current(&tree));
                 }
-                assert_eq!(trace.last(), Some(&b'a'));
+                for value in &trace {
+                    assert!(matches!(value.as_bytes(), [b'a'..=b'z']));
+                }
+                assert_eq!(trace.last().unwrap(), "a");
                 assert!(trace.windows(2).all(|w| w[0] > w[1]));
                 assert!(trace.len() <= 6);
+                saw_descent |= trace.len() > 1;
             }
+            assert!(saw_descent);
             // Multi-width `chars=2, bytes=3`: exercises both `t_trees` and `c_trees` in
             // `simplify` and `complicate` (rollback).
             let mw_plan = super::super::utf8_pools(
@@ -6802,7 +6808,8 @@ mod proptests {
 
     mod str_domain_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::str_domain_strategy;
         use super::super::test_support::{
@@ -6819,9 +6826,16 @@ mod proptests {
             })]
 
             #[test]
-            fn sampled_strings_satisfy_schema_across_all_variants(cases in 1_u32..=2_u32) {
+            fn sampled_strings_satisfy_schema_across_all_variants(
+                cases in 1_u32..=2_u32,
+                seed in any::<u64>(),
+            ) {
+                // Reusing the outer runner's default seed replays the same first draw per case.
                 let cfg = || Config {
                     cases,
+                    rng_seed: RngSeed::Fixed(seed),
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
                     ..Config::default()
                 };
@@ -6864,22 +6878,36 @@ mod proptests {
                         Ok(())
                     })
                     .unwrap();
-                // S15-11: direct index shrinking without modulo wraparound.
-                let letter_plan = super::super::utf8_pools(
-                    crate::algebra::CharSet::ASCII_LOWERCASE,
-                    None,
-                    false,
-                    crate::algebra::schema::StrTrimMode::None,
-                );
-                let letter_strat = super::super::dp_fixed_len_strategy(1, 1, letter_plan);
-                let mut lr = TestRunner::new(cfg());
-                let mut ltree = proptest::strategy::Strategy::new_tree(&letter_strat, &mut lr).unwrap();
-                let mut ltrace = alloc::vec![proptest::strategy::ValueTree::current(&ltree).as_bytes()[0]];
-                while proptest::strategy::ValueTree::simplify(&mut ltree) {
-                    ltrace.push(proptest::strategy::ValueTree::current(&ltree).as_bytes()[0]);
+            }
+        }
+
+        #[test]
+        fn shrinks_one_lowercase_letter_to_a() {
+            let letter_plan = super::super::utf8_pools(
+                crate::algebra::CharSet::ASCII_LOWERCASE,
+                None,
+                false,
+                crate::algebra::schema::StrTrimMode::None,
+            );
+            let letters = super::super::dp_fixed_len_strategy(1, 1, letter_plan);
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            for _ in 0..runner.config().cases {
+                let mut tree = letters.new_tree(&mut runner).unwrap();
+                let mut previous = tree.current();
+                assert!(matches!(previous.as_bytes(), [b'a'..=b'z']));
+                while tree.simplify() {
+                    let next = tree.current();
+                    assert!(matches!(next.as_bytes(), [b'a'..=b'z']));
+                    assert!(next < previous);
+                    previous = next;
                 }
-                prop_assert_eq!(ltrace.last(), Some(&b'a'));
-                prop_assert!(ltrace.windows(2).all(|w| w[0] > w[1]));
+                assert_eq!(previous, "a");
             }
         }
     }
