@@ -674,12 +674,10 @@ mod tests {
 
                 #[test]
                 fn returns_underlying_slice_for_empty_ascii_and_unicode() {
-                    let empty: &core::primitive::str = "";
-                    let ascii: &core::primitive::str = "verin";
-                    let unicode: &core::primitive::str = "héllo";
-                    assert_eq!(<&core::primitive::str as StrCarrier>::as_str(&empty), "");
-                    assert_eq!(<&core::primitive::str as StrCarrier>::as_str(&ascii), "verin");
-                    assert_eq!(<&core::primitive::str as StrCarrier>::as_str(&unicode), "héllo");
+                    let long = "é".repeat(33);
+                    for text in ["", "verin", "héllo", "a\nb", long.as_str()] {
+                        assert_eq!(StrCarrier::as_str(&text), text);
+                    }
                 }
             }
         }
@@ -715,18 +713,11 @@ mod tests {
 
                     #[test]
                     fn borrows_underlying_boxed_str_slice() {
-                        let empty: Box<core::primitive::str> = Box::from("");
-                        let text: Box<core::primitive::str> = Box::from("boxed");
-                        let unicode: Box<core::primitive::str> = Box::from("αβγ");
-                        assert_eq!(<Box<core::primitive::str> as StrCarrier>::as_str(&empty), "");
-                        assert_eq!(
-                            <Box<core::primitive::str> as StrCarrier>::as_str(&text),
-                            "boxed"
-                        );
-                        assert_eq!(
-                            <Box<core::primitive::str> as StrCarrier>::as_str(&unicode),
-                            "αβγ"
-                        );
+                        let long = "é".repeat(33);
+                        for text in ["", "boxed", "αβγ", "a\nb", long.as_str()] {
+                            let boxed: Box<core::primitive::str> = Box::from(text);
+                            assert_eq!(StrCarrier::as_str(&boxed), text);
+                        }
                     }
                 }
             }
@@ -744,22 +735,14 @@ mod tests {
 
                     #[test]
                     fn borrows_both_borrowed_and_owned_cow_variants() {
-                        let borrowed: Cow<'_, core::primitive::str> = Cow::Borrowed("borrowed");
-                        let owned: Cow<'_, core::primitive::str> =
-                            Cow::Owned(String::from("owned"));
-                        let empty: Cow<'_, core::primitive::str> = Cow::Borrowed("");
-                        assert_eq!(
-                            <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&borrowed),
-                            "borrowed"
-                        );
-                        assert_eq!(
-                            <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&owned),
-                            "owned"
-                        );
-                        assert_eq!(
-                            <Cow<'_, core::primitive::str> as StrCarrier>::as_str(&empty),
-                            ""
-                        );
+                        let long = "é".repeat(33);
+                        for text in ["", "borrowed", "owned", "a\nb", long.as_str()] {
+                            let borrowed = Cow::Borrowed(text);
+                            let owned: Cow<'_, core::primitive::str> =
+                                Cow::Owned(String::from(text));
+                            assert_eq!(StrCarrier::as_str(&borrowed), text);
+                            assert_eq!(StrCarrier::as_str(&owned), text);
+                        }
                     }
                 }
             }
@@ -1352,7 +1335,7 @@ mod proptests {
                     })]
                     #[test]
                     fn identity_on_arbitrary_str_slices(
-                        s in proptest::string::string_regex(".*").expect("valid pattern"),
+                        s in proptest::string::string_regex("(?s:.{0,40})").expect("valid pattern"),
                     ) {
                         let slice: &core::primitive::str = s.as_str();
                         proptest::prop_assert_eq!(
@@ -1405,7 +1388,8 @@ mod proptests {
                         })]
                         #[test]
                         fn matches_source_slice_for_boxed_str(
-                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                            s in proptest::string::string_regex("(?s:.{0,40})")
+                                .expect("valid pattern"),
                         ) {
                             let boxed: Box<core::primitive::str> = s.clone().into_boxed_str();
                             proptest::prop_assert_eq!(
@@ -1435,7 +1419,8 @@ mod proptests {
                         })]
                         #[test]
                         fn matches_source_slice_for_borrowed_and_owned_cow(
-                            s in proptest::string::string_regex(".*").expect("valid pattern"),
+                            s in proptest::string::string_regex("(?s:.{0,40})")
+                                .expect("valid pattern"),
                         ) {
                             let borrowed: Cow<'_, core::primitive::str> = Cow::Borrowed(s.as_str());
                             let owned: Cow<'_, core::primitive::str> = Cow::Owned(s.clone());
