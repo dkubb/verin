@@ -5565,8 +5565,8 @@ mod proptests {
 
             #[test]
             fn prefixes_snake_cased_target_and_returns_none_for_tuples(
-                a in "[a-z]{1,4}",
-                b in "[a-z]{1,4}",
+                a in proptest::string::string_regex("[a-z]{1,4}").expect("valid pattern"),
+                b in proptest::string::string_regex("[a-z]{1,4}").expect("valid pattern"),
             ) {
                 let mut first = a.clone();
                 first[..1].make_ascii_uppercase();
@@ -5598,8 +5598,8 @@ mod proptests {
 
             #[test]
             fn drops_duplicate_suffixes_and_retains_unique_names(
-                a in "[a-z]{1,4}",
-                b in "[a-z]{1,4}",
+                a in proptest::string::string_regex("[a-z]{1,4}").expect("valid pattern"),
+                b in proptest::string::string_regex("[a-z]{1,4}").expect("valid pattern"),
             ) {
                 let mut dup_name = a.clone();
                 dup_name[..1].make_ascii_uppercase();
