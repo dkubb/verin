@@ -212,6 +212,31 @@ fn three_way_differential_oracle_floats_slugs_and_collections() {
 }
 
 #[test]
+fn signed_key_membership_matches_the_integer_interval() {
+    use proptest::prelude::{Just, any, prop_oneof};
+
+    // Anchor one endpoint at zero half the time to exercise the sign boundary.
+    let endpoint = prop_oneof![Just(0_i8), any::<i8>()];
+    prop_total((endpoint, any::<i8>(), any::<i8>()), |(a, b, probe)| {
+        let min = i128::from(a.min(b));
+        let max = i128::from(a.max(b));
+        let keys = schema_to_schemars(&Schema::IntInterval { min, max });
+        let map = verin::__private::model_map_schemars(
+            1,
+            1,
+            &keys,
+            &serde_json::Map::new(),
+            schemars::Schema::from(true),
+        );
+        let validator = jsonschema::validator_for(&serde_json::Value::from(map)).unwrap();
+        for key in [min - 1, min, i128::from(probe), max, max + 1] {
+            let ok = validator.is_valid(&json!({ (key.to_string()): 1 }));
+            assert_eq!(ok, (min..=max).contains(&key), "{min}..={max} key {key}");
+        }
+    });
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn schema_algebra_charset_and_schemars_full_matrix() {
     assert_eq!(UserPort::schema().intersect(&PrivPort::schema()), Schema::Empty);

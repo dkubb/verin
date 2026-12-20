@@ -2602,6 +2602,23 @@ mod tests {
         use super::super::{duration_domain_schemars, model_map_schemars, schema_to_schemars};
         use crate::algebra::{CharSet, Schema};
 
+        #[cfg(feature = "regex")]
+        #[test]
+        fn signed_key_pattern_accepts_only_canonical_zero() {
+            // Span 66 (> 64) triggers pattern emission rather than key enumeration.
+            let keys = schema_to_schemars(&Schema::IntInterval { min: -65, max: 0 });
+            let map = Value::from(model_map_schemars(
+                1,
+                1,
+                &keys,
+                &Map::new(),
+                JsonSchemaVal::from(true),
+            ));
+            let re = regex::Regex::new(map["propertyNames"]["pattern"].as_str().unwrap()).unwrap();
+            assert!(re.is_match("0"));
+            assert!(!re.is_match("-0"));
+        }
+
         #[test]
         #[allow(clippy::too_many_lines)]
         fn narrows_base_map_schema_with_property_count_bounds_and_property_names() {
