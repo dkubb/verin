@@ -788,7 +788,9 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_str_to_ascii_lowercase_and_is_idempotent(raw in ".*") {
+                    fn matches_str_to_ascii_lowercase_and_is_idempotent(
+                        raw in proptest::string::string_regex(".*").expect("valid string pattern"),
+                    ) {
                         let expected = raw.to_ascii_lowercase();
                         let once = ToAsciiLowercase::normalize(raw);
                         prop_assert_eq!(&once, &expected);
@@ -814,7 +816,9 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_str_to_ascii_uppercase_and_is_idempotent(raw in ".*") {
+                    fn matches_str_to_ascii_uppercase_and_is_idempotent(
+                        raw in proptest::string::string_regex(".*").expect("valid string pattern"),
+                    ) {
                         let expected = raw.to_ascii_uppercase();
                         let once = ToAsciiUppercase::normalize(raw);
                         prop_assert_eq!(&once, &expected);
@@ -840,7 +844,9 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_str_trim_on_both_fast_and_trimming_paths(raw in ".*") {
+                    fn matches_str_trim_on_both_fast_and_trimming_paths(
+                        raw in proptest::string::string_regex(".*").expect("valid string pattern"),
+                    ) {
                         let expected = String::from(raw.trim());
                         let trimmed = Trim::normalize(raw);
                         prop_assert_eq!(&trimmed, &expected);
@@ -870,7 +876,9 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn matches_str_trim_ascii_on_both_fast_and_trimming_paths(raw in ".*") {
+                    fn matches_str_trim_ascii_on_both_fast_and_trimming_paths(
+                        raw in proptest::string::string_regex(".*").expect("valid string pattern"),
+                    ) {
                         let expected = String::from(raw.trim_ascii());
                         let trimmed = TrimAscii::normalize(raw);
                         prop_assert_eq!(&trimmed, &expected);
