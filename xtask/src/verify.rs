@@ -1511,7 +1511,8 @@ mod proptests {
 
             #[test]
             fn verifies_clean_repos_and_rejects_every_hygiene_and_tcb_violation(
-                ident in "[a-z][a-z0-9_]{1,10}",
+                ident in proptest::string::string_regex("[a-z][a-z0-9_]{1,10}")
+                    .expect("valid pattern"),
                 extra_tcb in 2usize..=5usize,
                 tok in any::<ForbiddenSoundnessToken>(),
                 dir in any::<ForbiddenVerifierDirective>(),
