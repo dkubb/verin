@@ -1942,7 +1942,8 @@ mod proptests {
                 #[test]
                 fn roundtrips_valid_clauses_and_rejects_unknown_suffixes(
                     v in any::<Rfc9562Version>(),
-                    bad in "[a-z0-9_]{0,12}",
+                    bad in proptest::string::string_regex("[a-z0-9_]{0,12}")
+                        .expect("valid pattern"),
                 ) {
                     let clause = format!("uuid_v{}", v.as_u8());
                     prop_assert_eq!(Rfc9562Version::from_clause(&clause), Some(v));
