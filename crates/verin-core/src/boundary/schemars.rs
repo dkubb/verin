@@ -4924,18 +4924,26 @@ mod proptests {
             #[test]
             fn preserves_optional_max_unique_and_items(
                 min in 0_usize..=100_usize,
-                max_opt in proptest::option::of(0_usize..=100_usize),
-                unique in any::<bool>(),
+                span in 0_usize..=100_usize,
+                first_unique in any::<bool>(),
+                first_bounded in any::<bool>(),
                 flag in any::<bool>(),
-                start_kind in 0_u8..5_u8,
             ) {
                 struct OpaqueElem;
-                let max = max_opt.map(|span| min + span);
                 let mut m = Map::new();
                 m.insert(String::from("type"), Value::from("integer"));
                 let int_schema = JsonSchemaVal::from(m);
-                for offset in 0_u8..5_u8 {
-                    let kind = (start_kind + offset) % 5;
+                // Cover all four (unique, bounded) flag combinations on both injective
+                // and non-injective element types within every single proptest case.
+                let cases = [
+                    (first_unique, first_bounded),
+                    (!first_unique, first_bounded),
+                    (first_unique, !first_bounded),
+                    (!first_unique, !first_bounded),
+                    (first_unique, first_bounded),
+                ];
+                for (kind, (unique, bounded)) in cases.into_iter().enumerate() {
+                    let max = bounded.then_some(min + span);
                     let (val, item_schema, injective) = match kind {
                         0 => (
                             Value::from(domain_seq_schemars::<u16>(
