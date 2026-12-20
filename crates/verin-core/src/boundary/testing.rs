@@ -5754,7 +5754,8 @@ mod tests {
 
     #[cfg(feature = "uuid")]
     mod uuid_version_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
         use uuid::Variant;
 
         use super::super::test_support::UuidDom;
@@ -5763,14 +5764,30 @@ mod tests {
 
         #[test]
         fn generates_valid_rfc9562_versioned_uuids() {
-            let cfg = Config { cases: 32, failure_persistence: None, ..Config::default() };
-            TestRunner::new(cfg)
-                .run(&uuid_version_strategy::<UuidDom, 7>(), |u| {
-                    assert_eq!(u.as_inner().get_variant(), Variant::RFC4122);
-                    assert_eq!(u.as_inner().get_version_num(), 7);
-                    Ok(())
-                })
-                .unwrap();
+            // Only the version nibble in byte 6 and the variant bits in byte 8 are fixed.
+            const FIXED_BITS: u128 = 0x0000_0000_0000_f000_c000_0000_0000_0000;
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                // Every variable bit takes both values in 16 draws.
+                rng_seed: RngSeed::Fixed(12),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let strategy = uuid_version_strategy::<UuidDom, 7>();
+            let mut seen_zero = 0;
+            let mut seen_one = 0;
+            for _ in 0..16 {
+                let sample = strategy.new_tree(&mut runner).unwrap().current();
+                let id = sample.as_inner();
+                assert_eq!(id.get_variant(), Variant::RFC4122);
+                assert_eq!(id.get_version_num(), 7);
+                let bits = id.as_u128();
+                seen_zero |= !bits;
+                seen_one |= bits;
+            }
+            assert_eq!(seen_zero & seen_one, !FIXED_BITS);
         }
     }
 
@@ -8637,7 +8654,6 @@ mod proptests {
     #[cfg(feature = "uuid")]
     mod uuid_version_strategy {
         use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
         use uuid::Variant;
 
         use super::super::test_support::UuidDom;
@@ -8647,20 +8663,21 @@ mod proptests {
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
-            fn produces_admissible_rfc9562_uuids(cases in 2_u32..=6_u32) {
-                let cfg = Config { cases, failure_persistence: None, ..Config::default() };
-                TestRunner::new(cfg)
-                    .run(&uuid_version_strategy::<UuidDom, 7>(), |u| {
-                        prop_assert_eq!(u.as_inner().get_variant(), Variant::RFC4122);
-                        prop_assert_eq!(u.as_inner().get_version_num(), 7);
-                        Ok(())
-                    })
-                    .unwrap();
+            fn produces_admissible_rfc9562_uuids(
+                ids in proptest::collection::vec(uuid_version_strategy::<UuidDom, 7>(), 2..=6),
+            ) {
+                ids.into_iter().try_for_each(|id| {
+                    prop_assert_eq!(id.as_inner().get_variant(), Variant::RFC4122);
+                    prop_assert_eq!(id.as_inner().get_version_num(), 7);
+                    Ok(())
+                })?;
             }
         }
     }
