@@ -90,9 +90,10 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]`, including generic collection
     domains (`Vec<T>`, `BTreeMap<K, V>`), named `const` bounds, and public
-    `verin::serde_caps` helpers. With `serde` enabled, `distinct_by` requires
-    the explicit `wire_key_preserving` opt-in asserting that equal wire
-    representations project equal keys.
+    `verin::serde_caps` helpers. In-memory `distinct_by` checks need no opt-in
+    even with `serde` enabled; generated codecs require `wire_key_preserving`,
+    asserting that equal keys stay equal and distinct keys stay distinct across
+    encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
     `verin` types (infallible `new`) or checked models with inline
     `#[verin(...)]` constraints, `#[verin::check(Variant, "msg", Self::method)]`
@@ -324,13 +325,15 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     unknown/duplicate field before domain `try_new` runs. For maps with
     normalized or scale-sensitive (`Decimal`) keys, use a bounded map domain or
     field (`len_entries`) so duplicate aliases are rejected at ingress rather
-    than silently overwritten by ordinary `BTreeMap` deserialization. Distinct
-    collection `serde` codecs require `WireInjective` (`SerializeRule` +
-    `DeserializeRule`), excluding lossy representations such as
-    `Option<Option<T>>`, `Option<()>`, and arbitrary skipped-field structs at
-    compile time (single-layer `Option<T>` works when `T: NonNullWire`);
-    `distinct_by(Item::key, wire_key_preserving)` makes the caller's
-    projected-key stability opt-in explicit whenever `serde` is enabled.
+    than silently overwritten by ordinary `BTreeMap` deserialization.
+    Collection `serde` codecs for `distinct` require `WireInjective`
+    (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
+    as `Option<Option<T>>`, `Option<()>`, and arbitrary skipped-field structs
+    at compile time (single-layer `Option<T>` works when `T: NonNullWire`).
+    Use `distinct_by(Item::key)` in memory even when `serde` is enabled; pass
+    `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
+    when equal keys remain equal and distinct keys remain distinct across
+    encoding and decoding under every supported format and feature set.
     Downstream crates round-tripping singleton or 1-ULP-tight `f64` domains
     through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
     parsing does not shift a valid singleton by 1 ULP outside its bounds.
@@ -840,9 +843,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!
 //! Least-power choice: store `Vec<LineItem>` (keeping per-item domain types)
 //! refined by `len(1..=64)` and `distinct_by(LineItem::sku, wire_key_preserving)`
-//! so callers get panic-free `.first()`, bounded `serde` streaming (under the
-//! explicit `wire_key_preserving` opt-in asserting that equal wire encodings
-//! always project equal SKUs), and checked `try_push`.
+//! so callers get panic-free `.first()`, bounded `serde` streaming, and checked
+//! `try_push`. Generated codecs require `wire_key_preserving`, asserting that
+//! equal SKUs remain equal and distinct SKUs remain distinct across encode and
+//! decode under every supported format and feature set; in-memory `distinct_by`
+//! checks need no opt-in.
 
 use verin::DomainType;
 
@@ -898,8 +903,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Human-readable JSON accepts objects and rejects positional arrays or unknown keys:
     #[cfg(feature = "serde")]
     {
-        let decoded: OrderLines = serde_json::from_str(r#"[{"sku":"HAT-01","quantity":1}]"#)?;
+        let wire = serde_json::to_string(&lines)?;
+        assert_eq!(serde_json::from_str::<OrderLines>(&wire)?, lines);
+
+        // Distinct quantities never mask a duplicate SKU across encode/decode:
+        let more_hats = LineItem::try_new(lines.first().sku().clone(), 2)?;
+        let dup_wire = serde_json::to_string(&[lines.first(), &more_hats])?;
+        assert!(serde_json::from_str::<OrderLines>(&dup_wire).is_err());
+
+        // Distinct JSON spellings that decode to the same SKU are caught as duplicates:
+        let escaped = r#"[{"sku":"HAT-01","quantity":1},{"sku":"\u0048AT-01","quantity":2}]"#;
+        assert_eq!(serde_json::from_str::<Vec<LineItem>>(escaped)?[1], more_hats);
+        assert!(matches!(
+            serde_json::from_str::<OrderLines>(escaped),
+            Err(err) if err.to_string().contains("DuplicateError { index: 1 }")
+        ));
+
+        let canonical = r#"[{"sku":"HAT-01","quantity":1}]"#;
+        let decoded: OrderLines = serde_json::from_str(canonical)?;
         assert_eq!(decoded.first().sku().as_ref(), "HAT-01");
+        assert_eq!(serde_json::to_string(&decoded)?, canonical);
         assert!(serde_json::from_str::<OrderLines>(r#"[["HAT-01",1]]"#).is_err());
         assert!(
             serde_json::from_str::<OrderLines>(r#"[{"sku":"HAT-01","quantity":1,"extra":true}]"#)

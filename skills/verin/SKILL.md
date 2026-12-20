@@ -142,13 +142,15 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     unknown/duplicate field before domain `try_new` runs. For maps with
     normalized or scale-sensitive (`Decimal`) keys, use a bounded map domain or
     field (`len_entries`) so duplicate aliases are rejected at ingress rather
-    than silently overwritten by ordinary `BTreeMap` deserialization. Distinct
-    collection `serde` codecs require `WireInjective` (`SerializeRule` +
-    `DeserializeRule`), excluding lossy representations such as
-    `Option<Option<T>>`, `Option<()>`, and arbitrary skipped-field structs at
-    compile time (single-layer `Option<T>` works when `T: NonNullWire`);
-    `distinct_by(Item::key, wire_key_preserving)` makes the caller's
-    projected-key stability opt-in explicit whenever `serde` is enabled.
+    than silently overwritten by ordinary `BTreeMap` deserialization.
+    Collection `serde` codecs for `distinct` require `WireInjective`
+    (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
+    as `Option<Option<T>>`, `Option<()>`, and arbitrary skipped-field structs
+    at compile time (single-layer `Option<T>` works when `T: NonNullWire`).
+    Use `distinct_by(Item::key)` in memory even when `serde` is enabled; pass
+    `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
+    when equal keys remain equal and distinct keys remain distinct across
+    encoding and decoding under every supported format and feature set.
     Downstream crates round-tripping singleton or 1-ULP-tight `f64` domains
     through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
     parsing does not shift a valid singleton by 1 ULP outside its bounds.

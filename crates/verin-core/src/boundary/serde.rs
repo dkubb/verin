@@ -1710,7 +1710,7 @@ pub trait NonNullWire<Marker = ()>: WireInjective<Marker> {}
 /// `WireKeyPreserving` implementation on a custom `DistinctChecker`).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not certify wire-preserved key distinctness (`verin::WireKeyPreserving<{T}>`)",
-    label = "projected distinctness (`distinct_by`) `serde` requires a projection whose key equality survives serialization",
+    label = "projected distinctness (`distinct_by`) `serde` requires key equality and distinctness to survive encode/decode",
     note = "opaque projections can inspect `Vec::capacity()`, `String::capacity()`, or `#[serde(skip)]` fields; keep `distinct_by` in memory, pass `wire_key_preserving` inside `distinct_by(...)`, or use `distinct` on a `WireInjective` element type"
 )]
 pub trait WireKeyPreserving<T: Value>: DistinctChecker<T> {}
