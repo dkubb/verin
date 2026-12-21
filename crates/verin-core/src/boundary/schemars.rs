@@ -155,11 +155,12 @@ fn int_range_regex(lo: i128, hi: i128) -> String {
     alloc::format!("^(?:{})$", parts.join("|"))
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 enum ActiveModelState {
     Entered,
     ResolvingRef,
-    Resolved(String),
+    Placeholder,
+    Resolved(JsonSchemaVal),
 }
 
 struct ActiveModelEntry {
@@ -1270,34 +1271,25 @@ fn model_schema_guarded_impl(
     });
     if let Some((idx, prev)) = existing {
         match prev {
-            ActiveModelState::Resolved(target) => {
-                let mut obj = Map::new();
-                obj.insert(String::from("$ref"), Value::String(target));
-                return JsonSchemaVal::from(obj);
-            }
+            ActiveModelState::Resolved(target) => return target,
             ActiveModelState::ResolvingRef => {
-                return JsonSchemaVal::from(false);
+                // The generator now has this model pending, even on direct inline
+                // entry. Ask it for the reference while it knows the actual root.
+                ACTIVE_MODELS.with(|stack| {
+                    stack.borrow_mut()[idx].state = ActiveModelState::Placeholder;
+                });
+                return reentrant_ref(generator);
             }
+            ActiveModelState::Placeholder => return JsonSchemaVal::from(true),
             ActiveModelState::Entered => {
                 ACTIVE_MODELS.with(|stack| {
                     stack.borrow_mut()[idx].state = ActiveModelState::ResolvingRef;
                 });
                 let ref_schema = reentrant_ref(generator);
-                let target = ref_schema
-                    .as_object()
-                    .and_then(|o| o.get("$ref"))
-                    .and_then(Value::as_str)
-                    .map(String::from);
-                let resolved_ref = target.clone().unwrap_or_else(|| String::from("#"));
                 ACTIVE_MODELS.with(|stack| {
-                    stack.borrow_mut()[idx].state = ActiveModelState::Resolved(resolved_ref);
+                    stack.borrow_mut()[idx].state = ActiveModelState::Resolved(ref_schema.clone());
                 });
-                if target.is_some() {
-                    return ref_schema;
-                }
-                let mut obj = Map::new();
-                obj.insert(String::from("$ref"), Value::String(String::from("#")));
-                return JsonSchemaVal::from(obj);
+                return ref_schema;
             }
         }
     }
@@ -1313,7 +1305,11 @@ fn model_schema_guarded_impl(
     let final_state = ACTIVE_MODELS.with(|stack| stack.borrow()[entry_idx].state.clone());
     drop(guard);
     if let ActiveModelState::Resolved(target_ref) = final_state
-        && let Some(def_name) = resolved_def_name(&target_ref, &ref_prefix)
+        && let Some(def_name) = target_ref
+            .as_value()
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|r| resolved_def_name(r, &ref_prefix))
     {
         generator.definitions_mut().insert(def_name, Value::from(schema.clone()));
     }
@@ -2203,13 +2199,13 @@ mod tests {
             assert_eq!(direct_gen.definitions()["DummyNode"]["type"], Value::from("object"));
             assert_eq!(direct_gen.definitions().len(), 1);
 
-            // `inline_subschemas = true` direct re-entry falls back cleanly to `#`.
+            // `inline_subschemas = true` direct re-entry needs a definition too.
             let mut inline_gen = schemars::generate::SchemaSettings::default()
                 .with(|s| s.inline_subschemas = true)
                 .into_generator();
             let inlined =
                 Value::from(<DummyNode as schemars::JsonSchema>::json_schema(&mut inline_gen));
-            assert_eq!(inlined["self_ref"]["$ref"], Value::from("#"));
+            assert_eq!(inlined["self_ref"]["$ref"], Value::from("#/$defs/DummyNode"));
 
             let mut defs_gen = SchemarsGenerator::default();
             let sub = Value::from(defs_gen.subschema_for::<DummyNode>());
@@ -4853,7 +4849,10 @@ mod proptests {
                             let inlined = Value::from(
                                 <PropNode as schemars::JsonSchema>::json_schema(&mut inline_gen),
                             );
-                            prop_assert_eq!(&inlined["self_ref"]["$ref"], &Value::from("#"));
+                            prop_assert_eq!(
+                                &inlined["self_ref"]["$ref"],
+                                &Value::from("#/$defs/PropNode")
+                            );
                         }
                         _ => {
                             let mut draft7 =

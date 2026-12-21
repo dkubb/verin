@@ -3597,6 +3597,129 @@ fn json_schema_soundness_and_precision_regressions() {
     }
 }
 
+#[cfg(feature = "serde")]
+mod embedded_nodes {
+    use schemars::{JsonSchema, Schema, SchemaGenerator};
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct Node {
+        keys: BTreeMap<Node, bool>,
+        children: Vec<Node>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+    struct Reversed {
+        children: Vec<Reversed>,
+        keys: BTreeMap<Reversed, bool>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Simple {
+        children: Vec<Simple>,
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Parent<T, const DIRECT: bool> {
+        node: T,
+    }
+
+    impl<T: JsonSchema, const DIRECT: bool> JsonSchema for Parent<T, DIRECT> {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "Parent".into()
+        }
+        fn json_schema(g: &mut SchemaGenerator) -> Schema {
+            let node = if DIRECT { T::json_schema(g) } else { g.subschema_for::<T>() };
+            schemars::json_schema!({
+                "type": "object",
+                "required": ["node"],
+                "properties": {"node": node}
+            })
+        }
+    }
+
+    fn check<P: JsonSchema + serde::de::DeserializeOwned + serde::Serialize>(
+        inline: bool,
+        depth: u8,
+        leaf: &Value,
+    ) {
+        let schema: Value = schemars::generate::SchemaSettings::default()
+            .with(|s| s.inline_subschemas = inline)
+            .into_generator()
+            .into_root_schema_for::<P>()
+            .into();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+
+        for valid in [true, false] {
+            let mut child = if valid { leaf.clone() } else { json!({"node": leaf}) };
+            for _ in 0..depth {
+                let mut parent = leaf.clone();
+                parent["children"] = json!([child]);
+                child = parent;
+            }
+            let wire = json!({"node": child});
+            let typed = serde_json::from_str::<P>(&wire.to_string());
+            assert_eq!(typed.is_ok(), valid);
+            if let Ok(value) = typed {
+                assert_eq!(serde_json::to_value(value).unwrap(), wire);
+            }
+            assert_eq!(validator.is_valid(&wire), valid, "{schema}");
+        }
+    }
+
+    fn modes(inline: bool, depth: u8) {
+        let leaf = json!({"children": []});
+        check::<Parent<Simple, false>>(inline, depth, &leaf);
+        check::<Parent<Simple, true>>(inline, depth, &leaf);
+        let leaf = json!({"keys": {}, "children": []});
+        check::<Parent<Node, false>>(inline, depth, &leaf);
+        check::<Parent<Reversed, false>>(inline, depth, &leaf);
+        check::<Parent<Node, true>>(inline, depth, &leaf);
+        check::<Parent<Reversed, true>>(inline, depth, &leaf);
+    }
+
+    mod tests {
+        mod model_schema_guarded {
+            use super::super::*;
+
+            #[test]
+            fn fixed_cases() {
+                for inline in [false, true] {
+                    modes(inline, 1);
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod model_schema_guarded {
+            use super::super::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn generated_cases() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(proptest::bool::ANY, 1u8..=5), |case| {
+                        modes(case.0, case.1);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn recursive_schema_identity_and_custom_definitions_path() {
