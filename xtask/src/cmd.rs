@@ -279,14 +279,28 @@ fn spawn_with_stdin(
     args: &[&str],
     stdin_data: &str,
 ) -> std::io::Result<std::process::Output> {
-    let mut child = Command::new(name)
+    let child = Command::new(name)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    drop(child.stdin.take().map(|mut stdin| stdin.write_all(stdin_data.as_bytes())));
-    child.wait_with_output()
+    deliver_stdin(child, stdin_data)
+}
+
+// A failing tool explains more than a closed pipe; a succeeding tool must have
+// received all of its stdin payload.
+fn deliver_stdin(
+    mut child: std::process::Child,
+    stdin_data: &str,
+) -> std::io::Result<std::process::Output> {
+    let delivery = child.stdin.take().map(|mut stdin| stdin.write_all(stdin_data.as_bytes()));
+    child.wait_with_output().and_then(|output| {
+        if output.status.success() {
+            delivery.transpose()?;
+        }
+        Ok(output)
+    })
 }
 
 impl CommandRunner for SystemRunner {
@@ -695,6 +709,36 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+fn check_failed_write(value: &str) {
+    let dir = crate::cmd::test_support::create_valid_fixture_repo("pipe");
+    let file = dir.path().join("received");
+    let sh = Program::Custom(ExecutablePath::try_new("/bin/sh".to_owned()).unwrap());
+    let send = |script| {
+        let args = ["-c", script, "test", file.to_str().unwrap()];
+        SystemRunner.run_stdin_program(&sh, &args, value)
+    };
+    send(r#"cat > "$1""#).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), value);
+    assert_eq!(send("cat >/dev/null; echo rejected >&2; exit 1").unwrap_err(), "rejected");
+
+    // A shut-down UnixStream fails every write regardless of buffer size or timing.
+    let deliver = |script| {
+        let (stdin, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        stdin.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin = Some(std::os::fd::OwnedFd::from(stdin).into());
+        deliver_stdin(child, value)
+    };
+    assert_eq!(deliver("exit 0").unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(deliver("echo rejected >&2; exit 1").unwrap().stderr, b"rejected\n");
+}
+
+#[cfg(test)]
 mod tests {
     mod extra_args {
         mod parse {
@@ -914,6 +958,11 @@ mod tests {
                 use super::super::super::super::{
                     CommandRunner, ExecutablePath, Program, SystemRunner,
                 };
+
+                #[test]
+                fn failed_write() {
+                    crate::cmd::check_failed_write("x");
+                }
 
                 #[test]
                 fn pipes_stdin_and_formats_all_failure_output_combinations() {
@@ -1579,6 +1628,24 @@ mod proptests {
                 use super::super::super::super::{
                     CommandRunner, ExecutablePath, Program, SystemRunner,
                 };
+
+                #[test]
+                fn failed_write() {
+                    use proptest::test_runner::{Config, TestRunner};
+                    let mut runner = TestRunner::new(Config {
+                        cases: 8,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    });
+                    runner
+                        .run(&"[a-z\n]{1,300}", |value| {
+                            crate::cmd::check_failed_write(&value);
+                            Ok(())
+                        })
+                        .unwrap();
+                }
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
