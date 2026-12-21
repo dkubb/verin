@@ -1073,6 +1073,60 @@ mod recursive_self_model {
     }
 }
 
+#[cfg(feature = "proptest")]
+mod predicate_constant {
+    #[allow(non_upper_case_globals)]
+    const __verin_predicate: usize = 0;
+
+    #[verin::domain(predicate(verin::IsAsciiTrimmed))]
+    #[derive(Debug)]
+    struct Trimmed(String);
+
+    #[verin::domain(predicate(verin::LenBytes<{ __verin_predicate }, 3>))]
+    #[derive(Debug)]
+    struct Small(String);
+
+    mod proptests {
+        mod try_new {
+            use super::super::{Small, Trimmed};
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn agrees_with_ascii_trim() {
+                TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&any::<String>(), |raw| {
+                    prop_assert_eq!(Small::try_new(raw.clone()).is_ok(), raw.len() <= 3);
+                    let expected = raw.trim_ascii() == raw;
+                    prop_assert_eq!(Trimmed::try_new(raw).is_ok(), expected);
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+    }
+
+    mod tests {
+        mod try_new {
+            use super::super::{Small, Trimmed};
+
+            #[test]
+            fn accepts_a_neighboring_constant() {
+                for raw in ["x", " x", "x ", "long"] {
+                    assert_eq!(Small::try_new(raw.to_owned()).is_ok(), raw.len() <= 3);
+                    assert_eq!(Trimmed::try_new(raw.to_owned()).is_ok(), raw.trim_ascii() == raw);
+                }
+            }
+        }
+    }
+}
+
 /// Custom string predicates whose `Error = core::convert::Infallible` must
 /// compile cleanly even under `#[forbid(unreachable_code)]`.
 #[forbid(unreachable_code)]
@@ -6006,5 +6060,39 @@ mod borrowed_normalization {
                     .unwrap();
             }
         }
+    }
+}
+
+mod predicate_with_an_extension_method {
+    use core::marker::PhantomData;
+
+    struct AlwaysOk;
+
+    impl verin::Predicate<str> for AlwaysOk {
+        type Error = core::convert::Infallible;
+
+        fn check(_: &str) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    trait Extension {
+        fn sample_hint(self) -> u8;
+    }
+
+    impl Extension for &PhantomData<AlwaysOk> {
+        fn sample_hint(self) -> u8 {
+            42
+        }
+    }
+
+    #[verin::domain(predicate(AlwaysOk))]
+    #[derive(Debug)]
+    struct Text(String);
+
+    #[test]
+    fn does_not_reach_generated_code() {
+        assert_eq!((&PhantomData::<AlwaysOk>).sample_hint(), 42);
+        assert!(Text::try_new(String::from("hello")).is_ok());
     }
 }

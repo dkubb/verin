@@ -6723,3 +6723,114 @@ mod wide_integer_bridge {
         check::<NonZeroSigned>("-");
     }
 }
+
+mod custom_hints {
+    use proptest::{
+        strategy::{Strategy, ValueTree},
+        test_runner::{Config, RngSeed, TestRunner},
+    };
+    use verin::testing::{
+        str_domain_strategy, str_domain_strategy_from_pred, str_domain_strategy_trimmed,
+    };
+
+    #[verin::domain(
+        normalize(trim_ascii),
+        chars(32),
+        each_char('a' | '\\'),
+        predicate(verin::NormalRelativePath)
+    )]
+    #[derive(Debug)]
+    struct Path(String);
+    #[verin::domain(chars(1), bytes(2), predicate(verin::LenBytesEither<2, 3>))]
+    #[derive(Debug)]
+    struct Scalar(String);
+    #[verin::domain(chars(1), bytes(2), predicate(verin::IsAsciiTrimmed))]
+    #[derive(Debug)]
+    struct AsciiTrimmed(String);
+    type SampleHint = verin::LenBytesEither<40, 41>;
+    #[verin::domain(normalize(trim_ascii), each_char('a'), predicate(SampleHint))]
+    #[derive(Debug)]
+    struct Length(String);
+    #[cfg(feature = "unicode")]
+    #[verin::domain(
+        normalize(trim_ascii),
+        chars(64),
+        each_char('K' | '中'),
+        predicate(verin::IsNfc)
+    )]
+    #[derive(Debug)]
+    struct Normal(String);
+
+    fn config() -> Config {
+        Config {
+            cases: 16,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        }
+    }
+
+    fn check(seed: u64) {
+        let start = || TestRunner::new(Config { rng_seed: RngSeed::Fixed(seed), ..config() });
+        let scalar = str_domain_strategy::<Scalar>();
+        let mut r = start();
+        let mut samples = std::collections::BTreeSet::new();
+        for _ in 0..256 {
+            let value = scalar.new_tree(&mut r).unwrap().current();
+            assert_eq!(value.as_str().len(), 2);
+            samples.insert(value.as_str().to_owned());
+        }
+        assert!(samples.len() > 4, "{samples:?}");
+        assert!((0..262_144).any(|_| scalar.new_tree(&mut r).unwrap().current().as_str() == "λ"));
+        let trimmed = str_domain_strategy::<AsciiTrimmed>();
+        assert!((0..262_144).any(|_| trimmed.new_tree(&mut r).unwrap().current().as_str() == "λ"));
+        for s in [
+            str_domain_strategy::<Path>(),
+            str_domain_strategy_trimmed::<Path>(),
+            str_domain_strategy_from_pred::<Path>(true),
+        ] {
+            assert_eq!(s.new_tree(&mut start()).unwrap().current().as_str(), "a".repeat(32));
+        }
+        for s in [
+            str_domain_strategy::<Length>(),
+            str_domain_strategy_trimmed::<Length>(),
+            str_domain_strategy_from_pred::<Length>(true),
+        ] {
+            let word = s.new_tree(&mut start()).unwrap().current();
+            assert!(matches!(word.as_str().len(), 40 | 41));
+        }
+        #[cfg(feature = "unicode")]
+        for s in [
+            str_domain_strategy::<Normal>(),
+            str_domain_strategy_trimmed::<Normal>(),
+            str_domain_strategy_from_pred::<Normal>(true),
+        ] {
+            assert_eq!(s.new_tree(&mut start()).unwrap().current().as_str(), "中".repeat(64));
+        }
+    }
+
+    mod tests {
+        mod str_domain_strategy_trimmed {
+            #[test]
+            fn samples_unicode_and_respects_path_and_length_hints() {
+                // Reaches lambda in both scalar and trimmed draws.
+                super::super::check(42);
+            }
+        }
+    }
+
+    mod proptests {
+        mod str_domain_strategy_trimmed {
+            #[test]
+            fn samples_unicode_and_respects_path_and_length_hints() {
+                super::super::TestRunner::new(super::super::config())
+                    .run(&proptest::arbitrary::any::<u64>(), |seed| {
+                        super::super::check(seed);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}

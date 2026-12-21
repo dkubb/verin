@@ -942,11 +942,13 @@ fn pred_sample_hint_expr(pred: &StrPredSpec) -> Option<TokenStream> {
         StrPredSpec::NormalRelativePath => {
             Some(quote!(<::verin::NormalRelativePath as ::verin::StrSchemaOf>::__str_sample_hint()))
         }
+        StrPredSpec::Custom(_, ty) => {
+            Some(quote!(::verin::__private::PredicateHint::<#ty>::SELECT.__verin_sample_hint()))
+        }
         StrPredSpec::Chars(..)
         | StrPredSpec::Bytes(..)
         | StrPredSpec::NonEmpty
-        | StrPredSpec::PrintableLine
-        | StrPredSpec::Custom(..) => None,
+        | StrPredSpec::PrintableLine => None,
     }
 }
 
@@ -2782,6 +2784,7 @@ mod tests {
                 assert!(custom_hint_multi.contains("fn __str_sample_hint"));
                 assert!(custom_hint_multi.contains("intersect_str_sample_hints"));
                 assert!(custom_hint_multi.contains("IsAsciiTrimmed"));
+                assert!(custom_hint_multi.contains(":: SELECT . __verin_sample_hint ()"));
             }
 
             let custom_hint_none = expand_string_domain(
@@ -2804,7 +2807,7 @@ mod tests {
             .to_string();
             assert!(!custom_hint_none.contains("compile_error"));
             #[cfg(feature = "proptest")]
-            assert!(!custom_hint_none.contains("fn __str_sample_hint"));
+            assert!(custom_hint_none.contains("fn __str_sample_hint"));
 
             let dot_path = expand_string_domain(
                 &vis,
@@ -3271,7 +3274,7 @@ mod tests {
             #[cfg(feature = "proptest")]
             assert!(chars_only.contains("fn __str_sample_hint"));
 
-            // Custom predicate suppresses __str_sample_hint and verus gating on borrowed view.
+            // Custom predicate suppresses verus gating on borrowed view.
             let custom_borrowed = expand_string_domain(
                 &vis,
                 &name,
@@ -3287,7 +3290,10 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(!custom_borrowed.contains("fn __str_sample_hint"));
+            assert_eq!(
+                custom_borrowed.contains("fn __str_sample_hint"),
+                cfg!(feature = "proptest")
+            );
             assert!(!custom_borrowed.contains("__verin_if_not_verus"));
 
             // Unicode Trim disables Verus gating even when predicates are Verus-eligible.

@@ -1059,7 +1059,13 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
         && max_c == Some(1)
         && max_b == Some(min_b)
         && charset.allow_non_ascii
-        && *hint == StrSampleHint::default()
+        && hint.discrete_byte_lens.as_ref().is_none_or(|lens| lens.contains(&min_b))
+        && *hint
+            == (StrSampleHint {
+                trim_mode: hint.trim_mode,
+                discrete_byte_lens: hint.discrete_byte_lens.clone(),
+                ..StrSampleHint::default()
+            })
     {
         let limits = match min_b {
             2 => Some(('\u{80}', '\u{7ff}')),
@@ -1069,16 +1075,31 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
         };
         if let Some((lo, hi)) = limits {
             let range = proptest::char::range(lo, hi);
-            if matches!(schema, Schema::Str { opaque: true, .. }) {
+            let starts = if matches!(schema, Schema::Str { opaque: true, .. }) {
                 let pools = utf8_pools(charset, None, false, StrTrimMode::None);
                 let examples = proptest::sample::select(pools.mid_pools[min_b - 1].clone());
-                let starts = proptest::prop_oneof![3 => examples, 1 => range];
-                // Count scalar values so shrinking skips the surrogate gap.
-                return ranks_in_order(0, starts.prop_map(move |ch| (lo..ch).count()))
-                    .prop_map(move |rank| String::from((lo..=hi).nth(rank).unwrap_or(lo)))
-                    .boxed();
+                proptest::prop_oneof![3 => examples, 1 => range].boxed()
+            } else {
+                range.boxed()
+            };
+            // A lone space has no trimmed form. No space is above U+3000.
+            let mut spaces = Vec::new();
+            if hint.trim_mode == StrTrimMode::Unicode {
+                let ranked = (lo..='\u{3000}').enumerate();
+                spaces.extend(ranked.filter(|(_, ch)| ch.is_whitespace()).map(|(rank, _)| rank));
             }
-            return range.prop_map(String::from).boxed();
+            // Rank the other scalars so shrinking skips spaces and surrogates.
+            let skipped = spaces.clone();
+            let ranks = starts.prop_map(move |ch| {
+                let rank = (lo..ch).count();
+                rank - skipped.iter().filter(|&&space| space < rank).count()
+            });
+            return ranks_in_order(0, ranks)
+                .prop_map(move |rank| {
+                    let rank = spaces.iter().fold(rank, |n, &space| n + usize::from(space <= n));
+                    String::from((lo..=hi).nth(rank).unwrap_or(lo))
+                })
+                .boxed();
         }
     }
     let plan =
@@ -3581,7 +3602,51 @@ mod test_support {
             assert_eq!(tables.len(), 9);
         }
 
+        pub fn trimmed_scalars(seed: u64) {
+            use super::super::StrTrimMode;
+            use crate::algebra::{CharSet, Schema};
+
+            let mut r = runner(seed);
+            for width in [2, 3, 4] {
+                for opaque in [false, true] {
+                    let schema = Schema::Str {
+                        min_chars: 1,
+                        max_chars: Some(1),
+                        min_bytes: width,
+                        max_bytes: Some(width),
+                        charset: CharSet::ANY,
+                        opaque,
+                    };
+                    let hint = super::super::StrSampleHint {
+                        trim_mode: StrTrimMode::Unicode,
+                        ..super::super::StrSampleHint::default()
+                    };
+                    let trimmed = super::super::raw_str_strategy_with_hint(&schema, &hint);
+                    let mut words = BTreeSet::new();
+                    for _ in 0..4_096 {
+                        let word = trimmed.new_tree(&mut r).unwrap().current();
+                        assert_eq!((word.len(), word.trim()), (width, word.as_str()));
+                        words.insert(word);
+                    }
+                    assert!(words.len() > 500, "{}", words.len());
+                    for _ in 0..64 {
+                        let mut tree = trimmed.new_tree(&mut r).unwrap();
+                        let mut previous = tree.current();
+                        while tree.simplify() {
+                            let smaller = tree.current();
+                            assert!(smaller < previous, "{smaller:?} after {previous:?}");
+                            assert_eq!(smaller.trim(), smaller);
+                            previous = smaller;
+                        }
+                        let least = ["\u{80}", "\u{800}", "\u{10000}"][width - 2];
+                        assert_eq!(previous, least);
+                    }
+                }
+            }
+        }
+
         pub fn scalars(seed: u64) {
+            use super::super::StrTrimMode;
             type Five = Refined<
                 String,
                 StrRule<
@@ -3655,6 +3720,19 @@ mod test_support {
             }
             assert!(crabs >= 24, "{crabs}");
             assert!(samples.len() > 4);
+            for (lengths, trim_mode, possible) in [
+                ([3, 4], StrTrimMode::Ascii, true),
+                ([2, 3], StrTrimMode::Ascii, false),
+                ([3, 4], StrTrimMode::Unicode, true),
+            ] {
+                let hint = super::super::StrSampleHint {
+                    trim_mode,
+                    discrete_byte_lens: Some(lengths.to_vec()),
+                    ..super::super::StrSampleHint::default()
+                };
+                let hinted = super::super::raw_str_strategy_with_hint(&schema, &hint);
+                assert_eq!(hinted.new_tree(&mut r).is_ok(), possible);
+            }
             width::<1>(&mut r);
             width::<2>(&mut r);
             width::<3>(&mut r);
@@ -10191,6 +10269,7 @@ mod tests {
             use crate::boundary::testing::test_support::sampling;
 
             sampling::scalars(818_491);
+            sampling::trimmed_scalars(818_491);
         }
 
         #[test]
@@ -14205,6 +14284,7 @@ mod proptests {
             use crate::boundary::testing::test_support::sampling;
 
             sampling::vary(sampling::scalars);
+            sampling::vary(sampling::trimmed_scalars);
         }
 
         proptest! {

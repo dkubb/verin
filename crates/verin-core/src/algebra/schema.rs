@@ -1565,6 +1565,52 @@ pub trait StrSchemaOf {
     }
 }
 
+/// Selects the sampling hint of a predicate that may not implement
+/// [`StrSchemaOf`]. The expansion knows the concrete type. The inherent method
+/// comes before the one behind `Deref`. The name `__verin_sample_hint` is
+/// reserved: a trait of the caller that gives every type a method with this
+/// name that takes `self` by value would come first.
+#[cfg(any(test, feature = "proptest"))]
+#[doc(hidden)]
+pub struct PredicateHint<P>(DefaultHint<P>);
+
+#[cfg(any(test, feature = "proptest"))]
+#[doc(hidden)]
+pub struct DefaultHint<P>(core::marker::PhantomData<P>);
+
+#[cfg(any(test, feature = "proptest"))]
+impl<P> PredicateHint<P> {
+    /// Select the hint of this predicate.
+    pub const SELECT: Self = Self(DefaultHint(core::marker::PhantomData));
+}
+
+#[cfg(any(test, feature = "proptest"))]
+impl<P: StrSchemaOf> PredicateHint<P> {
+    /// The hint that the predicate declares.
+    #[must_use]
+    pub fn __verin_sample_hint(&self) -> StrSampleHint {
+        P::__str_sample_hint()
+    }
+}
+
+#[cfg(any(test, feature = "proptest"))]
+impl<P> core::ops::Deref for PredicateHint<P> {
+    type Target = DefaultHint<P>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(any(test, feature = "proptest"))]
+impl<P> DefaultHint<P> {
+    /// No hint, for a predicate that does not describe its strings.
+    #[must_use]
+    pub fn __verin_sample_hint(&self) -> StrSampleHint {
+        StrSampleHint::default()
+    }
+}
+
 impl<const MIN: usize, const MAX: usize> StrSchemaOf for LenChars<MIN, MAX> {
     fn str_schema() -> Schema {
         force_gate::<LenGate<MIN, MAX>>();
@@ -4022,6 +4068,16 @@ mod tests {
             assert_eq!(
                 intersect_str_sample_hints(asc_trim, StrSampleHint::default()).trim_mode,
                 super::super::StrTrimMode::Ascii
+            );
+
+            assert_eq!(
+                super::super::PredicateHint::<u8>::SELECT.__verin_sample_hint(),
+                StrSampleHint::default()
+            );
+            assert!(
+                super::super::PredicateHint::<NormalRelativePath>::SELECT
+                    .__verin_sample_hint()
+                    .is_normal_relative_path
             );
 
             assert_eq!(<AsciiLowercase as CharSetOf>::__non_ascii_literals(), None);
