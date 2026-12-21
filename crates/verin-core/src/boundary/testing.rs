@@ -6291,6 +6291,23 @@ mod tests {
         use crate::kernel::DomainType;
 
         #[test]
+        fn starts_a_fresh_tree_for_each_callback() {
+            use proptest::strategy::{Just, Strategy};
+
+            let starts = Cell::new(0);
+            let draws = Just(()).prop_flat_map(|()| {
+                starts.set(starts.get() + 1);
+                Just(starts.get())
+            });
+            let samples = core::cell::RefCell::new(alloc::vec::Vec::new());
+            prop_total(draws, |value| samples.borrow_mut().push(value));
+            let values = samples.into_inner();
+            assert_eq!(values.len(), 64);
+            assert_eq!(starts.get(), 64);
+            assert!(values.into_iter().eq(1..=64));
+        }
+
+        #[test]
         fn executes_check_across_generated_samples() {
             let count = Cell::new(0usize);
             prop_total(int_domain_strategy::<DomU8>(), |v| {
