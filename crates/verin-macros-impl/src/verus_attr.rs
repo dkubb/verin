@@ -315,8 +315,21 @@ fn consume_balanced_angles(input: ParseStream<'_>) -> syn::Result<()> {
     let _: Token![<] = input.parse()?;
     let mut depth: usize = 1;
     let mut prev_dash = false;
+    let mut prev = None;
     while depth > 0 {
         let tt: TokenTree = input.parse()?;
+        // Stop before a `;` or a following item boundary so a later `>` cannot
+        // close these angles. `extern`, `impl`, and `use<..>` may appear inside
+        // types and therefore do not indicate an item boundary.
+        let allowed_in_type = matches!(
+            &tt,
+            TokenTree::Ident(id)
+                if id == "extern" || id == "impl" || (id == "use" && input.peek(Token![<]))
+        );
+        if !allowed_in_type && is_unexpected_item_boundary(prev.as_ref(), &tt, input) {
+            return Err(syn::Error::new(tt.span(), "expected `>` before this token"));
+        }
+        prev = Some(tt.clone());
         match tt {
             TokenTree::Punct(p) if p.as_char() == '<' => {
                 depth += 1;
@@ -1972,50 +1985,6 @@ fn parse_plain_enum(
     })
 }
 
-fn is_ghost_const_value_end(prev: Option<&TokenTree>) -> bool {
-    match prev {
-        Some(TokenTree::Literal(_) | TokenTree::Group(_)) => true,
-        Some(TokenTree::Punct(p)) => matches!(p.as_char(), '@' | '?'),
-        Some(TokenTree::Ident(id)) => !matches!(
-            id.to_string().as_str(),
-            "if" | "else"
-                | "match"
-                | "in"
-                | "as"
-                | "return"
-                | "break"
-                | "move"
-                | "async"
-                | "const"
-                | "let"
-                | "ref"
-                | "mut"
-                | "is"
-                | "matches"
-                | "by"
-                | "via"
-                | "when"
-                | "forall"
-                | "exists"
-                | "choose"
-                | "proof"
-                | "spec"
-                | "ghost"
-                | "tracked"
-        ),
-        _ => false,
-    }
-}
-
-fn is_macro_item_ahead(tt: &TokenTree, input: ParseStream<'_>) -> bool {
-    let TokenTree::Ident(_) = tt else {
-        return false;
-    };
-    let fork = input.fork();
-    while fork.parse::<Token![::]>().is_ok() && fork.parse::<syn::Ident>().is_ok() {}
-    fork.parse::<Token![!]>().is_ok() && fork.parse::<Group>().is_ok()
-}
-
 fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
     if input.parse::<Token![_]>().is_err() {
         let _ident: syn::Ident = input.parse()?;
@@ -2027,75 +1996,101 @@ fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
     }
     let _eq: Token![=] = input.parse()?;
     let mut prev: Option<TokenTree> = None;
-    let mut prev_colon = false;
-    let mut prev_double_colon = false;
-    let mut prev_dash = false;
-    let mut turbofish_depth: usize = 0;
-    let mut in_pipe_params = false;
-    while let Ok(tt) = input.parse::<TokenTree>() {
-        if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ';') {
+    let mut at_value_end = false;
+    let mut in_params = false;
+    while let Some((tt, _)) = input.cursor().token_tree() {
+        if input.parse::<Token![;]>().is_ok() {
             return Ok(());
         }
-        if matches!(tt, TokenTree::Punct(ref p) if p.as_char() == ',')
-            && turbofish_depth == 0
-            && !in_pipe_params
-        {
-            return Err(syn::Error::new(
-                tt.span(),
-                "`verin::verus!` expected `;` at end of ghost `const` item before `,`",
-            ));
+        if !in_params && input.peek(Token![,]) {
+            return Err(
+                input.error("`verin::verus!` expected `;` at end of ghost `const` item before `,`")
+            );
         }
+
+        // Consume a full `as <type>` cast (including pointer/reference prefixes).
+        // If parsing the type fails (for instance `x as u8 < 3`), fall through so
+        // the expression scanner handles the remaining tokens.
+        let cast_fork = input.fork();
+        if cast_fork.parse::<Token![as]>().is_ok() && consume_verus_spec_type(&cast_fork).is_ok() {
+            input.advance_to(&cast_fork);
+            at_value_end = true;
+            prev = None;
+            continue;
+        }
+
+        // Consume turbofish (`::<...>`) or qualified path (`<...>::`) angle groups as
+        // a unit so commas inside generic arguments stay inside the constant value.
+        let angle_fork = input.fork();
+        let is_turbofish = angle_fork.parse::<Token![::]>().is_ok();
+        if (is_turbofish || !at_value_end)
+            && angle_fork.peek(Token![<])
+            && consume_balanced_angles(&angle_fork).is_ok()
+        {
+            input.advance_to(&angle_fork);
+            at_value_end = is_turbofish;
+            prev = None;
+            continue;
+        }
+
+        // Attributes like `#[trigger]` or `#![auto]` precede an operand.
+        if !at_value_end && input.parse::<Token![#]>().is_ok() {
+            drop(input.parse::<Token![!]>());
+            drop(input.parse::<Group>());
+            prev = None;
+            continue;
+        }
+
+        // Fork before advancing so macro items or macro operands can be inspected whole.
+        let start = input.fork();
+        let macro_fork = start.fork();
+        drop(input.parse::<TokenTree>());
         if is_unexpected_item_boundary(prev.as_ref(), &tt, input)
-            || (is_ghost_const_value_end(prev.as_ref()) && is_macro_item_ahead(&tt, input))
+            || (at_value_end && start.fork().parse::<syn::ImplItemMacro>().is_ok())
         {
             return Err(syn::Error::new(
                 tt.span(),
                 "`verin::verus!` expected `;` at end of ghost `const` item before subsequent item",
             ));
         }
-        match &tt {
-            TokenTree::Punct(p) if p.as_char() == '<' => {
-                if prev_double_colon || turbofish_depth > 0 {
-                    turbofish_depth += 1;
+
+        // Keep two-token operators (`||`, `<<`, `!is`, `!has`) together so their second
+        // token is not misread as parameter pipes, qualified angles, or a plain identifier.
+        let is_negated_verus_op = at_value_end
+            && start.peek(Token![!])
+            && input.fork().parse::<syn::Ident>().is_ok_and(|id| id == "is" || id == "has");
+        at_value_end = if is_negated_verus_op
+            || start.peek(Token![||])
+            || (at_value_end && start.peek(Token![<<]))
+        {
+            drop(input.parse::<TokenTree>());
+            false
+        } else if macro_fork.parse::<syn::Macro>().is_ok() {
+            // Advance past the entire macro invocation operand.
+            input.advance_to(&macro_fork);
+            true
+        } else {
+            match &tt {
+                TokenTree::Punct(p) if p.as_char() == '|' => {
+                    in_params = !in_params && !at_value_end;
+                    false
                 }
-                prev_colon = false;
-                prev_double_colon = false;
-                prev_dash = false;
+                TokenTree::Punct(p) => matches!(p.as_char(), '@' | '?'),
+                TokenTree::Ident(id) => match id.to_string().as_str() {
+                    "forall" | "exists" | "choose" => !input.peek(Token![|]),
+                    "is" | "isnt" | "has" | "hasnt" | "matches" | "by" | "via" | "when" => {
+                        !at_value_end
+                    }
+                    _ => {
+                        start.peek(syn::Ident)
+                            || start.peek(syn::LitBool)
+                            || start.peek(Token![_])
+                            || start.peek(Token![Self])
+                    }
+                },
+                TokenTree::Literal(_) | TokenTree::Group(_) => true,
             }
-            TokenTree::Punct(p) if p.as_char() == '>' => {
-                if !prev_dash {
-                    turbofish_depth = turbofish_depth.saturating_sub(1);
-                }
-                prev_colon = false;
-                prev_double_colon = false;
-                prev_dash = false;
-            }
-            TokenTree::Punct(p) if p.as_char() == '|' && p.spacing() == Spacing::Alone => {
-                if in_pipe_params {
-                    in_pipe_params = false;
-                } else if !is_ghost_const_value_end(prev.as_ref()) {
-                    in_pipe_params = true;
-                }
-                prev_colon = false;
-                prev_double_colon = false;
-                prev_dash = false;
-            }
-            TokenTree::Punct(p) if p.as_char() == ':' => {
-                prev_double_colon = prev_colon;
-                prev_colon = !prev_double_colon;
-                prev_dash = false;
-            }
-            TokenTree::Punct(p) if p.as_char() == '-' => {
-                prev_dash = true;
-                prev_colon = false;
-                prev_double_colon = false;
-            }
-            _ => {
-                prev_colon = false;
-                prev_double_colon = false;
-                prev_dash = false;
-            }
-        }
+        };
         prev = Some(tt);
     }
     Err(syn::Error::new(
@@ -2596,10 +2591,169 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod consume_balanced_angles {
+        use quote::quote;
+        use syn::parse::Parser as _;
+
+        use super::super::consume_balanced_angles;
+
+        #[test]
+        fn stops_at_following_item() {
+            for (angles, ok) in [
+                (quote!(<impl Copy + use<>>), true),
+                (quote!(<u8 use m::Item>), false),
+                (quote!(<u8; 2>), false),
+            ] {
+                assert_eq!(consume_balanced_angles.parse2(angles).is_ok(), ok);
+            }
+        }
+    }
+
     mod expand {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn ghost_const_preserves_following_constant() {
+            for value in [
+                quote!(false || forall|a: bool, b: bool| total(a, b)),
+                quote!(true && forall|a: bool, b: bool| total(a, b)),
+                quote!(false || exists|a: bool| a),
+                quote!(true && exists|a: bool| a),
+                quote!(forall|a: bool, b: bool| a || b),
+                quote!(false || (forall|a: bool, b: bool| a || b)),
+                quote!(<Pair<u8, u16>>::OK),
+                quote!(<Pair<u8, u16>>::holds()),
+                quote!((<Pair<u8, u16>>::OK)),
+                quote!(Pair::<u8, u16>::holds()),
+                quote!(x | y),
+                quote!(1 << 2),
+                quote!(1 << 2 > 0),
+                quote!(Pair::<spec_fn(int) -> int, u8>::OK),
+                quote!(<Pair<spec_fn(int) -> int, u8>>::OK),
+                quote!(x as byte!()),
+                quote!(x as m::Pair<u8, u16>),
+                quote!(p as *const Pair<u8, u16> == p),
+                quote!(p as *mut m::Pair<u8, u16>),
+                quote!(p as &mut Pair<u8, u16>),
+                quote!(p as &'static Pair<u8, u16>),
+                quote!(p as *const *mut Pair<u8, u16>),
+                quote!(x as usize * n < 10),
+                quote!(s has <Pair<u8, u16>>::KEY),
+                quote!(s hasnt <Pair<u8, u16>>::KEY),
+                quote!(s !has <Pair<u8, u16>>::KEY),
+                quote!(x !is Some),
+                quote!(x isnt Some),
+                quote!(x as Pair<u8, u16> == y),
+                quote!(forall|a: int, b: int| #[trigger] ok!(a, b)),
+                quote!(forall|a: int, b: int| #![auto] ok!(a, b)),
+                quote!(x is Some),
+                quote!(1 < 2 && ::m::yes!()),
+            ] {
+                // `> ::` must not close an unclosed `<` from the constant above.
+                let next_item = quote!(
+                    const SAVED: bool = 3 > ::m::MIN;
+                );
+                let out = expand(&quote!(spec const TEST: bool = #value; #next_item)).unwrap();
+                let expected = quote!(::verin::__verin_if_not_verus! { #next_item });
+                assert!(out.to_string().starts_with(&expected.to_string()));
+                for (sep, expected_err) in
+                    [(quote!(,), "before `,`"), (quote!(), "before subsequent item")]
+                {
+                    let invalid = quote!(spec const TEST: bool = #value #sep #next_item);
+                    assert!(expand(&invalid).unwrap_err().to_string().contains(expected_err));
+                }
+            }
+        }
+
+        #[test]
+        fn ghost_const_ends_at_semicolon_with_open_angles() {
+            let next_item = quote!(
+                const SAVED: bool = 3 > 2;
+            );
+
+            let out = expand(&quote!(spec const TEST: bool = x as u8 < 3; #next_item)).unwrap();
+
+            let expected = quote!(::verin::__verin_if_not_verus! { #next_item });
+            assert!(out.to_string().starts_with(&expected.to_string()));
+            assert!(expand(&quote!(spec const TEST: bool = x as u8 < 3)).is_err());
+            for (next, expected_err) in [
+                (quote!(const), "before subsequent item"),
+                (quote!(pub const), "before subsequent item"),
+                (quote!(spec const), "before subsequent item"),
+                (quote!(static), "before subsequent item"),
+                (quote!(struct Next; pub static), "before subsequent item"),
+                (quote!(impl Next {} static), "before subsequent item"),
+                (quote!(, const), "before `,`"),
+            ] {
+                let invalid = quote!(spec const TEST: bool = x as u8 < 3 #next NEXT: bool = 3 > 2;);
+                let msg = expand(&invalid).unwrap_err().to_string();
+                assert!(msg.contains(expected_err), "{msg}");
+            }
+            assert!(expand(&quote!(spec const TEST: bool = <Pair<u8, u16)).is_err());
+        }
+
+        #[test]
+        fn ghost_type_allows_item_keywords() {
+            for ty in [
+                quote!(Option<impl Copy + use<>>),
+                quote!(Option<extern "C" fn(u8)>),
+                quote!(Option<*const u8>),
+                quote!(Option<&'static u8>),
+            ] {
+                assert!(expand(&quote!(spec fn f() -> #ty { g() })).is_ok());
+            }
+        }
+
+        #[test]
+        fn ghost_const_rejects_missing_semicolon_before_macro() {
+            let forwarded = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(emit));
+            for (value, mac_path) in [
+                (quote!(1 < 2), quote!(emit)),
+                (quote!(1 < 2), quote!(crate::emit)),
+                (quote!(1 < 2), quote!(::this::emit)),
+                (
+                    quote!(1 < 2),
+                    quote!(
+                        #[allow(dead_code)]
+                        ::this::emit
+                    ),
+                ),
+                (quote!(1 < 2), quote!(#forwarded)),
+                (quote!(is), quote!(emit)),
+                (quote!(Self), quote!(emit)),
+                (quote!(x matches _), quote!(emit)),
+                (quote!(tracked), quote!(emit)),
+                (quote!(when), quote!(emit)),
+                (quote!(false || true), quote!(emit)),
+                (quote!(true && false), quote!(emit)),
+                (quote!(<Pair<u8, u16>>::OK), quote!(emit)),
+            ] {
+                for trailing in [
+                    quote!(),
+                    quote!(
+                        fn read() -> u8 {
+                            S::SAVED
+                        }
+                    ),
+                ] {
+                    let valid =
+                        quote!(impl S { spec const TEST: bool = #value; #mac_path!(); } #trailing);
+                    let plain = quote!(impl S { #mac_path!(); } #trailing);
+                    let out = expand(&valid).unwrap().to_string();
+                    assert!(out.starts_with(
+                        &quote!(::verin::__verin_if_not_verus! { #plain }).to_string()
+                    ));
+                    for sep in [quote!(), quote!(,)] {
+                        let invalid = quote!(
+                            impl S { spec const TEST: bool = #value #sep #mac_path!(); } #trailing
+                        );
+                        assert!(expand(&invalid).unwrap_err().to_string().contains("expected `;`"));
+                    }
+                }
+            }
+        }
 
         #[test]
         #[allow(clippy::too_many_lines)]
@@ -4501,6 +4655,80 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn ghost_const_value_boundaries() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 64,
+                failure_persistence: None,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                ..Config::default()
+            });
+            runner
+                .run(&(1u8..10, 1usize..5, any::<u16>()), |(n, arity, suffix)| {
+                    let args = (0..arity).map(|i| format_ident!("a{i}"));
+                    let mac_name = format_ident!("emit_{suffix}");
+                    let ty = format_ident!("Pair{suffix}");
+                    let forwarded =
+                        proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(#mac_name));
+                    for (value, mac) in [
+                        (quote!(false || forall|#(#args: bool),*| true), quote!(#mac_name)),
+                        (quote!(true && exists|x: int, y: int| x < y), quote!(#mac_name)),
+                        (quote!(<#ty<Option<u8>, u16>>::OK), quote!(#mac_name)),
+                        (quote!(#ty::<u8, u16>::holds()), quote!(#mac_name)),
+                        (quote!(#n < 10), quote!(::m::#mac_name)),
+                        (quote!(#n < 10), quote!(#[allow(dead_code)] ::m::#mac_name)),
+                        (quote!(#n < 10), quote!(#forwarded)),
+                        (quote!(is), quote!(#mac_name)),
+                        (quote!(Self), quote!(#mac_name)),
+                        (quote!(tracked), quote!(#mac_name)),
+                        (quote!(when), quote!(#mac_name)),
+                        (quote!(x is Some), quote!(#mac_name)),
+                        (quote!(x | y), quote!(#mac_name)),
+                        (quote!(#n << 2), quote!(#mac_name)),
+                        (quote!(#n << 2 > 0), quote!(#mac_name)),
+                        (quote!(#ty::<spec_fn(int) -> int, u8>::OK), quote!(#mac_name)),
+                        (quote!(<#ty<spec_fn(int) -> int, u8>>::OK), quote!(#mac_name)),
+                        (quote!(x as byte!()), quote!(#mac_name)),
+                        (quote!(p as *const #ty<u8, u16> == p), quote!(#mac_name)),
+                        (quote!(p as *mut m::#ty<u8, u16>), quote!(#mac_name)),
+                        (quote!(p as &mut #ty<u8, u16>), quote!(#mac_name)),
+                        (quote!(p as &'static #ty<u8, u16>), quote!(#mac_name)),
+                        (quote!(p as *const *mut #ty<u8, u16>), quote!(#mac_name)),
+                        (quote!(x as usize * n < #n), quote!(#mac_name)),
+                        (quote!(s has <#ty<u8, u16>>::KEY), quote!(#mac_name)),
+                        (quote!(x as #ty<u8, u16>), quote!(#mac_name)),
+                        (quote!(forall|x: int| #[trigger] yes!(x)), quote!(#mac_name)),
+                        (quote!(forall|x: int| #![auto] yes!(x)), quote!(#mac_name)),
+                        (quote!(true || false), quote!(#mac_name)),
+                        (quote!(::m::yes!()), quote!(#mac_name)),
+                    ] {
+                        let after = quote!(#mac!(); const SAVED: bool = #n > ::m::MIN;);
+                        let input = quote!(impl S { spec const TEST: bool = #value; #after });
+                        let out = expand(&input).unwrap().to_string();
+                        let expected = quote!(::verin::__verin_if_not_verus! { impl S { #after } });
+                        prop_assert!(out.starts_with(&expected.to_string()));
+                        for sep in [quote!(), quote!(,)] {
+                            let invalid =
+                                quote!(impl S { spec const TEST: bool = #value #sep #after });
+                            let msg = expand(&invalid).unwrap_err().to_string();
+                            prop_assert!(msg.contains("expected `;`"));
+                        }
+                    }
+                    let open = quote!(spec const TEST: bool = x as u8 < #n);
+                    let saved = quote!(const SAVED: bool = 3 > #n;);
+                    let out = expand(&quote!(#open; #saved)).unwrap().to_string();
+                    let expected = quote!(::verin::__verin_if_not_verus! { #saved });
+                    prop_assert!(out.starts_with(&expected.to_string()));
+                    prop_assert!(expand(&open).is_err());
+                    prop_assert!(expand(&quote!(spec const TEST: bool = <#ty<u8, u16)).is_err());
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
