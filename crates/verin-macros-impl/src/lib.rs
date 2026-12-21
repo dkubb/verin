@@ -279,6 +279,30 @@ fn syntax_errors(tokens: &proc_macro2::TokenStream) -> Vec<syn::Error> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn check_emission_errors(serde: &str, schema: &str) {
+    use quote::{format_ident, quote};
+
+    for (name, feature, other) in [("serde", serde, schema), ("schemars", schema, serde)] {
+        let off = format_ident!("no_{name}");
+        let cfg = format_ident!("{name}_cfg");
+        let enabled = quote!(#cfg(feature = #feature));
+        let conflict =
+            format!("duplicate or conflicting `{off}` / `{cfg}(...)` clause in `#[verin::model]`");
+        let error = |attr| {
+            EmitControls::parse_attr_options(&attr, "#[verin::model]").err().unwrap().to_string()
+        };
+        assert_eq!(error(quote!(#off, #enabled)), conflict);
+        assert_eq!(error(quote!(#enabled, #off)), conflict);
+        assert_eq!(error(quote!(#enabled, #cfg(feature = #other))), conflict);
+        assert_eq!(
+            error(quote!(#cfg(feature = #feature, feature = #other))),
+            format!("unexpected extra tokens inside `{cfg}(...)`")
+        );
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod expand {
@@ -340,6 +364,24 @@ mod tests {
         use quote::quote;
 
         use super::super::{EmitControl, EmitControls};
+
+        #[test]
+        fn rejects_conflicting_and_malformed_options() {
+            for (off, cfg, twice) in [
+                ("no_serde", "serde_cfg", quote::quote!(no_serde, no_serde)),
+                ("no_schemars", "schemars_cfg", quote::quote!(no_schemars, no_schemars)),
+            ] {
+                let error =
+                    EmitControls::parse_attr_options(&twice, "#[verin::model]").err().unwrap();
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "duplicate or conflicting `{off}` / `{cfg}(...)` clause in `#[verin::model]`"
+                    )
+                );
+            }
+            super::super::check_emission_errors("read", "write");
+        }
 
         #[test]
         fn applies_default_never_cfg_and_empty_tokens() {
@@ -454,6 +496,23 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::EmitControls;
+
+        #[test]
+        fn rejects_conflicting_and_malformed_options() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(0..1000u16, 0..1000u16), |(a, b)| {
+                super::super::check_emission_errors(&format!("read_{a}"), &format!("write_{b}"));
+                Ok(())
+            })
+            .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
