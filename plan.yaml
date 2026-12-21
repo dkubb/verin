@@ -2570,129 +2570,147 @@ tasks:
 - id: NH-296
   title: '8e63fcf3: Fix constant rejection rows in the domain argument property'
   description: 'Reference: 8e63fcf3 [WIP] Fix constant rejection rows in the domain argument property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-295
+  evidence: '581baa41 (ref 8e63fcf3): Fix constant rejection rows in the domain argument property'
 - id: NH-297
   title: '59271ade: Fix constant rows in the f32 and f64 interval property'
   description: 'Reference: 59271ade [WIP] Fix constant rows in the f32 and f64 interval property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-296
+  evidence: '248c3ceb (ref 59271ade): Fix constant rows in the f32 and f64 interval property'
 - id: NH-298
   title: 'c9e84745: Fix constant checks in the JSON Schema builder properties'
   description: 'Reference: c9e84745 [WIP] Fix constant checks in the JSON Schema builder properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-297
+  evidence: 'a1ba21bd (ref c9e84745): Fix constant checks in the JSON Schema builder properties'
 - id: NH-299
   title: '35745b55: Fix constant inputs in the Verus erasure property'
   description: 'Reference: 35745b55 [WIP] Fix constant inputs in the Verus erasure property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-298
+  evidence: '5c2fa144 (ref 35745b55): Fix constant inputs in the Verus erasure property'
 - id: NH-300
   title: 'c75eb9c2: Fix strategy properties that repeat constant inputs'
   description: 'Reference: c75eb9c2 [WIP] Fix strategy properties that repeat constant inputs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-299
+  evidence: '5423ed8e (ref c75eb9c2): Fix strategy properties that repeat constant inputs'
 - id: NH-301
   title: 'd3933eb9: Fix schema properties that ignore their inputs'
   description: 'Reference: d3933eb9 [WIP] Fix schema properties that ignore their inputs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-300
+  evidence: '596beec9 (ref d3933eb9): Fix schema properties that ignore their inputs'
 - id: NH-302
   title: '3d6dd010: Fix constant rejection rows in the macro parser properties'
   description: 'Reference: 3d6dd010 [WIP] Fix constant rejection rows in the macro parser properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-301
+  evidence: 'c6711a2e (ref 3d6dd010): Fix constant rejection rows in the macro parser properties'
 - id: NH-303
   title: '580db7f2: Fix constant inputs in the Verus emit properties'
   description: 'Reference: 580db7f2 [WIP] Fix constant inputs in the Verus emit properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-302
+  evidence: 'bd39c553 (ref 580db7f2): Fix constant inputs in the Verus emit properties'
 - id: NH-304
   title: '9093f320: Fix constant inputs in the xtask properties'
   description: 'Reference: 9093f320 [WIP] Fix constant inputs in the xtask properties'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-303
+  evidence: '7272f60d (ref 9093f320): Fix constant inputs in the xtask properties'
 - id: NH-305
   title: '4febdc93: Fix generated derives captured by a caller''s import'
   description: 'Reference: 4febdc93 [WIP] Fix generated derives captured by a caller''s import'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-304
+  evidence: '80fab292 (ref 4febdc93): Fix generated derives captured by a caller''s import'
 - id: NH-306
   title: '16759c5b: Fix verified Clone for a caller''s own macros'
   description: 'Reference: 16759c5b [WIP] Fix verified Clone for a caller''s own macros'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-305
+  evidence: '74f037e1 (ref 16759c5b): Fix verified Clone for a caller''s own macros'
 - id: NH-307
   title: 'd0a9d298: Fix advice for a derive imported as Default or Deserialize'
   description: 'Reference: d0a9d298 [WIP] Fix advice for a derive imported as Default or Deserialize'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-306
+  evidence: '04dace4d (ref d0a9d298): Fix advice for a derive imported as Default or Deserialize'
 - id: NH-308
   title: 'b193fb91: Fix endless recursion in strategies of recursive models'
   description: 'Reference: b193fb91 [WIP] Fix endless recursion in strategies of recursive models'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-307
+  evidence: 'aa55af97 (ref b193fb91): Fix endless recursion in strategies of recursive models'
 - id: NH-309
   title: '3221c707: Fix shrinking of distinct vectors past keys freed later'
   description: 'Reference: 3221c707 [WIP] Fix shrinking of distinct vectors past keys freed later'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-308
+  evidence: '98183666 (ref 3221c707): Fix shrinking of distinct vectors past keys freed later'
 - id: NH-310
   title: '35beead2: Fix RTI selection for two tested functions of xtask'
   description: 'Reference: 35beead2 [WIP] Fix RTI selection for two tested functions of xtask'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-309
+  evidence: '78fbd408 (ref 35beead2): Fix RTI selection for two tested functions of xtask'
 - id: NH-311
   title: 'd6b817d5: Fix RTI selection in the path module'
   description: 'Reference: d6b817d5 [WIP] Fix RTI selection in the path module'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-310
+  evidence: 'b6f4a3be (ref d6b817d5): Fix RTI selection in the path module'
 - id: NH-312
   title: '718d95ec: Fix RTI selection of the Serde field label methods'
   description: 'Reference: 718d95ec [WIP] Fix RTI selection of the Serde field label methods'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-311
+  evidence: 'ebf961f1 (ref 718d95ec): Move Serde FieldLabel into its own module for RTI selection'
 - id: NH-313
   title: '7855598e: Add RTI tests for trait methods in boundary/testing.rs'
   description: 'Reference: 7855598e [WIP] Add RTI tests for trait methods in boundary/testing.rs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-312
+  evidence: '433622eb + 781fd21a (ref 7855598e): Add RTI tests for trait methods in boundary/testing.rs (plus seed-independent branch coverage fix)'
 - id: NH-314
   title: '5fd007ee: Fix ghost statements left in plain Rust by verin::verus!'
   description: 'Reference: 5fd007ee [WIP] Fix ghost statements left in plain Rust by verin::verus!'
