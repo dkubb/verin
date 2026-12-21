@@ -10,8 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Repo-relative normalized path (`1..=256` bytes, no leading `/`, `.`, `..`,
-/// `\`, `:`, or control characters).
+/// Repo-relative normalized path (`1..=256` bytes, no leading `/` or drive
+/// prefix, no empty, `.`, or `..` segments, no `\` or ASCII control bytes).
+///
+/// Only a single leading ASCII letter followed by `:` is rejected as a drive
+/// prefix; other colons (such as `dir/a:b` or `1:file`) are accepted.
 #[verin::domain(normal_relative_path, bytes(1..=256))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RepoRelPath(String);
@@ -772,6 +775,16 @@ mod tests {
             assert!(outside.contains("outside repository root"));
             let invalid = parse_repo_rel_path(root, root).unwrap_err();
             assert!(invalid.contains("invalid repository-relative path"));
+        }
+
+        #[test]
+        fn rejects_colon_only_after_single_leading_ascii_letter() {
+            for valid in ["1:file", "ab:c", "dir/a:b", "é:c"] {
+                assert!(RepoRelPath::try_new(valid.to_owned()).is_ok(), "{valid}");
+            }
+            for invalid in ["C:foo", "a:b", "z:/dir"] {
+                assert!(RepoRelPath::try_new(invalid.to_owned()).is_err(), "{invalid}");
+            }
         }
     }
 
