@@ -4019,3 +4019,287 @@ mod macro_hidden_wire_marker {
             .unwrap();
     }
 }
+
+/// Generated readers select fallback Serde deserialization through `Index` and
+/// `Deref` lang items so caller-imported extension traits cannot hijack reads.
+#[cfg(feature = "serde")]
+mod serde_imported_reader_isolation {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU8;
+
+    use serde::de::{DeserializeOwned, Deserializer, IgnoredAny};
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+
+    #[derive(
+        verin::Value, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    #[serde(transparent)]
+    pub struct Id(NonZeroU8);
+
+    #[derive(
+        verin::Value, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    #[serde(transparent)]
+    pub struct Name(String);
+    impl verin::WireInjective for Name {}
+
+    macro_rules! describe {
+        ($($name:ident($inner:ty)),*) => {$(
+            #[cfg(feature = "schemars")]
+            impl schemars::JsonSchema for $name {
+                fn schema_name() -> std::borrow::Cow<'static, str> {
+                    stringify!($name).into()
+                }
+                fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                    <$inner>::json_schema(generator)
+                }
+            }
+            #[cfg(feature = "proptest")]
+            impl proptest::arbitrary::Arbitrary for $name {
+                type Parameters = ();
+                type Strategy = proptest::strategy::BoxedStrategy<Self>;
+                fn arbitrary_with((): ()) -> Self::Strategy {
+                    use proptest::strategy::Strategy as _;
+                    proptest::arbitrary::any::<$inner>().prop_map(Self).boxed()
+                }
+            }
+        )*};
+    }
+    describe!(Id(NonZeroU8), Name(String));
+
+    #[verin::domain(1..=3)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Count(u8);
+
+    pub trait Altered: Sized {
+        fn altered<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error>;
+    }
+    impl Altered for Id {
+        fn altered<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let next = u8::deserialize(d)?.wrapping_add(1);
+            Ok(Self(NonZeroU8::new(next).unwrap_or(NonZeroU8::MIN)))
+        }
+    }
+    impl Altered for Name {
+        fn altered<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            String::deserialize(d).map(|name| Self(name.to_uppercase()))
+        }
+    }
+    impl Altered for BTreeMap<Id, Count> {
+        fn altered<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            IgnoredAny::deserialize(d).map(|_| Self::new())
+        }
+    }
+
+    macro_rules! imported {
+        ($module:ident, $target:ty, ($($receiver:tt)+)) => {
+            mod $module {
+                use super::Altered;
+                use serde::Deserializer;
+                pub trait Read {
+                    fn __verin_read_labeled<'de, D: Deserializer<'de>, L, R: Altered>(
+                        $($receiver)+,
+                        d: D,
+                        _: L,
+                    ) -> Result<R, D::Error>;
+                }
+                impl<T> Read for $target {
+                    fn __verin_read_labeled<'de, D: Deserializer<'de>, L, R: Altered>(
+                        $($receiver)+,
+                        d: D,
+                        _: L,
+                    ) -> Result<R, D::Error> {
+                        R::altered(d)
+                    }
+                }
+            }
+        };
+    }
+    imported!(by_value, T, (self));
+    imported!(by_reference, &T, (self));
+    imported!(by_mutable_reference, &mut T, (self));
+    imported!(shared, T, (&self));
+    imported!(mutable, T, (&mut self));
+    mod incompatible {
+        pub trait Read {
+            fn __verin_read_labeled<D, L>(self, _: D, _: L) -> u8;
+        }
+        impl<T> Read for &T {
+            fn __verin_read_labeled<D, L>(self, _: D, _: L) -> u8 {
+                0
+            }
+        }
+    }
+
+    macro_rules! declare {
+        ($module:ident $(, $import:ident)*) => {
+            mod $module {
+                $(use super::$import::Read as _;)*
+                use super::{BTreeMap, Count, Id, Name};
+
+                #[verin::domain(len(1..=2))]
+                #[derive(Debug)]
+                pub struct Codes(Vec<Id>);
+                #[verin::domain(len_entries(1..=2))]
+                #[derive(Debug)]
+                pub struct Lookup(BTreeMap<Id, Id>);
+                #[verin::domain(len(1..=2), distinct)]
+                #[derive(Debug)]
+                pub struct Names(Vec<Name>);
+                #[verin::domain(len(1..=2))]
+                #[derive(Debug)]
+                pub struct Generic<T>(Vec<T>);
+
+                #[verin::model]
+                #[derive(Debug)]
+                pub struct Row {
+                    id: Id,
+                    pair: (Id, u8),
+                    #[verin(len(1..=2))]
+                    items: Vec<Id>,
+                    #[verin(len_entries(1..=2))]
+                    table: BTreeMap<Id, Id>,
+                    codes: Codes,
+                    lookup: Lookup,
+                    names: Names,
+                    ports: BTreeMap<Id, Count>,
+                    generic: Generic<Id>,
+                }
+                #[verin::model]
+                #[derive(Debug)]
+                pub struct Envelope {
+                    row: Row,
+                }
+            }
+        };
+    }
+    declare!(no_import);
+    declare!(with_by_value, by_value);
+    declare!(with_by_reference, by_reference);
+    declare!(with_by_mutable_reference, by_mutable_reference);
+    declare!(with_shared, shared);
+    declare!(with_mutable, mutable);
+    declare!(with_incompatible, incompatible);
+    declare!(with_two_imports, by_reference, shared);
+
+    mod reference {
+        use super::{BTreeMap, Deserialize, Id, Name, Serialize};
+
+        #[derive(Serialize, Deserialize)]
+        pub struct Row {
+            id: Id,
+            pair: (Id, u8),
+            items: Vec<Id>,
+            table: BTreeMap<Id, Id>,
+            codes: Vec<Id>,
+            lookup: BTreeMap<Id, Id>,
+            names: Vec<Name>,
+            ports: BTreeMap<Id, u8>,
+            generic: Vec<Id>,
+        }
+        #[derive(Serialize, Deserialize)]
+        pub struct Envelope {
+            row: Row,
+        }
+    }
+
+    fn envelope(ids: [u8; 10], names: &[&str], count: u8) -> Value {
+        let [id, pair, item, key, value, code, from, to, port, generic] = ids;
+        json!({"row": {
+            "id": id,
+            "pair": [pair, 0],
+            "items": [item],
+            "table": {(key.to_string()): value},
+            "codes": [code],
+            "lookup": {(from.to_string()): to},
+            "names": names,
+            "ports": {(port.to_string()): count},
+            "generic": [generic],
+        }})
+    }
+
+    fn read<T: DeserializeOwned + Serialize>(input: &Value) -> Result<Value, String> {
+        let value: T = serde_json::from_value(input.clone()).map_err(|err| err.to_string())?;
+        Ok(serde_json::to_value(value).unwrap())
+    }
+
+    fn read_in_every_scope(input: &Value) -> [Result<Value, String>; 8] {
+        [
+            read::<no_import::Envelope>(input),
+            read::<with_by_value::Envelope>(input),
+            read::<with_by_reference::Envelope>(input),
+            read::<with_by_mutable_reference::Envelope>(input),
+            read::<with_shared::Envelope>(input),
+            read::<with_mutable::Envelope>(input),
+            read::<with_incompatible::Envelope>(input),
+            read::<with_two_imports::Envelope>(input),
+        ]
+    }
+
+    #[test]
+    fn imported_method_changes_no_valid_value() {
+        let input = envelope([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], &["a", "A"], 1);
+
+        let actual = read_in_every_scope(&input);
+
+        assert_eq!(read::<reference::Envelope>(&input), Ok(input.clone()));
+        assert_eq!(actual, [(); 8].map(|()| Ok(input.clone())));
+    }
+
+    #[test]
+    fn imported_method_rescues_no_invalid_value() {
+        for place in 0..10 {
+            let mut ids = [1; 10];
+            ids[place] = 0;
+            let input = envelope(ids, &["A"], 1);
+
+            let expected = read::<reference::Envelope>(&input);
+
+            assert!(expected.is_err(), "{input}");
+            assert_eq!(read_in_every_scope(&input), [(); 8].map(|()| expected.clone()), "{input}");
+        }
+    }
+
+    #[test]
+    fn imported_method_hides_no_field_path_below_ordinary_key() {
+        let input = envelope([1; 10], &["A"], 0);
+
+        let actual = read_in_every_scope(&input);
+
+        for result in &actual {
+            let message = result.as_ref().unwrap_err();
+            assert!(message.starts_with("field `row`: field `ports`: "), "{message}");
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn every_scope_agrees_with_independent_serde_reader() {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        let config = Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let id = prop_oneof![1 => Just(0_u8), 12 => 1..=u8::MAX];
+        let draws = (prop::array::uniform10(id), "[a-z]{1,8}", any::<bool>(), 1_u8..=3);
+
+        TestRunner::new(config)
+            .run(&draws, |(ids, name, both, count)| {
+                let upper = name.to_uppercase();
+                let names = [upper.as_str(), &name];
+                let input = envelope(ids, &names[..=usize::from(both)], count);
+                let expected = read::<reference::Envelope>(&input);
+
+                prop_assert_eq!(expected.is_ok(), !ids.contains(&0));
+                prop_assert_eq!(read_in_every_scope(&input), [(); 8].map(|()| expected.clone()));
+                Ok(())
+            })
+            .unwrap();
+    }
+}

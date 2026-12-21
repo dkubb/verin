@@ -2718,28 +2718,26 @@ impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> DeserializeLab
     }
 }
 
-/// Fallback inherent-method target reached via `Deref` from [`SpecDispatch`]
-/// only for third-party plain `Deserialize` field types that do not implement
-/// [`DeserializeLabeled`].
+/// Constructor selected by indexing [`SpecDispatch`] to build a seed reading
+/// `T` in `Mode` with the enclosing field's label.
+type NewSeed<T, Mode> = for<'a> fn(FieldLabel<'a>) -> LabeledItemSeed<'a, T, Mode>;
+
+#[inline]
+fn new_seed<T, Mode>(label: FieldLabel<'_>) -> LabeledItemSeed<'_, T, Mode> {
+    LabeledItemSeed::new(label)
+}
+
+/// Terminal `Deref` fallback from [`SpecDispatch`] for third-party plain
+/// `Deserialize` field types that do not implement [`DeserializeLabeled`].
 #[doc(hidden)]
 pub struct PlainDispatch<T>(PhantomData<fn() -> T>);
 
-impl<T> PlainDispatch<T> {
-    /// Decode `T` using plain `serde::Deserialize`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `serde` error if decoding fails.
+impl<T> core::ops::Index<()> for PlainDispatch<T> {
+    type Output = NewSeed<T, Plain>;
+
     #[inline]
-    pub fn __verin_read_labeled<'de, D: Deserializer<'de>>(
-        &self,
-        deserializer: D,
-        _label: FieldLabel<'_>,
-    ) -> Result<T, D::Error>
-    where
-        T: Deserialize<'de>,
-    {
-        T::deserialize(deserializer)
+    fn index(&self, (): ()) -> &Self::Output {
+        &(new_seed::<T, Plain> as NewSeed<T, Plain>)
     }
 }
 
@@ -2957,32 +2955,25 @@ type NestedMap<'de, T> = OuterMap<'de, T, Labeled, OuterMap<'de, T, Plain, KeysO
 type MixedMap<'de, T> =
     MapDispatch<'de, T, Values, MapDispatch<'de, T, ViaValues, NestedMap<'de, T>>>;
 
-impl<'de, T, Mode, Next> MapDispatch<'de, T, Mode, Next>
+impl<'de, T, Mode, Next> core::ops::Index<()> for MapDispatch<'de, T, Mode, Next>
 where
     for<'a> LabeledItemSeed<'a, T, Mode>: DeserializeSeed<'de, Value = T>,
 {
-    /// Decode a map while preserving field labels on supported keys and values.
-    ///
-    /// # Errors
-    ///
-    /// Returns a Serde error if any key or value fails to decode.
+    type Output = NewSeed<T, Mode>;
+
     #[inline]
-    pub fn __verin_read_labeled<D: Deserializer<'de>>(
-        &self,
-        deserializer: D,
-        label: FieldLabel<'_>,
-    ) -> Result<T, D::Error> {
-        LabeledItemSeed::<T, Mode>::new(label).deserialize(deserializer)
+    fn index(&self, (): ()) -> &Self::Output {
+        &(new_seed::<T, Mode> as NewSeed<T, Mode>)
     }
 }
 
-/// Zero-sized inherent+`Deref` specialization carrier used by `#[verin::model]`
-/// and collection macros.
+/// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
+/// select how to deserialize `T`.
 ///
-/// For every `T: DeserializeLabeled` (all Verin domains/models/closed sets,
-/// primitives, and standard containers), `__verin_read_labeled` resolves as an
-/// inherent method at deref step 0, unconditionally beating any caller
-/// extension traits on `T`, `&T`, or `&&T`.
+/// Indexing `carrier[()]` resolves through the `Index` and `Deref` lang items
+/// rather than method lookup, so traits imported in caller scope cannot hijack
+/// or shadow specialization steps. The chain tries [`DeserializeLabeled`], then
+/// mixed-map seeds, then plain `serde::Deserialize`.
 #[doc(hidden)]
 pub struct SpecDispatch<'de, T>(MixedMap<'de, T>);
 
@@ -3008,22 +2999,12 @@ impl<T> SpecDispatch<'_, T> {
     }
 }
 
-impl<'de, T: DeserializeLabeled<'de>> SpecDispatch<'de, T> {
-    /// Decode `T` using [`DeserializeLabeled`] with `label`.
-    ///
-    /// Takes `self` by value so inherent-by-value lookup resolves at step 0,
-    /// unconditionally beating any caller extension traits on `T`, `&T`, or `&&T`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `serde` error if decoding fails.
+impl<'de, T: DeserializeLabeled<'de>> core::ops::Index<()> for SpecDispatch<'de, T> {
+    type Output = NewSeed<T, Labeled>;
+
     #[inline]
-    pub fn __verin_read_labeled<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-        label: FieldLabel<'_>,
-    ) -> Result<T, D::Error> {
-        T::deserialize_labeled(deserializer, label)
+    fn index(&self, (): ()) -> &Self::Output {
+        &(new_seed::<T, Labeled> as NewSeed<T, Labeled>)
     }
 }
 
@@ -6402,65 +6383,61 @@ mod tests {
             // Single-level mixed maps: custom key + labeled value, and labeled key + custom value.
             let pair = || MapDeserializer::<_, TestErr>::new([(0u8, 0u8)].into_iter());
             assert_eq!(
-                SpecDispatch::<CustomValMap>::new()
-                    .__verin_read_labeled(pair(), label)
-                    .unwrap_err()
-                    .0,
+                SpecDispatch::<CustomValMap>::new()[()](label).deserialize(pair()).unwrap_err().0,
                 expected
             );
             assert_eq!(
-                SpecDispatch::<CustomKeyMap>::new()
-                    .__verin_read_labeled(pair(), label)
-                    .unwrap_err()
-                    .0,
+                SpecDispatch::<CustomKeyMap>::new()[()](label).deserialize(pair()).unwrap_err().0,
                 expected
             );
 
             // Wrappers (`Option`, `Box`, `Vec`) and outer maps preserve labels.
-            let wrapped_err = SpecDispatch::<Wrapped>::new()
-                .__verin_read_labeled(serde_json::json!([{"1": 0}]), label)
+            let wrapped_err = SpecDispatch::<Wrapped>::new()[()](label)
+                .deserialize(serde_json::json!([{"1": 0}]))
                 .unwrap_err();
             assert_eq!(alloc::format!("{wrapped_err}"), expected);
-            let nested_err = SpecDispatch::<BTreeMap<String, CustomValMap>>::new()
-                .__verin_read_labeled(serde_json::json!({"x": {"1": 0}}), label)
+            let nested_err = SpecDispatch::<BTreeMap<String, CustomValMap>>::new()[()](label)
+                .deserialize(serde_json::json!({"x": {"1": 0}}))
                 .unwrap_err();
             assert_eq!(alloc::format!("{nested_err}"), expected);
-            let plain_outer_err = SpecDispatch::<BTreeMap<PlainWrap, CustomValMap>>::new()
-                .__verin_read_labeled(serde_json::json!({"2": {"1": 0}}), label)
-                .unwrap_err();
+            let plain_outer_err =
+                SpecDispatch::<BTreeMap<PlainWrap, CustomValMap>>::new()[()](label)
+                    .deserialize(serde_json::json!({"2": {"1": 0}}))
+                    .unwrap_err();
             assert_eq!(alloc::format!("{plain_outer_err}"), expected);
 
             // Multi-level chains (ViaValues, ViaKeys, ViaPlainKeys, OuterMap, PlainInner).
-            let deep_err = SpecDispatch::<BTreeMap<u8, DeepPlainToPort>>::new()
-                .__verin_read_labeled(serde_json::json!({"1": {"2": {"3": {"4": 0}}}}), label)
+            let deep_err = SpecDispatch::<BTreeMap<u8, DeepPlainToPort>>::new()[()](label)
+                .deserialize(serde_json::json!({"1": {"2": {"3": {"4": 0}}}}))
                 .unwrap_err();
             assert_eq!(alloc::format!("{deep_err}"), expected);
-            let deep_outer_key_err = SpecDispatch::<DeepPlainToPort>::new()
-                .__verin_read_labeled(serde_json::json!({"0": {"3": {"4": 1}}}), label)
+            let deep_outer_key_err = SpecDispatch::<DeepPlainToPort>::new()[()](label)
+                .deserialize(serde_json::json!({"0": {"3": {"4": 1}}}))
                 .unwrap_err();
             assert_eq!(alloc::format!("{deep_outer_key_err}"), expected);
 
             // Constrained key beneath one or two custom keys.
-            let under_two_plain =
-                SpecDispatch::<BTreeMap<PlainWrap, BTreeMap<PlainWrap, CustomKeyMap>>>::new()
-                    .__verin_read_labeled(serde_json::json!({"1": {"2": {"0": 9}}}), label)
-                    .unwrap_err();
+            let under_two_plain = SpecDispatch::<
+                BTreeMap<PlainWrap, BTreeMap<PlainWrap, CustomKeyMap>>,
+            >::new()[()](label)
+            .deserialize(serde_json::json!({"1": {"2": {"0": 9}}}))
+            .unwrap_err();
             assert_eq!(alloc::format!("{under_two_plain}"), expected);
 
             // Primitive key chain to constrained key with custom value.
             let under_prim_keys =
-                SpecDispatch::<BTreeMap<String, BTreeMap<u8, CustomKeyMap>>>::new()
-                    .__verin_read_labeled(serde_json::json!({"a": {"1": {"0": 9}}}), label)
+                SpecDispatch::<BTreeMap<String, BTreeMap<u8, CustomKeyMap>>>::new()[()](label)
+                    .deserialize(serde_json::json!({"a": {"1": {"0": 9}}}))
                     .unwrap_err();
             assert_eq!(alloc::format!("{under_prim_keys}"), expected);
 
             // `Box<str>` leaf key counts as labeled.
-            let boxed_key_err = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()
-                .__verin_read_labeled(serde_json::json!({"k": 0}), label)
+            let boxed_key_err = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()[()](label)
+                .deserialize(serde_json::json!({"k": 0}))
                 .unwrap_err();
             assert_eq!(alloc::format!("{boxed_key_err}"), expected);
-            let boxed_key_ok = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()
-                .__verin_read_labeled(serde_json::json!({"k": 5}), label)
+            let boxed_key_ok = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()[()](label)
+                .deserialize(serde_json::json!({"k": 5}))
                 .unwrap();
             assert_eq!(*boxed_key_ok["k"].as_inner(), 5);
         }
@@ -6470,11 +6447,8 @@ mod tests {
             type Port = Refined<u8, AtLeast<1>>;
             let reader = SpecDispatch::<(u8, u8, u8, u8, Port)>::new();
 
-            let err = reader
-                .__verin_read_labeled(
-                    serde_json::json!([1, 1, 1, 1, 0]),
-                    FieldLabel::Single("ports"),
-                )
+            let err = reader[()](FieldLabel::Single("ports"))
+                .deserialize(serde_json::json!([1, 1, 1, 1, 0]))
                 .unwrap_err();
 
             assert_eq!(alloc::format!("{err}"), "field `ports`: BelowMin { value: 0 }");
@@ -6525,11 +6499,11 @@ mod tests {
             let label = FieldLabel::Single("pick");
 
             let errors = [
-                SpecDispatch::<Result<Port, PlainWrap>>::new()
-                    .__verin_read_labeled(serde_json::json!({"Ok": 0}), label)
+                SpecDispatch::<Result<Port, PlainWrap>>::new()[()](label)
+                    .deserialize(serde_json::json!({"Ok": 0}))
                     .unwrap_err(),
-                SpecDispatch::<Result<PlainWrap, Port>>::new()
-                    .__verin_read_labeled(serde_json::json!({"Err": 0}), label)
+                SpecDispatch::<Result<PlainWrap, Port>>::new()[()](label)
+                    .deserialize(serde_json::json!({"Err": 0}))
                     .unwrap_err(),
             ];
 
@@ -6545,11 +6519,11 @@ mod tests {
             let label = FieldLabel::Single("pairs");
 
             let errors = [
-                SpecDispatch::<Option<Vec<(PlainWrap, Port)>>>::new()
-                    .__verin_read_labeled(serde_json::json!([[1, 0]]), label)
+                SpecDispatch::<Option<Vec<(PlainWrap, Port)>>>::new()[()](label)
+                    .deserialize(serde_json::json!([[1, 0]]))
                     .unwrap_err(),
-                SpecDispatch::<Option<Vec<(Port, PlainWrap)>>>::new()
-                    .__verin_read_labeled(serde_json::json!([[0, 1]]), label)
+                SpecDispatch::<Option<Vec<(Port, PlainWrap)>>>::new()[()](label)
+                    .deserialize(serde_json::json!([[0, 1]]))
                     .unwrap_err(),
             ];
 
@@ -6775,34 +6749,26 @@ mod tests {
                 .contains("a map")
             );
 
-            // `SpecDispatch` inherent primary (labeled & primitive) + `Deref -> PlainDispatch` fallback.
+            // `SpecDispatch` primary (`Index` on labeled & primitive) + `Deref -> PlainDispatch` fallback.
             let d_pos = SpecDispatch::<Pos>::new();
             assert_eq!(
-                *d_pos
-                    .__verin_read_labeled(
-                        IntoDeserializer::<TestErr>::into_deserializer(7u8),
-                        root,
-                    )
+                *d_pos[()](root)
+                    .deserialize(IntoDeserializer::<TestErr>::into_deserializer(7u8))
                     .unwrap()
                     .as_inner(),
                 7
             );
             let d_u8 = SpecDispatch::<u8>::new();
             assert_eq!(
-                d_u8.__verin_read_labeled(
-                    IntoDeserializer::<TestErr>::into_deserializer(9u8),
-                    root,
-                )
-                .unwrap(),
+                d_u8[()](root)
+                    .deserialize(IntoDeserializer::<TestErr>::into_deserializer(9u8))
+                    .unwrap(),
                 9
             );
             let d_plain = SpecDispatch::<PlainWrap>::new();
             assert_eq!(
-                d_plain
-                    .__verin_read_labeled(
-                        IntoDeserializer::<TestErr>::into_deserializer(11u8),
-                        root,
-                    )
+                d_plain[()](root)
+                    .deserialize(IntoDeserializer::<TestErr>::into_deserializer(11u8))
                     .unwrap(),
                 PlainWrap(11)
             );
@@ -10049,7 +10015,7 @@ mod proptests {
                     "k": { (alloc::format!("{outer}")): [{ (alloc::format!("{inner}")): val }] }
                 });
                 let wrapped_actual =
-                    SpecDispatch::<Wrapped>::new().__verin_read_labeled(wrapped_json, label);
+                    SpecDispatch::<Wrapped>::new()[()](label).deserialize(wrapped_json);
                 let wrapped_expected = port(outer).and_then(|ok_outer| {
                     let leaf = Leaf::from([(PlainWrap(inner), port(val)?)]);
                     let inner_map = BTreeMap::from([(ok_outer, Some(Box::new(alloc::vec![leaf])))]);
@@ -10065,7 +10031,7 @@ mod proptests {
                     "1": { (alloc::format!("{outer}")): { (alloc::format!("{mid}")): { (alloc::format!("{inner}")): val } } }
                 });
                 let deep_actual =
-                    SpecDispatch::<Deep>::new().__verin_read_labeled(deep_json, label);
+                    SpecDispatch::<Deep>::new()[()](label).deserialize(deep_json);
                 let deep_expected = port(outer).and_then(|ok_outer| {
                     let leaf = Leaf::from([(PlainWrap(inner), port(val)?)]);
                     let mid_map = BTreeMap::from([(PlainWrap(mid), leaf)]);
@@ -10076,8 +10042,8 @@ mod proptests {
 
                 // `Box<str>` key matches `String` key labeling.
                 let box_in = || MapDeserializer::<_, TestErr>::new([("k", val)].into_iter());
-                let box_actual = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()
-                    .__verin_read_labeled(box_in(), label);
+                let box_actual = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()[()](label)
+                    .deserialize(box_in());
                 let box_expected = BTreeMap::<String, Port>::deserialize_labeled(box_in(), label);
                 prop_assert_eq!(
                     box_actual.map(|m| m["k"]),
@@ -10124,26 +10090,23 @@ mod proptests {
                 prop_assert_eq!(m_res.is_ok(), v >= 1);
                 let d_pos = SpecDispatch::<Pos>::new();
                 prop_assert_eq!(
-                    d_pos.__verin_read_labeled(
-                        IntoDeserializer::<TestErr>::into_deserializer(v),
-                        root,
-                    ).is_ok(),
+                    d_pos[()](root)
+                        .deserialize(IntoDeserializer::<TestErr>::into_deserializer(v))
+                        .is_ok(),
                     v >= 1
                 );
                 let d_u8 = SpecDispatch::<u8>::new();
                 prop_assert_eq!(
-                    d_u8.__verin_read_labeled(
-                        IntoDeserializer::<TestErr>::into_deserializer(v),
-                        root,
-                    ).unwrap(),
+                    d_u8[()](root)
+                        .deserialize(IntoDeserializer::<TestErr>::into_deserializer(v))
+                        .unwrap(),
                     v
                 );
                 let d_plain = SpecDispatch::<PlainWrap>::new();
                 prop_assert_eq!(
-                    d_plain.__verin_read_labeled(
-                        IntoDeserializer::<TestErr>::into_deserializer(v),
-                        root,
-                    ).unwrap(),
+                    d_plain[()](root)
+                        .deserialize(IntoDeserializer::<TestErr>::into_deserializer(v))
+                        .unwrap(),
                     PlainWrap(v)
                 );
                 let seed = LabeledRefinedFieldSeed::<u8, AtLeast<1>>::with_field_label(child);

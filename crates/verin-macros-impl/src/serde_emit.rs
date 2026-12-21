@@ -171,7 +171,10 @@ fn emit_copy_dispatch_seed(
                 #deserializer: #de_ty,
             ) -> ::core::result::Result<Self::Value, #de_ty::Error> {
                 let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #val_ty>::new();
-                #dispatch_var.__verin_read_labeled(#deserializer, self.0)
+                ::verin::__private::serde::de::DeserializeSeed::deserialize(
+                    #dispatch_var[()](self.0),
+                    #deserializer,
+                )
             }
         }
     }
@@ -1007,7 +1010,10 @@ pub fn emit_model_serde(
                     let body = if width == 0 {
                         quote! {
                             let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #ty>::new();
-                            #dispatch_var.__verin_read_labeled(#deserializer, self.0)
+                            ::verin::__private::serde::de::DeserializeSeed::deserialize(
+                                #dispatch_var[()](self.0),
+                                #deserializer,
+                            )
                         }
                     } else {
                         let fresh = |prefix: &str, pos: usize| {
@@ -1380,9 +1386,70 @@ pub fn emit_model_serde(
 
 #[cfg(all(test, feature = "serde"))]
 mod test_support {
+    use proc_macro2::{TokenStream, TokenTree};
     use quote::{format_ident, quote};
 
-    use super::{ModelSerdeField, emit_model_serde};
+    use super::{
+        ModelSerdeField, RefinedReader, emit_model_serde, emit_refined_serde_with_generics,
+    };
+
+    pub fn method_calls(tokens: TokenStream) -> Vec<String> {
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        let is_call = |at: usize| {
+            at.checked_sub(1).is_some_and(|dot| trees[dot].to_string() == ".")
+                && trees.get(at + 1).is_some_and(|next| next.to_string().starts_with(['(', ':']))
+        };
+        trees
+            .iter()
+            .enumerate()
+            .flat_map(|(at, tree)| match tree {
+                TokenTree::Group(group) => method_calls(group.stream()),
+                TokenTree::Ident(name) if is_call(at) => vec![name.to_string()],
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    pub fn readers() -> Vec<TokenStream> {
+        let rules = [
+            quote!(::verin::AtMost<10>),
+            quote!(::verin::LenItems<1, 4>),
+            quote!(::verin::LenEntries<1, 4>),
+        ];
+        let rule = RefinedReader::Rule(&rules[0]);
+        let sequence = RefinedReader::Sequence(&rules[1]);
+        let map = RefinedReader::Map(&rules[2]);
+        let name = format_ident!("Picks");
+        let idents = ["rule", "items", "entries", "plain", "tuple"].map(|id| format_ident!("{id}"));
+        let kinds = [
+            (quote!(u8), Some(rule)),
+            (quote!(Vec<u8>), Some(sequence)),
+            (quote!(Map<u8, u8>), Some(map)),
+            (quote!(u8), None),
+            (quote!((u8, u8, u8)), None),
+        ];
+        let fields: Vec<_> = idents
+            .iter()
+            .zip(kinds)
+            .map(|(ident, (ty, reader))| ModelSerdeField { ident, ty, reader })
+            .collect();
+        let models =
+            [false, true].map(|infallible| emit_model_serde(&name, &fields, false, infallible));
+        let concrete = syn::Generics::default();
+        let generic: syn::Generics = syn::parse_quote!(<T>);
+        let domains = [
+            (&concrete, syn::parse_quote!(u8), rule),
+            (&concrete, syn::parse_quote!(Vec<u8>), sequence),
+            (&concrete, syn::parse_quote!(Map<u8, u8>), map),
+            (&generic, syn::parse_quote!(T), rule),
+            (&generic, syn::parse_quote!(Vec<T>), sequence),
+            (&generic, syn::parse_quote!(Map<T, T>), map),
+        ]
+        .map(|(generics, ty, reader)| {
+            emit_refined_serde_with_generics(&name, generics, &ty, reader, &[], None)
+        });
+        models.into_iter().chain(domains).collect()
+    }
 
     /// Compact representation (no whitespace) of one per-element seed reader:
     /// `SEED` dispatches `ELEM` through `SpecDispatch` and forwards `self.0`.
@@ -1393,7 +1460,8 @@ mod test_support {
         (self,__verin_deserializer:__VerinItemDe,)\
         ->::core::result::Result<Self::Value,__VerinItemDe::Error>{\
         let__verin_dispatch=::verin::__private::SpecDispatch::<'de,ELEM>::new();\
-        __verin_dispatch.__verin_read_labeled(__verin_deserializer,self.0)";
+        ::verin::__private::serde::de::DeserializeSeed::deserialize(\
+        __verin_dispatch[()](self.0),__verin_deserializer,)";
 
     /// Expands a model with `before` plain fields followed by a tuple field of
     /// `width` elements, returning `(observed, expected)` snapshots for the
@@ -1796,6 +1864,19 @@ mod tests {
 
         #[cfg(feature = "serde")]
         #[test]
+        fn readers_call_nothing_that_callers_trait_could_answer() {
+            use super::super::test_support::{method_calls, readers};
+
+            let control = quote!(a.0; a.b; a.c(d.e()); a.f::<u8>(1.5); a.r#read(); g("a.read()"););
+
+            let generated: Vec<_> = readers().into_iter().map(method_calls).collect();
+
+            assert_eq!(method_calls(control), ["c", "e", "f", "r#read"]);
+            assert_eq!(generated, vec![Vec::<String>::new(); 8]);
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
         fn reads_every_slot_of_every_tuple_width_with_its_own_reader() {
             use super::super::test_support::tuple_readers;
 
@@ -1852,7 +1933,7 @@ mod tests {
                 assert!(plain_out.contains("Booking :: try_new"));
                 assert!(plain_out.contains("next_value_seed"));
                 assert!(plain_out.contains("SpecDispatch"));
-                assert!(plain_out.contains("__verin_read_labeled"));
+                assert!(plain_out.contains("DeserializeSeed :: deserialize"));
                 assert!(plain_out.contains("deserialize_vec_with_policy_and_seed"));
                 assert!(plain_out.contains("deserialize_map_with_policy_and_seeds"));
                 assert!(plain_out.contains("deserialize_capped_string_with_label"));
