@@ -923,22 +923,22 @@ mod callback_and_seal_hygiene {
     }
 
     fn __verin_candidate(m: &CallbackModel) -> bool {
-        *m.check() >= 1
+        *m.check() >= 2
     }
 
     fn __verin_collector(m: &CallbackModel) -> bool {
-        *m.__verin_model_seal() <= 10
+        *m.__verin_model_seal() <= 9
     }
 
     fn __verin_max_errors(m: &CallbackModel) -> bool {
-        *m.check() + *m.__verin_model_seal() <= 20
+        *m.check() + *m.__verin_model_seal() <= 16
     }
 
     #[verin::model]
     #[verin::check(BadOrder, "check must be <= seal", check)]
-    #[verin::check(BadCand, "check must be >= 1", __verin_candidate)]
-    #[verin::check(BadColl, "seal must be <= 10", __verin_collector)]
-    #[verin::check(BadCap, "sum must be <= 20", __verin_max_errors)]
+    #[verin::check(BadCand, "check must be >= 2", __verin_candidate)]
+    #[verin::check(BadColl, "seal must be <= 9", __verin_collector)]
+    #[verin::check(BadCap, "sum must be <= 16", __verin_max_errors)]
     #[derive(Debug, PartialEq, Eq)]
     pub struct CallbackModel {
         #[verin(1..=10)]
@@ -977,6 +977,50 @@ mod callback_and_seal_hygiene {
     impl SelfKeyRows {
         fn key(x: &u8) -> &u8 {
             x
+        }
+    }
+
+    fn check_callbacks(a: u8, b: u8) {
+        use CallbackModelError::{BadCand, BadCap, BadColl, BadOrder};
+        let expected: Vec<_> =
+            [(a > b, BadOrder), (a < 2, BadCand), (b > 9, BadColl), (a + b > 16, BadCap)]
+                .into_iter()
+                .filter_map(|(failed, error)| failed.then_some(error))
+                .collect();
+        assert_eq!(CallbackModel::try_new(a, b).err().as_ref(), expected.first());
+        let report = CallbackModel::try_new_all(a, b).err();
+        assert_eq!(report.as_ref().map_or(&[][..], |r| r.errors()), expected);
+    }
+
+    mod tests {
+        mod try_new {
+            #[test]
+            fn each_callback_can_fail_alone_or_in_order() {
+                for (a, b) in [(2, 5), (8, 2), (1, 5), (2, 10), (8, 9), (10, 9), (1, 10)] {
+                    super::super::check_callbacks(a, b);
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod try_new {
+            #[test]
+            fn legal_fields_preserve_callback_order() {
+                use proptest::test_runner::{Config, TestRunner};
+                TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(1..=10u8, 1..=10u8), |(a, b)| {
+                    super::super::check_callbacks(a, b);
+                    Ok(())
+                })
+                .unwrap();
+            }
         }
     }
 
