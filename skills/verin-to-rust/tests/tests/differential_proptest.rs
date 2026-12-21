@@ -479,16 +479,16 @@ fn read_compact_span(fields: &[usize]) -> Result<(usize, usize), SerdeErrorCause
 
 #[test]
 fn edit_span_compact_sequence_shape() {
-    use SerdeErrorCause::{EditSpanInvariant, InvalidLength};
+    use SerdeErrorCause::{EditSpanInvariant, InvalidLength, TooManyValues};
 
     assert_eq!(read_compact_span(&[2, 5]), Ok((2, 5)));
     assert_eq!(read_compact_span(&[2, 2]), Err(EditSpanInvariant));
     assert_eq!(read_compact_span(&[5, 2]), Err(EditSpanInvariant));
     assert_eq!(read_compact_span(&[]), Err(InvalidLength(0)));
     assert_eq!(read_compact_span(&[0]), Err(InvalidLength(1)));
-    assert_eq!(read_compact_span(&[2, 5, 7]), Err(InvalidLength(3)));
-    assert_eq!(read_compact_span(&[2, 2, 7]), Err(InvalidLength(3)));
-    assert_eq!(read_compact_span(&[5, 2, 0, 1]), Err(InvalidLength(3)));
+    assert_eq!(read_compact_span(&[2, 5, 7]), Err(TooManyValues));
+    assert_eq!(read_compact_span(&[2, 2, 7]), Err(TooManyValues));
+    assert_eq!(read_compact_span(&[5, 2, 0, 1]), Err(TooManyValues));
 }
 
 fn assert_compact_endpoints(start: usize, end: usize) {

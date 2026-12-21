@@ -1008,7 +1008,7 @@ pub mod standalone {
                     let end: usize =
                         seq.next_element()?.ok_or_else(|| de::Error::invalid_length(1, &self))?;
                     if seq.next_element::<de::IgnoredAny>()?.is_some() {
-                        return Err(de::Error::invalid_length(3, &self));
+                        return Err(de::Error::custom("too many values, expected 2"));
                     }
                     EditSpan::try_new(start, end).map_err(de::Error::custom)
                 }
@@ -1382,6 +1382,7 @@ pub enum SerdeErrorCause {
     InvalidType(String),
     InvalidValue(String),
     InvalidLength(usize),
+    TooManyValues,
     UnknownField(String),
     DuplicateField(String),
     MissingField(String),
@@ -1471,6 +1472,9 @@ fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
         && let Ok(len) = len_str.parse::<usize>()
     {
         return Some(SerdeErrorCause::InvalidLength(len));
+    }
+    if core.starts_with("too many values, expected ") {
+        return Some(SerdeErrorCause::TooManyValues);
     }
     if let Some(rest) = core.strip_prefix("unknown field `")
         && let Some((field_part, _)) = rest.rsplit_once(", expected ")

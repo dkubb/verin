@@ -992,6 +992,8 @@ pub fn emit_model_serde(
 
     let max_field_key_bytes = field_names.iter().map(String::len).fold(64, usize::max);
     let expecting_msg = format!("struct `{struct_name_str}`");
+    let too_many_msg =
+        format!("too many values, expected {field_count} for struct `{struct_name_str}`");
     let build_model = if is_infallible {
         quote! { ::core::result::Result::Ok(#name::new(#(#local_idents),*)) }
     } else {
@@ -1112,9 +1114,9 @@ pub fn emit_model_serde(
                                     >(&mut #seq)?,
                                 ) {
                                     return ::core::result::Result::Err(
-                                        ::verin::__private::serde::de::Error::invalid_length(
-                                            #field_count + 1,
-                                            &self,
+                                        ::verin::__private::FieldLabel::format_err(
+                                            self.label,
+                                            #too_many_msg,
                                         ),
                                     );
                                 }

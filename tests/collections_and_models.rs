@@ -1544,7 +1544,7 @@ fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
                 .to_string();
         assert!(dup_field_err.contains("mid"));
 
-        // Non-human-readable compact sequence reports exact short/overlong length and model name.
+        // A compact sequence that is too short or too long is refused with the model name.
         struct CompactSeq<'a>(&'a [u8]);
         impl<'de> de::Deserializer<'de> for CompactSeq<'_> {
             type Error = de::value::Error;
@@ -1562,8 +1562,11 @@ fn ownership_ordering_labels_caps_stop_at_cap_and_error_chains() {
         }
         let short_err = ThreeStage::deserialize(CompactSeq(&[1, 2])).unwrap_err().to_string();
         assert!(short_err.contains("ThreeStage") && short_err.contains("invalid length 2"));
-        let long_err = ThreeStage::deserialize(CompactSeq(&[1, 2, 3, 4])).unwrap_err().to_string();
-        assert!(long_err.contains("ThreeStage") && long_err.contains("invalid length 4"));
+        // The reader stops at the first trailing value, so it reports an exact expected count.
+        for values in [&[1, 2, 3, 4][..], &[1, 2, 3, 4, 5]] {
+            let long_err = ThreeStage::deserialize(CompactSeq(values)).unwrap_err().to_string();
+            assert_eq!(long_err, "too many values, expected 3 for struct `ThreeStage`");
+        }
 
         // Counting SeqAccess verifies bounded Vec reader stops immediately at cap without decoding item N+1 as T.
         struct CountingSeq {

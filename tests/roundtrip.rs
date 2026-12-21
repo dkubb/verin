@@ -2814,15 +2814,63 @@ mod nested_field_errors {
         days: Vec<Schedule>,
     }
 
+    /// Compact (non-human-readable) sequence deserializer for nested-model tests.
+    struct Compact(&'static [u8]);
+
+    impl<'de> serde::Deserializer<'de> for Compact {
+        type Error = serde::de::value::Error;
+
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            visitor.visit_seq(serde::de::value::SeqDeserializer::new(self.0.iter().copied()))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    impl serde::de::IntoDeserializer<'_> for Compact {
+        type Deserializer = Self;
+
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
     mod tests {
         mod deserialize {
-            use super::super::{Schedule, Week, Window};
+            use serde::Deserialize as _;
+            use serde::de::value::MapDeserializer;
+
+            use super::super::{Compact, Schedule, Week, Window};
 
             const CASES: [(&str, &str); 3] = [
                 (r#"{"start":3}"#, "missing field `end`"),
                 (r#"{"start":3,"start":4}"#, "duplicate field `start`"),
                 (r#"{"start":3,"stop":4}"#, "unknown field `stop`, expected `start` or `end`"),
             ];
+
+            #[test]
+            fn labels_nested_compact_model_with_too_many_values() {
+                let fields = [("morning", Compact(&[1, 2])), ("evening", Compact(&[1, 2, 3]))];
+                let schedule = MapDeserializer::new(fields.into_iter());
+
+                let error = Schedule::deserialize(schedule).unwrap_err();
+
+                assert_eq!(
+                    error.to_string(),
+                    "field `evening`: too many values, expected 2 for struct `Window`"
+                );
+            }
 
             #[test]
             fn names_the_fields_around_a_wrong_field() {
