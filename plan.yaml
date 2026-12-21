@@ -1394,192 +1394,219 @@ tasks:
 - id: NH-149
   title: '3e3878f9: Fix the constant named in the NonEmptyVec docs'
   description: 'Reference: 3e3878f9 [WIP] Fix the constant named in the NonEmptyVec docs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-148
+  evidence: Implemented on main as 2e0b11be (ref 3e3878f9); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-150
   title: '1713ee5a: Fix the NonZeroPercent example in the guide'
   description: 'Reference: 1713ee5a [WIP] Fix the NonZeroPercent example in the guide'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-149
+  evidence: Implemented on main as fc32a5b1 (ref 1713ee5a); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-151
   title: '03e43b6e: Fix how the examples index describes LineItem'
   description: 'Reference: 03e43b6e [WIP] Fix how the examples index describes LineItem'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-150
+  evidence: Implemented on main as b7ec36b3 (ref 03e43b6e); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-152
   title: 'e2cd0d33: Fix the list of types that implement Value'
   description: 'Reference: e2cd0d33 [WIP] Fix the list of types that implement Value'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-151
+  evidence: Implemented on main as d1689e25 (ref e2cd0d33); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-153
   title: '8ee32786: Fix the UUID versions listed in the README'
   description: 'Reference: 8ee32786 [WIP] Fix the UUID versions listed in the README'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-152
+  evidence: Implemented on main as ea7612a4 (ref 8ee32786); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-154
   title: '01f9cddd: Fix which colons RepoRelPath is said to refuse'
   description: 'Reference: 01f9cddd [WIP] Fix which colons RepoRelPath is said to refuse'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-153
+  evidence: Implemented on main as 74ac286c (ref 01f9cddd); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-155
   title: 'de92ae04: Fix how precise CharSet is said to be'
   description: 'Reference: de92ae04 [WIP] Fix how precise CharSet is said to be'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-154
+  evidence: Implemented on main as fafe2e86 (ref de92ae04); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-156
   title: '093f0d76: Fix what the docs promise about Predicate'
   description: 'Reference: 093f0d76 [WIP] Fix what the docs promise about Predicate'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-155
+  evidence: Implemented on main as 0da2e9a1 (ref 093f0d76); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-157
   title: '4ee864a5: Fix when a string''s limit is said to be checked'
   description: 'Reference: 4ee864a5 [WIP] Fix when a string''s limit is said to be checked'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-156
+  evidence: Implemented on main as 563b3889 (ref 4ee864a5); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-158
   title: '6e306129: Fix the promise that range errors are reachable'
   description: 'Reference: 6e306129 [WIP] Fix the promise that range errors are reachable'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-157
+  evidence: Implemented on main as 324d5e9b (ref 6e306129); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-159
   title: '7335347d: Fix docs that claim a Verus invariant for every domain'
   description: 'Reference: 7335347d [WIP] Fix docs that claim a Verus invariant for every domain'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-158
+  evidence: Implemented on main as 8b9d2295 (ref 7335347d); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-160
   title: 'd4af0626: Add docs on how to replace a nested Chain'
   description: 'Reference: d4af0626 [WIP] Add docs on how to replace a nested Chain'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-159
+  evidence: Implemented on main as 924a0202 (ref d4af0626); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-161
   title: '902b930d: Add migration notes for Schema'
   description: 'Reference: 902b930d [WIP] Add migration notes for Schema'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-160
+  evidence: Implemented on main as 9a124b77 (ref 902b930d); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-162
   title: 'fb404be2: Add docs on why a verified push needs Clone'
   description: 'Reference: fb404be2 [WIP] Add docs on why a verified push needs Clone'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-161
+  evidence: Implemented on main as 3256b72b (ref fb404be2); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-163
   title: '2c90c17c: Fix the claim that And reaches both errors'
   description: 'Reference: 2c90c17c [WIP] Fix the claim that And reaches both errors'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-162
+  evidence: Implemented on main as 05b47c2f (ref 2c90c17c); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-164
   title: '35893dd3: Fix a hole in the seal of try_new_implied_post'
   description: 'Reference: 35893dd3 [WIP] Fix a hole in the seal of try_new_implied_post'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-163
+  evidence: Implemented on main as 41815772 (ref 35893dd3); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-165
   title: '5ab38761: Fix a callback on one type hiding a method of its sibling'
   description: 'Reference: 5ab38761 [WIP] Fix a callback on one type hiding a method of its sibling'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-164
+  evidence: Implemented on main as 82f65542 (ref 5ab38761); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-166
   title: '8b558177: Fix lost proof that a cloned error is unchanged'
   description: 'Reference: 8b558177 [WIP] Fix lost proof that a cloned error is unchanged'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-165
+  evidence: Implemented on main as 3253e960 (ref 8b558177); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-167
   title: 'fdfff82e: Fix verified Clone for types named like a primitive'
   description: 'Reference: fdfff82e [WIP] Fix verified Clone for types named like a primitive'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-166
+  evidence: Implemented on main as 8198d86b (ref fdfff82e); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-168
   title: '08a6edfa: Fix missing field names in errors of collection items'
   description: 'Reference: 08a6edfa [WIP] Fix missing field names in errors of collection items'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-167
+  evidence: Implemented on main as fe3451b2 (ref 08a6edfa); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-169
   title: 'e4b59455: Fix empty proof blocks in verin::verus!'
   description: 'Reference: e4b59455 [WIP] Fix empty proof blocks in verin::verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-168
+  evidence: Implemented on main as 259f4090 (ref e4b59455); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-170
   title: '1d29f1c4: Fix Value bounds for types that contain themselves'
   description: 'Reference: 1d29f1c4 [WIP] Fix Value bounds for types that contain themselves'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-169
+  evidence: Implemented on main as f36f40db (ref 1d29f1c4); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-171
   title: 'a70cc38d: Add a way to list the Value bounds of a derive'
   description: 'Reference: a70cc38d [WIP] Add a way to list the Value bounds of a derive'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-170
+  evidence: Implemented on main as e888523a (ref a70cc38d); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-172
   title: '803d9905: Fix widening targets that differ in a raw keyword'
   description: 'Reference: 803d9905 [WIP] Fix widening targets that differ in a raw keyword'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-171
+  evidence: Implemented on main as e9891420 (ref 803d9905); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-173
   title: '5fbff142: Fix serde_cfg(true) and schemars_cfg(false)'
   description: 'Reference: 5fbff142 [WIP] Fix serde_cfg(true) and schemars_cfg(false)'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-172
+  evidence: Implemented on main as 9a77c2c0 (ref 5fbff142); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-174
   title: 'daecfc2d: Fix lost grouping of expressions that a macro passes on'
   description: 'Reference: daecfc2d [WIP] Fix lost grouping of expressions that a macro passes on'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-173
+  evidence: Implemented on main as e6f46e64 (ref daecfc2d); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-175
   title: 'ac63af52: Fix where the macros replace Self with the type name'
   description: 'Reference: ac63af52 [WIP] Fix where the macros replace Self with the type name'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-174
+  evidence: Implemented on main as 3b408b23 (ref ac63af52); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
 - id: NH-176
   title: 'd8394455: Fix Box<str> and Cow<str> fields with optional features'
   description: 'Reference: d8394455 [WIP] Fix Box<str> and Cow<str> fields with optional features'
