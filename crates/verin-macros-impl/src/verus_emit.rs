@@ -1999,9 +1999,10 @@ pub fn emit_model_verus(
     }
 }
 
-/// Emit automatic Verus `#[verifier::type_invariant]` + `spec_*` + infallible `new`
-/// verification for composite `#[verin::model]` structs with no inline field
-/// constraints or cross-field checks.
+/// Emit automatic Verus `spec_*` + infallible `new` verification for composite
+/// `#[verin::model]` structs with no inline field constraints or cross-field
+/// checks. They omit `#[verifier::type_invariant]` so module code can borrow
+/// fields with `&mut` while each field type keeps its own invariant.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_composite_model_verus(
     vis: &Visibility,
@@ -2034,7 +2035,6 @@ pub fn emit_composite_model_verus(
         .map(|idx| crate::fresh_hygienic_ident(&format!("__verin_arg_{idx}"), &reserved))
         .collect();
     let out_ident = crate::fresh_hygienic_ident("__verin_out", &reserved);
-    let type_inv_ident = crate::fresh_hygienic_ident("__verin_type_invariant", &reserved);
     let mut mask_idents: Vec<&Ident> = vec![&out_ident];
     mask_idents.extend(arg_idents.iter());
     let verus_masks = crate::emit_local_masks(&mask_idents);
@@ -2087,9 +2087,6 @@ pub fn emit_composite_model_verus(
                     ensures
                         *#out_ident == self.#spec_fn(),
                 {
-                    proof {
-                        ::verin::__private::vstd::prelude::use_type_invariant(self);
-                    }
                     &self.#ident
                 }
             }
@@ -2119,7 +2116,6 @@ pub fn emit_composite_model_verus(
                             ::verin::__private::vstd::laws_eq::group_laws_eq,
                             ::verin::__private::vstd::std_specs::btree::group_btree_axioms,
                         };
-                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self {
                         #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
@@ -2156,11 +2152,6 @@ pub fn emit_composite_model_verus(
                     impl #name {
                         #(#spec_getter_fns)*
 
-                        #[verifier::type_invariant]
-                        spec fn #type_inv_ident(self) -> ::core::primitive::bool {
-                            true
-                        }
-
                         /// Infallible Z3-verified constructor for composite models whose
                         /// fields already carry their own domain invariants.
                         #[inline]
@@ -2188,9 +2179,6 @@ pub fn emit_composite_model_verus(
                             ensures
                                 #into_parts_ensures,
                         {
-                            proof {
-                                ::verin::__private::vstd::prelude::use_type_invariant(&self);
-                            }
                             #into_parts_body
                         }
                     }

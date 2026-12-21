@@ -3392,6 +3392,19 @@ mod tests {
             assert!(!comp_multi.contains("EventIdError"));
             assert!(comp_multi.contains("fn into_parts (self) -> (ProducerId , LocalSeq)"));
             assert!(comp_multi.contains("impl :: core :: clone :: Clone for EventId"));
+            // Verus refuses `&mut` to a field of a type with an invariant.
+            assert!(!comp_single.contains("type_invariant"));
+            assert!(!comp_multi.contains("type_invariant"));
+            let with_rule = expand(
+                &quote!(),
+                quote!(
+                    pub struct Ruled {
+                        #[verin(1..=9)]
+                        part: u8,
+                    }
+                ),
+            );
+            assert!(with_rule.unwrap().to_string().contains("verifier :: type_invariant"));
         }
 
         #[test]

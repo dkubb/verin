@@ -1531,6 +1531,34 @@ pub struct CompositeFlightRecord {
     tags: NonEmptyTags,
 }
 
+/// Model without rules whose fields can change in place.
+#[verin::model]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceLog {
+    current: Option<(u64, Vec<u64>)>,
+    bucket: LedgerBucket,
+}
+
+verin::verus! {
+    /// Proves an edit through `&mut` to a field, and that the domain in the
+    /// other field keeps its own invariant.
+    pub fn add_evidence(mut log: EvidenceLog, id: u64) -> (out: (EvidenceLog, usize))
+        ensures
+            out.1 < 4,
+            out.0.spec_bucket() == log.spec_bucket(),
+            log.spec_current() matches Some(old) ==> {
+                &&& out.0.spec_current() matches Some(new)
+                &&& new.1@ == old.1@.push(id)
+            },
+    {
+        if let Some((_, evidence)) = &mut log.current {
+            evidence.push(id);
+        }
+        let bucket = *log.bucket().as_inner();
+        (log, bucket)
+    }
+}
+
 verin::verus! {
     /// Proves that a composite `#[verin::model]` preserves all nested domain
     /// `#[verifier::type_invariant]`s without duplicating primitive constraints.

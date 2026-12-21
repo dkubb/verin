@@ -117,8 +117,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     solely of already-validated `verin`
     domain types (no inline `#[verin(...)]` or `#[verin::check]` clauses)
     expand directly to infallible `new(...)` constructors, getters,
-    `into_parts()`, strict `serde`, `schemars`, `proptest`, and Verus `View` /
-    `type_invariant` forwarding. For checked models:
+    `into_parts()`, strict `serde`, `schemars`, `proptest`, and Verus
+    `spec_<field>` accessors (with no `type_invariant` of their own). For
+    checked models:
     - `#[verin::check(Variant, "message", exec = Self::check_fn)]` validates
         borrowed fields *before* constructing `Self` and embeds
         `CheckedModelSeal`, allowing derived `Copy`/`Clone` in plain Rust only
@@ -238,12 +239,13 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     are stripped.
     Without the `verus` feature, `verin` pulls zero `vstd` dependency. Under
     `cargo verus verify` (with `features = ["verus"]`), Verus-eligible
-    `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`, plus
-    composite models) declarations automatically carry
-    `#[verifier::type_invariant]` and `View` / `spec_<field>` accessors into
-    caller proofs, while `#[verin::closed_set]` provides `View` and index
-    proofs. Non-eligible shapes (floats, durations, UUIDs, Unicode `trim`,
-    `distinct_by`) fall back cleanly to plain Rust. Write
+    `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`)
+    declarations automatically carry `#[verifier::type_invariant]` and `View` /
+    `spec_<field>` accessors into caller proofs. A model without rules emits
+    only the accessors and each field type keeps its own invariant, so module
+    functions can borrow fields with `&mut`. `#[verin::closed_set]` provides
+    `View` and index proofs instead. Non-eligible shapes (floats, durations,
+    UUIDs, Unicode `trim`, `distinct_by`) fall back cleanly to plain Rust. Write
     canonical `derive` and `Clone`/`Copy` paths (`#[derive(Clone)]`,
     `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
     so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.

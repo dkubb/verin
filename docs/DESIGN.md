@@ -89,7 +89,9 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     Verus-supported predicates, `Vec`/`BTreeMap` domains over built-in/integer
     carriers, and models with eligible fields and/or `exec = ..., spec = ...`
     checks) emit `View` (`@`) / `spec_<field>` and `#[verifier::type_invariant]`
-    automatically, while `#[verin::closed_set]` emits `View` (`@`),
+    automatically. A model without rules emits only `spec_<field>`, so its
+    fields can be mutated in place while each field type keeps its own
+    invariant. In contrast, `#[verin::closed_set]` emits `View` (`@`),
     `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
     (e.g., Unicode trim, `distinct_by`, floats, durations, external boundary
     carriers) fall back to plain Rust. Without the `verus` feature, `verin` does
