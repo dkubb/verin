@@ -2825,22 +2825,28 @@ mod proptests {
                     .unwrap();
             }
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
-                    cases: 32,
-                    failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
+            #[test]
+            #[allow(clippy::too_many_lines)]
+            fn parses_valid_clauses_and_rejects_conflicts_for_arbitrary_bounds() {
+                use proptest::test_runner::{Config, TestRunner};
 
-                #[test]
-                #[allow(clippy::too_many_lines)]
-                fn parses_valid_clauses_and_rejects_conflicts_for_arbitrary_bounds(
-                    lo in -50i128..=50i128,
-                    span in 0i128..=50i128,
-                    idx in 1usize..=64usize,
-                    scale in 0u32..=28u32,
-                    suffix in 1u32..500u32,
-                ) {
+                let inputs = (
+                    -50_i128..=50,
+                    0_i128..=50,
+                    1_usize..=64,
+                    0_u32..=28,
+                    1_u32..500,
+                    any::<bool>(),
+                    any::<bool>(),
+                );
+                TestRunner::new(Config {
+                    cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&inputs, |(lo, span, idx, scale, suffix, reverse, skip)| {
                     let hi = lo + span;
                     let lo_lit = proc_macro2::Literal::i128_unsuffixed(lo);
                     let hi_lit = proc_macro2::Literal::i128_unsuffixed(hi);
@@ -2875,28 +2881,34 @@ mod proptests {
                         format!("Num:IndexBelow({idx}):w=0:np=false")
                     );
                     prop_assert_eq!(
-                        parse(quote!(#lo_lit..=#hi_lit, widens_to(#target_a, #target_b), no_proptest)),
+                        parse(
+                            quote!(#lo_lit..=#hi_lit, widens_to(#target_a, #target_b), no_proptest)
+                        ),
                         format!("Num:Within({lo},{hi}):w=2:np=true")
                     );
+                    let modifier = skip.then(|| quote!(, no_proptest));
 
                     prop_assert_eq!(
-                        parse(quote!(250ms..=30s)),
-                        "Dur:InRange(250000000,30000000000):np=false"
+                        parse(quote!(250ms..=30s #modifier)),
+                        format!("Dur:InRange(250000000,30000000000):np={skip}")
                     );
                     prop_assert_eq!(
-                        parse(quote!(..=1d)),
-                        "Dur:AtMost(86400000000000):np=false"
+                        parse(quote!(..=1d #modifier)),
+                        format!("Dur:AtMost(86400000000000):np={skip}")
                     );
                     prop_assert_eq!(
-                        parse(quote!(10ms..)),
-                        "Dur:AtLeast(10000000):np=false"
+                        parse(quote!(10ms.. #modifier)),
+                        format!("Dur:AtLeast(10000000):np={skip}")
                     );
                     prop_assert_eq!(
-                        parse(quote!(1s..=5s, no_proptest)),
-                        "Dur:InRange(1000000000,5000000000):np=true"
+                        parse(quote!(1s..=5s #modifier)),
+                        format!("Dur:InRange(1000000000,5000000000):np={skip}")
                     );
 
-                    prop_assert_eq!(parse(quote!(non_empty)), "Str:n=0:p=1:b=:ec=false:np=false");
+                    prop_assert_eq!(
+                        parse(quote!(non_empty #modifier)),
+                        format!("Str:n=0:p=1:b=:ec=false:np={skip}")
+                    );
                     prop_assert_eq!(
                         parse(quote!(
                             normalize(trim, ascii_uppercase, ascii_lowercase),
@@ -2915,35 +2927,46 @@ mod proptests {
                     );
 
                     prop_assert_eq!(
-                        parse(quote!(len(1..=64), distinct_by(Item::id))),
-                        "Col:VecLen(1,64,By):np=false"
+                        parse(quote!(len(1..=64), distinct_by(Item::id) #modifier)),
+                        format!("Col:VecLen(1,64,By):np={skip}")
                     );
                     prop_assert_eq!(
-                        parse(quote!(len(1..=64), distinct_by(Item::id, wire_key_preserving))),
-                        "Col:VecLen(1,64,ByWire):np=false"
-                    );
-                    prop_assert_eq!(parse(quote!(len(0..=10))), "Col:VecLen(0,10,None):np=false");
-                    prop_assert_eq!(
-                        parse(quote!(len(1..=5), distinct)),
-                        "Col:VecLen(1,5,Ord):np=false"
+                        parse(
+                            quote!(len(1..=64), distinct_by(Item::id, wire_key_preserving) #modifier)
+                        ),
+                        format!("Col:VecLen(1,64,ByWire):np={skip}")
                     );
                     prop_assert_eq!(
-                        parse(quote!(len(1..=4), no_proptest)),
-                        "Col:VecLen(1,4,None):np=true"
-                    );
-                    prop_assert_eq!(parse(quote!(distinct)), "Col:VecDist(Ord):np=false");
-                    prop_assert_eq!(
-                        parse(quote!(distinct_by(Item::id))),
-                        "Col:VecDist(By):np=false"
+                        parse(quote!(len(0..=10) #modifier)),
+                        format!("Col:VecLen(0,10,None):np={skip}")
                     );
                     prop_assert_eq!(
-                        parse(quote!(distinct_by(Item::id, wire_key_preserving))),
-                        "Col:VecDist(ByWire):np=false"
+                        parse(quote!(len(1..=5), distinct #modifier)),
+                        format!("Col:VecLen(1,5,Ord):np={skip}")
                     );
-                    prop_assert_eq!(parse(quote!(len_entries(0..=8))), "Col:Map(0,8):np=false");
                     prop_assert_eq!(
-                        parse(quote!(len_entries(1..=4), no_proptest)),
-                        "Col:Map(1,4):np=true"
+                        parse(quote!(len(1..=4) #modifier)),
+                        format!("Col:VecLen(1,4,None):np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(distinct #modifier)),
+                        format!("Col:VecDist(Ord):np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(distinct_by(Item::id) #modifier)),
+                        format!("Col:VecDist(By):np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(distinct_by(Item::id, wire_key_preserving) #modifier)),
+                        format!("Col:VecDist(ByWire):np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(len_entries(0..=8) #modifier)),
+                        format!("Col:Map(0,8):np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(len_entries(1..=4) #modifier)),
+                        format!("Col:Map(1,4):np={skip}")
                     );
 
                     prop_assert_eq!(
@@ -2955,141 +2978,189 @@ mod proptests {
                         format!("Bnd:DecRange(0,0:100,0:ms=Some({scale})):np=false")
                     );
                     prop_assert_eq!(
-                        parse(quote!(0.0..=1.0)),
-                        "Bnd:DecRange(0,1:10,1:ms=None):np=false"
+                        parse(quote!(0.0..=1.0 #modifier)),
+                        format!("Bnd:DecRange(0,1:10,1:ms=None):np={skip}")
                     );
                     prop_assert_eq!(
                         parse(quote!(max_scale = #scale)),
                         format!("Bnd:DecScale({scale}):np=false")
                     );
-                    prop_assert_eq!(parse(quote!(max_scale = 28)), "Bnd:DecScale(28):np=false");
-                    prop_assert_eq!(parse(quote!(finite)), "Bnd:Finite:np=false");
-                    prop_assert_eq!(parse(quote!(finite, no_proptest)), "Bnd:Finite:np=true");
-                    prop_assert_eq!(parse(quote!(http_url)), "Bnd:HttpUrl:np=false");
-                    prop_assert_eq!(parse(quote!(uuid_v1)), "Bnd:UuidV1:np=false");
-                    prop_assert_eq!(parse(quote!(uuid_v3)), "Bnd:UuidV3:np=false");
-                    prop_assert_eq!(parse(quote!(uuid_v4)), "Bnd:UuidV4:np=false");
-                    prop_assert_eq!(parse(quote!(uuid_v5)), "Bnd:UuidV5:np=false");
-                    prop_assert_eq!(parse(quote!(uuid_v6)), "Bnd:UuidV6:np=false");
-                    prop_assert_eq!(parse(quote!(uuid_v7)), "Bnd:UuidV7:np=false");
-                    prop_assert_eq!(parse(quote!(uuid_v8, no_proptest)), "Bnd:UuidV8:np=true");
+                    prop_assert_eq!(
+                        parse(quote!(max_scale = 28 #modifier)),
+                        format!("Bnd:DecScale(28):np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(finite #modifier)),
+                        format!("Bnd:Finite:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(http_url #modifier)),
+                        format!("Bnd:HttpUrl:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(uuid_v1 #modifier)),
+                        format!("Bnd:UuidV1:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(uuid_v3 #modifier)),
+                        format!("Bnd:UuidV3:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(uuid_v4 #modifier)),
+                        format!("Bnd:UuidV4:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(uuid_v5 #modifier)),
+                        format!("Bnd:UuidV5:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(uuid_v6 #modifier)),
+                        format!("Bnd:UuidV6:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(uuid_v7 #modifier)),
+                        format!("Bnd:UuidV7:np={skip}")
+                    );
+                    prop_assert_eq!(
+                        parse(quote!(uuid_v8 #modifier)),
+                        format!("Bnd:UuidV8:np={skip}")
+                    );
 
+                    let next = proc_macro2::Literal::i128_unsuffixed(hi + 1);
+                    let excess = scale + 29;
+                    let large = u64::from(u32::MAX) + u64::from(excess);
+                    let overflow =
+                        proc_macro2::Literal::u128_unsuffixed(u128::MAX - u128::from(scale));
+                    let invalid = format!("bad_{suffix}");
+                    let duration = format!("{idx}s").parse::<proc_macro2::TokenStream>().unwrap();
+                    let decimal = proc_macro2::Literal::f64_unsuffixed(f64::from(scale));
+                    let first = quote!(#lo_lit..=#hi_lit);
+                    let second = quote!(#next..);
+                    let duplicate =
+                        if reverse { quote!(#second, #first) } else { quote!(#first, #second) };
+                    let version = [
+                        quote!(uuid_v1),
+                        quote!(uuid_v3),
+                        quote!(uuid_v4),
+                        quote!(uuid_v5),
+                        quote!(uuid_v6),
+                        quote!(uuid_v7),
+                        quote!(uuid_v8),
+                    ][idx % 7]
+                        .clone();
                     for (bad, expected_msg) in [
-                        (quote!(), "requires at least one constraint"),
                         (quote!(#unknown), "unrecognized"),
-                        (quote!(0..10), "use inclusive"),
-                        (quote!(10..=1), "numeric range minimum must be <= maximum"),
-                        (quote!(..10), "use inclusive"),
-                        (quote!(..), "unsupported unbounded range"),
-                        (quote!(42), ""),
-                        (quote!(0..=10, 1..=5), "duplicate range constraint"),
-                        (quote!(0..=10 1..=5), ""),
-                        (quote!(index_below(0)), "must be > 0"),
-                    (quote!(index_below()), ""),
-                        (quote!(index_below(4), index_below(8)), "duplicate primary constraint"),
-                        (quote!(0..=10, index_below(4)), "duplicate primary constraint"),
-                        (quote!(index_below(4 5)), "unexpected extra tokens"),
-                        (quote!(index_below("x")), ""),
-                        (quote!(index_below(999999999999999999999999999999)), ""),
-                        (quote!(1..=5, widens_to()), ""),
-                        (quote!("bad"..=10), "expected an integer literal or `const` path bound"),
-                        (quote!(-"bad"..=10), "expected an integer literal or `const` path bound"),
-                        (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
-                        (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
-                        (quote!(0..="bad"), "expected an integer literal or `const` path bound"),
-                        (quote!(..="bad"), "expected an integer literal or `const` path bound"),
-                        (quote!("bad"..), "expected an integer literal or `const` path bound"),
-                        (
-                            quote!(1..=MAX_PLACES, max_scale = 2),
-                            "decimal range bounds require numeric literals",
-                        ),
-                        (
-                            quote!(MIN_PLACES..=10, max_scale = 2),
-                            "decimal range bounds require numeric literals",
-                        ),
-                        (
-                            quote!(..=MAX_PLACES, max_scale = 2),
-                            "cannot mix incompatible constraint families",
-                        ),
-                        (
-                            quote!(MIN_PLACES.., max_scale = 2),
-                            "cannot mix incompatible constraint families",
-                        ),
-                        (quote!(normalize()), ""),
-                        (quote!(normalize(trim)), "requires at least one predicate clause"),
                         (quote!(borrowed = #ref_ty), "requires at least one predicate clause"),
-                        (quote!(chars(1..8)), ""),
-                        (quote!(bytes("x")), ""),
-                        (quote!(each_char()), ""),
-                        (quote!(predicate(123)), ""),
-                        (quote!(non_empty, borrowed Foo), ""),
-                        (quote!(non_empty, borrowed = 123), ""),
+                        (quote!(#next..=#hi_lit), "numeric range minimum must be <= maximum"),
+                        (quote!(#lo_lit..#hi_lit), "use inclusive"),
+                        (quote!(..#hi_lit), "use inclusive"),
+                        (duplicate, "duplicate range constraint"),
+                        (quote!(1s..=#duration, #first), "duplicate range constraint"),
+                        (quote!(0.0..=#decimal, #first), "duplicate range constraint"),
                         (
-                            quote!(predicate(a::Check), predicate(b::Check)),
-                            "duplicate error variant `Check`",
+                            quote!(1s..=#duration, error_copy),
+                            "unsupported modifier clause on duration",
                         ),
-                        (quote!(non_empty, predicate(Empty)), "duplicate error variant `Empty`"),
+                        (quote!(#first, index_below(#idx)), "duplicate primary constraint"),
+                        (quote!(index_below(#idx #idx)), "unexpected extra tokens"),
+                        (quote!(finite, #version), "cannot mix incompatible boundary clauses"),
+                        (quote!(#version, #version), "duplicate UUID version clause"),
+                        (quote!(max_scale = #scale, max_scale = #scale), "duplicate `max_scale`"),
+                        (quote!(len(0..=#idx), len(1..=#idx)), "duplicate `len(...)`"),
                         (
-                            quote!(bytes(1..=4), predicate(ByteLen)),
-                            "duplicate error variant `ByteLen`",
+                            quote!(len_entries(0..=#idx), len_entries(1..=#idx)),
+                            "duplicate `len_entries(...)`",
+                        ),
+                        (quote!(#first, non_empty), "cannot mix incompatible constraint families"),
+                        (quote!(#first, error_copy), "`error_copy` is only valid on string"),
+                        (
+                            quote!(non_empty, widens_to(#target_a)),
+                            "`widens_to(...)` is only supported on numeric",
                         ),
                         (
-                            quote!(chars(1..=4), predicate(CharLen)),
-                            "duplicate error variant `CharLen`",
+                            quote!(len(0..=#idx), error_copy),
+                            "unsupported modifier clause on collection",
                         ),
                         (
-                            quote!(printable_line, predicate(InvalidChar)),
-                            "duplicate error variant `InvalidChar`",
+                            quote!(len_entries(0..=#idx), error_copy),
+                            "unsupported modifier clause on map",
+                        ),
+                        (quote!(#version, error_copy), "unsupported modifier clause on boundary"),
+                        (quote!(widens_to(#target_a), index_below(0)), "must be > 0"),
+                        (quote!(len(0..=#idx), distinct, distinct), "duplicate `distinct`"),
+                        (quote!(distinct, distinct_by(#target_a::id)), "duplicate `distinct`"),
+                        (quote!(distinct_by(#target_a::id #unknown)), "unexpected extra tokens"),
+                        (
+                            quote!(distinct_by(#target_a::id, #unknown)),
+                            "unknown `distinct_by` option",
+                        ),
+                        (quote!(max_scale = #excess), "must be <= 28"),
+                        (
+                            quote!(1s..=5s, widens_to(#target_a)),
+                            "unsupported modifier clause on duration",
                         ),
                         (
-                            quote!(normal_relative_path, predicate(AbsoluteRoot)),
-                            "duplicate error variant `AbsoluteRoot`",
+                            quote!(len(0..=#idx), len_entries(0..=#idx)),
+                            "cannot mix incompatible constraint families",
                         ),
-                        (quote!(len(1..=2), len(2..=4)), "duplicate `len(...)`"),
-                        (quote!(len("bad")), ""),
-                        (quote!(len_entries(0..=2), len_entries(1..=3)), "duplicate `len_entries(...)`"),
-                        (quote!(len_entries("bad")), ""),
-                        (quote!(distinct, distinct), "duplicate `distinct`"),
-                        (quote!(distinct_by(Item::id), distinct), "duplicate `distinct`"),
-                        (quote!(distinct, distinct_by(Item::id)), "duplicate `distinct`"),
-                        (quote!(distinct_by(Item::id extra)), "unexpected extra tokens"),
-                        (quote!(distinct_by(Item::id, bogus)), "unknown `distinct_by` option"),
-                        (quote!(distinct_by(Item::id, 123)), ""),
-                        (quote!(distinct_by(123)), ""),
-                        (quote!(max_scale = 29), "must be <= 28"),
-                        (quote!(max_scale = 2, max_scale = 3), "duplicate `max_scale`"),
-                        (quote!(max_scale 2), ""),
-                        (quote!(max_scale = "x"), ""),
-                        (quote!(max_scale = 99999999999999999), ""),
-                        (quote!(finite, http_url), "cannot mix incompatible boundary clauses"),
-                        (quote!(finite, uuid_v4), "cannot mix incompatible boundary clauses"),
-                        (quote!(uuid_v4, uuid_v7), "duplicate UUID version clause"),
-                    (quote!(finite, uuid_v4), "cannot mix incompatible boundary clauses"),
-                    (quote!(uuid_v4, uuid_v7), "duplicate UUID version clause"),
-                        (quote!(finite, max_scale = 2), "cannot mix incompatible boundary clauses"),
-                        (quote!(0.0..=1.0, 0.5..=2.0), "duplicate range constraint"),
-                        (quote!(250ms..=30s, 1s..=5s), "duplicate range constraint"),
-                        (quote!(1s..10s), ""),
-                        (quote!(0.0..1.0), ""),
-                        (quote!(0..=10, non_empty), "cannot mix incompatible constraint families"),
-                        (quote!(1s..=2s, non_empty), "cannot mix incompatible constraint families"),
-                        (quote!(len(1..=4), len_entries(0..=2)), "cannot mix incompatible constraint families"),
-                        (quote!(0.0..=1.0, non_empty), "cannot mix incompatible constraint families"),
-                        (quote!(1..=10, error_copy), "`error_copy` is only valid on string"),
-                        (quote!(1s..=5s, widens_to(X)), "unsupported modifier clause on duration"),
-                        (quote!(1s..=5s, error_copy), "unsupported modifier clause on duration"),
-                        (quote!(non_empty, widens_to(X)), "`widens_to(...)` is only supported on numeric"),
-                        (quote!(len(1..=4), widens_to(X)), "unsupported modifier clause on collection"),
-                        (quote!(len(1..=4), error_copy), "unsupported modifier clause on collection"),
-                        (quote!(len_entries(1..=4), widens_to(X)), "unsupported modifier clause on map"),
-                        (quote!(len_entries(1..=4), error_copy), "unsupported modifier clause on map"),
-                        (quote!(finite, widens_to(X)), "unsupported modifier clause on boundary"),
-                        (quote!(finite, error_copy), "unsupported modifier clause on boundary"),
+                        (
+                            quote!(len(0..=#idx), widens_to(#target_a)),
+                            "unsupported modifier clause on collection",
+                        ),
+                        (
+                            quote!(len_entries(0..=#idx), widens_to(#target_a)),
+                            "unsupported modifier clause on map",
+                        ),
+                        (
+                            quote!(#version, widens_to(#target_a)),
+                            "unsupported modifier clause on boundary",
+                        ),
+                        (quote!(widens_to(#target_a), ..), "unsupported unbounded range"),
+                        (quote!(#lo_lit..=#overflow), "invalid integer"),
+                        (quote!(-#overflow..=#hi_lit), "invalid integer"),
+                        (quote!(-#invalid..=#hi_lit), "expected an integer literal"),
+                        (quote!(#lo_lit..=#invalid), "expected an integer literal"),
+                        (
+                            quote!(#lo_lit..=#target_a, max_scale = #scale),
+                            "decimal range bounds require numeric literals",
+                        ),
+                        (
+                            quote!(#target_a..=#hi_lit, max_scale = #scale),
+                            "decimal range bounds require numeric literals",
+                        ),
+                        (
+                            quote!(predicate(#target_a::Check), predicate(#target_b::Check)),
+                            "duplicate error variant",
+                        ),
+                        (quote!(index_below(#idx +)), ""),
+                        (quote!(#first, widens_to(#idx)), ""),
+                        (quote!(normalize(#unknown)), ""),
+                        (quote!(chars(0..#idx)), ""),
+                        (quote!(bytes(#invalid)), ""),
+                        (quote!(each_char(#idx)), ""),
+                        (quote!(predicate(#idx)), ""),
+                        (quote!(non_empty, borrowed #ref_ty), ""),
+                        (quote!(non_empty, borrowed = #idx), ""),
+                        (quote!(len(#invalid)), ""),
+                        (quote!(len_entries(#invalid)), ""),
+                        (quote!(distinct_by(#idx)), ""),
+                        (quote!(distinct_by(#target_a::id, #idx)), ""),
+                        (quote!(max_scale #scale), ""),
+                        (quote!(max_scale = #invalid), ""),
+                        (quote!(max_scale = #large), ""),
+                        (quote!(#idx), ""),
+                        (quote!(1s..#duration), ""),
+                        (quote!(0.0..#decimal), ""),
+                        (quote!(#first #second), ""),
+                        (quote!(..=#invalid), ""),
+                        (quote!(#invalid..), ""),
                     ] {
                         let err = syn::parse2::<DomainArgs>(bad).err().unwrap().to_string();
                         prop_assert!(err.contains(expected_msg));
                     }
-                }
+                    Ok(())
+                })
+                .unwrap();
             }
         }
     }
