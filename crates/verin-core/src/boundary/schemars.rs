@@ -703,8 +703,10 @@ fn resolve_key_object(
     let mut cur_resource: Option<ResourceOwner<'_>> = None;
     let mut visited: Vec<VisitedRef> = Vec::new();
     let mut layers: Vec<(&Map<String, Value>, Option<ResourceOwner<'_>>)> = Vec::new();
+    // Boolean `true` is semantically equivalent to `{}` (unconstrained schema).
+    let anything = Map::new();
     loop {
-        let obj = cur.as_object()?;
+        let obj = if cur.as_bool() == Some(true) { &anything } else { cur.as_object()? };
         if let Some(id_str) = obj.get("$id").and_then(Value::as_str) {
             cur_resource = Some((obj, id_str));
         }
@@ -2807,6 +2809,36 @@ mod tests {
 
         use super::super::{duration_domain_schemars, model_map_schemars, schema_to_schemars};
         use crate::algebra::{CharSet, Schema};
+
+        #[test]
+        fn keeps_the_constraints_beside_a_reference_to_true() {
+            let defs = serde_json::json!({
+                "Any": true,
+                "Empty": {},
+                "ToAny": {"$ref": "#/$defs/Any", "minLength": 1},
+            });
+            let names = |key: Value| {
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::try_from(key).unwrap(),
+                    defs.as_object().unwrap(),
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames")
+                .cloned()
+            };
+            let text = serde_json::json!({"type": "string", "maxLength": 1});
+            let both = serde_json::json!({"type": "string", "minLength": 1, "maxLength": 1});
+
+            for (target, expected) in [("Any", &text), ("Empty", &text), ("ToAny", &both)] {
+                let mut key = text.clone();
+                key["$ref"] = Value::from(alloc::format!("#/$defs/{target}"));
+                assert_eq!(names(key).as_ref(), Some(expected));
+            }
+            assert_eq!(names(serde_json::json!({"$ref": "#/$defs/Any"})), None);
+            assert_eq!(names(Value::Bool(true)), None);
+        }
 
         #[cfg(feature = "regex")]
         #[test]
