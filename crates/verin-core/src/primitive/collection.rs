@@ -92,9 +92,27 @@ impl<K, V> MapCarrier for BTreeMap<K, V> {
 /// For hand-written [`crate::composition::And`] conjunctions, place the
 /// non-empty length predicate (`LenItems<MIN, MAX>` with `MIN >= 1`) on the
 /// left so `NonEmptyVec` applies; `#[verin::domain]` handles both clause orders
-/// automatically. Note that Rust evaluates `NonEmptyGate::CHECK` when an
-/// operation such as [`crate::Refined::first`] or [`crate::Refined::last`] is
-/// instantiated (monomorphized), not merely when checking a generic trait bound.
+/// automatically. Note that Rust evaluates the gate's [`Gate::VALID`] constant
+/// when an operation such as [`crate::Refined::first`] or
+/// [`crate::Refined::last`] is instantiated (monomorphized), not merely when
+/// checking a generic trait bound. Reference [`Gate::VALID`] directly to force
+/// the check:
+///
+/// ```
+/// use verin_core::kernel::Gate;
+/// use verin_core::primitive::{LenItems, NonEmptyVec};
+///
+/// const _: () = <<LenItems<1, 3> as NonEmptyVec>::NonEmptyGate as Gate>::VALID;
+/// ```
+///
+/// A minimum of zero fails to compile:
+///
+/// ```compile_fail,E0080
+/// use verin_core::kernel::Gate;
+/// use verin_core::primitive::{LenItems, NonEmptyVec};
+///
+/// const _: () = <<LenItems<0, 3> as NonEmptyVec>::NonEmptyGate as Gate>::VALID;
+/// ```
 ///
 /// Downstream crates cannot forge non-emptiness proofs on `And<Local, Local>`:
 ///
