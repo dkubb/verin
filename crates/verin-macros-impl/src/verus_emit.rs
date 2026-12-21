@@ -333,7 +333,7 @@ fn const_value_gate_stmt(
             let zero = 0_i128;
             let hi = match n {
                 UsizeBound::Lit(v) => {
-                    let m = (*v - 1) as i128;
+                    let m = i128::from(*v - 1);
                     quote!(#m)
                 }
                 UsizeBound::Const(path) => {
@@ -6132,7 +6132,7 @@ mod proptests {
                 suffix in 1u32..500u32,
                 lo in -50i128..=50i128,
                 span in 0i128..=50i128,
-                idx_bound in 1usize..=64usize,
+                idx_bound in 1u64..=64u64,
             ) {
                 let hi = lo + span;
                 let vis: syn::Visibility = syn::parse_quote!(pub);
@@ -6292,12 +6292,13 @@ mod proptests {
                 prop_assert!(!am_i.contains("0 <="));
                 prop_assert!(am_i.contains("verin_type_invariant"));
 
+                let idx_lit = proc_macro2::Literal::u64_unsuffixed(idx_bound);
                 let idx = emit_numeric_verus(
                     &vis,
                     &name,
                     &[],
                     &usize_ty,
-                    &quote!(::verin::IndexBelow<#idx_bound>),
+                    &quote!(::verin::IndexBelow<#idx_lit>),
                     &err_name,
                     &NumericConstraint::IndexBelow(UsizeBound::Lit(idx_bound)),
                     IntSignedness::Unsigned,

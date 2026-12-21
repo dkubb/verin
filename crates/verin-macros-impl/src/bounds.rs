@@ -121,17 +121,37 @@ impl IntBound {
     }
 }
 
-/// Non-negative `usize` bound endpoint: either a literal `usize` or a named
-/// `const` path of type `usize`.
+/// Literal bound value emitted into expanded code as a `usize` token.
+pub(crate) trait UsizeLiteral: Copy {
+    fn usize_tokens(self) -> TokenStream;
+}
+
+impl UsizeLiteral for usize {
+    fn usize_tokens(self) -> TokenStream {
+        quote!(#self)
+    }
+}
+
+/// Holds target `usize` bounds even when the host compiler has a narrower
+/// `usize`. Callers emit a target-side `const` assert verifying the value fits.
+impl UsizeLiteral for u64 {
+    fn usize_tokens(self) -> TokenStream {
+        let lit = syn::LitInt::new(&format!("{self}usize"), proc_macro2::Span::call_site());
+        quote!(#lit)
+    }
+}
+
+/// Non-negative `usize` bound endpoint: either a literal or a named `const`
+/// path of type `usize`.
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-pub(crate) enum UsizeBound {
-    Lit(usize),
+pub(crate) enum UsizeBound<T = usize> {
+    Lit(T),
     Const(Box<syn::ExprPath>),
 }
 
-impl UsizeBound {
-    pub(crate) const fn lit_value(&self) -> Option<usize> {
+impl<T: UsizeLiteral> UsizeBound<T> {
+    pub(crate) const fn lit_value(&self) -> Option<T> {
         match self {
             Self::Lit(v) => Some(*v),
             Self::Const(_) => None,
@@ -146,7 +166,7 @@ impl UsizeBound {
 
     pub(crate) fn const_usize_arg(&self, owner: &Ident) -> TokenStream {
         match self {
-            Self::Lit(v) => quote!(#v),
+            Self::Lit(v) => v.usize_tokens(),
             Self::Const(path) => {
                 let resolved = crate::replace_self_tokens(quote!(#path), owner);
                 quote!({ #resolved })
@@ -156,7 +176,7 @@ impl UsizeBound {
 
     pub(crate) fn runtime_usize_expr(&self, owner: &Ident) -> TokenStream {
         match self {
-            Self::Lit(v) => quote!(#v),
+            Self::Lit(v) => v.usize_tokens(),
             Self::Const(path) => crate::replace_self_tokens(quote!(#path), owner),
         }
     }

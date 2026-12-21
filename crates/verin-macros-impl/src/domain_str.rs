@@ -289,12 +289,15 @@ pub(crate) fn parse_usize_bound_range(input: ParseStream<'_>) -> syn::Result<Usi
         .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
 }
 
-pub(crate) fn parse_usize_bound_expr(expr: &Expr, ctx: &str) -> syn::Result<UsizeBound> {
+pub(crate) fn parse_usize_bound_expr<T>(expr: &Expr, ctx: &str) -> syn::Result<UsizeBound<T>>
+where
+    T: core::str::FromStr<Err: core::fmt::Display>,
+{
     crate::reject_literal_attrs(expr)?;
     match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
             crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), ctx)?;
-            Ok(UsizeBound::Lit(lit.base10_parse::<usize>()?))
+            Ok(UsizeBound::Lit(lit.base10_parse::<T>()?))
         }
         Expr::Path(path) if path.qself.is_none() && path.attrs.is_empty() => {
             Ok(UsizeBound::Const(Box::new(path.clone())))
@@ -2465,6 +2468,22 @@ mod tests {
             ] {
                 assert!(parse_bytes_spec.parse2(bad).is_err());
             }
+        }
+    }
+
+    mod parse_usize_bound_expr {
+        use super::super::{UsizeBound, parse_usize_bound_expr};
+
+        #[test]
+        fn reads_an_index_bound_without_the_width_of_the_compiler() {
+            for (text, value) in
+                [("4294967296", 1_u64 << 32), ("18446744073709551615usize", u64::MAX)]
+            {
+                let expr = syn::parse_str(text).unwrap();
+                assert_eq!(parse_usize_bound_expr(&expr, "bound").unwrap(), UsizeBound::Lit(value));
+            }
+            let wide = syn::parse_str("18446744073709551616").unwrap();
+            assert!(parse_usize_bound_expr::<u64>(&wide, "bound").is_err());
         }
     }
 

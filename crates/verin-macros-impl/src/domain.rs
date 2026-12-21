@@ -45,7 +45,7 @@ pub(crate) enum NumericConstraint {
     Within { min: IntBound, max: IntBound },
     AtLeast(IntBound),
     AtMost(IntBound),
-    IndexBelow(UsizeBound),
+    IndexBelow(UsizeBound<u64>),
 }
 
 struct DomainArgs {
@@ -820,7 +820,16 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
         NumericConstraint::IndexBelow(bound) => {
             bound.collect_idents(&mut reserved);
-            TokenStream::new()
+            // Macro-emitted `usize` literals bypass rustc's overflowing_literals
+            // lint, so assert explicitly that the literal fits on the target.
+            bound.lit_value().map_or_default(|n| {
+                quote! {
+                    const _: () = ::core::assert!(
+                        #n <= ::core::primitive::usize::MAX as ::core::primitive::u64,
+                        "`index_below(...)` exceeds `usize::MAX` on this target"
+                    );
+                }
+            })
         }
     };
     let const_param = crate::fresh_hygienic_ident("N", &reserved);
@@ -1600,7 +1609,7 @@ mod test_support {
         }
     }
 
-    fn fmt_usize(b: &UsizeBound) -> String {
+    fn fmt_usize<T: ToString>(b: &UsizeBound<T>) -> String {
         match b {
             UsizeBound::Lit(v) => v.to_string(),
             UsizeBound::Const(p) => quote!(#p).to_string(),
@@ -2649,6 +2658,18 @@ mod tests {
                 let output = expand(quote!(1..=9), quote! { struct Amount(#ty); }).unwrap();
                 assert!(!output.to_string().contains("DecimalInRange"));
             }
+        }
+
+        #[test]
+        fn checks_an_index_bound_against_the_target() {
+            let item = quote!(
+                struct Index(usize);
+            );
+            let output = expand(quote!(index_below(4294967296)), item).unwrap().to_string();
+            assert!(output.contains("IndexBelow < 4294967296usize >"));
+            let check =
+                quote!(4294967296u64 <= ::core::primitive::usize::MAX as ::core::primitive::u64);
+            assert!(output.contains(&check.to_string()));
         }
 
         #[test]
