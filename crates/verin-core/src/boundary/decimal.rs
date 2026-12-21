@@ -775,6 +775,32 @@ impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod force_gate {
+        use super::super::{DecimalScale, decimal_range_has_scale_witness};
+
+        #[test]
+        fn compares_integer_candidates_across_signed_i64_limit() {
+            crate::force_gate::<
+                crate::DecimalRangeScaleGate<
+                    { 10 * ((1_i128 << 63) - 1) },
+                    1,
+                    { 10 * (1_i128 << 63) },
+                    1,
+                    0,
+                >,
+            >();
+            let one = DecimalScale::const_try_new(1).unwrap();
+            let zero = DecimalScale::const_try_new(0).unwrap();
+            let witness = |lo, hi| decimal_range_has_scale_witness(lo, one, hi, one, zero);
+            let limit = 1_i128 << 63;
+            for x in [limit - 1, limit, limit + 1] {
+                assert!(witness(10 * x, 10 * x));
+                assert!(witness(10 * (x - 1), 10 * x));
+                assert!(!witness(10 * x - 5, 10 * x - 5));
+            }
+        }
+    }
+
     mod pow10 {
         use crate::boundary::decimal::{DecimalScale, pow10};
 
@@ -941,6 +967,33 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod force_gate {
+        use super::super::{DecimalScale, decimal_range_has_scale_witness};
+
+        #[test]
+        fn matches_integer_enumeration_near_signed_i64_limit() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(-20_i128..=10, 0_i128..=10), |(offset, width)| {
+                let limit = 1_i128 << 63;
+                let lo = 10 * limit + offset;
+                let hi = lo + width;
+                let one = DecimalScale::const_try_new(1).unwrap();
+                let zero = DecimalScale::const_try_new(0).unwrap();
+                let expected = (limit - 2..=limit + 2).any(|n| (lo..=hi).contains(&(10 * n)));
+                assert_eq!(decimal_range_has_scale_witness(lo, one, hi, one, zero), expected);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     mod pow10 {
         use proptest::prelude::*;
 
