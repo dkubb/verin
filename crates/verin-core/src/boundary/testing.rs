@@ -2302,10 +2302,11 @@ impl Arbitrary for Schema {
                 },
             );
         let closed_set = (
-            proptest::collection::vec(
-                proptest::sample::select(alloc::vec!["a", "b", "c", "free", "pro", "enterprise"]),
+            proptest::sample::subsequence(
+                alloc::vec!["a", "b", "c", "free", "pro", "enterprise"],
                 1..=4,
-            ),
+            )
+            .prop_shuffle(),
             proptest::arbitrary::any::<bool>(),
         )
             .prop_map(|(variants, opaque)| Self::ClosedSet { variants, opaque });
@@ -9129,14 +9130,49 @@ mod tests {
                 use crate::algebra::Schema;
 
                 #[test]
+                fn duplicate_labels_do_not_change_membership() {
+                    let schema =
+                        Schema::ClosedSet { variants: alloc::vec!["a", "a"], opaque: false };
+                    assert!(schema.denotes_str("a"));
+                    assert!(!schema.denotes_str("b"));
+                }
+
+                #[test]
                 fn generates_well_formed_schemas_across_all_variants() {
-                    let cfg = Config { cases: 128, failure_persistence: None, ..Config::default() };
+                    use core::cell::Cell;
+                    use proptest::test_runner::{RngAlgorithm, RngSeed};
+
+                    let labels = ["a", "b", "c", "free", "pro", "enterprise"];
+                    let saw_multiple = Cell::new(false);
+                    let saw_shuffle = Cell::new(false);
+                    let cfg = Config {
+                        rng_algorithm: RngAlgorithm::ChaCha,
+                        // Includes a closed set with several labels out of order.
+                        rng_seed: RngSeed::Fixed(7),
+                        cases: 128,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    };
                     TestRunner::new(cfg)
                         .run(&Schema::arbitrary_with(()), |schema| {
+                            if let Schema::ClosedSet { variants, .. } = &schema {
+                                saw_multiple.set(saw_multiple.get() | (variants.len() > 1));
+                                let positions = variants
+                                    .iter()
+                                    .map(|v| labels.iter().position(|label| label == v).unwrap());
+                                saw_shuffle.set(saw_shuffle.get() | !positions.is_sorted());
+                                for (i, label) in variants.iter().enumerate() {
+                                    assert!(!variants[..i].contains(label));
+                                }
+                            }
                             assert_eq!(schema.intersect(&Schema::Opaque), schema);
                             Ok(())
                         })
                         .unwrap();
+                    assert!(saw_multiple.get());
+                    assert!(saw_shuffle.get());
                 }
             }
         }
@@ -12704,17 +12740,27 @@ mod proptests {
 
                 use crate::algebra::Schema;
 
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 128,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
+                #[test]
+                fn generates_well_formed_schemas() {
+                    use proptest::test_runner::{Config, TestRunner};
 
-                    #[test]
-                    fn generates_well_formed_schemas(schema in any::<Schema>()) {
+                    TestRunner::new(Config {
+                        cases: 128,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    })
+                    .run(&any::<Schema>(), |schema| {
+                        if let Schema::ClosedSet { variants, .. } = &schema {
+                            for (i, label) in variants.iter().enumerate() {
+                                prop_assert!(!variants[..i].contains(label));
+                            }
+                        }
                         prop_assert_eq!(schema.intersect(&Schema::Opaque), schema);
-                    }
+                        Ok(())
+                    })
+                    .unwrap();
                 }
             }
         }
