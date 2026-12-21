@@ -4,8 +4,8 @@
 parse-don't-validate refinement types. Untrusted inputs cross a single audited
 construction boundary (`try_new` or gated wire/DB/CLI decoding) against domain
 invariants; downstream code receives a zero-cost `#[repr(transparent)]` type
-whose invariant is enforced in ordinary stable Rust and automatically carried
-as a `#[verifier::type_invariant]` under Verus.
+whose invariant is enforced in ordinary stable Rust. Under Verus, the eligible
+declarations listed below also carry it as a `#[verifier::type_invariant]`.
 
 ## Core Design Principles
 
@@ -79,8 +79,8 @@ as a `#[verifier::type_invariant]` under Verus.
     automatically, while `#[verin::closed_set]` emits `View` (`@`),
     `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
     (e.g., Unicode trim, `distinct_by`, floats, durations, external boundary
-    carriers) fall back cleanly to plain Rust with zero `vstd` in plain or
-    `no_std` builds. Models with any `&self` `#[verin::check]` predicate
+    carriers) fall back to plain Rust. Without the `verus` feature, `verin` does
+    not depend on `vstd`. Models with any `&self` `#[verin::check]` predicate
     (including models that mix `&self` checks with borrowed-field checks)
     construct a candidate embedding a `!Clone`/`!Copy` `SelfRefModelSeal` that
     blocks `Copy` and derived `Clone` on rejected candidates (code inside the

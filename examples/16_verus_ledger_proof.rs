@@ -1,10 +1,11 @@
 //! Downstream Verus formal verification using the EXACT same domain types.
 //!
-//! Under ordinary `cargo`, this code compiles with zero Verus dependency and
-//! zero runtime overhead. Under `cargo verus verify`, every `verin` domain type
-//! carries a machine-checked `#[verifier::type_invariant]` into caller proofs
-//! so Z3 proves arithmetic bounds and array indexing safety with ZERO extra
-//! `requires` clauses or runtime checks.
+//! Without the `verus` feature, this code pulls no `vstd` dependency and pays
+//! zero runtime overhead. With it, `cargo verus verify` uses the
+//! `#[verifier::type_invariant]` emitted for both domain types below to prove
+//! arithmetic bounds and array indexing safety with ZERO extra `requires`
+//! clauses or runtime checks. Not every domain carries a Verus invariant:
+//! floats, durations, UUIDs, and Unicode `trim` stay plain Rust.
 
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]

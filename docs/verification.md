@@ -19,7 +19,7 @@ mechanically audited by `xtask/src/verify.rs` (`cargo xtask verify`).
     `functions`, `lines`, `branches`) by `cargo xtask coverage` (parsing
     `cargo llvm-cov --json --summary-only` via `verin` domain types).
 - **Zero auto-chosen trigger notes:** Enforced by `cargo xtask verus`.
-- **Zero `vstd` in plain and `no_std` builds:** Verified by
+- **Zero `vstd` without the `verus` feature:** Verified by
     `cargo xtask plain-consumers` checking `cargo tree` on
     `tests/plain_consumer` and `tests/no_std_consumer`.
 
@@ -150,7 +150,8 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       `<Alias>::method` for local, non-ASCII, or re-exported type aliases), and
       emit `<Model>Error::spec_err_tag` / `spec_expected_err_tags` unless a
       variant or callback on `<Model>Error` uses those names.
-    - Every downstream function verifies with zero extra `requires` clauses.
+    - Functions can rely on the type invariants of their arguments without extra
+      `requires` clauses; other facts about arguments may still need `requires`.
       (`core::time::Duration` is an opaque `#[verifier::external_body]` type in
       `vstd` without an `as_nanos` specification, so `Duration`, IEEE-754
       floating-point, and RFC 9562 UUID domains are verified bit-precisely with

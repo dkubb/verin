@@ -33,9 +33,10 @@ optional machine-checked Verus proofs.
     `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
     as `serde_json` may read and buffer an entire string before handing it to
     `verin`, enforce an outer request-size limit as well.
-- **Optional Verus formal verification:** Plain `cargo` builds pull zero `vstd`
-    and pay zero runtime cost; `cargo verus verify` checks both `verin-core`
-    and downstream `#[verin::domain]` + `verin::verus!` proofs.
+- **Optional Verus formal verification:** Without the `verus` feature, builds
+    pull zero `vstd` and pay zero runtime cost. With it, `cargo verus verify`
+    checks `verin-core` and proofs for eligible downstream domains, models, and
+    `verin::verus!` code.
 
 ## Quick Start
 
@@ -112,8 +113,8 @@ Reach for the smallest tool that expresses your invariant:
     `unicode` NFC.
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
     `struct`, `enum`, `const`, `ghost struct`, and loop specification clauses)
-    with carried `#[verifier::type_invariant]` bounds and zero `vstd` in plain
-    Cargo builds.
+    with carried `#[verifier::type_invariant]` bounds and zero `vstd`
+    dependencies without the `verus` feature.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
 > borrowed byte length before copying into a `String`, while bounded collection
@@ -143,7 +144,7 @@ Reach for the smallest tool that expresses your invariant:
 | `uuid` / `uuid-serde` | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `uuid_v3`, `uuid_v4`, `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`) validating variant + version |
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
-| `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
+| `verus` | Optional `vstd` bridge for `cargo verus verify` |
 
 ### Decimal Wire Formats
 
@@ -449,13 +450,15 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `struct`s, `enum`s, `const`s, or `ghost struct`s with
     `verin::verus! { ... }` (including `while` / `for` / `loop` specification
     clauses `invariant`, `ensures`, and `decreases`). Under plain `cargo`,
-    specs, loop clauses, ghost structs, and `proof { ... }` blocks are stripped
-    with zero `vstd` dependency. Under `cargo verus verify` (with
-    `features = ["verus"]`), Verus-eligible `#[verin::domain]`,
-    `#[verin::closed_set]`, and `#[verin::model]` (`exec = ..., spec = ...`,
-    plus composite models) declarations automatically carry
+    specs, loop clauses, ghost structs, and `proof { ... }` blocks are stripped.
+    Without the `verus` feature, `verin` pulls zero `vstd` dependency. Under
+    `cargo verus verify` (with `features = ["verus"]`), Verus-eligible
+    `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`, plus
+    composite models) declarations automatically carry
     `#[verifier::type_invariant]` and `View` / `spec_<field>` accessors into
-    caller proofs (non-eligible shapes fall back cleanly to plain Rust). Write
+    caller proofs, while `#[verin::closed_set]` provides `View` and index
+    proofs. Non-eligible shapes (floats, durations, UUIDs, Unicode `trim`,
+    `distinct_by`) fall back cleanly to plain Rust. Write
     canonical `derive` and `Clone`/`Copy` paths (`#[derive(Clone)]`,
     `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
     so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.
@@ -1405,11 +1408,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```rust
 //! Downstream Verus formal verification using the EXACT same domain types.
 //!
-//! Under ordinary `cargo`, this code compiles with zero Verus dependency and
-//! zero runtime overhead. Under `cargo verus verify`, every `verin` domain type
-//! carries a machine-checked `#[verifier::type_invariant]` into caller proofs
-//! so Z3 proves arithmetic bounds and array indexing safety with ZERO extra
-//! `requires` clauses or runtime checks.
+//! Without the `verus` feature, this code pulls no `vstd` dependency and pays
+//! zero runtime overhead. With it, `cargo verus verify` uses the
+//! `#[verifier::type_invariant]` emitted for both domain types below to prove
+//! arithmetic bounds and array indexing safety with ZERO extra `requires`
+//! clauses or runtime checks. Not every domain carries a Verus invariant:
+//! floats, durations, UUIDs, and Unicode `trim` stay plain Rust.
 
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]

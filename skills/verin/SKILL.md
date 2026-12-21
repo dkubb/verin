@@ -199,13 +199,15 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `struct`s, `enum`s, `const`s, or `ghost struct`s with
     `verin::verus! { ... }` (including `while` / `for` / `loop` specification
     clauses `invariant`, `ensures`, and `decreases`). Under plain `cargo`,
-    specs, loop clauses, ghost structs, and `proof { ... }` blocks are stripped
-    with zero `vstd` dependency. Under `cargo verus verify` (with
-    `features = ["verus"]`), Verus-eligible `#[verin::domain]`,
-    `#[verin::closed_set]`, and `#[verin::model]` (`exec = ..., spec = ...`,
-    plus composite models) declarations automatically carry
+    specs, loop clauses, ghost structs, and `proof { ... }` blocks are stripped.
+    Without the `verus` feature, `verin` pulls zero `vstd` dependency. Under
+    `cargo verus verify` (with `features = ["verus"]`), Verus-eligible
+    `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`, plus
+    composite models) declarations automatically carry
     `#[verifier::type_invariant]` and `View` / `spec_<field>` accessors into
-    caller proofs (non-eligible shapes fall back cleanly to plain Rust). Write
+    caller proofs, while `#[verin::closed_set]` provides `View` and index
+    proofs. Non-eligible shapes (floats, durations, UUIDs, Unicode `trim`,
+    `distinct_by`) fall back cleanly to plain Rust. Write
     canonical `derive` and `Clone`/`Copy` paths (`#[derive(Clone)]`,
     `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
     so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.

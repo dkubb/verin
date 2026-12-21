@@ -28,9 +28,10 @@ optional machine-checked Verus proofs.
     `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
     as `serde_json` may read and buffer an entire string before handing it to
     `verin`, enforce an outer request-size limit as well.
-- **Optional Verus formal verification:** Plain `cargo` builds pull zero `vstd`
-    and pay zero runtime cost; `cargo verus verify` checks both `verin-core`
-    and downstream `#[verin::domain]` + `verin::verus!` proofs.
+- **Optional Verus formal verification:** Without the `verus` feature, builds
+    pull zero `vstd` and pay zero runtime cost. With it, `cargo verus verify`
+    checks `verin-core` and proofs for eligible downstream domains, models, and
+    `verin::verus!` code.
 
 ## Quick Start
 
@@ -107,8 +108,8 @@ Reach for the smallest tool that expresses your invariant:
     `unicode` NFC.
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
     `struct`, `enum`, `const`, `ghost struct`, and loop specification clauses)
-    with carried `#[verifier::type_invariant]` bounds and zero `vstd` in plain
-    Cargo builds.
+    with carried `#[verifier::type_invariant]` bounds and zero `vstd`
+    dependencies without the `verus` feature.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
 > borrowed byte length before copying into a `String`, while bounded collection
@@ -138,7 +139,7 @@ Reach for the smallest tool that expresses your invariant:
 | `uuid` / `uuid-serde` | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `uuid_v3`, `uuid_v4`, `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`) validating variant + version |
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
-| `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
+| `verus` | Optional `vstd` bridge for `cargo verus verify` |
 
 ### Decimal Wire Formats
 
