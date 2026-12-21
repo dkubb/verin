@@ -519,6 +519,7 @@ pub fn emit_numeric_verus(
     let delta_var = binding("rhs");
     let idx_var = binding("idx");
     let elem_ty_param = crate::fresh_hygienic_ident("__VerinElem", &reserved);
+    let eq_var = eq_param(&reserved);
     let verus_masks = crate::emit_local_masks(&[
         &raw_var,
         &refined_var,
@@ -528,6 +529,7 @@ pub fn emit_numeric_verus(
         &arr_var,
         &delta_var,
         &idx_var,
+        &eq_var,
     ]);
 
     let spec_inner_val = quote! { self.0.spec_inner()@ };
@@ -800,6 +802,8 @@ pub fn emit_numeric_verus(
         }
     };
     let ex_err_spec = emit_ex_type_spec(err_name);
+    let eq_spec =
+        emit_eq_spec(vis, name, attrs, &quote!(true), &eq_var, &quote!(self@ == #eq_var@));
 
     quote! {
         ::verin::__verin_if_verus! {
@@ -820,6 +824,8 @@ pub fn emit_numeric_verus(
 
                 ::verin::__private::verus! {
                     #verified_clone_impl
+
+                    #eq_spec
 
                     impl ::verin::__private::vstd::view::View for #name {
                         type V = ::verin::__private::vstd::prelude::int;
@@ -1049,6 +1055,106 @@ fn derive_paths(meta: &syn::Meta) -> Option<Vec<syn::Path>> {
         })
         .ok()
         .map(|paths| paths.into_iter().collect())
+}
+
+/// Hygienic RHS parameter name for [`emit_eq_spec`].
+pub(crate) fn eq_param(reserved: &std::collections::BTreeSet<String>) -> Ident {
+    crate::fresh_hygienic_ident("__verin_other", reserved)
+}
+
+/// Emit `vstd::std_specs::cmp::PartialEqSpecImpl` when `attrs` derives `PartialEq`
+/// via a canonical standard path so Verus proves derived `==` against `equal`.
+pub(crate) fn emit_eq_spec(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    obeys: &TokenStream,
+    other: &Ident,
+    equal: &TokenStream,
+) -> TokenStream {
+    let derived = attrs
+        .iter()
+        .filter_map(|attr| derive_paths(&attr.meta))
+        .flatten()
+        .any(|path| is_canonical_std_derive(&path, "cmp", "PartialEq"));
+    if !derived {
+        return TokenStream::new();
+    }
+    let spec_vis = trait_open_spec_vis(vis);
+    quote! {
+        impl ::verin::__private::vstd::std_specs::cmp::PartialEqSpecImpl for #name {
+            #spec_vis spec fn obeys_eq_spec() -> ::core::primitive::bool {
+                #obeys
+            }
+
+            #spec_vis spec fn eq_spec(&self, #other: &Self) -> ::core::primitive::bool {
+                #equal
+            }
+        }
+    }
+}
+
+/// Whether `ty` is an unqualified primitive/`String` (or `Option`/`Vec` thereof)
+/// that carries a `vstd` `PartialEqSpec` specification.
+fn has_std_eq_spec(ty: &Type) -> bool {
+    let Type::Path(syn::TypePath { qself: None, path, .. }) = crate::peel_type_wrappers(ty) else {
+        return false;
+    };
+    if path.leading_colon.is_some() {
+        return false;
+    }
+    let Some(segment) = path.segments.first().filter(|_| path.segments.len() == 1) else {
+        return false;
+    };
+    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
+        matches!(crate::unraw_ident(&segment.ident).as_str(), "Option" | "Vec")
+            && args
+                .args
+                .iter()
+                .all(|arg| matches!(arg, syn::GenericArgument::Type(ty) if has_std_eq_spec(ty)))
+    } else {
+        matches!(
+            crate::unraw_ident(&segment.ident).as_str(),
+            "u8" | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "bool"
+                | "char"
+                | "String"
+        )
+    }
+}
+
+/// Emit `PartialEqSpecImpl` for a model when every field uses a `vstd`-specified
+/// standard type spelling.
+fn emit_model_eq_spec(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    field_tys: &[Type],
+    spec_getters: &[Ident],
+    other: &Ident,
+) -> TokenStream {
+    if !field_tys.iter().all(has_std_eq_spec) {
+        return TokenStream::new();
+    }
+    let spec = quote!(::verin::__private::vstd::std_specs::cmp::PartialEqSpec);
+    emit_eq_spec(
+        vis,
+        name,
+        attrs,
+        &quote!(#(<#field_tys as #spec>::obeys_eq_spec() &&)* true),
+        other,
+        &quote!(#(#spec::eq_spec(&self.#spec_getters(), &#other.#spec_getters()) &&)* true),
+    )
 }
 
 /// For Verus structs with `#[verifier::type_invariant]` that derive `Clone`
@@ -1388,6 +1494,8 @@ pub fn emit_model_verus(
         &err_code_ident,
     ];
     mask_idents.extend(arg_idents.iter());
+    let eq_var = eq_param(&reserved);
+    mask_idents.push(&eq_var);
     let verus_masks = crate::emit_local_masks(&mask_idents);
 
     let mod_field_tys: Vec<TokenStream> = field_tys
@@ -1660,6 +1768,8 @@ pub fn emit_model_verus(
         }
     };
 
+    let eq_spec = emit_model_eq_spec(vis, name, struct_attrs, field_tys, &spec_getters, &eq_var);
+
     let into_parts_ensures = if let [sg] = spec_getters.as_slice() {
         quote! { #out_ident == self.#sg() }
     } else {
@@ -1785,6 +1895,8 @@ pub fn emit_model_verus(
                     #err_spec_impl
 
                     #verified_clone_impl
+
+                    #eq_spec
 
                     impl #name {
                         #(#spec_getter_fns)*
@@ -2037,6 +2149,8 @@ pub fn emit_composite_model_verus(
     let out_ident = crate::fresh_hygienic_ident("__verin_out", &reserved);
     let mut mask_idents: Vec<&Ident> = vec![&out_ident];
     mask_idents.extend(arg_idents.iter());
+    let eq_var = eq_param(&reserved);
+    mask_idents.push(&eq_var);
     let verus_masks = crate::emit_local_masks(&mask_idents);
 
     let spec_getters = allocate_model_spec_getters(field_idents, &field_names);
@@ -2093,6 +2207,8 @@ pub fn emit_composite_model_verus(
         })
         .collect();
 
+    let eq_spec = emit_model_eq_spec(vis, name, struct_attrs, field_tys, &spec_getters, &eq_var);
+
     let into_parts_ensures = if let [sg] = spec_getters.as_slice() {
         quote! { #out_ident == self.#sg() }
     } else {
@@ -2148,6 +2264,8 @@ pub fn emit_composite_model_verus(
 
                 ::verin::__private::verus! {
                     #verified_clone_impl
+
+                    #eq_spec
 
                     impl #name {
                         #(#spec_getter_fns)*
@@ -3472,6 +3590,76 @@ mod tests {
                 assert_eq!(model.contains("spec_x"), on_model, "{tokens}");
                 assert_eq!(error.contains("spec_x"), on_error, "{tokens}");
             }
+        }
+    }
+
+    mod emit_eq_spec {
+        use quote::{format_ident, quote};
+        use syn::parse_quote;
+
+        use super::super::{emit_eq_spec, has_std_eq_spec};
+
+        fn emit(vis: &syn::Visibility, attrs: &[syn::Attribute]) -> String {
+            let obeys = quote!(true);
+            emit_eq_spec(
+                vis,
+                &format_ident!("Port"),
+                attrs,
+                &obeys,
+                &format_ident!("other"),
+                &quote!(self@ == other@),
+            )
+            .to_string()
+        }
+
+        #[test]
+        fn states_equality_only_for_derived_partial_eq() {
+            let public = parse_quote!(pub);
+            for attr in [
+                parse_quote!(#[derive(Debug, PartialEq, Eq)]),
+                parse_quote!(#[derive(::core::cmp::PartialEq)]),
+            ] {
+                let spec = emit(&public, &[parse_quote!(#[must_use]), attr]);
+                assert!(spec.contains("open spec fn eq_spec"));
+                assert!(spec.contains("self @ == other @"));
+            }
+            for attr in [
+                parse_quote!(#[derive(Debug, Eq)]),
+                parse_quote!(#[derive(fake::PartialEq)]),
+                parse_quote!(#[doc = "PartialEq"]),
+            ] {
+                assert_eq!(emit(&public, &[attr]), "");
+            }
+        }
+
+        #[test]
+        fn recognizes_only_standard_types() {
+            for ty in [
+                parse_quote!(u64),
+                parse_quote!(Option<Vec<String>>),
+                parse_quote!(r#Vec<r#bool>),
+                parse_quote!(Option<(u64)>),
+            ] {
+                assert!(has_std_eq_spec(&ty));
+            }
+            for ty in [
+                parse_quote!(Port),
+                parse_quote!(Option<Port>),
+                parse_quote!(Vec<'a>),
+                parse_quote!(Box<u8>),
+                parse_quote!(m::u8),
+                parse_quote!(::String),
+                parse_quote!(<u8 as Rule>::Out),
+                parse_quote!((u8, u8)),
+            ] {
+                assert!(!has_std_eq_spec(&ty));
+            }
+        }
+
+        #[test]
+        fn keeps_private_type_spec_closed() {
+            let spec = emit(&syn::Visibility::Inherited, &[parse_quote!(#[derive(PartialEq)])]);
+            assert!(spec.contains("closed spec fn eq_spec"));
         }
     }
 

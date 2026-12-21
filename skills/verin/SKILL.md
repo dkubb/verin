@@ -244,9 +244,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `spec_<field>` accessors into caller proofs. A model without rules emits
     only the accessors and each field type keeps its own invariant, so module
     functions can borrow fields with `&mut`. `#[verin::closed_set]` provides
-    `View` and index proofs instead. Non-eligible shapes (floats, durations,
-    UUIDs, Unicode `trim`, `distinct_by`) fall back cleanly to plain Rust. Write
-    canonical `derive` and `Clone`/`Copy` paths (`#[derive(Clone)]`,
+    `View` and index proofs instead. Integer domains, closed sets, and models
+    that derive `PartialEq` also state what `==` means: equal views, equal
+    variants, or equal fields (for models whose fields are unqualified
+    integers, `bool`, `char`, `String`, or `Option`/`Vec` thereof; otherwise
+    implement `vstd::std_specs::cmp::PartialEqSpecImpl` under
+    `#[cfg(verus_keep_ghost)]`). For string and `Vec` domains compare
+    `as_inner()`; Verus states nothing about `==` on `BTreeMap`. Non-eligible
+    shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`) fall back
+    cleanly to plain Rust. Write canonical `derive` and
+    `Clone`/`Copy`/`PartialEq` paths (`#[derive(Clone)]`,
     `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
     so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.
 

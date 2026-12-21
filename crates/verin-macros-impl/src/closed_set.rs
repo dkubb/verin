@@ -208,6 +208,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let parsed_var = crate::fresh_hygienic_ident("__verin_parsed", &reserved);
     let w_var = crate::fresh_hygienic_ident("__verin_w", &reserved);
     let local_masks = crate::emit_local_masks(&[&raw_var, &idx_var, &val_var, &fmt_var]);
+    let eq_var = crate::verus_emit::eq_param(&reserved);
     let verus_masks = crate::emit_local_masks(&[
         &raw_var,
         &idx_var,
@@ -219,6 +220,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         &rhs_bytes_var,
         &parsed_var,
         &w_var,
+        &eq_var,
     ]);
     let wire_diff_asserts: Vec<TokenStream> = wire_diff_indices
         .into_iter()
@@ -267,6 +269,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         quote! {}
     };
 
+    let eq_spec = crate::verus_emit::emit_eq_spec(
+        vis,
+        name,
+        &item_enum.attrs,
+        &quote!(true),
+        &eq_var,
+        &quote!(*self == *#eq_var),
+    );
     let is_deprecated = crate::has_deprecated_attr(&item_enum.attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     let variant_allow: TokenStream = item_enum
@@ -303,6 +313,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             }
                         }
                     }
+
+                    #eq_spec
 
                     impl ::verin::__private::__verus_internal::VerusClosedSet for #name {
                         #view_spec_vis spec fn spec_count() -> ::verin::__private::vstd::prelude::nat {

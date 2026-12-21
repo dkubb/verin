@@ -368,8 +368,26 @@ where
 vstd::prelude::verus! {
     /// Zero-sized un-derivable seal embedded in `#[verin::model]` structs.
     #[doc(hidden)]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[derive(Debug, Clone, Copy, Eq, PartialOrd, Ord, Hash)]
     pub struct ModelSeal(());
+
+    /// All seals are equal, so a model is equal iff all of its fields are equal.
+    impl vstd::std_specs::cmp::PartialEqSpecImpl for ModelSeal {
+        open spec fn obeys_eq_spec() -> bool {
+            true
+        }
+
+        open spec fn eq_spec(&self, other: &Self) -> bool {
+            true
+        }
+    }
+
+    impl PartialEq for ModelSeal {
+        #[inline]
+        fn eq(&self, _other: &Self) -> bool {
+            true
+        }
+    }
 
     impl ModelSeal {
         /// Construct a seal inside macro-generated `#[verin::model]` constructors.

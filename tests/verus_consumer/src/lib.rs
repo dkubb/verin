@@ -4052,6 +4052,12 @@ pub mod s16_e1 {
         #[allow(non_upper_case_globals, dead_code)]
         const __verin_m: usize = 0;
 
+        verin::verus! {
+            /// Named like the parameter of `==` in the proofs, and used as a bound.
+            #[allow(non_upper_case_globals)]
+            pub const __verin_other: usize = 4;
+        }
+
         /// Closed set beside `const idx` and `const __verin_idx`.
         #[verin::closed_set]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -4070,7 +4076,7 @@ pub mod s16_e1 {
         pub struct ConstSafeNum(u8);
 
         /// Index domain beside `const idx`, `const raw`, and `const __verin_raw`.
-        #[verin::domain(index_below(4))]
+        #[verin::domain(index_below(__verin_other))]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct ConstSafeIdx(usize);
 
@@ -5388,4 +5394,146 @@ pub mod aliases {
     #[verin::domain(len_entries(1..=4))]
     #[derive(Debug, Clone)]
     pub struct Entries<T>(BTreeMap<u32, T>);
+}
+
+/// `==` of verin types in proofs.
+pub mod equality {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// Compared by its number.
+    #[verin::domain(1024..=65535)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Port(u16);
+
+    /// Compared by its variant.
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Color {
+        /// The first variant.
+        Red,
+        /// The second variant.
+        Blue,
+    }
+
+    /// Model with a rule.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Id {
+        #[verin(1..=65535)]
+        producer: u16,
+        #[verin(1..=1000)]
+        seq: u64,
+    }
+
+    /// Model without rules.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Seen {
+        last: Option<u64>,
+        log: Vec<u64>,
+        note: String,
+    }
+
+    verin::verus! {
+        /// Own type, which states nothing about `==`.
+        #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+        pub struct Plain(pub String);
+    }
+
+    /// Collection that keeps compiling with elements of such a type.
+    #[verin::domain(len(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PlainList(Vec<Plain>);
+
+    /// Model that keeps compiling with a field of such a type.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WithPlain {
+        plain: Plain,
+    }
+
+    /// Model with fields of verin types, whose specification is written below.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Nested {
+        id: Id,
+        port: Port,
+        color: Color,
+    }
+
+    /// Crate-private model, whose specification has the same visibility.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct Inner {
+        size: u8,
+    }
+
+    verin::verus! {
+        /// Proves that `==` compares the number.
+        pub fn same_port(a: &Port, b: &Port) -> (out: bool)
+            ensures
+                out == (a@ == b@),
+        {
+            *a == *b
+        }
+
+        /// Proves that `!=` compares the variant.
+        pub fn other_color(a: &Color, b: &Color) -> (out: bool)
+            ensures
+                out == (*a != *b),
+        {
+            *a != *b
+        }
+
+        /// Proves that `==` compares every field of a model with a rule.
+        pub fn same_id(a: &Id, b: &Id) -> (out: bool)
+            ensures
+                out == (a.spec_producer() == b.spec_producer() && a.spec_seq() == b.spec_seq()),
+        {
+            *a == *b
+        }
+
+        /// Proves that `==` compares every field of a model without rules.
+        pub fn same_seen(a: &Seen, b: &Seen) -> (out: bool)
+            ensures
+                out == (a.spec_last() == b.spec_last()
+                    && a.spec_log()@ =~= b.spec_log()@
+                    && a.spec_note()@ == b.spec_note()@),
+        {
+            *a == *b
+        }
+
+        #[cfg(verus_keep_ghost)]
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for Nested {
+            open spec fn obeys_eq_spec() -> bool {
+                true
+            }
+
+            open spec fn eq_spec(&self, other: &Self) -> bool {
+                vstd::std_specs::cmp::PartialEqSpec::eq_spec(&self.spec_id(), &other.spec_id())
+                    && self.spec_port()@ == other.spec_port()@
+                    && self.spec_color() == other.spec_color()
+            }
+        }
+
+        /// Proves `==` of a model with a specification written by hand.
+        pub fn same_nested(a: &Nested, b: &Nested) -> (out: bool)
+            ensures
+                out ==> a.spec_id().spec_seq() == b.spec_id().spec_seq(),
+                out ==> a.spec_port()@ == b.spec_port()@,
+                out ==> a.spec_color() == b.spec_color(),
+        {
+            *a == *b
+        }
+
+        /// Proves `==` of a model that is not public.
+        #[allow(dead_code)]
+        pub(crate) fn same_inner(a: &Inner, b: &Inner) -> (out: bool)
+            ensures
+                out == (a.spec_size() == b.spec_size()),
+        {
+            *a == *b
+        }
+    }
 }

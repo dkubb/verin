@@ -147,6 +147,24 @@ vstd::prelude::verus! {
         }
     }
 
+    /// Two refined values are equal when their inner values are equal.
+    impl<T: Value + PartialEq, P> vstd::std_specs::cmp::PartialEqSpecImpl for Refined<T, P> {
+        open spec fn obeys_eq_spec() -> bool {
+            <T as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec()
+        }
+
+        open spec fn eq_spec(&self, other: &Self) -> bool {
+            vstd::std_specs::cmp::PartialEqSpec::eq_spec(&self.spec_inner(), &other.spec_inner())
+        }
+    }
+
+    impl<T: Value + PartialEq, P> PartialEq for Refined<T, P> {
+        #[inline]
+        fn eq(&self, other: &Self) -> bool {
+            self.inner == other.inner
+        }
+    }
+
     impl<T: Value, P> Refined<Vec<T>, P> {
         /// Internal kernel-only `Vec::push` preserving exact sequence model.
         #[inline]
@@ -564,6 +582,7 @@ impl<T: Value, P> Borrow<T> for Refined<T, P> {
     }
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<T: Value + PartialEq, P> PartialEq for Refined<T, P> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
