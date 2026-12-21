@@ -394,7 +394,13 @@ mod tests {
 
                     #[test]
                     fn accepts_at_or_below_max_and_rejects_above() {
+                        type Wide = DurationAtMost<{ 1_u128 << 64 }>;
                         const MAX: u128 = 5_000_000_000;
+                        let limit = Duration::new(18_446_744_073, 709_551_616);
+                        assert_eq!(Wide::check(&limit), Ok(()));
+                        let next = limit + Duration::from_nanos(1);
+                        assert_eq!(Wide::check(&next), Err(DurationAboveMax { value: next }));
+
                         let below = Duration::from_secs(1);
                         let exact = Duration::from_secs(5);
                         let above = Duration::new(5, 1);
@@ -595,31 +601,45 @@ mod proptests {
                         Duration, DurationAboveMax, DurationAtMost, Predicate,
                     };
 
-                    proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
+                    #[test]
+                    fn matches_upper_bound_nanos() {
+                        use proptest::test_runner::{Config, TestRunner};
 
-                        #[test]
-                        fn matches_upper_bound_nanos(
-                            within_ns in 0_u64..=5_000_000_000,
-                            above_ns in 5_000_000_001_u64..10_000_000_000,
-                        ) {
-                            const MAX: u128 = 5_000_000_000;
-                            let within = Duration::from_nanos(within_ns);
-                            let above = Duration::from_nanos(above_ns);
-                            prop_assert_eq!(
-                                DurationAtMost::<MAX>::check(&Duration::from_nanos(5_000_000_000)),
+                        TestRunner::new(Config {
+                            cases: 32,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        })
+                        .run(
+                            &(0_u64..=5_000_000_000, 5_000_000_001_u64..10_000_000_000),
+                            |(within_ns, above_ns)| {
+                                const MAX: u128 = 5_000_000_000;
+                                let wide = Duration::new(18_446_744_073, 709_551_616)
+                                    .checked_sub(Duration::from_nanos(within_ns))
+                                    .unwrap();
+                                prop_assert_eq!(
+                                    DurationAtMost::<{ 1_u128 << 64 }>::check(&wide),
+                                    Ok(())
+                                );
+                                let within = Duration::from_nanos(within_ns);
+                                let above = Duration::from_nanos(above_ns);
+                                prop_assert_eq!(
+                                    DurationAtMost::<MAX>::check(&Duration::from_nanos(
+                                        5_000_000_000
+                                    )),
+                                    Ok(())
+                                );
+                                prop_assert_eq!(DurationAtMost::<MAX>::check(&within), Ok(()));
+                                prop_assert_eq!(
+                                    DurationAtMost::<MAX>::check(&above),
+                                    Err(DurationAboveMax { value: above })
+                                );
                                 Ok(())
-                            );
-                            prop_assert_eq!(DurationAtMost::<MAX>::check(&within), Ok(()));
-                            prop_assert_eq!(
-                                DurationAtMost::<MAX>::check(&above),
-                                Err(DurationAboveMax { value: above })
-                            );
-                        }
+                            },
+                        )
+                        .unwrap();
                     }
                 }
             }
