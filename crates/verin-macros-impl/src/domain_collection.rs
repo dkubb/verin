@@ -14,8 +14,8 @@ use crate::serde_emit::{
     emit_wire_key_preserving,
 };
 use crate::verus_emit::{
-    VecVerusKind, emit_map_verus, emit_vec_verus, is_verus_builtin_type, is_verus_int_key_type,
-    is_verus_scalar_type,
+    VecVerusKind, emit_map_verus, emit_vec_verus, error_clone, is_verus_builtin_type,
+    is_verus_int_key_type, is_verus_scalar_type,
 };
 
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
@@ -270,6 +270,7 @@ pub fn expand_collection_domain_with_emit(
             } else {
                 (plain_struct_and_impl, TokenStream::new())
             };
+            let (derive_clone, err_clone) = error_clone(&err_name, !verus_block.is_empty());
             let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
             let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
             let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
@@ -278,7 +279,7 @@ pub fn expand_collection_domain_with_emit(
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
 
                 /// Domain validation error returned when constructing this map.
-                #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                #[derive(::core::fmt::Debug, #derive_clone ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                 #[allow(clippy::exhaustive_enums)]
                 #vis enum #err_name {
                     /// Map entry count fell outside the allowed range.
@@ -287,6 +288,7 @@ pub fn expand_collection_domain_with_emit(
                         actual: ::core::primitive::usize,
                     },
                 }
+                #err_clone
 
                 #struct_and_impl
                 #verus_block
@@ -939,13 +941,15 @@ fn expand_vec_domain(
         };
     };
 
+    let (derive_clone, err_clone) = error_clone(err_name, verus_kind.is_some());
     let err_enum_decl = quote! {
         /// Domain validation error returned when constructing or mutating this collection.
-        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+        #[derive(::core::fmt::Debug, #derive_clone ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
         }
+        #err_clone
     };
 
     let (struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {

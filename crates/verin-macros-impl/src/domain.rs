@@ -784,7 +784,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -839,7 +839,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -883,7 +883,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value exceeded the allowed inclusive maximum.
@@ -927,7 +927,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::IndexGate<#n> },
                 quote! {
                     /// Domain validation error returned when constructing this index.
-                    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Index was greater than or equal to the upper bound.
@@ -1176,6 +1176,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             }
         }
     };
+    let err_clone = crate::verus_emit::emit_error_clone(&err_name);
     let verus_impls = emit_numeric_verus(
         vis,
         name,
@@ -1211,6 +1212,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
 
         #err_def
+        #err_clone
 
         ::verin::__verin_if_not_verus! {
             #allow_dep
@@ -2310,6 +2312,110 @@ mod tests {
                 assert!(expand(attr, item).is_err());
             }
         }
+
+        #[test]
+        fn proves_clone_of_every_verus_error() {
+            use crate::verus_emit::test_support::error_clone_sources;
+
+            for (attr, item, errors) in [
+                (
+                    quote!(1..=4),
+                    quote!(
+                        pub struct Item(u8);
+                    ),
+                    vec!["ItemError"],
+                ),
+                (
+                    quote!(1..),
+                    quote!(
+                        pub struct Item(u8);
+                    ),
+                    vec!["ItemError"],
+                ),
+                (
+                    quote!(..=4),
+                    quote!(
+                        pub struct Item(u8);
+                    ),
+                    vec!["ItemError"],
+                ),
+                (
+                    quote!(index_below(4)),
+                    quote!(
+                        pub struct Item(usize);
+                    ),
+                    vec!["ItemError"],
+                ),
+                (
+                    quote!(len(1..=4)),
+                    quote!(
+                        pub struct Item(Vec<u8>);
+                    ),
+                    vec!["ItemError"],
+                ),
+                (
+                    quote!(distinct),
+                    quote!(
+                        pub struct Item(Vec<u8>);
+                    ),
+                    vec!["ItemError"],
+                ),
+                (
+                    quote!(len_entries(1..=4)),
+                    quote!(
+                        pub struct Item(BTreeMap<u8, u8>);
+                    ),
+                    vec!["ItemError"],
+                ),
+                (
+                    quote!(chars(1..=4), normalize(trim_ascii), borrowed = ItemRef),
+                    quote!(
+                        pub struct Item(String);
+                    ),
+                    vec!["ItemError", "ItemRefError"],
+                ),
+            ] {
+                let out = expand(attr, item).unwrap();
+                for error in errors {
+                    assert_eq!(error_clone_sources(&out, error), (false, 1, 1, 1), "{out}");
+                }
+            }
+        }
+
+        #[test]
+        fn keeps_derived_clone_for_plain_only_errors() {
+            use crate::verus_emit::test_support::error_clone_sources;
+
+            for (attr, item) in [
+                (
+                    quote!(distinct),
+                    quote!(
+                        pub struct Item(Vec<Custom>);
+                    ),
+                ),
+                (
+                    quote!(len_entries(1..=4)),
+                    quote!(
+                        pub struct Item(BTreeMap<String, u8>);
+                    ),
+                ),
+                (
+                    quote!(predicate(path::Check)),
+                    quote!(
+                        pub struct Item(String);
+                    ),
+                ),
+                (
+                    quote!(predicate(path::Check), error_copy),
+                    quote!(
+                        pub struct Item(String);
+                    ),
+                ),
+            ] {
+                let out = expand(attr, item).unwrap();
+                assert_eq!(error_clone_sources(&out, "ItemError"), (true, 0, 0, 0));
+            }
+        }
     }
 }
 
@@ -2966,6 +3072,64 @@ mod proptests {
                     prop_assert!(expand(attr, item).is_err());
                 }
             }
+        }
+
+        #[test]
+        fn gives_each_error_one_clone_and_proves_it_for_verus() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            use crate::verus_emit::test_support::error_clone_sources;
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("Q[a-z]{1,8}", 1_u8..=9), |(stem, max)| {
+                    let name = format_ident!("{stem}");
+                    let view = format_ident!("{stem}Ref");
+                    let elem = format_ident!("{stem}Elem");
+                    let max = proc_macro2::Literal::u8_unsuffixed(max);
+                    let error = format!("{stem}Error");
+                    for (attr, item) in [
+                        (quote!(1..=#max), quote!(pub struct #name(u16);)),
+                        (quote!(#max..), quote!(struct #name(i8);)),
+                        (quote!(..=#max), quote!(pub(crate) struct #name(i64);)),
+                        (quote!(index_below(#max)), quote!(pub struct #name(usize);)),
+                        (quote!(len(1..=#max)), quote!(pub struct #name(Vec<u8>);)),
+                        (quote!(len(1..=#max), distinct), quote!(pub struct #name(Vec<char>);)),
+                        (
+                            quote!(len_entries(1..=#max)),
+                            quote!(pub struct #name(BTreeMap<u8, String>);),
+                        ),
+                        (
+                            quote!(bytes(1..=#max), normalize(trim_ascii), borrowed = #view),
+                            quote!(pub struct #name(String);),
+                        ),
+                    ] {
+                        let out = expand(attr, item).unwrap();
+                        prop_assert_eq!(error_clone_sources(&out, &error), (false, 1, 1, 1));
+                    }
+                    for (attr, item) in [
+                        (quote!(len(1..=#max)), quote!(pub struct #name(Vec<#elem>);)),
+                        (
+                            quote!(len_entries(1..=#max)),
+                            quote!(pub struct #name(BTreeMap<#elem, u8>);),
+                        ),
+                        (
+                            quote!(predicate(#elem), bytes(1..=#max)),
+                            quote!(pub struct #name(String);),
+                        ),
+                    ] {
+                        let out = expand(attr, item).unwrap();
+                        prop_assert_eq!(error_clone_sources(&out, &error), (true, 0, 0, 0));
+                    }
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 }

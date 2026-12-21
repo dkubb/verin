@@ -109,9 +109,10 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
     `Target::try_new(source.into_inner())` or `Refined::try_weaken` via
     `DomainType::into_refined` / `from_refined`.
 1. **Downstream Consumers (`tests/{plain,no_std,verus}_consumer`):** Automatic
-    `#[verifier::type_invariant]`, verified `Clone` (for non-`Copy` types),
-    and `View` (`@`) propagation in `tests/verus_consumer`, paired with strict
-    `clippy::restriction` (`tests/plain_consumer`) and `#![no_std]` + `alloc`
+    `#[verifier::type_invariant]`, verified `Clone` (for non-`Copy` types
+    and generated errors), and `View` (`@`) propagation in
+    `tests/verus_consumer`, paired with strict `clippy::restriction`
+    (`tests/plain_consumer`) and `#![no_std]` + `alloc`
     (`tests/no_std_consumer`), covering:
     - Numeric `#[verin::domain]` (`..=100`, `1024..=65535`, `1..`, `..=0`,
       `index_below(4)` with `get_from`/`set_in`, verified `const_new::<N>()`,

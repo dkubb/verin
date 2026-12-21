@@ -1408,12 +1408,6 @@ pub fn expand_string_domain_with_emit(
         None => base_schema_expr,
     };
 
-    let err_derives = if has_custom && !args.error_copy {
-        quote!(#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)])
-    } else {
-        quote!(#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)])
-    };
-
     let verus_norm_fns: Option<Vec<(TokenStream, TokenStream)>> = match &norm_plan {
         Some(plan) => plan.verus_fns.clone(),
         None => Some(Vec::new()),
@@ -1437,6 +1431,13 @@ pub fn expand_string_domain_with_emit(
     });
     let verus_enabled = verus_norm_fns.is_some() && preds_verus_eligible;
 
+    let (derive_clone, err_clone) = crate::verus_emit::error_clone(&err_name, verus_enabled);
+    let err_derives = if has_custom && !args.error_copy {
+        quote!(#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq, ::core::cmp::Eq)])
+    } else {
+        quote!(#[derive(::core::fmt::Debug, #derive_clone ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)])
+    };
+
     let ref_err_name: Option<Ident> = if post_pred_ty.is_some() {
         args.borrowed
             .as_ref()
@@ -1453,6 +1454,7 @@ pub fn expand_string_domain_with_emit(
         ) =
             &ref_err_name
         {
+            let (_, ref_err_clone) = crate::verus_emit::error_clone(ref_err, verus_enabled);
             if let Some(witness) = &implied_post_witness {
                 (
                     quote! {
@@ -1463,6 +1465,7 @@ pub fn expand_string_domain_with_emit(
                             /// Borrowed input violated a domain predicate.
                             Domain(#err_name),
                         }
+                        #ref_err_clone
                     },
                     quote!(#ref_err),
                     TokenStream::new(),
@@ -1490,6 +1493,7 @@ pub fn expand_string_domain_with_emit(
                             /// Borrowed input violated a domain predicate.
                             Domain(#err_name),
                         }
+                        #ref_err_clone
                     },
                     quote!(#ref_err),
                     quote! {
@@ -1847,6 +1851,7 @@ pub fn expand_string_domain_with_emit(
         #vis enum #err_name {
             #(#err_variants)*
         }
+        #err_clone
 
         #struct_and_impl
         #verus_block
@@ -2668,7 +2673,7 @@ mod tests {
             assert!(!either.contains("try_new_normalized"));
             assert!(!either.contains("as_domain_ref"));
             assert!(either.contains(
-                "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+                "# [derive (:: core :: fmt :: Debug , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
             ));
             #[cfg(feature = "serde")]
             {
@@ -2722,7 +2727,7 @@ mod tests {
             assert!(!plain_arb.contains("try_new_normalized"));
             assert!(!plain_arb.contains("as_domain_ref"));
             assert!(plain_arb.contains(
-                "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
+                "# [derive (:: core :: fmt :: Debug , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
             ));
             #[cfg(feature = "serde")]
             {
@@ -3952,6 +3957,7 @@ mod proptests {
                 let copy_err = format!(
                     "# [derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum {name}Error"
                 );
+                let verus_err = copy_err.replacen(":: core :: clone :: Clone , ", "", 1);
 
                 let expected_len_chars = format!("LenChars < {min}usize , {max_chars}usize >");
                 let expected_len_bytes = format!("LenBytes < {min}usize , {max_bytes}usize >");
@@ -4305,7 +4311,7 @@ mod proptests {
                 prop_assert!(either.contains(":: try_new (__verin_raw)"));
                 prop_assert!(!either.contains("try_new_normalized"));
                 prop_assert!(!either.contains("as_domain_ref"));
-                prop_assert!(either.contains(&copy_err));
+                prop_assert!(either.contains(&verus_err));
                 #[cfg(feature = "serde")]
                 {
                     prop_assert!(either.contains(&expected_cap_bytes));
@@ -4635,7 +4641,7 @@ mod proptests {
                 .to_string();
                 prop_assert!(!disjoint_ascii.contains("Arbitrary for"));
                 prop_assert!(!plain.contains("as_domain_ref"));
-                prop_assert!(plain.contains(&copy_err));
+                prop_assert!(plain.contains(&verus_err));
                 #[cfg(feature = "serde")]
                 {
                     prop_assert!(plain.contains(":: verin :: __private :: StrCap :: Uncapped"));

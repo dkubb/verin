@@ -412,6 +412,57 @@ fn emit_ex_type_spec(target: &Ident) -> TokenStream {
     }
 }
 
+/// Emit `Clone` for a `Copy` error enum that [`emit_ex_type_spec`] bridges.
+///
+/// Verus ignores derives outside `verus!`, so a derived `Clone` gives callers
+/// no postcondition on the cloned value. Plain Rust receives `*self`, and Verus
+/// verifies the same body against `ensures out == *self`.
+pub(crate) fn emit_error_clone(target: &Ident) -> TokenStream {
+    let reserved = std::collections::BTreeSet::from([crate::unraw_ident(target)]);
+    let out_var = crate::fresh_hygienic_ident("__verin_out", &reserved);
+    let masks = crate::emit_local_masks(&[&out_var]);
+    quote! {
+        ::verin::__verin_if_not_verus! {
+            #[automatically_derived]
+            impl ::core::clone::Clone for #target {
+                #[inline]
+                fn clone(&self) -> Self {
+                    *self
+                }
+            }
+        }
+        ::verin::__verin_if_verus! {
+            const _: () = {
+                #masks
+
+                ::verin::__private::verus! {
+                    impl ::core::clone::Clone for #target {
+                        #[inline]
+                        fn clone(&self) -> (#out_var: Self)
+                            ensures
+                                #out_var == *self,
+                        {
+                            *self
+                        }
+                    }
+                }
+            };
+        }
+    }
+}
+
+/// Return the `Clone` derive token and replacement impl for an error enum.
+///
+/// When `bridged` is `true`, `Clone` is omitted from `#[derive(...)]` and
+/// provided via [`emit_error_clone`] so Verus sees the verified postcondition.
+pub(crate) fn error_clone(target: &Ident, bridged: bool) -> (TokenStream, TokenStream) {
+    if bridged {
+        (TokenStream::new(), emit_error_clone(target))
+    } else {
+        (quote!(::core::clone::Clone,), TokenStream::new())
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_numeric_verus(
     vis: &Visibility,
@@ -3144,6 +3195,51 @@ pub fn emit_map_verus(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod test_support {
+    use proc_macro2::{TokenStream, TokenTree};
+
+    /// Inspect how an expansion provides `Clone` for error enum `name`:
+    /// `(derived_clone, plain_impls, verus_proved_impls, verus_bridges)`.
+    pub(crate) fn error_clone_sources(
+        tokens: &TokenStream,
+        name: &str,
+    ) -> (bool, usize, usize, usize) {
+        let text = tokens.to_string();
+        let (before, _) = text.split_once(&format!(" enum {name} {{")).unwrap();
+        let (_, derive) = before.rsplit_once("derive (").unwrap();
+        let head = format!("Clone for {name} {{");
+        let plain = branches(tokens.clone(), "__verin_if_not_verus");
+        let verus = branches(tokens.clone(), "__verin_if_verus");
+        let has_ensures = |imp: &&str| {
+            let (_, contract) = imp.split_once("ensures").unwrap_or_default();
+            contract.contains("== * self ,")
+        };
+        (
+            derive.contains(":: core :: clone :: Clone"),
+            plain.matches(&head).count(),
+            verus.split(&head).skip(1).filter(has_ensures).count(),
+            text.matches(&format!("({name}) ;")).count(),
+        )
+    }
+
+    fn branches(tokens: TokenStream, name: &str) -> String {
+        let items: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut out = String::new();
+        for (index, item) in items.iter().enumerate() {
+            let TokenTree::Group(group) = item else { continue };
+            let before = &items[..index];
+            if matches!(before, [.., TokenTree::Ident(id), TokenTree::Punct(_)] if id == name) {
+                out.push_str(&group.stream().to_string());
+            } else {
+                out.push_str(&branches(group.stream(), name));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod collect_token_idents {
@@ -3733,6 +3829,40 @@ mod tests {
             assert!(planned[1].is_none());
             assert_eq!(planned[2].as_ref().unwrap().to_string(), "widen_to_type");
             assert!(planned[3].is_none());
+        }
+    }
+
+    mod emit_error_clone {
+        use quote::format_ident;
+
+        use super::super::emit_error_clone;
+
+        #[test]
+        fn emits_verified_clone_with_hygienic_return_binding() {
+            let err = emit_error_clone(&format_ident!("Fault")).to_string();
+            assert_eq!(err.matches("Clone for Fault {").count(), 2);
+            assert!(err.contains("-> (__verin_out : Self) ensures __verin_out == * self ,"));
+
+            let colliding = emit_error_clone(&format_ident!("__verin_out")).to_string();
+            assert_eq!(colliding.matches("Clone for __verin_out {").count(), 2);
+            assert!(!colliding.contains("(__verin_out : Self)"));
+        }
+    }
+
+    mod error_clone {
+        use quote::format_ident;
+
+        use super::super::{emit_error_clone, error_clone};
+
+        #[test]
+        fn selects_derive_or_verified_impl_from_bridge_flag() {
+            let fault = format_ident!("Fault");
+            let [derived, bridged] = [false, true].map(|is_bridged| {
+                let (derive, imp) = error_clone(&fault, is_bridged);
+                (derive.to_string(), imp.to_string())
+            });
+            assert_eq!(derived, (":: core :: clone :: Clone ,".to_owned(), String::new()));
+            assert_eq!(bridged, (String::new(), emit_error_clone(&fault).to_string()));
         }
     }
 
@@ -5626,6 +5756,57 @@ mod proptests {
                     planned[2].as_ref().unwrap().to_string(),
                     format!("widen_to_unique_{b}")
                 );
+            }
+        }
+    }
+
+    mod emit_error_clone {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::emit_error_clone;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_plain_and_verus_clone_impls_for_any_error_name(
+                suffix in "[a-z][a-z0-9]{0,6}",
+            ) {
+                let name = format!("Fault{suffix}");
+                let text = emit_error_clone(&format_ident!("{name}")).to_string();
+                let heads = text.matches(&format!("Clone for {name} {{")).count();
+                prop_assert_eq!(heads, 2);
+                prop_assert_eq!(text.matches("ensures __verin_out == * self ,").count(), 1);
+            }
+        }
+    }
+
+    mod error_clone {
+        use proptest::prelude::*;
+        use quote::format_ident;
+
+        use super::super::error_clone;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_mutually_exclusive_derive_and_impl(
+                suffix in "[a-z][a-z0-9]{0,6}",
+                bridged in any::<bool>(),
+            ) {
+                let (derive, imp) = error_clone(&format_ident!("Fault{suffix}"), bridged);
+                prop_assert_eq!(derive.is_empty(), bridged);
+                prop_assert_eq!(imp.is_empty(), !bridged);
             }
         }
     }

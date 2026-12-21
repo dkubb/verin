@@ -4926,3 +4926,136 @@ pub mod callback_paths {
         { (*a.n(), *b.n()) }
     }
 }
+
+/// Verified `Clone` on generated error enums preserves the original value.
+pub mod error_clones {
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// Bounded range domain.
+    #[verin::domain(1..=4)]
+    #[derive(Debug)]
+    pub struct Range(u8);
+
+    /// Lower-bounded domain.
+    #[verin::domain(1..)]
+    #[derive(Debug)]
+    pub struct Lower(u8);
+
+    /// Upper-bounded domain.
+    #[verin::domain(..=4)]
+    #[derive(Debug)]
+    pub struct Upper(i8);
+
+    /// Index-below domain.
+    #[verin::domain(index_below(4))]
+    #[derive(Debug)]
+    pub struct Slot(usize);
+
+    /// NonZero range domain.
+    #[verin::domain(1..=4)]
+    #[derive(Debug)]
+    pub struct Odds(core::num::NonZeroU8);
+
+    /// Bounded distinct vector domain.
+    #[verin::domain(len(1..=4), distinct)]
+    #[derive(Debug)]
+    pub struct Items(Vec<u8>);
+
+    /// Bounded map domain.
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug)]
+    pub struct Table(BTreeMap<u8, u8>);
+
+    /// Normalized string domain with borrowed view error.
+    #[verin::domain(chars(1..=4), normalize(trim_ascii), borrowed = LabelRef)]
+    #[derive(Debug)]
+    pub struct Label(String);
+
+    /// Validated model with numeric and string fields.
+    #[verin::model]
+    #[derive(Debug)]
+    pub struct Record {
+        #[verin(1..=4)]
+        id: u8,
+        #[verin(chars(1..=4))]
+        label: String,
+    }
+
+    /// Private error beside a constant colliding with `__verin_out`.
+    pub mod local {
+        verin::verus! {
+            /// Upper bound constant colliding with the generated return binder.
+            #[allow(non_upper_case_globals)]
+            pub const __verin_out: u8 = 4;
+        }
+
+        /// Module-private bounded domain.
+        #[verin::domain(1..=__verin_out)]
+        #[derive(Debug)]
+        pub(self) struct Hidden(u8);
+
+        verin::verus! {
+            /// Recover the rejected value from a cloned private error.
+            pub fn rejected(raw: u8) -> (out: u8)
+                ensures out == raw,
+            {
+                match (HiddenError::AboveMax { value: raw }).clone() {
+                    HiddenError::BelowMin { value } => value,
+                    HiddenError::AboveMax { value } => value,
+                }
+            }
+        }
+    }
+
+    macro_rules! verify_error_clone {
+        ($($name:ident: $error:ty,)*) => {
+            verin::verus! {
+                $(
+                    /// Prove `clone()` returns a value equal to `*error`.
+                    pub fn $name(error: &$error) -> (out: $error)
+                        ensures out == *error,
+                    {
+                        error.clone()
+                    }
+                )*
+            }
+        };
+    }
+
+    verify_error_clone! {
+        range: RangeError,
+        lower: LowerError,
+        upper: UpperError,
+        slot: SlotError,
+        odds: OddsError,
+        items: ItemsError,
+        table: TableError,
+        label: LabelError,
+        label_ref: LabelRefError,
+        record: RecordError,
+    }
+
+    verin::verus! {
+        /// Cloning distinct errors preserves their inequality.
+        pub fn distinct_clones(a: u8, b: u8) -> (out: (RangeError, RangeError))
+            requires a != b,
+            ensures out.0 != out.1,
+        {
+            let (first, second) =
+                (RangeError::AboveMax { value: a }, RangeError::AboveMax { value: b });
+            (first.clone(), second.clone())
+        }
+    }
+
+    #[test]
+    fn matches_plain_rust() {
+        let error = Range::try_new(9).unwrap_err();
+        assert_eq!(range(&error), RangeError::AboveMax { value: 9 });
+        assert_eq!(label_ref(&LabelRefError::NotNormalized), LabelRefError::NotNormalized);
+        assert_eq!(distinct_clones(5, 6).1, RangeError::AboveMax { value: 6 });
+        assert_eq!(local::rejected(9), 9);
+        assert_eq!(local::rejected(7), 7);
+    }
+}

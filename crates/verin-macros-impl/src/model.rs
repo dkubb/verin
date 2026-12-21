@@ -1819,9 +1819,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         try_new_all_block
     };
 
+    let (derive_clone, err_clone) = crate::verus_emit::error_clone(&err_name, verus_eligible);
     let err_enum_def = quote! {
         /// Domain validation error returned when constructing this model.
-        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+        #[derive(::core::fmt::Debug, #derive_clone ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
@@ -1838,6 +1839,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         #type_allow
         #err_enum_def
+        #err_clone
 
         #allow_dep
         const _: () = {
@@ -3201,6 +3203,19 @@ mod tests {
             assert!(!comp_multi.contains("EventIdError"));
             assert!(comp_multi.contains("fn into_parts (self) -> (ProducerId , LocalSeq)"));
             assert!(comp_multi.contains("impl :: core :: clone :: Clone for EventId"));
+        }
+
+        #[test]
+        fn proves_clone_of_model_error_only_when_verus_eligible() {
+            use crate::verus_emit::test_support::error_clone_sources;
+
+            for (field, sources) in [
+                (quote!(#[verin(1..=4)] part: u8), (false, 1, 1, 1)),
+                (quote!(#[verin(len(1..=4))] part: Vec<Custom>), (true, 0, 0, 0)),
+            ] {
+                let out = expand(&quote!(), quote!(pub struct Item { #field })).unwrap();
+                assert_eq!(error_clone_sources(&out, "ItemError"), sources);
+            }
         }
     }
 
@@ -4616,6 +4631,40 @@ mod proptests {
                 .to_string();
                 prop_assert!(!raw_u128_model.contains("const_try_new"));
             }
+        }
+
+        #[test]
+        fn gives_model_error_one_clone_and_proves_it_for_verus() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            use crate::verus_emit::test_support::error_clone_sources;
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("Q[a-z]{1,8}", "[a-z]{3}_f", 1_u8..=9), |(stem, field, max)| {
+                    let name = format_ident!("{stem}");
+                    let elem = format_ident!("{stem}Elem");
+                    let field = format_ident!("{field}");
+                    let max = proc_macro2::Literal::u8_unsuffixed(max);
+                    let error = format!("{stem}Error");
+                    for (constraint, ty, sources) in [
+                        (quote!(1..=#max), quote!(u16), (false, 1, 1, 1)),
+                        (quote!(len(1..=#max)), quote!(Vec<u8>), (false, 1, 1, 1)),
+                        (quote!(len(1..=#max)), quote!(Vec<#elem>), (true, 0, 0, 0)),
+                    ] {
+                        let item = quote!(struct #name { #[verin(#constraint)] #field: #ty });
+                        let out = expand(&quote!(), item).unwrap();
+                        prop_assert_eq!(error_clone_sources(&out, &error), sources);
+                    }
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 
