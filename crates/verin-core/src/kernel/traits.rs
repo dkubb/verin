@@ -41,10 +41,12 @@ impl Gate for AlwaysValidGate {
     const VALID: () = ();
 }
 
-/// Pure, side-effect-free invariant predicate over `&T`.
+/// Invariant predicate over `&T`.
 ///
-/// Because `check` receives a shared borrow `&T`, every `Predicate` is pure
-/// and idempotent by construction (`carried(P) == adm(P)`). Ingress
+/// Implementations must be side-effect-free and return the same result for
+/// equal values: [`Refined`] checks a value once and relies on that invariant
+/// thereafter. Rust cannot statically prevent reading clocks, counters, or
+/// other ambient mutable state, so callers must uphold purity. Ingress
 /// canonicalization (such as trimming or case-folding) belongs in
 /// [`Normalize`], which runs once before checking a `Predicate`.
 #[diagnostic::on_unimplemented(
@@ -92,16 +94,53 @@ pub trait Predicate<T: ?Sized> {
 /// Ingress canonicalizer that runs once at the untrusted boundary before
 /// checking a [`Predicate`].
 ///
-/// `Normalize` types intentionally do **not** implement [`Predicate`], so
-/// placing a normalizer inside `And`/`Or` or after a predicate is a compile
-/// error.
+/// Built-in normalizers do **not** implement [`Predicate`], so placing one
+/// inside `And` or `Or` fails to compile:
+///
+/// ```compile_fail,E0277
+/// use verin_core::kernel::Predicate;
+/// use verin_core::primitive::{NormalRelativePath, Trim};
+///
+/// fn assert_predicate<P: Predicate<str>>() {}
+///
+/// assert_predicate::<verin_core::And<Trim, NormalRelativePath>>();
+/// ```
+///
+/// A user-defined type may implement both traits; `And` and `Or` then invoke
+/// only its [`Predicate::check`]:
+///
+/// ```
+/// use verin_core::kernel::{Normalize, Predicate};
+///
+/// struct Even;
+///
+/// impl Predicate<u8> for Even {
+///     type Error = ();
+///     fn check(value: &u8) -> Result<(), ()> {
+///         if value % 2 == 0 { Ok(()) } else { Err(()) }
+///     }
+/// }
+///
+/// impl Normalize<u8> for Even {
+///     fn normalize(raw: u8) -> u8 {
+///         raw & !1
+///     }
+/// }
+///
+/// assert!(verin_core::And::<Even, Even>::check(&3).is_err());
+/// assert_eq!(Even::normalize(3), 2);
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `verin::Normalize<{T}>` canonicalizer",
     label = "expected an ingress normalizer for `{T}`",
     note = "built-in string normalizers include `trim`, `ascii_uppercase`, and `ascii_lowercase`"
 )]
 pub trait Normalize<T> {
-    /// Canonicalize `raw` idempotently (`normalize(normalize(x)) == normalize(x)`).
+    /// Canonicalize `raw`.
+    ///
+    /// Implementations must be idempotent
+    /// (`normalize(normalize(x)) == normalize(x)`); Rust does not enforce this
+    /// statically.
     fn normalize(raw: T) -> T;
 }
 

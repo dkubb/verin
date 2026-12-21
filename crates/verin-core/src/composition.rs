@@ -40,9 +40,9 @@ impl<L: Error + 'static, R: Error + 'static> Error for Either<L, R> {
 
 /// Heterogeneous conjunction of two pure [`Predicate`]s.
 ///
-/// Checks `A` first, then `B`. Because both operands are pure (`&T`), `And`
-/// is itself a pure [`Predicate`] with no pipeline-ordering hazards and no
-/// `ErrorLift` boilerplate.
+/// Evaluates `A` first, then `B` if `A` succeeds. Both operands must be pure as
+/// required by [`Predicate`]; operand order determines which error is returned
+/// when a value violates both.
 pub struct And<A, B>(PhantomData<fn() -> (A, B)>);
 
 impl<A, B> Sealed for And<A, B> {}

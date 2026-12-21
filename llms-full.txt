@@ -468,7 +468,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     mismatched carrier types on string/duration domains.
 - Inverted bounds (`10..=5`, `chars(5..=2)`, `index_below(0)`, out-of-width
     literals like `..=300` on `u8`).
-- Normalizers placed inside `And` / `Or` (normalizers are not `Predicate`).
+- Built-in normalizers placed inside `And` / `Or`, which require `Predicate`
+    (a user type implementing both traits still runs only its `Predicate` check
+    there).
 - Invalid `const_new::<N>()` constants or unsound `widens_to(Target)` edges.
 - Duplicate `#[verin(wire = "...")]` strings on `#[verin::closed_set]`.
 <!-- END skills/verin/SKILL.md -->
