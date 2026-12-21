@@ -2226,6 +2226,9 @@ mod tests {
 
             #[test]
             fn returns_none_for_empty_and_any_and_renders_positive_and_negated_classes() {
+                let abc =
+                    CharSet::literal('a').union(CharSet::literal('b')).union(CharSet::literal('c'));
+                assert_eq!(abc.to_regex_pattern().as_deref(), Some("^[a-c]*$"));
                 assert_eq!(CharSet::ANY.to_regex_pattern(), None);
                 assert_eq!(CharSet::EMPTY.to_regex_pattern(), None);
                 assert_eq!(
@@ -4335,16 +4338,24 @@ mod proptests {
 
             use super::super::super::CharSet;
 
-            proptest::proptest! {
-                #![proptest_config(proptest::test_runner::Config {
+            #[test]
+            fn returns_none_for_any_or_empty_and_valid_anchored_class_otherwise() {
+                use proptest::test_runner::{Config, TestRunner};
+
+                TestRunner::new(Config {
                     cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-                #[test]
-                fn returns_none_for_any_or_empty_and_valid_anchored_class_otherwise(
-                    cs in proptest::prelude::any::<CharSet>(),
-                ) {
+                    ..Config::default()
+                })
+                .run(&(proptest::prelude::any::<CharSet>(), b'a'..=b'x'), |(cs, start)| {
+                    let triple = CharSet::literal(char::from(start))
+                        .union(CharSet::literal(char::from(start + 1)))
+                        .union(CharSet::literal(char::from(start + 2)));
+                    let expected =
+                        alloc::format!("^[{}-{}]*$", char::from(start), char::from(start + 2));
+                    proptest::prop_assert_eq!(triple.to_regex_pattern(), Some(expected));
                     let pat_any = cs.to_regex_pattern();
                     let expect_some = if cs.allow_non_ascii {
                         cs.ascii_mask != u128::MAX
@@ -4408,7 +4419,9 @@ mod proptests {
                             Some(String::from(expected))
                         );
                     }
-                }
+                    Ok(())
+                })
+                .unwrap();
             }
         }
     }
