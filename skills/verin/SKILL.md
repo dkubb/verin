@@ -28,9 +28,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     (preserving the `Option<Self>` niche!) instead of wrapping `u8` with `1..`
     or `i32` with a manual non-zero guard. Combine `NonZero*` with
     `#[verin::domain(...)]` when an upper or tighter range bound is also needed
-    (e.g., `#[verin::domain(1..=100)] pub struct NonZeroPercent(NonZeroU8);`
-    auto-canonicalizes to `AtMost<100>`, preserves `size_of::<Option<Self>>() ==
-    1`, and exposes `const_new::<50>()`).
+    (e.g., `#[verin::domain(1..=100)] #[derive(Debug)] pub struct
+    NonZeroPercent(NonZeroU8);` auto-canonicalizes to `AtMost<100>`, preserves
+    `size_of::<Option<Self>>() == 1`, and exposes `const_new::<50>()`).
 - **Then layer `verin` and Verus** for value-level invariants Rust's structural
     type system cannot express (numeric ranges, normalized strings, bounded or
     distinct collections, cross-field model invariants, and formal proofs).
