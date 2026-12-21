@@ -1044,3 +1044,102 @@ mod carrier_limits {
         .unwrap();
     }
 }
+
+mod typed_constants {
+    type Byte = u8;
+    type Port = core::num::NonZeroU8;
+    type Offset = i16;
+    type Index = usize;
+
+    #[verin::domain(1..=100, const_param(u8))]
+    #[derive(Debug)]
+    struct Percent(Byte);
+    #[verin::domain(1..=100, const_param(u8))]
+    #[derive(Debug)]
+    struct Service(Port);
+    #[verin::domain(-10..=10, const_param(i16))]
+    #[derive(Debug)]
+    struct Shift(Offset);
+    #[verin::domain(index_below(3), const_param(usize))]
+    #[derive(Debug)]
+    struct Slot(Index);
+    #[verin::domain(1..=100)]
+    #[derive(Debug)]
+    struct Wide(Byte);
+    #[verin::domain(1..=100, const_param(u16))]
+    #[derive(Debug)]
+    struct Override(u8);
+    #[verin::domain(1..=4, const_param(i16))]
+    #[derive(Debug)]
+    struct Narrow(i8);
+    #[verin::domain(-4..=4, const_param(i8))]
+    #[derive(Debug)]
+    struct NonZero(core::num::NonZeroI8);
+
+    mod tests {
+        mod const_new {
+            use super::super::*;
+
+            #[test]
+            fn accepts_typed_constants_and_literals() {
+                const N: Byte = 50;
+                const INPUT: u16 = 50;
+                const HALF: Percent = Percent::const_new::<N>();
+                const NEG: Offset = -10;
+                const LAST: Index = 2;
+                const BIG: i128 = 50;
+                assert_eq!(HALF.into_inner(), N);
+                assert_eq!(
+                    Override::const_new::<INPUT>().into_inner(),
+                    u8::try_from(INPUT).unwrap()
+                );
+                assert_eq!(Narrow::const_new::<1i16>().into_inner(), 1);
+                assert_eq!(
+                    NonZero::const_new::<1i8>().into_inner(),
+                    core::num::NonZeroI8::new(1).unwrap()
+                );
+                assert_eq!(Service::const_new::<N>().into_inner(), Port::new(N).unwrap());
+                assert_eq!(Shift::const_new::<NEG>().into_inner(), NEG);
+                assert_eq!(Slot::const_new::<LAST>().into_inner(), LAST);
+                assert_eq!(Wide::const_new::<BIG>().into_inner(), N);
+                assert_eq!(Percent::const_new::<100>().into_inner(), 100);
+                assert_eq!(
+                    super::super::super::AutoCanonicalPercent::const_new::<N>().into_inner(),
+                    N
+                );
+                assert!(Percent::try_new(101).is_err());
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod const_new {
+            use super::super::*;
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn agrees_with_primitive_bounds() {
+                const LOW: Byte = 1;
+                const HIGH: Byte = 100;
+                TestRunner::new(Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&any::<u8>(), |n| {
+                    let expected = (1..=100).contains(&n);
+                    prop_assert_eq!(Percent::try_new(n).is_ok(), expected);
+                    let lo = Percent::const_new::<LOW>().into_inner();
+                    let hi = Service::const_new::<HIGH>().into_inner().get();
+                    prop_assert_eq!((lo..=hi).contains(&n), expected);
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+    }
+}

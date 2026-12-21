@@ -481,6 +481,7 @@ pub fn emit_numeric_verus(
     err_name: &Ident,
     constraint: &NumericConstraint,
     signedness: IntSignedness,
+    prim_ident: &Ident,
     widens_to: &[Type],
 ) -> TokenStream {
     let imp = verus_implies();
@@ -770,9 +771,7 @@ pub fn emit_numeric_verus(
         quote! {}
     };
 
-    let prim = crate::domain::extract_numeric_const_param_prim(inner_ty).unwrap_or("i128");
-    let prim_ident = format_ident!("{prim}");
-    let const_gate_stmt = const_value_gate_stmt(name, &ctor, constraint, &const_param, &prim_ident);
+    let const_gate_stmt = const_value_gate_stmt(name, &ctor, constraint, &const_param, prim_ident);
     let const_new_method = quote! {
         /// Compile-time checked constant representable by the carrier and in bounds.
         #[inline]
@@ -3947,6 +3946,7 @@ mod tests {
                 &err_name,
                 &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                 IntSignedness::Unsigned,
+                &crate::domain::const_param_ident(&u8_ty, None),
                 std::slice::from_ref(&target_a),
             )
             .to_string();
@@ -3975,6 +3975,7 @@ mod tests {
                 &err_name,
                 &NumericConstraint::AtLeast(IntBound::Lit(-5)),
                 IntSignedness::Signed,
+                &crate::domain::const_param_ident(&i8_ty, None),
                 &[target_a.clone(), target_b, non_path],
             )
             .to_string();
@@ -3993,6 +3994,7 @@ mod tests {
                 &err_name,
                 &NumericConstraint::AtMost(IntBound::Lit(100)),
                 IntSignedness::Unsigned,
+                &crate::domain::const_param_ident(&u8_ty, None),
                 &[],
             )
             .to_string();
@@ -4010,6 +4012,7 @@ mod tests {
                 &err_name,
                 &NumericConstraint::AtMost(IntBound::Lit(0)),
                 IntSignedness::Signed,
+                &crate::domain::const_param_ident(&i8_ty, None),
                 &[],
             )
             .to_string();
@@ -4048,6 +4051,7 @@ mod tests {
                     &err_name,
                     &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                     IntSignedness::Signed,
+                    &crate::domain::const_param_ident(&qual_ty, None),
                     &[],
                 )
                 .to_string();
@@ -4084,6 +4088,7 @@ mod tests {
                     &err_name,
                     &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                     IntSignedness::Signed,
+                    &crate::domain::const_param_ident(&fallback_ty, None),
                     &[],
                 )
                 .to_string();
@@ -4113,6 +4118,7 @@ mod tests {
                 &err_name,
                 &NumericConstraint::Within { min: IntBound::Lit(1), max: IntBound::Lit(100) },
                 IntSignedness::Unsigned,
+                &crate::domain::const_param_ident(&u8_ty, None),
                 std::slice::from_ref(&target_a),
             )
             .to_string();
@@ -4135,6 +4141,7 @@ mod tests {
                 &err_name,
                 &NumericConstraint::IndexBelow(UsizeBound::Lit(4)),
                 IntSignedness::Unsigned,
+                &crate::domain::const_param_ident(&syn::parse_quote!(usize), None),
                 &[],
             )
             .to_string();
@@ -4162,6 +4169,7 @@ mod tests {
                 &err_name,
                 &NumericConstraint::IndexBelow(UsizeBound::Lit(4)),
                 IntSignedness::Unsigned,
+                &crate::domain::const_param_ident(&usize_ty, None),
                 &[],
             )
             .to_string();
@@ -4187,6 +4195,7 @@ mod tests {
                     MAX_SLOTS
                 )))),
                 IntSignedness::Unsigned,
+                &crate::domain::const_param_ident(&usize_ty, None),
                 &[],
             )
             .to_string();
@@ -4206,6 +4215,7 @@ mod tests {
                     &err_name,
                     &NumericConstraint::Within { min: IntBound::Lit(0), max: IntBound::Lit(10) },
                     IntSignedness::Unsigned,
+                    &crate::domain::const_param_ident(&fallback_ty, None),
                     &[],
                 )
                 .to_string();
@@ -5906,6 +5916,7 @@ mod proptests {
                     &err_name,
                     &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                     IntSignedness::Signed,
+                    &crate::domain::const_param_ident(&i8_ty, None),
                     std::slice::from_ref(&target_a),
                 )
                 .to_string();
@@ -5942,6 +5953,7 @@ mod proptests {
                         &err_name,
                         &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                         IntSignedness::Signed,
+                        &crate::domain::const_param_ident(&qual_ty, None),
                         &[],
                     )
                     .to_string();
@@ -5969,6 +5981,7 @@ mod proptests {
                         &err_name,
                         &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                         IntSignedness::Signed,
+                        &crate::domain::const_param_ident(&fallback_ty, None),
                         &[],
                     )
                     .to_string();
@@ -5986,6 +5999,7 @@ mod proptests {
                     &err_name,
                     &NumericConstraint::AtLeast(IntBound::Lit(lo)),
                     IntSignedness::Signed,
+                    &crate::domain::const_param_ident(&i8_ty, None),
                     &[target_a.clone(), target_b, non_path],
                 )
                 .to_string();
@@ -6004,6 +6018,7 @@ mod proptests {
                     &err_name,
                     &NumericConstraint::AtMost(IntBound::Lit(hi)),
                     IntSignedness::Unsigned,
+                    &crate::domain::const_param_ident(&u8_ty, None),
                     &[],
                 )
                 .to_string();
@@ -6021,6 +6036,7 @@ mod proptests {
                     &err_name,
                     &NumericConstraint::AtMost(IntBound::Lit(hi)),
                     IntSignedness::Signed,
+                    &crate::domain::const_param_ident(&i8_ty, None),
                     &[],
                 )
                 .to_string();
@@ -6038,6 +6054,7 @@ mod proptests {
                     &err_name,
                     &NumericConstraint::IndexBelow(UsizeBound::Lit(idx_bound)),
                     IntSignedness::Unsigned,
+                    &crate::domain::const_param_ident(&usize_ty, None),
                     &[],
                 )
                 .to_string();
@@ -6061,6 +6078,7 @@ mod proptests {
                         MAX_SLOTS
                     )))),
                     IntSignedness::Unsigned,
+                    &crate::domain::const_param_ident(&usize_ty, None),
                     &[],
                 )
                 .to_string();
@@ -6076,6 +6094,7 @@ mod proptests {
                     &err_name,
                     &NumericConstraint::Within { min: IntBound::Lit(lo), max: IntBound::Lit(hi) },
                     IntSignedness::Signed,
+                    &crate::domain::const_param_ident(&i8_ty, None),
                     std::slice::from_ref(&target_a),
                 )
                 .to_string();

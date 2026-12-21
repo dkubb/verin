@@ -310,20 +310,26 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         domains (e.g., `1..=MAX_PLACES`, `len(0..=MAX_ITEMS)`). When the type
         is verified by Verus, declare referenced `const` bounds inside
         `verin::verus! { pub const MAX: u16 = 256; }` so Z3 can inspect them.
+    - For integer domains, including indices, `const_param(u8)` sets the
+        input type of `const_new`. For example, use
+        `#[verin::domain(1..=100, const_param(u8))]` on `struct Percent(Byte);`
+        to pass a typed `Byte` constant when `type Byte = u8;`. Unrecognized
+        carriers default to `i128`. Any integer primitive except `u128` is
+        supported, and carrier and range checks still apply.
     - On fixed-width integers and their `NonZero*` forms, partial ranges pinning
         one endpoint to the carrier limit (such as `0..=MAX` on `u8` or
         `1..=MAX` on `NonZeroU8`) auto-canonicalize to `AtMost<MAX>` /
         `AtLeast<MIN>` (dropping the unreachable error arm). On `NonZero*`
-        domains, `const_new<const N: prim>()` accepts the underlying primitive
-        integer and rejects `0` and out-of-range constants at compile time;
-        signed `NonZeroI*` ranges spanning `0` emit `not: { const: 0 }` in JSON
-        Schema and sample zero-free in `proptest`. Full fixed-width ranges and
-        aliased/opaque carrier spellings keep both endpoints unless written with
-        one-sided syntax (`..=MAX` / `MIN..`). For pointer-sized domains and
-        model fields, the macro recognizes only the unsigned floor (`0` for
-        `usize`, `1` for `NonZeroUsize`), and only beside a literal; use
-        one-sided syntax to omit a target-dependent limit or the floor beside a
-        named bound (`..=CAP`).
+        domains, `const_new<const N: prim>()` defaults to the underlying
+        primitive integer for recognized spellings and rejects `0` and
+        out-of-range constants at compile time; signed `NonZeroI*` ranges
+        spanning `0` emit `not: { const: 0 }` in JSON Schema and sample
+        zero-free in `proptest`. Full fixed-width ranges and aliased/opaque
+        carrier spellings keep both endpoints unless written with one-sided
+        syntax (`..=MAX` / `MIN..`). For pointer-sized domains and model fields,
+        the macro recognizes only the unsigned floor (`0` for `usize`, `1` for
+        `NonZeroUsize`), and only beside a literal; use one-sided syntax to omit
+        a target-dependent limit or the floor beside a named bound (`..=CAP`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
         numeric and index `Implies` edges; invalid widenings fail to compile.
         For `Duration` domains (e.g. `RetryBackoff` -> `RequestTimeout` in

@@ -11,6 +11,11 @@ use proc_macro::TokenStream;
 /// Place `#[verin::domain(...)]` as the outermost attribute (above any
 /// `#[derive(...)]`) so it can reject invariant-bypassing derives such as
 /// `#[derive(Deserialize)]`.
+///
+/// For an integer domain (including an index), pass `const_param(u8)` (or any
+/// other integer primitive except `u128`) to set the const parameter type of
+/// `const_new`; unrecognized carrier aliases default to `i128`. Both forms
+/// check carrier representability and domain bounds at compile time.
 #[proc_macro_attribute]
 pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::domain::expand(attr.into(), item.into())

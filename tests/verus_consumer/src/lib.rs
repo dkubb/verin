@@ -5262,3 +5262,11 @@ pub mod error_clones {
         assert_eq!(local::rejected(7), 7);
     }
 }
+
+/// Percentage with a wider constructor input than its storage.
+#[verin::domain(1..=100, const_param(u16))]
+#[derive(Debug)]
+pub struct TypedPercent(u8);
+
+/// The constructor accepts a typed constant without an implicit narrowing cast.
+pub const HALF: TypedPercent = TypedPercent::const_new::<50u16>();

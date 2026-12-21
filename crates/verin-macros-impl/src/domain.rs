@@ -49,6 +49,7 @@ pub(crate) enum NumericConstraint {
 }
 
 struct DomainArgs {
+    const_param: Option<&'static str>,
     kind: DomainKind,
     emit: crate::EmitControls,
 }
@@ -56,6 +57,7 @@ struct DomainArgs {
 impl Parse for DomainArgs {
     #[allow(clippy::too_many_lines)]
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut const_param = None;
         let mut num_constraint: Option<NumericConstraint> = None;
         let mut dur_constraint: Option<DurationConstraint> = None;
         let mut widens_to: Vec<Type> = Vec::new();
@@ -84,6 +86,24 @@ impl Parse for DomainArgs {
             if let Some(ident) = clause_ident {
                 if !emit.parse_clause(&ident, input, "#[verin::domain]")? {
                     match ident.to_string().as_str() {
+                        "const_param" => {
+                            if const_param.is_some() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `const_param`",
+                                ));
+                            }
+                            let content;
+                            parenthesized!(content in input);
+                            let prim: Ident = content.parse()?;
+                            const_param = KNOWN_NUMERIC_PRIMS.iter().copied().find(|p| prim == *p);
+                            if const_param.is_none() {
+                                return Err(syn::Error::new(
+                                    prim.span(),
+                                    "expected a supported integer primitive",
+                                ));
+                            }
+                        }
                         "index_below" => {
                             if num_constraint.is_some() {
                                 return Err(syn::Error::new(
@@ -437,7 +457,13 @@ impl Parse for DomainArgs {
             }
         };
 
-        Ok(Self { kind, emit })
+        if const_param.is_some() && !matches!(kind, DomainKind::Numeric { .. }) {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "`const_param` requires a numeric domain",
+            ));
+        }
+        Ok(Self { const_param, kind, emit })
     }
 }
 
@@ -570,6 +596,11 @@ pub(crate) fn extract_numeric_const_param_prim(ty: &Type) -> Option<&'static str
     }
     let name = crate::verus_emit::extract_primitive_ident(ty).map(crate::unraw_ident)?;
     KNOWN_NUMERIC_PRIMS.iter().copied().find(|&p| p == name.as_str())
+}
+
+pub(crate) fn const_param_ident(inner_ty: &Type, hint: Option<&str>) -> syn::Ident {
+    let prim = hint.or(extract_numeric_const_param_prim(inner_ty)).unwrap_or("i128");
+    format_ident!("{prim}")
 }
 
 /// Expand `#[verin::domain(...)]` on a single-field tuple struct.
@@ -1134,54 +1165,28 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     } else {
         TokenStream::new()
     };
-    let const_new_method = if let Some(prim) = extract_numeric_const_param_prim(inner_ty) {
-        let prim_ident = format_ident!("{prim}");
-        quote! {
-            /// Compile-time checked constant constructor.
-            ///
-            /// Invalid constants fail to compile with zero runtime overhead.
-            #[inline]
-            #[must_use]
-            #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
-                Self(const {
-                    #[allow(clippy::panic, clippy::cast_lossless)]
-                    let #raw_var: #raw_alias = match ::verin::__private::ConstCtor::<#raw_alias>::try_from_i128(
-                        #const_param as ::core::primitive::i128,
-                    ) {
-                        ::core::option::Option::Some(#val_var) => #val_var,
-                        ::core::option::Option::None => ::core::panic!(#panic_msg),
-                    };
-                    #[allow(clippy::panic)]
-                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
-                        ::core::result::Result::Ok(#val_var) => #val_var,
-                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                    }
-                })
-            }
-        }
-    } else {
-        quote! {
-            /// Compile-time checked constant constructor.
-            ///
-            /// Invalid constants fail to compile with zero runtime overhead.
-            #[inline]
-            #[must_use]
-            #vis const fn const_new<const #const_param: ::core::primitive::i128>() -> Self {
-                Self(const {
-                    #[allow(clippy::panic)]
-                    let #raw_var: #raw_alias = match ::verin::__private::ConstCtor::<#raw_alias>::try_from_i128(
-                        #const_param,
-                    ) {
-                        ::core::option::Option::Some(#val_var) => #val_var,
-                        ::core::option::Option::None => ::core::panic!(#panic_msg),
-                    };
-                    #[allow(clippy::panic)]
-                    match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
-                        ::core::result::Result::Ok(#val_var) => #val_var,
-                        ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
-                    }
-                })
-            }
+    let prim_ident = const_param_ident(inner_ty, args.const_param);
+    let const_new_method = quote! {
+        /// Compile-time checked constant constructor.
+        ///
+        /// Invalid constants fail to compile with zero runtime overhead.
+        #[inline]
+        #[must_use]
+        #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
+            Self(const {
+                #[allow(clippy::panic, clippy::cast_lossless)]
+                let #raw_var: #raw_alias = match ::verin::__private::ConstCtor::<#raw_alias>::try_from_i128(
+                    #const_param as ::core::primitive::i128,
+                ) {
+                    ::core::option::Option::Some(#val_var) => #val_var,
+                    ::core::option::Option::None => ::core::panic!(#panic_msg),
+                };
+                #[allow(clippy::panic)]
+                match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
+                    ::core::result::Result::Ok(#val_var) => #val_var,
+                    ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),
+                }
+            })
         }
     };
     let err_clone = crate::verus_emit::emit_error_clone(&err_name);
@@ -1194,6 +1199,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &err_name,
         &constraint,
         signedness,
+        &prim_ident,
         &widens_to,
     );
 
@@ -1387,6 +1393,43 @@ mod test_support {
     use crate::domain_boundary::BoundaryDomainArgs;
     use crate::domain_collection::{CollectionKind, VecDistinct};
     use crate::domain_duration::DurationConstraint;
+
+    pub(super) fn check_const_param(prim: &str) {
+        let ty = quote::format_ident!("{prim}");
+        let item = quote!(
+            struct Band(Alias);
+        );
+        let tokens =
+            super::expand(quote!(1..=4, const_param(#ty)), item.clone()).unwrap().to_string();
+        assert_eq!(
+            tokens
+                .matches(&format!("const_new < const N : :: core :: primitive :: {prim} >"))
+                .count(),
+            2
+        );
+        let ctor = quote!(::verin::__private::ConstCtor::<Alias>);
+        let domain = quote!(const_value_gate::#ty<N, 1i128, 4i128>);
+        let carrier =
+            quote!(const_value_gate::#ty<N, {#ctor::MIN}, {#ctor::MAX}, {#ctor::ALLOWS_ZERO}>);
+        assert!(tokens.contains(&domain.to_string()));
+        assert!(tokens.contains(&carrier.to_string()));
+        let error = super::expand(
+            quote!(bytes(1..=4), const_param(#ty)),
+            quote!(
+                struct Label(String);
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "`const_param` requires a numeric domain");
+        for bad in [
+            quote!(1..=4, const_param()),
+            quote!(1..=4, const_param(u128)),
+            quote!(1..=4, const_param(#ty), const_param(#ty)),
+            quote!(1..=4, const_param(#ty, u8)),
+        ] {
+            assert!(super::expand(bad, item.clone()).is_err());
+        }
+    }
 
     /// Collect generated names visible to each caller macro in `code`.
     fn captures(code: &TokenStream) -> Vec<BTreeSet<String>> {
@@ -1930,6 +1973,13 @@ mod tests {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn accepts_integer_const_parameters_only_on_numeric_domains() {
+            for prim in ["u8", "i16", "usize", "i128"] {
+                super::super::test_support::check_const_param(prim);
+            }
+        }
 
         #[test]
         fn refuses_self_beside_shadowing_item_in_string_predicate() {
@@ -3020,6 +3070,25 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn both_emitters_use_requested_const_param_width() {
+            use proptest::test_runner::{Config, TestRunner};
+            let widths =
+                ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
+            TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::sample::select(widths.to_vec()), |prim| {
+                super::super::test_support::check_const_param(prim);
+                Ok(())
+            })
+            .unwrap();
+        }
 
         #[test]
         fn bounds_verified_clone_by_clone_eq_law_for_every_scalar_spelling() {
