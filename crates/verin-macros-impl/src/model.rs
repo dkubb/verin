@@ -2724,6 +2724,31 @@ mod tests {
             );
         }
 
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn expands_an_open_upper_date_bound_to_the_carrier_maximum() {
+            let (lo, hi) = (730_120_i32, 95_745_399_i32);
+            let sampler = quote!(::verin::__private::date_range_strategy(#lo, #hi)).to_string();
+
+            let expanded = expand(
+                &quote!(),
+                quote!(
+                    pub struct M {
+                        #[verin(2000-01-01..)]
+                        d: NaiveDate,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+
+            assert_eq!(
+                (expanded.matches("date_range_strategy").count(), expanded.contains(&sampler)),
+                (1, true),
+                "`2000-01-01..` must expand to exactly one sampler, {sampler}",
+            );
+        }
+
         #[test]
         #[allow(clippy::too_many_lines)]
         fn rejects_invalid_model_definitions_and_mixed_verus_checks() {
@@ -3469,6 +3494,45 @@ mod proptests {
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
             })]
+
+            #[cfg(feature = "proptest")]
+            #[test]
+            fn samples_exactly_the_declared_one_sided_or_endpoint_touching_date_interval(
+                (year, month, day) in prop_oneof![
+                    (-262_143_i32..=262_142_i32, 1_u32..=12_u32, 1_u32..=28_u32),
+                    (Just(-262_143_i32), Just(1_u32), 1_u32..=3_u32),
+                    (Just(262_142_i32), Just(12_u32), 29_u32..=31_u32),
+                ],
+                form in 0_usize..4,
+            ) {
+                let (min, max) = (-95_746_129_i32, 95_745_399_i32);
+                let days = verin_core::ymd_to_ce_days(year, month, day).unwrap();
+                let date = format!("{year}-{month:02}-{day:02}");
+                let declared = [
+                    (format!("{date}.."), (days, max)),
+                    (format!("..={date}"), (min, days)),
+                    (format!("-262143-01-01..={date}"), (min, days)),
+                    (format!("{date}..=+262142-12-31"), (days, max)),
+                ];
+                let (spelling, (lo, hi)) = &declared[form];
+                let bounds: proc_macro2::TokenStream = spelling.parse().unwrap();
+                let sampler = quote!(::verin::__private::date_range_strategy(#lo, #hi)).to_string();
+
+                let expanded = expand(&quote!(), quote!(pub struct M {
+                    #[verin(#bounds)]
+                    d: NaiveDate,
+                }))
+                .unwrap()
+                .to_string();
+
+                prop_assert_eq!(
+                    (expanded.matches("date_range_strategy").count(), expanded.contains(&sampler)),
+                    (1, true),
+                    "`{}` must expand to exactly one sampler, {}",
+                    spelling,
+                    sampler
+                );
+            }
 
             #[test]
             #[allow(clippy::too_many_lines)]

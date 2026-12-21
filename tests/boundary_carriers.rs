@@ -643,3 +643,79 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
         assert!(saw_pos && saw_neg);
     }
 }
+
+#[cfg(all(feature = "proptest", feature = "chrono"))]
+mod date_endpoint_models {
+    use chrono::NaiveDate;
+    use proptest::arbitrary::{Arbitrary, any};
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, Reason, TestRunner};
+
+    #[verin::model]
+    #[derive(Debug)]
+    struct AtMostMin {
+        #[verin(..=-262143-01-01)]
+        day: NaiveDate,
+    }
+
+    #[verin::model]
+    #[derive(Debug)]
+    struct AtLeastMax {
+        #[verin(+262142-12-31..)]
+        day: NaiveDate,
+    }
+
+    #[verin::model]
+    #[derive(Debug)]
+    struct OnlyMin {
+        #[verin(-262143-01-01..=-262143-01-01)]
+        day: NaiveDate,
+    }
+
+    #[verin::model]
+    #[derive(Debug)]
+    struct OnlyMax {
+        #[verin(+262142-12-31..=+262142-12-31)]
+        day: NaiveDate,
+    }
+
+    fn first_day_and_shrinks<M: Arbitrary>(
+        day: fn(&M) -> NaiveDate,
+    ) -> Result<(NaiveDate, bool), Reason> {
+        let mut runner = TestRunner::new(Config {
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        any::<M>().new_tree(&mut runner).map(|mut tree| (day(&tree.current()), tree.simplify()))
+    }
+
+    #[test]
+    fn at_most_min_generates_only_min() {
+        let draw = first_day_and_shrinks(|m: &AtMostMin| *m.day());
+
+        assert_eq!(draw, Ok((NaiveDate::MIN, false)));
+    }
+
+    #[test]
+    fn at_least_max_generates_only_max() {
+        let draw = first_day_and_shrinks(|m: &AtLeastMax| *m.day());
+
+        assert_eq!(draw, Ok((NaiveDate::MAX, false)));
+    }
+
+    #[test]
+    fn min_to_min_generates_only_min() {
+        let draw = first_day_and_shrinks(|m: &OnlyMin| *m.day());
+
+        assert_eq!(draw, Ok((NaiveDate::MIN, false)));
+    }
+
+    #[test]
+    fn max_to_max_generates_only_max() {
+        let draw = first_day_and_shrinks(|m: &OnlyMax| *m.day());
+
+        assert_eq!(draw, Ok((NaiveDate::MAX, false)));
+    }
+}
