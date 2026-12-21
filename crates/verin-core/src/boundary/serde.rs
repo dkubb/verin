@@ -12,6 +12,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::convert::Infallible;
 use core::fmt::{self, Formatter};
 use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4};
@@ -23,7 +24,7 @@ use core::time::Duration;
 
 pub use ::serde;
 use serde::de::{
-    self, Deserialize, DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, MapAccess, SeqAccess,
+    self, Deserialize, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess,
     VariantAccess, Visitor,
 };
 use serde::ser::{Serialize, Serializer};
@@ -478,6 +479,22 @@ where
     deserialize_capped_string_with_label(deserializer, policy, FieldLabel::None)
 }
 
+/// Seed for the item or key immediately past an ingress cap. Rejects immediately
+/// with the cap error without calling any `Deserializer` method, so non-self-describing
+/// formats like bincode never hit `deserialize_ignored_any`.
+struct PastCap<'a> {
+    label: FieldLabel<'a>,
+    error: &'static str,
+}
+
+impl<'de> DeserializeSeed<'de> for PastCap<'_> {
+    type Value = Infallible;
+
+    fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
+        Err(self.label.format_err(self.error))
+    }
+}
+
 /// Stream-deserialize a `Vec<S::Value>` using item seed `seed`, aborting on
 /// item `max + 1` without decoding tail elements and capping speculative
 /// pre-allocation.
@@ -519,10 +536,8 @@ where
                     None => return Ok(out),
                 }
             }
-            if seq.next_element::<IgnoredAny>()?.is_some() {
-                return Err(self.label.format_err("sequence item count exceeds ingress cap"));
-            }
-            Ok(out)
+            let error = "sequence item count exceeds ingress cap";
+            seq.next_element_seed(PastCap { label: self.label, error }).map(|_| out)
         }
     }
 
@@ -678,10 +693,8 @@ where
                     None => return Ok(out),
                 }
             }
-            if map.next_key::<IgnoredAny>()?.is_some() {
-                return Err(self.label.format_err("map entry count exceeds ingress cap"));
-            }
-            Ok(out)
+            let error = "map entry count exceeds ingress cap";
+            map.next_key_seed(PastCap { label: self.label, error }).map(|_| out)
         }
     }
 
@@ -4013,6 +4026,37 @@ pub(super) mod test_support {
         }
     }
 
+    /// A byte deserializer that only supports `deserialize_u8`, modeling
+    /// non-self-describing formats like bincode that cannot skip values.
+    #[derive(Clone, Copy)]
+    pub struct UnskippableByte(pub u8);
+
+    impl<'de> Deserializer<'de> for UnskippableByte {
+        type Error = TestErr;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+            Err(de::Error::custom("the type of the value is not known"))
+        }
+
+        fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_u8(self.0)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    impl IntoDeserializer<'_, TestErr> for UnskippableByte {
+        type Deserializer = Self;
+
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
     pub struct U8SeqDe(pub Vec<u8>);
 
     /// Identity borrow function used to feed `SpecDispatch::of_field` in tests.
@@ -4763,6 +4807,74 @@ mod tests {
             let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
             let err = deserialize_capped_map::<usize, u8, _>(de_int, 3).unwrap_err();
             assert!(alloc::format!("{err}").contains("a bounded map with unique keys"));
+        }
+    }
+
+    mod past_cap {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        use serde::Deserialize as _;
+        use serde::de::IgnoredAny;
+        use serde::de::value::{MapDeserializer, SeqDeserializer};
+
+        use super::super::test_support::UnskippableByte;
+        use super::super::{
+            FieldLabel, deserialize_capped_map_with_label, deserialize_capped_vec_with_label,
+        };
+
+        fn read_vec(items: &[u8], max: usize, label: FieldLabel<'_>) -> Result<Vec<u8>, String> {
+            let items = SeqDeserializer::new(items.iter().copied().map(UnskippableByte));
+            deserialize_capped_vec_with_label(items, max, label).map_err(|err| err.0)
+        }
+
+        fn read_map(
+            keys: &[u8],
+            max: usize,
+            label: FieldLabel<'_>,
+        ) -> Result<BTreeMap<u8, u8>, String> {
+            let entries = keys.iter().map(|&key| (UnskippableByte(key), UnskippableByte(key)));
+            deserialize_capped_map_with_label(MapDeserializer::new(entries), max, label)
+                .map_err(|err| err.0)
+        }
+
+        #[test]
+        fn the_byte_cannot_be_skipped() {
+            assert_eq!(
+                IgnoredAny::deserialize(UnskippableByte(1)).map_err(|err| err.0),
+                Err(String::from("the type of the value is not known"))
+            );
+        }
+
+        #[test]
+        fn reports_the_cap_for_an_item_that_cannot_be_skipped() {
+            let field = FieldLabel::Single("items");
+
+            assert_eq!(read_vec(&[1, 2], 2, field), Ok(Vec::from([1, 2])));
+            for (label, prefix) in [(FieldLabel::None, ""), (field, "field `items`: ")] {
+                for items in [&[1, 2, 3][..], &[1, 2, 3, 4]] {
+                    assert_eq!(
+                        read_vec(items, 2, label),
+                        Err(alloc::format!("{prefix}sequence item count exceeds ingress cap"))
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn reports_the_cap_for_a_key_that_cannot_be_skipped() {
+            let field = FieldLabel::Single("items");
+
+            assert_eq!(read_map(&[1, 2], 2, field), Ok(BTreeMap::from([(1, 1), (2, 2)])));
+            for (label, prefix) in [(FieldLabel::None, ""), (field, "field `items`: ")] {
+                for keys in [&[1, 2, 3][..], &[1, 2, 3, 4]] {
+                    assert_eq!(
+                        read_map(keys, 2, label),
+                        Err(alloc::format!("{prefix}map entry count exceeds ingress cap"))
+                    );
+                }
+            }
         }
     }
 

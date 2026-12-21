@@ -255,14 +255,16 @@ impl From<UserPort> for Port {
       untrusted ingress boundaries, write a custom `SeqAccess` visitor that
       caps speculative `Vec::with_capacity` at `.min(MAX).min(64)`, decodes at
       most `MAX` elements (surfacing element type/domain errors immediately),
-      probes element `MAX + 1` with `serde::de::IgnoredAny` so oversized
-      sequences fail on the cap without decoding an unbounded `(MAX + 1)`-th
-      element, and then runs `try_new` (checking minimum length and uniqueness
-      after the bounded prefix decodes).
+      probes element `MAX + 1` with a `DeserializeSeed` that returns the cap
+      error without decoding, and then runs `try_new` (checking minimum length
+      and uniqueness after the bounded prefix decodes). Do not probe with
+      `serde::de::IgnoredAny`: it decodes the element, and formats such as
+      bincode cannot skip a value.
     - **Maps (`BTreeMap<K, V>` with `len_entries`):** Write a custom
       `MapAccess` visitor that tracks `entries.len() < MAX`, probes entry
-      `MAX + 1` with `IgnoredAny`, and rejects duplicate keys **immediately**
-      upon decoding the key — before decoding the duplicate entry's value.
+      `MAX + 1` with the same kind of seed, and rejects duplicate keys
+      **immediately** upon decoding the key — before decoding the duplicate
+      entry's value.
 
 ### 5. Multi-Field Models (`#[verin::model]`)
 

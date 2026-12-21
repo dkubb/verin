@@ -846,6 +846,17 @@ pub mod standalone {
         }
     }
 
+    /// Rejects the item past the ingress cap without decoding it.
+    struct PastCap;
+
+    impl<'de> de::DeserializeSeed<'de> for PastCap {
+        type Value = core::convert::Infallible;
+
+        fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
+            Err(de::Error::custom("order lines exceed 8-item ingress cap"))
+        }
+    }
+
     impl<'de> Deserialize<'de> for OrderLines {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             struct LinesVisitor;
@@ -864,10 +875,8 @@ pub mod standalone {
                             None => break,
                         }
                     }
-                    if items.len() == OrderLines::MAX_ITEMS
-                        && seq.next_element::<de::IgnoredAny>()?.is_some()
-                    {
-                        return Err(de::Error::custom("order lines exceed 8-item ingress cap"));
+                    if items.len() == OrderLines::MAX_ITEMS {
+                        seq.next_element_seed(PastCap)?;
                     }
                     OrderLines::try_new(items).map_err(de::Error::custom)
                 }

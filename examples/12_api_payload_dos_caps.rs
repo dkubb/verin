@@ -64,10 +64,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let too_many_regions = r#"{"tag":"v1","regions":["a","b","c","d","e","f"],"env":{}}"#;
     assert!(serde_json::from_str::<CreateDeploymentRequest>(too_many_regions).is_err());
 
-    // Sequence decoding stops at the 4th item, so the invalid escape in the 5th is never parsed:
-    let bad_tail = r#"{"tag":"v1","regions":["a","b","c","d","\q"]}"#;
+    // Sequence decoding aborts before reading the 4th item, so invalid syntax in it is never parsed:
+    let bad_tail = r#"{"tag":"v1","regions":["a","b","c","\q"]}"#;
     let result = serde_json::from_str::<CreateDeploymentRequest>(bad_tail);
-    assert!(matches!(result, Err(e) if e.is_data() && e.column() == 39));
+    assert!(matches!(result, Err(e) if e.is_data() && e.column() == 35));
 
     // Unknown fields are rejected strictly by default:
     let unknown_field = r#"{"tag":"v1","regions":["us-east-1"],"env":{},"admin":true}"#;
