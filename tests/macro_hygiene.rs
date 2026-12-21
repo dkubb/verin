@@ -6316,3 +6316,33 @@ mod value_bound_behind_a_macro {
         needs_value::<Chain<u8>>();
     }
 }
+
+mod trailing_commas {
+    #[verin::model]
+    #[verin::check(Order, "low must not exceed high", exec = |low: &u8, high: &u8, _: &String| low <= high,)]
+    #[verin::check(Both, "both must not be three", Self::not_both_three)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Span {
+        #[verin(1..=3,)]
+        low: u8,
+        #[verin(..=3,)]
+        high: u8,
+        #[verin(chars(1..=2),)]
+        name: String,
+    }
+
+    impl Span {
+        fn not_both_three(&self) -> bool {
+            (self.low, self.high) != (3, 3)
+        }
+    }
+
+    #[test]
+    fn are_accepted_after_a_rule() {
+        let make = |low, high| Span::try_new(low, high, String::from("a"));
+        assert!(make(1, 3).is_ok());
+        assert_eq!(make(2, 1), Err(SpanError::Order));
+        assert_eq!(make(3, 3), Err(SpanError::Both));
+        assert!(matches!(make(0, 3), Err(SpanError::Low(_))));
+    }
+}

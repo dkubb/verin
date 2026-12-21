@@ -64,10 +64,11 @@ impl Parse for CheckSpec {
             }
             drop(input.parse::<Token![=]>());
             let exec_expr = parse_expr_preserving_tokens(input)?;
+            let comma = input.parse::<Token![,]>();
             if input.is_empty() {
                 CheckMode::FieldsExecOnly(exec_expr)
             } else {
-                let _: Token![,] = input.parse()?;
+                let _: Token![,] = comma?;
                 let spec_key: Ident = input.parse()?;
                 if spec_key != "spec" {
                     return Err(syn::Error::new(
@@ -77,10 +78,12 @@ impl Parse for CheckSpec {
                 }
                 let _: Token![=] = input.parse()?;
                 let spec_expr = parse_expr_preserving_tokens(input)?;
+                drop(input.parse::<Token![,]>());
                 CheckMode::FieldsWithSpec { exec_expr, spec_expr }
             }
         } else {
             let check_expr = parse_expr_preserving_tokens(input)?;
+            drop(input.parse::<Token![,]>());
             CheckMode::SelfRef(check_expr)
         };
         if !input.is_empty() {
@@ -235,7 +238,7 @@ impl Parse for FieldConstraint {
                     Self::DateRange(ordered)
                 }
             } else if input.parse::<Token![..]>().is_ok() {
-                if !input.is_empty() {
+                if !input.is_empty() && !input.peek(Token![,]) {
                     return Err(input
                         .error("use inclusive `..=` date ranges like `2025-01-01..=2035-12-31`"));
                 }
@@ -253,7 +256,7 @@ impl Parse for FieldConstraint {
                 })?;
                 Self::NumWithin(ordered)
             } else if input.parse::<Token![..]>().is_ok() {
-                if !input.is_empty() {
+                if !input.is_empty() && !input.peek(Token![,]) {
                     return Err(input.error("use inclusive `..=` numeric ranges like `0..=100`"));
                 }
                 Self::NumAtLeast(min)
@@ -262,6 +265,7 @@ impl Parse for FieldConstraint {
             }
         };
 
+        drop(input.parse::<Token![,]>());
         if !input.is_empty() {
             return Err(
                 input.error("unexpected trailing tokens in `#[verin(...)]` field constraint")
@@ -2174,6 +2178,31 @@ mod tests {
             }
 
             #[test]
+            fn accepts_one_trailing_comma() {
+                for rule in [
+                    quote!(1..=3),
+                    quote!(1..),
+                    quote!(..=3),
+                    quote!(2025 - 01 - 01..=2025 - 01 - 02),
+                    quote!(2025 - 01 - 01..),
+                    quote!(..=2025 - 01 - 01),
+                    quote!(non_empty),
+                    quote!(chars(1..=3)),
+                    quote!(bytes(1..=3)),
+                    quote!(len(1..=3)),
+                    quote!(len_entries(1..=3)),
+                ] {
+                    let parse = |ts| syn::parse2::<FieldConstraint>(ts).map(|c| summarize(&c));
+                    let plain = parse(rule.clone()).unwrap();
+                    assert_eq!(parse(quote!(#rule,)).unwrap(), plain);
+                    for bad in [quote!(#rule,,), quote!(#rule, 1)] {
+                        let error = parse(bad).err().unwrap().to_string();
+                        assert!(error.contains("unexpected trailing tokens"), "{error}");
+                    }
+                }
+            }
+
+            #[test]
             fn rejects_all_invalid_field_constraints() {
                 for (bad, expected_msg) in [
                     (quote!(bogus), "unrecognized `#[verin(...)]` field constraint `bogus`"),
@@ -3578,6 +3607,16 @@ mod proptests {
                     ))
                     .unwrap();
                     prop_assert_eq!(mode_tag(&v.mode), 2);
+
+                    for (tag, check) in [
+                        (0, quote!(Self::valid)),
+                        (1, quote!(exec = Self::exec_fn)),
+                        (2, quote!(exec = Self::exec_fn, spec = Self::spec_fn)),
+                    ] {
+                        let comma: CheckSpec = syn::parse2(quote!(#var, #msg, #check,)).unwrap();
+                        prop_assert_eq!(mode_tag(&comma.mode), tag);
+                        prop_assert!(syn::parse2::<CheckSpec>(quote!(#var, #msg, #check,,)).is_err());
+                    }
 
                     let suffixed = format!("{msg:?}junk{suffix}")
                         .parse::<proc_macro2::Literal>()
