@@ -135,7 +135,17 @@ fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
     ))
 }
 
-fn distinct_len_plan(min_len: usize, max_len: usize) -> DistinctLenPlan {
+fn is_bool<T: 'static>() -> bool {
+    core::any::TypeId::of::<T>() == core::any::TypeId::of::<bool>()
+}
+
+const CARRIER_EXHAUSTED: &str = "carrier exhausted before reaching minimum distinct cardinality";
+
+fn distinct_len_plan(min_len: usize, max_len: usize, boolean: bool) -> DistinctLenPlan {
+    if boolean && min_len > 2 && min_len <= max_len {
+        return DistinctLenPlan::Len(rejecting_strategy(CARRIER_EXHAUSTED));
+    }
+    let max_len = if boolean { max_len.min(2) } else { max_len };
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => DistinctLenPlan::Reject,
         CollectionLenPlan::Zero => DistinctLenPlan::Zero,
@@ -1937,6 +1947,25 @@ where
         .boxed()
 }
 
+// Arbitrary does not expose a finite alphabet. For bool we know the
+// remaining key exactly and can keep proptest's ordinary Boolean tree.
+fn next_key<T: core::fmt::Debug + 'static>(
+    strategy: &BoxedStrategy<T>,
+    first: Option<&T>,
+    runner: &mut TestRunner,
+) -> NewTree<BoxedStrategy<T>> {
+    use core::any::Any;
+
+    let other = first
+        .and_then(|key| (key as &dyn Any).downcast_ref::<bool>())
+        .map(|flag| proptest::bool::weighted(f64::from(!flag)).boxed());
+    other
+        .as_ref()
+        .and_then(|s| (s as &dyn Any).downcast_ref::<BoxedStrategy<T>>())
+        .unwrap_or(strategy)
+        .new_tree(runner)
+}
+
 /// The default strategy for refined values preserves an explicit contradiction
 /// until the parent chooses its length. A failed draw alone proves nothing.
 #[derive(Debug)]
@@ -1979,11 +2008,7 @@ fn distinct_attempt_budget(target_len: usize) -> usize {
 }
 
 fn check_min_cardinality(actual: usize, min_len: usize) -> Result<(), Reason> {
-    if actual < min_len {
-        Err(Reason::from("carrier exhausted before reaching minimum distinct cardinality"))
-    } else {
-        Ok(())
-    }
+    if actual < min_len { Err(Reason::from(CARRIER_EXHAUSTED)) } else { Ok(()) }
 }
 
 #[derive(Clone, Copy)]
@@ -2266,7 +2291,7 @@ impl<T: Ord + core::fmt::Debug + 'static> Strategy for DistinctVecStrategy<T> {
                 BTreeMap::new();
             let mut attempts = 0_usize;
             while first_seen.len() < target_len && attempts < budget {
-                let tree = self.elem_strat.new_tree(runner)?;
+                let tree = next_key(&self.elem_strat, first_seen.keys().next(), runner)?;
                 let val = tree.current();
                 first_seen.entry(val).or_insert((attempts, tree));
                 attempts += 1;
@@ -2369,7 +2394,7 @@ where
             let mut seen: BTreeMap<K, MapEntryTree<K, V>> = BTreeMap::new();
             let mut attempts = 0_usize;
             while seen.len() < target_len && attempts < budget {
-                let k_tree = self.key_strat.new_tree(runner)?;
+                let k_tree = next_key(&self.key_strat, seen.keys().next(), runner)?;
                 let k = k_tree.current();
                 if let alloc::collections::btree_map::Entry::Vacant(slot) = seen.entry(k) {
                     let v_tree = self.val_strat.new_tree(runner)?;
@@ -2395,7 +2420,8 @@ where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
     T: Arbitrary + Ord + core::fmt::Debug + 'static,
 {
-    let raw_strat: BoxedStrategy<Vec<T>> = match distinct_len_plan(min_len, max_len) {
+    let raw_strat: BoxedStrategy<Vec<T>> = match distinct_len_plan(min_len, max_len, is_bool::<T>())
+    {
         DistinctLenPlan::Reject => {
             return rejecting_strategy("empty distinct vec length interval");
         }
@@ -2425,7 +2451,8 @@ where
     K: Ord + ?Sized + 'static,
     F: Fn(&T) -> &K + Clone + 'static,
 {
-    let raw_strat: BoxedStrategy<Vec<T>> = match distinct_len_plan(min_len, max_len) {
+    let raw_strat: BoxedStrategy<Vec<T>> = match distinct_len_plan(min_len, max_len, is_bool::<T>())
+    {
         DistinctLenPlan::Reject => {
             return rejecting_strategy("empty distinct-by vec length interval");
         }
@@ -2453,7 +2480,7 @@ where
     K: Arbitrary + Ord + core::fmt::Debug + 'static,
     V: Arbitrary + core::fmt::Debug + 'static,
 {
-    match distinct_len_plan(min_len, max_len) {
+    match distinct_len_plan(min_len, max_len, is_bool::<K>()) {
         DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
         DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
         DistinctLenPlan::Len(len_strat) => {
@@ -2735,7 +2762,7 @@ where
             let mut trees: Vec<Box<dyn ValueTree<Value = T>>> = Vec::with_capacity(target_len);
             let mut attempts = 0_usize;
             while vals.len() < target_len && attempts < budget {
-                let tree = self.elem_strat.new_tree(runner)?;
+                let tree = next_key(&self.elem_strat, vals.first(), runner)?;
                 vals.push(tree.current());
                 let fresh = (self.is_fresh)(&vals);
                 attempts += 1;
@@ -2779,7 +2806,7 @@ where
         return rejecting_strategy("empty vec length interval");
     };
     if requires_distinct {
-        match distinct_len_plan(min_len, max_len) {
+        match distinct_len_plan(min_len, max_len, is_bool::<T>()) {
             DistinctLenPlan::Reject => rejecting_strategy("empty distinct vec length interval"),
             DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
             DistinctLenPlan::Len(len_strat) => {
@@ -3431,6 +3458,127 @@ mod test_support {
             for seen in lengths {
                 assert_eq!(seen, (0..=18).collect());
             }
+        }
+
+        pub fn boolean_draws(seed: u64) {
+            use super::super::{DistinctMapStrategy, DistinctPredVecStrategy, DistinctVecStrategy};
+            use crate::PredicateSchema;
+            use alloc::{collections::BTreeMap, rc::Rc};
+            use core::cell::Cell;
+            use proptest::strategy::{Just, NewTree};
+
+            // A retry still produces a valid pair, but costs an extra child draw.
+            #[derive(Debug)]
+            struct Alternating {
+                first: bool,
+                draws: Cell<usize>,
+            }
+
+            impl Strategy for Alternating {
+                type Tree = Just<bool>;
+                type Value = bool;
+
+                fn new_tree(&self, _: &mut TestRunner) -> NewTree<Self> {
+                    let index = self.draws.replace(self.draws.get() + 1);
+                    Ok(Just(self.first ^ (index % 2 == 1)))
+                }
+            }
+
+            let mut r = runner(seed);
+            for first in [false, true] {
+                let keys = Rc::new(Alternating { first, draws: Cell::new(0) });
+                let plain = DistinctVecStrategy {
+                    len_strat: Just(2).boxed(),
+                    elem_strat: keys.clone().boxed(),
+                    min_len: 2,
+                };
+                assert_eq!(plain.new_tree(&mut r).unwrap().current(), [first, !first]);
+                assert_eq!(keys.draws.replace(0), 1);
+
+                let refined = DistinctPredVecStrategy {
+                    len_strat: Just(2).boxed(),
+                    elem_strat: keys.clone().boxed(),
+                    min_len: 2,
+                    multiple: false,
+                    is_fresh: Distinct::__vec_last_is_fresh,
+                    is_valid: super::super::all_distinct_ord,
+                };
+                assert_eq!(refined.new_tree(&mut r).unwrap().current(), [first, !first]);
+                assert_eq!(keys.draws.replace(0), 1);
+
+                let values = Rc::new(Alternating { first: false, draws: Cell::new(0) });
+                let map = DistinctMapStrategy {
+                    len_strat: Just(2).boxed(),
+                    key_strat: keys.clone().boxed(),
+                    val_strat: values.clone().boxed(),
+                    min_len: 2,
+                };
+                let expected = BTreeMap::from([(first, false), (!first, true)]);
+                assert_eq!(map.new_tree(&mut r).unwrap().current(), expected);
+                assert_eq!(keys.draws.get(), 1);
+                assert_eq!(values.draws.get(), 2);
+            }
+        }
+
+        pub fn booleans(seed: u64) {
+            type Flags = TestDom<Vec<bool>, And<LenItems<0, 18>, Distinct>, PredSchema>;
+            let mut r = runner(seed);
+            let exhausted = "carrier exhausted before reaching minimum distinct cardinality";
+            for (max, map_error, vec_error) in [
+                (2, "empty map length interval", "empty distinct vec length interval"),
+                (3, exhausted, exhausted),
+            ] {
+                let map = bounded_map_strategy::<bool, u8>(3, max);
+                let vec = vec_distinct_domain_strategy::<Flags, bool>(3, max);
+                assert_eq!(map.new_tree(&mut r).err().unwrap().message(), map_error);
+                assert_eq!(vec.new_tree(&mut r).err().unwrap().message(), vec_error);
+            }
+            let mut control = runner(seed);
+            let flags = vec_distinct_domain_strategy::<Flags, bool>(0, 18);
+            let feasible = vec_distinct_domain_strategy::<Flags, bool>(0, 2);
+            let by_key =
+                |max| vec_distinct_by_domain_strategy::<Flags, bool, bool, _>(0, max, |b| b);
+            let (keyed, feasible_keyed) = (by_key(18), by_key(2));
+            let refined = any::<Refined<Vec<bool>, And<LenItems<0, 18>, Distinct>>>();
+            let feasible_refined = any::<Refined<Vec<bool>, And<LenItems<0, 2>, Distinct>>>();
+            let maps = bounded_map_strategy::<bool, bool>(0, 18);
+            let mut vectors = BTreeSet::new();
+            let mut tables = BTreeSet::new();
+            for _ in 0..256 {
+                let v = flags.new_tree(&mut r).unwrap().current().into_inner();
+                assert_eq!(v, feasible.new_tree(&mut control).unwrap().current().into_inner());
+                vectors.insert(v);
+                let v = keyed.new_tree(&mut r).unwrap().current().into_inner();
+                assert_eq!(
+                    v,
+                    feasible_keyed.new_tree(&mut control).unwrap().current().into_inner()
+                );
+                let v = refined.new_tree(&mut r).unwrap().current().into_inner();
+                assert_eq!(
+                    v,
+                    feasible_refined.new_tree(&mut control).unwrap().current().into_inner()
+                );
+                let map = maps.new_tree(&mut r).unwrap().current();
+                assert_eq!(
+                    map,
+                    bounded_map_strategy::<bool, bool>(0, 2)
+                        .new_tree(&mut control)
+                        .unwrap()
+                        .current()
+                );
+                tables.insert(map);
+            }
+            assert_eq!(
+                vectors,
+                BTreeSet::from([
+                    vec![],
+                    vec![false],
+                    vec![true],
+                    vec![true, false],
+                    vec![false, true]
+                ])
+            );
+            assert_eq!(tables.len(), 9);
         }
 
         pub fn scalars(seed: u64) {
@@ -10025,6 +10173,20 @@ mod tests {
         }
 
         #[test]
+        fn draws_only_the_first_boolean_key() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::boolean_draws(818_491);
+        }
+
+        #[test]
+        fn respects_boolean_cardinality() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::booleans(818_491);
+        }
+
+        #[test]
         fn samples_unicode_scalars_with_and_without_trimming() {
             use crate::boundary::testing::test_support::sampling;
 
@@ -10075,7 +10237,7 @@ mod tests {
             let mut key_lengths = BTreeSet::new();
             let mut value_lengths = BTreeSet::new();
             let mut repeated_value = false;
-            for _ in 0..12 {
+            for _ in 0..1024 {
                 let by_byte = byte_keys.new_tree(&mut panel).unwrap().current();
                 let to_byte = byte_values.new_tree(&mut panel).unwrap().current();
                 let both = strat_bool.new_tree(&mut panel).unwrap().current();
@@ -14022,6 +14184,20 @@ mod proptests {
             use crate::boundary::testing::test_support::sampling;
 
             sampling::vary(sampling::placements);
+        }
+
+        #[test]
+        fn draws_only_the_first_boolean_key() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::vary(sampling::boolean_draws);
+        }
+
+        #[test]
+        fn respects_boolean_cardinality() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::vary(sampling::booleans);
         }
 
         #[test]
