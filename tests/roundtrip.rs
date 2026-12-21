@@ -1051,8 +1051,16 @@ mod compact_seq_codec {
 
         serde::forward_to_deserialize_any! {
             bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            byte_buf option unit unit_struct newtype_struct seq tuple
             tuple_struct map struct enum identifier ignored_any
+        }
+
+        fn deserialize_bytes<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            let bytes: Vec<u8> = serde::Deserialize::deserialize(self.0)?;
+            visitor.visit_bytes(&bytes)
         }
 
         fn deserialize_any<V: serde::de::Visitor<'de>>(
@@ -1145,8 +1153,9 @@ mod compact_seq_codec {
         fn serialize_str(self, _: &str) -> Result<(), Self::Error> {
             Err(serde::ser::Error::custom("expected struct"))
         }
-        fn serialize_bytes(self, _: &[u8]) -> Result<(), Self::Error> {
-            Err(serde::ser::Error::custom("expected struct"))
+        fn serialize_bytes(self, bytes: &[u8]) -> Result<(), Self::Error> {
+            self.0.extend(bytes.iter().copied().map(serde_json::Value::from));
+            Ok(())
         }
         fn serialize_none(self) -> Result<(), Self::Error> {
             Err(serde::ser::Error::custom("expected struct"))
@@ -1233,6 +1242,58 @@ mod compact_seq_codec {
         let value = T::deserialize(CompactSeqDe(&mut de))?;
         de.end()?;
         Ok(value)
+    }
+
+    #[cfg(feature = "uuid-serde")]
+    mod serialize {
+        use super::{from_compact_seq, to_compact_seq};
+        use uuid::Uuid;
+        use verin::{Refined, UuidVersion};
+
+        #[verin::domain(uuid_v4, no_proptest)]
+        #[derive(Debug)]
+        struct Id(Uuid);
+
+        type Checked = Refined<Uuid, UuidVersion<4>>;
+
+        fn check(bytes: [u8; 16]) {
+            let uuid = Uuid::from_bytes(bytes);
+            let expected = serde_json::to_string(&bytes).unwrap();
+            let nominal = to_compact_seq(&Id::try_new(uuid).unwrap());
+            let refined = to_compact_seq(&Checked::try_new(uuid).unwrap());
+            assert_eq!(nominal, expected);
+            assert_eq!(refined, expected);
+            assert_eq!(from_compact_seq::<Id>(&nominal).unwrap().as_inner(), &uuid);
+            assert_eq!(from_compact_seq::<Checked>(&refined).unwrap().as_inner(), &uuid);
+            let id = from_compact_seq::<Id>(&expected).unwrap();
+            let checked = from_compact_seq::<Checked>(&expected).unwrap();
+            assert_eq!(to_compact_seq(&id), expected);
+            assert_eq!(to_compact_seq(&checked), expected);
+        }
+
+        #[test]
+        fn compact_uuid() {
+            check([0, 1, 2, 3, 4, 5, 0x46, 7, 0x88, 9, 10, 11, 12, 13, 14, 255]);
+        }
+
+        #[test]
+        fn compact_uuid_round_trip() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::prelude::any::<[u8; 16]>(), |mut bytes| {
+                bytes[6] = bytes[6] & 15 | 0x40;
+                bytes[8] = bytes[8] & 63 | 0x80;
+                check(bytes);
+                Ok(())
+            })
+            .unwrap();
+        }
     }
 
     pub(crate) struct HumanMapOnlySer<'a>(
