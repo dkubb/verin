@@ -158,6 +158,13 @@ a set holding both serializes as `[null,null]`, violating the schema's
 change: in `BTreeSet<Option<Option<u8>>>`, `Some(None)` decodes as `None`
 despite valid JSON. Use a tagged enum to keep such states distinct.
 
+**Map keys:** For a lossless round trip, choose a key codec that gives distinct
+keys distinct JSON names and decodes each name back to the original key.
+Skipping a field used by `Ord` can produce repeated names. When reading text,
+`len_entries` rejects duplicate decoded keys, whereas plain `BTreeMap` fields
+keep the last value. Going through `serde_json::Value` merges repeated names
+before Verin sees them.
+
 ## Runnable Examples
 
 Every feature in `verin` is backed by a runnable example executed in CI:
