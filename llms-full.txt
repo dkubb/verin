@@ -92,7 +92,12 @@ Reach for the smallest tool that expresses your invariant:
     `bytes(N)` / `bytes(A | B)` / `bytes(min..=max)` / `each_char(...)`
     (including `ascii_hexdigit`, `ascii_hexdigit_lower`, `ascii_hexdigit_upper`)
     / `printable_line` / `normal_relative_path`, with optional `borrowed = FooRef`,
-    `no_proptest`, and `error_copy`.
+    `no_proptest`, and `error_copy`. Checks run in order: a positive literal
+    length before a path check drops `Empty`, and `chars(1), bytes(1..=4)` drops
+    `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
+    views omit `NotNormalized` whenever the macro proves the checks imply
+    normalization (some cases still keep it, such as Unicode `trim` on
+    `chars(0)` or `each_char('é')`).
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]`, including generic collection

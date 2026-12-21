@@ -5020,3 +5020,180 @@ mod nested_set_json {
             .unwrap();
     }
 }
+
+mod string_error_reachability {
+    use verin::{DomainType, PrintableLine as Empty};
+
+    #[verin::domain(bytes(1..=4), normal_relative_path, borrowed = PieceRef)]
+    #[derive(Debug)]
+    struct Piece(String);
+
+    #[verin::domain(bytes(1..=4), normal_relative_path, predicate(Empty))]
+    #[derive(Debug)]
+    struct Custom(String);
+
+    #[verin::domain(normal_relative_path, bytes(1..=4))]
+    #[derive(Debug)]
+    struct First(String);
+
+    #[verin::domain(bytes(0..=4), normal_relative_path)]
+    #[derive(Debug)]
+    struct Zero(String);
+
+    #[verin::domain(chars(1), bytes(1..=4), borrowed = OneRef)]
+    #[derive(Debug)]
+    struct One(String);
+
+    #[verin::domain(chars(1), bytes(1..=3))]
+    #[derive(Debug)]
+    struct Three(String);
+
+    #[verin::domain(normalize(ascii_uppercase), chars(1), each_char('A' | 'a'), each_char('A' | 'b'), borrowed = JointRef)]
+    #[derive(Debug)]
+    struct Joint(String);
+
+    #[verin::domain(normalize(ascii_uppercase), chars(1), each_char('A' | 'a'), each_char('A' | 'a' | 'b'), borrowed = WideRef)]
+    #[derive(Debug)]
+    struct Wide(String);
+
+    #[verin::domain(normalize(trim), chars(1), each_char('é'), borrowed = AccentRef)]
+    #[derive(Debug)]
+    struct Accent(String);
+
+    #[verin::domain(normalize(trim), each_char('é' | '\u{a0}'), each_char('é' | '\u{2003}'), borrowed = CommonRef)]
+    #[derive(Debug)]
+    struct Common(String);
+
+    #[verin::domain(normalize(trim), chars(1), each_char('é' | '\u{a0}'), borrowed = WhiteRef)]
+    #[derive(Debug)]
+    struct White(String);
+
+    #[verin::domain(normalize(trim), chars(0), borrowed = BlankRef)]
+    #[derive(Debug)]
+    struct Blank(String);
+
+    #[verin::domain(normalize(trim), chars(0..=1), borrowed = AnyRef)]
+    #[derive(Debug)]
+    struct Any(String);
+
+    #[verin::domain(normalize(trim), bytes(1), each_char('A' | '\u{a0}'), borrowed = ByteRef)]
+    #[derive(Debug)]
+    struct Byte(String);
+
+    #[verin::domain(normalize(trim), bytes(1..=2), each_char('A' | '\u{a0}'), borrowed = TwoRef)]
+    #[derive(Debug)]
+    struct Two(String);
+
+    #[test]
+    fn first_failure_and_borrowed_errors_are_exhaustive() {
+        assert!(matches!(First::try_from(""), Err(FirstError::Empty)));
+        assert!(matches!(Zero::try_from(""), Err(ZeroError::Empty)));
+        assert!(matches!(Custom::try_from("é"), Err(CustomError::Empty(_))));
+        for raw in ["", "hello", "\\", "/", "a/", ".", "..", "a"] {
+            let result = Piece::try_from(raw);
+            assert_eq!(result.as_ref().err(), PieceRef::try_new(raw).as_ref().err());
+            match result {
+                Ok(_) => assert_eq!(raw, "a"),
+                Err(PieceError::ByteLen { actual }) => assert_eq!(actual, raw.len()),
+                Err(PieceError::ForbiddenByte { .. }) => assert_eq!(raw, "\\"),
+                Err(PieceError::AbsoluteRoot) => assert_eq!(raw, "/"),
+                Err(PieceError::EmptySegment) => assert_eq!(raw, "a/"),
+                Err(PieceError::CurrentSegment) => assert_eq!(raw, "."),
+                Err(PieceError::ParentSegment) => assert_eq!(raw, ".."),
+            }
+        }
+        for raw in ["", "🦀🦀"] {
+            let OneError::CharLen { actual } = One::try_from(raw).unwrap_err();
+            assert_eq!(actual, raw.chars().count());
+            assert_eq!(OneRef::try_new(raw), Err(OneError::CharLen { actual }));
+        }
+        assert!(matches!(Three::try_from("🦀"), Err(ThreeError::ByteLen { actual: 4 })));
+        let JointRefError::Domain(err) = JointRef::try_new("a").unwrap_err();
+        let displayed: &dyn std::error::Error = &JointRefError::from(err);
+        assert_eq!(displayed.to_string(), err.to_string());
+        assert!(matches!(AccentRef::try_new(" "), Err(AccentRefError::Domain(_))));
+        assert!(matches!(BlankRef::try_new(" "), Err(BlankRefError::Domain(_))));
+        let ByteRefError::Domain(inner) = ByteRef::try_new("\u{a0}").unwrap_err();
+        assert_eq!(inner, ByteError::ByteLen { actual: 2 });
+        assert_eq!(WideRef::try_new("a"), Err(WideRefError::NotNormalized));
+        assert_eq!(WhiteRef::try_new("\u{a0}"), Err(WhiteRefError::NotNormalized));
+        assert_eq!(AnyRef::try_new(" "), Err(AnyRefError::NotNormalized));
+        assert_eq!(TwoRef::try_new("\u{a0}"), Err(TwoRefError::NotNormalized));
+        assert_eq!(Joint::try_from("a").unwrap().as_str(), "A");
+        assert_eq!(Accent::try_from(" é ").unwrap().as_str(), "é");
+        assert_eq!(Blank::try_from(" ").unwrap().as_str(), "");
+        assert!(BlankRef::try_new("").is_ok());
+        assert!(CommonRef::try_new("éé").is_ok());
+        for raw in ["\u{a0}", "\u{2003}"] {
+            assert!(matches!(CommonRef::try_new(raw), Err(CommonRefError::Domain(_))));
+        }
+    }
+
+    #[verin::domain(non_empty, chars(0..=1), bytes(1..=4))]
+    #[derive(Debug)]
+    struct Scalar(String);
+
+    #[test]
+    fn earlier_check_sets_lower_byte_bound() {
+        for (raw, valid) in [("", false), ("a", true), ("🦀", true), ("ab", false)] {
+            let empty = match Scalar::try_new(raw.to_owned()) {
+                Ok(_) => None,
+                Err(ScalarError::Empty) => Some(true),
+                Err(ScalarError::CharLen { actual: _ }) => Some(false),
+            };
+            assert_eq!(empty, (!valid).then_some(raw.is_empty()));
+        }
+    }
+
+    #[test]
+    fn all_scalar_widths_and_whitespace() {
+        let mut total = 0;
+        for ch in char::MIN..=char::MAX {
+            let mut buf = [0; 4];
+            let raw = &*ch.encode_utf8(&mut buf);
+            assert!(OneRef::try_new(raw).is_ok());
+            assert_eq!(Three::try_from(raw).is_ok(), raw.len() <= 3);
+            assert_eq!(JointRef::try_new(raw).is_ok(), ch == 'A');
+            assert_eq!(AccentRef::try_new(raw).is_ok(), ch == 'é');
+            assert!(BlankRef::try_new(raw).is_err());
+            assert_eq!(ByteRef::try_new(raw).is_ok(), ch == 'A');
+            assert_eq!(AnyRef::try_new(raw).is_ok(), !ch.is_whitespace());
+            assert_eq!(
+                PieceRef::try_new(raw).is_ok(),
+                !ch.is_ascii_control() && !matches!(ch, '.' | '/' | '\\')
+            );
+            total += 1;
+        }
+        assert_eq!(total, 1_112_064);
+        for raw in ["", "A", "é", "猫", "🦀", "AA"] {
+            assert_eq!(One::schema().denotes_str(raw), raw.chars().count() == 1);
+        }
+    }
+
+    #[test]
+    fn short_strings_preserve_order_and_normalization() {
+        let alphabet = ["", "a", "A", "b", " ", "\u{a0}", "é", "猫", "🦀", ".", "/", "\\"];
+        for a in alphabet {
+            for b in alphabet {
+                for c in alphabet {
+                    let raw = [a, b, c].concat();
+                    let s = raw.as_str();
+                    let valid_path = (1..=4).contains(&s.len())
+                        && !s.contains('\\')
+                        && s.split('/').all(|part| !matches!(part, "" | "." | ".."));
+                    assert_eq!(PieceRef::try_new(s).is_ok(), valid_path);
+                    assert_eq!(Piece::try_from(s).is_ok(), valid_path);
+                    assert_eq!(One::try_from(s).is_ok(), s.chars().count() == 1);
+                    assert_eq!(JointRef::try_new(s).is_ok(), s == "A");
+                    assert_eq!(Joint::try_from(s).is_ok(), s.eq_ignore_ascii_case("A"));
+                    assert_eq!(AccentRef::try_new(s).is_ok(), s == "é");
+                    assert_eq!(Accent::try_from(s).is_ok(), s.trim() == "é");
+                    assert_eq!(BlankRef::try_new(s).is_ok(), s.is_empty());
+                    assert_eq!(Blank::try_from(s).is_ok(), s.trim().is_empty());
+                    assert_eq!(ByteRef::try_new(s).is_ok(), s == "A");
+                    assert_eq!(Byte::try_from(s).is_ok(), s.trim() == "A");
+                }
+            }
+        }
+    }
+}

@@ -24,6 +24,7 @@ pub enum StrNorm {
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(Clone)]
 pub enum CharAtom {
     AsciiUppercase,
     AsciiLowercase,
@@ -37,6 +38,7 @@ pub enum CharAtom {
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(Clone)]
 pub enum StrPredSpec {
     Chars(UsizeBound, UsizeBound),
     Bytes(UsizeBound, UsizeBound),
@@ -518,6 +520,7 @@ struct CompiledPred {
 }
 
 struct StrBinders<'a> {
+    empty: Option<BuiltinVariantKey>,
     fmt: &'a Ident,
     err: &'a Ident,
     actual: &'a Ident,
@@ -535,6 +538,13 @@ fn compile_path_pred(
     let err_var = binders.err;
     let byte_offset_var = binders.byte_offset;
     let byte_var = binders.byte;
+    // The kernel predicate still returns PathError; map the unreachable empty
+    // arm to the earlier length error for empty input in both Rust and Verus.
+    let empty = match binders.empty {
+        Some(BuiltinVariantKey::ByteLen) => quote!(#err_name::ByteLen { actual: 0 }),
+        Some(BuiltinVariantKey::CharLen) => quote!(#err_name::CharLen { actual: 0 }),
+        _ => quote!(#err_name::Empty),
+    };
     let p_empty = wrapper(quote!(::verin::PathError::Empty));
     let p_byte = wrapper(
         quote!(::verin::PathError::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var }),
@@ -590,7 +600,7 @@ fn compile_path_pred(
             },
         ],
         map_arms: vec![
-            quote! { #p_empty => #err_name::Empty, },
+            quote! { #p_empty => #empty, },
             quote! { #p_byte => #err_name::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var }, },
             quote! { #p_abs => #err_name::AbsoluteRoot, },
             quote! { #p_eseg => #err_name::EmptySegment, },
@@ -599,7 +609,7 @@ fn compile_path_pred(
         ],
         map_fn: quote! {
             |#err_var| match #err_var {
-                ::verin::PathError::Empty => #err_name::Empty,
+                ::verin::PathError::Empty => #empty,
                 ::verin::PathError::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var } => {
                     #err_name::ForbiddenByte { byte_offset: #byte_offset_var, byte: #byte_var }
                 }
@@ -834,7 +844,7 @@ fn compile_single_pred(
 
 fn compile_pred_list(
     first: &StrPredSpec,
-    rest: &[&StrPredSpec],
+    rest: &[StrPredSpec],
     owner: &Ident,
     err_name: &Ident,
     binders: &StrBinders<'_>,
@@ -1002,7 +1012,7 @@ fn single_pred_implies_post(pred: &StrPredSpec, post: PostAtomKind) -> bool {
 
 fn witness_for_single_post(
     first: &StrPredSpec,
-    rest: &[&StrPredSpec],
+    rest: &[StrPredSpec],
     post: PostAtomKind,
 ) -> Option<TokenStream> {
     let [next, tail @ ..] = rest else {
@@ -1020,7 +1030,7 @@ fn witness_for_single_post(
 
 fn plan_implied_post_witness(
     first: &StrPredSpec,
-    rest: &[&StrPredSpec],
+    rest: &[StrPredSpec],
     plan: Option<&EffectiveNormPlan>,
 ) -> Option<TokenStream> {
     let trim_kind = plan.and_then(|p| p.trim).map(|t| match t {
@@ -1043,31 +1053,99 @@ fn plan_implied_post_witness(
     }
 }
 
-fn guarantees_non_empty(pred: &StrPredSpec) -> bool {
-    match pred {
-        StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => true,
-        StrPredSpec::Chars(min, _) | StrPredSpec::Bytes(min, _) => {
-            min.lit_value().is_some_and(|m| m > 0)
-        }
-        StrPredSpec::BytesEither(pair) => pair.first().min(pair.second()) > 0,
-        _ => false,
-    }
+// Track facts established by earlier checks so unreachable later error variants
+// are omitted while schemas and deserialization caps still use written clauses.
+pub(crate) struct StrPlan {
+    pub(crate) rest: Vec<StrPredSpec>,
+    empty: Option<BuiltinVariantKey>,
+    min_bytes: usize,
+    max_bytes: usize,
 }
 
-pub(crate) fn prune_redundant_non_empty<'a>(
-    first: &'a StrPredSpec,
-    rest: &'a [StrPredSpec],
-) -> Vec<&'a StrPredSpec> {
-    let mut guaranteed = guarantees_non_empty(first);
-    let mut kept = Vec::new();
-    for pred in rest {
-        if matches!(pred, StrPredSpec::NonEmpty) && guaranteed {
-            continue;
-        }
-        guaranteed |= guarantees_non_empty(pred);
-        kept.push(pred);
+impl StrPlan {
+    // Schema buckets non-ASCII literals together, so compare literals directly.
+    fn allows_literal(&self, first: &StrPredSpec, atom: &CharAtom) -> bool {
+        let CharAtom::Literal(ch) = atom else {
+            return true;
+        };
+        ch.len_utf8() <= self.max_bytes
+            && core::iter::once(first).chain(&self.rest).all(|pred| match pred {
+                StrPredSpec::EachChar(head, tail) => {
+                    core::iter::once(head).chain(tail).any(|allowed| match allowed {
+                        CharAtom::Literal(c) => c == ch,
+                        class => char_atom_charset(class).contains(*ch),
+                    })
+                }
+                _ => true,
+            })
     }
-    kept
+
+    pub(crate) fn new(first: &StrPredSpec, rest: &[StrPredSpec], narrow_literals: bool) -> Self {
+        let mut plan = Self { rest: Vec::new(), empty: None, min_bytes: 0, max_bytes: usize::MAX };
+        plan.record(first);
+        for pred in rest {
+            match pred {
+                StrPredSpec::NonEmpty if plan.empty.is_some() => continue,
+                StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
+                    if lo <= hi && *lo <= plan.min_bytes && *hi >= plan.max_bytes =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+            let mut kept = pred.clone();
+            // Narrow only the later check so earlier checks and error ordering
+            // remain identical to the written specification.
+            if let (true, StrPredSpec::EachChar(head, tail)) = (narrow_literals, &mut kept) {
+                let mut possible = core::iter::once(&*head)
+                    .chain(&*tail)
+                    .filter(|atom| plan.allows_literal(first, atom))
+                    .cloned();
+                if let Some(next) = possible.next() {
+                    *tail = possible.collect();
+                    *head = next;
+                }
+            }
+            plan.record(&kept);
+            plan.rest.push(kept);
+        }
+        plan
+    }
+
+    pub(crate) fn emits_empty(&self) -> bool {
+        self.empty == Some(BuiltinVariantKey::Empty)
+    }
+
+    fn record(&mut self, pred: &StrPredSpec) {
+        match pred {
+            StrPredSpec::NormalRelativePath | StrPredSpec::NonEmpty => {
+                self.empty.get_or_insert(BuiltinVariantKey::Empty);
+                self.min_bytes = self.min_bytes.max(1);
+            }
+            StrPredSpec::Chars(lo, hi) => {
+                let min = lo.lit_value().unwrap_or(0);
+                self.min_bytes = self.min_bytes.max(min);
+                if min > 0 {
+                    self.empty.get_or_insert(BuiltinVariantKey::CharLen);
+                }
+                self.max_bytes =
+                    self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX).saturating_mul(4));
+            }
+            StrPredSpec::Bytes(lo, hi) => {
+                if lo.lit_value().is_some_and(|min| min > 0) {
+                    self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
+                }
+                self.max_bytes = self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX));
+            }
+            StrPredSpec::BytesEither(pair) => {
+                if pair.first().min(pair.second()) > 0 {
+                    self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
+                }
+                self.max_bytes = self.max_bytes.min(pair.first().max(pair.second()));
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1141,7 +1219,13 @@ pub fn expand_string_domain_with_emit(
         &byte_mask,
         &ch_mask,
     ]);
+    let plan = StrPlan::new(
+        &args.first_pred,
+        &args.rest_preds,
+        args.borrowed.is_some() && !args.normalizers.is_empty(),
+    );
     let binders = StrBinders {
+        empty: plan.empty,
         fmt: &f_var,
         err: &err_var,
         actual: &actual_mask,
@@ -1151,17 +1235,16 @@ pub fn expand_string_domain_with_emit(
     };
     let fold_fn = crate::hygienic_ident("__verin_fold");
     let fold_ref_fn = crate::hygienic_ident("__verin_fold_ref");
-    let pruned_rest = prune_redundant_non_empty(&args.first_pred, &args.rest_preds);
     let compiled = compile_pred_list(
         &args.first_pred,
-        &pruned_rest,
+        &plan.rest,
         name,
         &err_name,
         &binders,
         &fold_fn,
         &|inner| inner,
     );
-    let fold_helper = if pruned_rest.is_empty() {
+    let fold_helper = if plan.rest.is_empty() {
         TokenStream::new()
     } else {
         let l_ty = crate::hygienic_ident("__VerinL");
@@ -1187,15 +1270,21 @@ pub fn expand_string_domain_with_emit(
     };
     let str_pred_ty = compiled.pred_ty;
     let gate_asserts = compiled.gate_assert;
-    let (err_variants, display_arms): (Vec<TokenStream>, Vec<TokenStream>) =
-        compiled.variants.into_iter().map(|spec| (spec.def, spec.display)).unzip();
+    let (err_variants, display_arms): (Vec<TokenStream>, Vec<TokenStream>) = compiled
+        .variants
+        .into_iter()
+        .filter(|spec| {
+            spec.key != VariantKey::Builtin(BuiltinVariantKey::Empty) || plan.emits_empty()
+        })
+        .map(|spec| (spec.def, spec.display))
+        .unzip();
     let map_arms = compiled.map_arms;
     let map_fn = compiled.map_fn;
 
     let norm_plan = plan_effective_normalizers(&args.normalizers);
     let post_pred_ty = norm_plan.as_ref().map(|p| p.post_pred_ty.clone());
     let implied_post_witness =
-        plan_implied_post_witness(&args.first_pred, &pruned_rest, norm_plan.as_ref());
+        plan_implied_post_witness(&args.first_pred, &plan.rest, norm_plan.as_ref());
     let carried_pred_ty = match &post_pred_ty {
         Some(post) => quote!(::verin::And<#str_pred_ty, #post>),
         None => str_pred_ty.clone(),
@@ -1363,7 +1452,7 @@ pub fn expand_string_domain_with_emit(
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
     });
-    let requires_non_empty = args.predicates().any(guarantees_non_empty);
+    let requires_non_empty = plan.empty.is_some();
     if combined_charset.is_empty() && requires_non_empty {
         return syn::Error::new(
             name.span(),
@@ -1961,6 +2050,76 @@ pub fn expand_string_domain_with_emit(
 }
 
 #[cfg(test)]
+fn check_string_errors(n: usize, extra: char) {
+    use CharAtom::{AsciiDigit, Literal};
+    use StrPredSpec::{EachChar, NormalRelativePath};
+
+    let chars = StrPredSpec::chars_lit(n, n);
+    let samples = ["a", "é", "猫", "🦀"].map(|s| s.repeat(n));
+    let widest = samples[3].len();
+    for (min, max) in [(n, widest), (n, widest - 1), (n + 1, widest), (2, 1)] {
+        let plan = StrPlan::new(&chars, &[StrPredSpec::bytes_lit(min, max)], false);
+        assert_eq!(plan.rest.is_empty(), samples.iter().all(|s| (min..=max).contains(&s.len())));
+    }
+
+    for (min, empty) in [(0, true), (n, false)] {
+        let bytes = StrPredSpec::bytes_lit(min, widest);
+        assert_eq!(StrPlan::new(&bytes, &[NormalRelativePath], false).emits_empty(), empty);
+    }
+    for (attrs, conflict) in [
+        (quote!(chars(#n), normal_relative_path, predicate(Empty)), false),
+        (quote!(bytes(1 | 2), normal_relative_path, predicate(Empty)), false),
+        (quote!(normal_relative_path, chars(#n), predicate(Empty)), true),
+        (quote!(bytes(0..=#n), normal_relative_path, predicate(Empty)), true),
+        (quote!(chars(#n), bytes(#n..=#widest), predicate(ByteLen)), false),
+        (quote!(chars(#n), bytes(#n..=#n), predicate(ByteLen)), true),
+    ] {
+        assert_eq!(
+            crate::domain::expand(
+                attrs,
+                quote!(
+                    struct Code(String);
+                )
+            )
+            .is_err(),
+            conflict
+        );
+    }
+
+    let implied = |first: StrPredSpec, next: StrPredSpec, norm| {
+        let plan = StrPlan::new(&first, &[next], true);
+        let post = plan_effective_normalizers(&[norm]);
+        plan_implied_post_witness(&first, &plan.rest, post.as_ref()).is_some()
+    };
+    for (x, y) in [('a', 'a'), ('a', 'b'), (extra, extra), ('a', extra)] {
+        let left = EachChar(Literal('A'), vec![Literal(x)]);
+        let right = EachChar(Literal(y), vec![Literal('A')]);
+        let canonical = ["A".to_owned(), x.to_string()]
+            .iter()
+            .filter(|s| s.starts_with('A') || s.starts_with(y))
+            .all(|s| s.to_ascii_uppercase() == *s);
+        assert_eq!(implied(left, right, StrNorm::AsciiUppercase), canonical);
+    }
+    for cap in [1, 2] {
+        for ch in ['\u{a0}', '\u{b}', ' '] {
+            let first = StrPredSpec::bytes_lit(1, cap);
+            let second = EachChar(Literal('A'), vec![Literal(ch)]);
+            let canonical = ["A".to_owned(), ch.to_string()]
+                .iter()
+                .filter(|s| s.len() <= cap)
+                .all(|s| s.trim() == s);
+            assert_eq!(implied(first, second, StrNorm::Trim), canonical);
+        }
+    }
+    let digits = EachChar(AsciiDigit, vec![Literal('é')]);
+    let subset = EachChar(AsciiDigit, vec![Literal('0'), Literal('\u{a0}')]);
+    assert!(implied(digits, subset, StrNorm::Trim));
+    let disjoint = EachChar(Literal('b'), vec![]);
+    let plan = StrPlan::new(&EachChar(Literal('a'), vec![]), std::slice::from_ref(&disjoint), true);
+    assert_eq!(plan.rest, [disjoint]);
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod builtin_variant_key {
@@ -2290,6 +2449,11 @@ mod tests {
         use quote::format_ident;
 
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        #[test]
+        fn keeps_only_reachable_string_error_variants() {
+            super::super::check_string_errors(1, 'é');
+        }
 
         #[test]
         #[allow(clippy::too_many_lines)]
@@ -3885,6 +4049,25 @@ mod proptests {
         use quote::format_ident;
 
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        #[test]
+        fn string_error_pruning_agrees_with_rust_strings() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(1usize..=8, any::<char>()), |(n, ch)| {
+                    super::super::check_string_errors(n, ch);
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {

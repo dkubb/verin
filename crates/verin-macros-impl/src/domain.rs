@@ -442,12 +442,14 @@ impl Parse for DomainArgs {
 }
 
 fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn::Result<()> {
-    let pruned_rest = crate::domain_str::prune_redundant_non_empty(first, rest);
-    let active = core::iter::once(first).chain(pruned_rest.iter().copied());
+    let plan = crate::domain_str::StrPlan::new(first, rest, false);
+    let active = core::iter::once(first).chain(&plan.rest);
     let mut builtin_names = std::collections::BTreeSet::<&'static str>::new();
     for spec in active.clone() {
         for &key in spec.builtin_variant_keys() {
-            builtin_names.insert(key.as_str());
+            if key != crate::domain_str::BuiltinVariantKey::Empty || plan.emits_empty() {
+                builtin_names.insert(key.as_str());
+            }
         }
     }
     let mut seen_custom = std::collections::BTreeSet::<String>::new();
