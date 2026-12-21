@@ -1882,6 +1882,7 @@ pub fn proof_kernel_index_roundtrip(raw: usize, array: &[u64; 4]) -> (out: Optio
 pub fn proof_kernel_one_sided_bounds(a: u8, b: i32) -> (out: Option<(u8, i32)>)
     ensures
         out matches Some((x, y)) ==> (x == a && y == b && (x as int) <= 100 && (y as int) >= 1),
+        out matches None ==> ((a as int) > 100 || (b as int) < 1),
 {
     let r1 = Refined::<u8, AtMost<100>>::const_try_new(a);
     let r2 = Refined::<i32, AtLeast<1>>::const_try_new(b);
