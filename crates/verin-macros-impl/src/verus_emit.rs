@@ -1010,12 +1010,7 @@ pub(crate) fn collect_token_idents(
     }
 }
 
-fn is_direct_owner_receiver(
-    items: &[TokenTree],
-    head_idx: usize,
-    owner_raw: &str,
-    match_self: bool,
-) -> bool {
+fn is_direct_owner_receiver(items: &[TokenTree], head_idx: usize, owners: &[String]) -> bool {
     let TokenTree::Ident(head) = &items[head_idx] else {
         return false;
     };
@@ -1023,9 +1018,9 @@ fn is_direct_owner_receiver(
     let preceded_by_colon =
         head_idx > 0 && matches!(&items[head_idx - 1], TokenTree::Punct(p) if p.as_char() == ':');
     if !preceded_by_colon {
-        return (match_self && head_raw == "Self") || head_raw == owner_raw;
+        return owners.contains(&head_raw);
     }
-    head_raw == owner_raw
+    owners.contains(&head_raw)
         && head_idx >= 3
         && matches!(
             (&items[head_idx - 3], &items[head_idx - 2]),
@@ -1037,13 +1032,17 @@ fn is_direct_owner_receiver(
             && matches!(&items[head_idx - 4], TokenTree::Punct(p) if p.as_char() == ':'))
 }
 
+/// Collect associated method names that `tokens` may invoke on any of `owners`.
+///
+/// Angle-bracketed calls `<T>::method` are collected unless `T` is a bare
+/// identifier matching one of `others`; path-qualified or arbitrary aliases in
+/// brackets cannot be resolved by a proc macro and remain reserved on both.
 fn collect_owner_method_idents(
     tokens: TokenStream,
-    owner_name: &Ident,
-    match_self: bool,
+    owners: &[String],
+    others: &[String],
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    let owner_raw = crate::unraw_ident(owner_name);
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut i = 0;
     while i < items.len() {
@@ -1054,7 +1053,7 @@ fn collect_owner_method_idents(
         ) = (items.get(i + 1), items.get(i + 2), items.get(i + 3))
             && c1.as_char() == ':'
             && c2.as_char() == ':'
-            && is_direct_owner_receiver(&items, i, &owner_raw, match_self)
+            && is_direct_owner_receiver(&items, i, owners)
         {
             out.insert(crate::unraw_ident(method));
         }
@@ -1065,33 +1064,52 @@ fn collect_owner_method_idents(
             Some(TokenTree::Ident(method)),
         ) = (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3))
         {
-            let is_arrow = i > 0
-                && matches!(&items[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '-' | '='));
-            if gt.as_char() == '>' && !is_arrow && c1.as_char() == ':' && c2.as_char() == ':' {
-                let is_angle_self = !match_self
-                    && matches!(
-                        &items[..i],
-                        [.., TokenTree::Punct(lt), TokenTree::Ident(id)]
-                            if lt.as_char() == '<' && crate::unraw_ident(id) == "Self"
-                    );
-                if !is_angle_self {
-                    out.insert(crate::unraw_ident(method));
-                }
+            let before = &items[..i];
+            let is_arrow = matches!(
+                before,
+                [.., TokenTree::Punct(p)] if matches!(p.as_char(), '-' | '=')
+            );
+            let is_other = matches!(
+                before,
+                [.., TokenTree::Punct(lt), TokenTree::Ident(id)]
+                    if lt.as_char() == '<' && others.contains(&crate::unraw_ident(id))
+            );
+            if gt.as_char() == '>'
+                && !is_arrow
+                && !is_other
+                && c1.as_char() == ':'
+                && c2.as_char() == ':'
+            {
+                out.insert(crate::unraw_ident(method));
             }
         }
         if let TokenTree::Group(g) = &items[i] {
-            collect_owner_method_idents(g.stream(), owner_name, match_self, out);
+            collect_owner_method_idents(g.stream(), owners, others, out);
         }
         i += 1;
     }
 }
 
-pub(crate) fn collect_self_method_idents(
+/// Collect associated method names that `tokens` may invoke on model `name`.
+pub(crate) fn collect_model_method_idents(
     tokens: TokenStream,
-    self_name: &Ident,
+    name: &Ident,
+    err_name: &Ident,
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    collect_owner_method_idents(tokens, self_name, true, out);
+    let model = ["Self".to_owned(), crate::unraw_ident(name)];
+    collect_owner_method_idents(tokens, &model, &[crate::unraw_ident(err_name)], out);
+}
+
+/// Collect associated method names that `tokens` may invoke on error `err_name`.
+fn collect_error_method_idents(
+    tokens: TokenStream,
+    name: &Ident,
+    err_name: &Ident,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let model = ["Self".to_owned(), crate::unraw_ident(name)];
+    collect_owner_method_idents(tokens, &[crate::unraw_ident(err_name)], &model, out);
 }
 
 pub(crate) fn allocate_model_spec_getters(
@@ -1165,8 +1183,8 @@ pub fn emit_model_verus(
     );
     let mut spec_getter_reserved = field_names;
     for c in checks {
-        collect_self_method_idents(c.exec_expr.clone(), name, &mut spec_getter_reserved);
-        collect_self_method_idents(c.spec_expr.clone(), name, &mut spec_getter_reserved);
+        collect_model_method_idents(c.exec_expr.clone(), name, err_name, &mut spec_getter_reserved);
+        collect_model_method_idents(c.spec_expr.clone(), name, err_name, &mut spec_getter_reserved);
     }
     let spec_getters = allocate_model_spec_getters(field_idents, &spec_getter_reserved);
     let mut method_reserved = spec_getter_reserved;
@@ -1450,8 +1468,8 @@ pub fn emit_model_verus(
     }
     for c in checks {
         err_reserved.insert(crate::unraw_ident(c.variant));
-        collect_owner_method_idents(c.exec_expr.clone(), err_name, false, &mut err_reserved);
-        collect_owner_method_idents(c.spec_expr.clone(), err_name, false, &mut err_reserved);
+        collect_error_method_idents(c.exec_expr.clone(), name, err_name, &mut err_reserved);
+        collect_error_method_idents(c.spec_expr.clone(), name, err_name, &mut err_reserved);
     }
     let has_err_tag_variant = err_reserved.contains("spec_err_tag");
     let has_expected_tags_variant = err_reserved.contains("spec_expected_err_tags");
@@ -3148,18 +3166,18 @@ mod tests {
         }
     }
 
-    mod collect_self_method_idents {
+    mod collect_model_method_idents {
         use std::collections::BTreeSet;
 
         use quote::{format_ident, quote};
 
-        use super::super::collect_self_method_idents;
+        use super::super::{collect_error_method_idents, collect_model_method_idents};
 
         #[test]
         fn collects_self_owner_alias_and_angle_qualified_associated_methods() {
             let owner = format_ident!("Order");
             let mut out = BTreeSet::new();
-            collect_self_method_idents(
+            collect_model_method_idents(
                 quote!(
                     free_spec(
                         Self::spec_a,
@@ -3186,6 +3204,7 @@ mod tests {
                     )
                 ),
                 &owner,
+                &format_ident!("OrderError"),
                 &mut out,
             );
             assert!(out.contains("spec_a"));
@@ -3212,20 +3231,48 @@ mod tests {
 
             let lower_owner = format_ident!("order");
             let mut lower_out = BTreeSet::new();
-            collect_self_method_idents(
+            collect_model_method_idents(
                 quote!(::order::spec_abs_lead),
                 &lower_owner,
+                &format_ident!("OrderError"),
                 &mut lower_out,
             );
-            collect_self_method_idents(
+            collect_model_method_idents(
                 quote!(>::spec_lead, order::spec_low, self + : order::spec_single_colon),
                 &lower_owner,
+                &format_ident!("OrderError"),
                 &mut lower_out,
             );
             assert!(lower_out.contains("spec_lead"));
             assert!(lower_out.contains("spec_low"));
             assert!(!lower_out.contains("spec_abs_lead"));
             assert!(!lower_out.contains("spec_single_colon"));
+        }
+
+        #[test]
+        fn assigns_bracketed_calls_to_named_owner() {
+            let name = format_ident!("Order");
+            let err_name = format_ident!("OrderError");
+            for (tokens, on_model, on_error) in [
+                (quote!(<Self>::spec_x), true, false),
+                (quote!(<Order>::spec_x), true, false),
+                (quote!(<r#Order>::spec_x), true, false),
+                (quote!(<crate::Order>::spec_x), true, true),
+                (quote!(<bridge::Order>::spec_x), true, true),
+                (quote!(<OrderError>::spec_x), false, true),
+                (quote!(<bridge::OrderError>::spec_x), true, true),
+                (quote!(<Alias>::spec_x), true, true),
+                (quote!(<crate::bridge::Alias>::spec_x), true, true),
+                (quote!(crate::other::Order::spec_x), false, false),
+                (quote!(crate::other::OrderError::spec_x), false, false),
+            ] {
+                let mut model = BTreeSet::new();
+                let mut error = BTreeSet::new();
+                collect_model_method_idents(tokens.clone(), &name, &err_name, &mut model);
+                collect_error_method_idents(tokens.clone(), &name, &err_name, &mut error);
+                assert_eq!(model.contains("spec_x"), on_model, "{tokens}");
+                assert_eq!(error.contains("spec_x"), on_error, "{tokens}");
+            }
         }
     }
 
@@ -5087,6 +5134,48 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod collect_model_method_idents {
+        use std::collections::BTreeSet;
+
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::{collect_error_method_idents, collect_model_method_idents};
+
+        proptest! {
+            #[test]
+            fn reserves_method_only_where_receiver_can_match(
+                receiver in 0_usize..3,
+                bracketed in any::<bool>(),
+                rooted in any::<bool>(),
+                nested in any::<bool>(),
+                suffix in "[a-z][a-z0-9]{0,6}",
+            ) {
+                let name = format_ident!("Row{suffix}");
+                let err_name = format_ident!("Row{suffix}Error");
+                let alias = format_ident!("Alias{suffix}");
+                let method = format_ident!("spec_{suffix}");
+                let ty = [&name, &err_name, &alias][receiver];
+                let path = if rooted { quote!(crate::#ty) } else { quote!(#ty) };
+                let mut tokens =
+                    if bracketed { quote!(<#path>::#method) } else { quote!(#path::#method) };
+                if nested {
+                    tokens = quote!(call(|value| -> bool { #tokens(value) }));
+                }
+                let mut model = BTreeSet::new();
+                let mut error = BTreeSet::new();
+                collect_model_method_idents(tokens.clone(), &name, &err_name, &mut model);
+                collect_error_method_idents(tokens, &name, &err_name, &mut error);
+                let reserved = BTreeSet::from([method.to_string()]);
+                let alias_call = bracketed && (rooted || receiver == 2);
+                prop_assert_eq!(model == reserved, receiver == 0 || alias_call);
+                prop_assert_eq!(error == reserved, receiver == 1 || alias_call);
+                prop_assert!(model.is_empty() || model == reserved);
+                prop_assert!(error.is_empty() || error == reserved);
+            }
+        }
+    }
+
     mod collect_token_idents {
         use std::collections::BTreeSet;
 

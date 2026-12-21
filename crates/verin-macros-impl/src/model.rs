@@ -971,14 +971,16 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 crate::verus_emit::collect_token_idents(expr.clone(), &mut plain_reserved);
             }
             CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
-                crate::verus_emit::collect_self_method_idents(
+                crate::verus_emit::collect_model_method_idents(
                     exec_expr.clone(),
                     name,
+                    &err_name,
                     &mut verus_method_reserved,
                 );
-                crate::verus_emit::collect_self_method_idents(
+                crate::verus_emit::collect_model_method_idents(
                     spec_expr.clone(),
                     name,
+                    &err_name,
                     &mut verus_method_reserved,
                 );
                 crate::verus_emit::collect_token_idents(exec_expr.clone(), &mut plain_reserved);

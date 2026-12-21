@@ -4757,3 +4757,172 @@ pub mod deprecated_members {
         Legacy,
     }
 }
+
+/// Bracketed callbacks reserve generated methods only on the owner they name.
+pub mod bracketed_owners {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::int;
+
+    verin::verus! {
+        impl OnModel {
+            /// Named like a generated method on the error type.
+            pub open spec fn spec_err_tag(v: u8) -> bool { v % 2 == 0 }
+
+            /// Runtime twin of `spec_err_tag`.
+            pub fn check(v: &u8) -> (out: bool)
+                ensures out == Self::spec_err_tag(*v),
+            {
+                *v % 2 == 0
+            }
+        }
+
+        impl OnErrorError {
+            /// Named like a generated getter on the model type.
+            pub open spec fn spec_nz(v: u8) -> bool { v % 2 == 0 }
+
+            /// Runtime twin of `spec_nz`.
+            pub fn check(v: &u8) -> (out: bool)
+                ensures out == Self::spec_nz(*v),
+            {
+                *v % 2 == 0
+            }
+        }
+
+        impl OnAliasError {
+            /// Named like a generated method on the error type itself.
+            pub open spec fn spec_err_tag(v: u8) -> bool { v % 2 == 0 }
+
+            /// Runtime twin of `spec_err_tag`.
+            pub fn check(v: &u8) -> (out: bool)
+                ensures out == Self::spec_err_tag(*v),
+            {
+                *v % 2 == 0
+            }
+        }
+
+        impl OnInverse {
+            /// Named like a generated getter on the model type itself.
+            pub open spec fn spec_nz(v: u8) -> bool { v % 2 == 0 }
+
+            /// Runtime twin of `spec_nz`.
+            pub fn check(v: &u8) -> (out: bool)
+                ensures out == Self::spec_nz(*v),
+            {
+                *v % 2 == 0
+            }
+        }
+
+        /// The error type retains `spec_err_tag`.
+        pub open spec fn tag(e: OnModelError) -> int { OnModelError::spec_err_tag(e) }
+
+        /// The model retains `spec_nz`.
+        pub fn read(m: &OnError) -> (out: u8)
+            ensures out == m.spec_nz(),
+        {
+            *m.nz()
+        }
+    }
+
+    /// Model whose callback belongs to the model itself.
+    #[verin::model]
+    #[verin::check(Odd, "must be even", exec = OnModel::check, spec = <OnModel>::spec_err_tag)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct OnModel {
+        nz: u8,
+    }
+
+    /// Model whose callback belongs to the error type.
+    #[verin::model]
+    #[verin::check(Odd, "must be even", exec = OnErrorError::check, spec = <OnErrorError>::spec_nz)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct OnError {
+        nz: u8,
+    }
+
+    /// Cross-named type aliases pointing to the opposite type.
+    pub mod bridge {
+        /// Alias for the error type.
+        pub type OnAlias = super::OnAliasError;
+        /// Alias for the model type.
+        pub type OnInverseError = super::OnInverse;
+    }
+
+    /// Callback belongs to the error type via a path-qualified alias ending in the model's name.
+    #[verin::model]
+    #[verin::check(Odd, "must be even", exec = OnAliasError::check, spec = <bridge::OnAlias>::spec_err_tag)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct OnAlias {
+        nz: u8,
+    }
+
+    /// Callback belongs to the model via a path-qualified alias ending in the error's name.
+    #[verin::model]
+    #[verin::check(Odd, "must be even", exec = OnInverse::check, spec = <bridge::OnInverseError>::spec_nz)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct OnInverse {
+        nz: u8,
+    }
+}
+
+/// Root module sharing a name with a nested model.
+#[allow(non_snake_case)]
+pub mod Sample {
+    verin::verus! {
+        /// Free spec predicate in a same-name root module.
+        pub open spec fn spec_n(n: u8) -> bool { n > 0 }
+
+        /// Runtime check matching `spec_n`.
+        pub fn positive(n: &u8) -> (ok: bool)
+            ensures ok == spec_n(*n),
+        { *n > 0 }
+    }
+}
+
+/// Recommended spellings for same-name root modules (`use ... as`) and `Self::`.
+pub mod callback_paths {
+    use crate::Sample as rules;
+
+    /// Free callbacks imported under an alias leave generated model getters intact.
+    #[verin::model]
+    #[verin::check(Zero, "positive", exec = rules::positive, spec = rules::spec_n)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Sample {
+        n: u8,
+    }
+
+    /// Associated `Self::` callbacks reserve both generated names cleanly.
+    #[verin::model]
+    #[verin::check(Zero, "positive", exec = Self::positive, spec = Self::spec_n)]
+    #[verin::check(Large, "below ten", exec = Self::small, spec = Self::spec_invariant)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Count {
+        n: u8,
+    }
+
+    verin::verus! {
+        impl Count {
+            /// Lower-bound predicate.
+            pub open spec fn spec_n(n: u8) -> bool { n > 0 }
+
+            /// Upper-bound predicate.
+            pub open spec fn spec_invariant(n: u8) -> bool { n < 10 }
+
+            /// Runtime check for `spec_n`.
+            pub fn positive(n: &u8) -> (ok: bool)
+                ensures ok == Self::spec_n(*n),
+            { *n > 0 }
+
+            /// Runtime check for `spec_invariant`.
+            pub fn small(n: &u8) -> (ok: bool)
+                ensures ok == Self::spec_invariant(*n),
+            { *n < 10 }
+        }
+
+        /// Both models expose their expected spec getters and invariants.
+        pub fn read(a: &Sample, b: &Count) -> (pair: (u8, u8))
+            ensures
+                pair.0 == a.spec_n(), a.spec_invariant(),
+                pair.1 == b.spec_n_(), b.spec_invariant_(),
+        { (*a.n(), *b.n()) }
+    }
+}

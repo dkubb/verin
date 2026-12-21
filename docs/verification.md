@@ -143,13 +143,17 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       `BytePatch`, `VerifiedRecord`, and `BoundedWindow`, sealed by
       `ModelSeal` against unvalidated construction). Under Verus, verified
       models expose inherent `spec_<field>(&self)` accessors and
-      `spec_invariant(&self)` (automatically avoiding collisions with `Self::`,
-      `Owner::`, `self::Owner::`, `crate::Owner::`, and `<Alias>::` associated
-      callbacks without capitalization heuristics, so free functions in
-      uppercase modules such as `Helpers::spec_nz` never rename getters; write
-      `<Alias>::method` for local, non-ASCII, or re-exported type aliases), and
-      emit `<Model>Error::spec_err_tag` / `spec_expected_err_tags` unless a
-      variant or callback on `<Model>Error` uses those names.
+      `spec_invariant(&self)`. The macro recognizes `Self::`, `Owner::`,
+      `self::Owner::`, and `crate::Owner::` as the declaring type; use
+      `<Alias>::method` for a type alias. Because proc macros cannot resolve
+      paths, a longer path like `crate::orders::Owner::spec_n` is not treated as
+      the declaring type (write `Self::spec_n` or `Self::spec_invariant`
+      instead), while `crate::Sample::spec_n` can hide a getter when a root
+      module shares the model's name (alias the module with
+      `use crate::Sample as rules;` and call `rules::spec_n`; see
+      `callback_paths` in `tests/verus_consumer`). Models also emit
+      `<Model>Error::spec_err_tag` / `spec_expected_err_tags` unless a variant
+      or callback on `<Model>Error` uses those names.
     - On a `Vec<T>` domain with only a `len` bound, Verus-verified `try_push`
       requires `T: Clone`, whereas plain Rust does not. Verus forbids mutating
       in place while the invariant is open because `Vec::push` may unwind, so
