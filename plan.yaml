@@ -1610,178 +1610,203 @@ tasks:
 - id: NH-176
   title: 'd8394455: Fix Box<str> and Cow<str> fields with optional features'
   description: 'Reference: d8394455 [WIP] Fix Box<str> and Cow<str> fields with optional features'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-175
+  evidence: 'Commit a2d9e70d (ref d8394455): Fix owned string slice model fields under optional features; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-177
   title: 'b137ae12: Fix the claim that domain errors are always reachable'
   description: 'Reference: b137ae12 [WIP] Fix the claim that domain errors are always reachable'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-176
+  evidence: 'Commit fb7006a5 (ref b137ae12): Fix documentation claims about reachable domain errors; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-178
   title: 'fed392b6: Fix generated names hiding a domain''s own'
   description: 'Reference: fed392b6 [WIP] Fix generated names hiding a domain''s own'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-177
+  evidence: 'Commit c0ee3208 (ref fed392b6): Fix generated domain names shadowing caller macros; all 10 xtask gates pass'
 - id: NH-179
   title: '9e2812c6: Fix unreachable errors after earlier string checks'
   description: 'Reference: 9e2812c6 [WIP] Fix unreachable errors after earlier string checks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-178
+  evidence: 'Commit 4b8f9613 (ref 9e2812c6): Fix unreachable error variants after earlier string checks; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-180
   title: '06c0a919: Add tests for DomainArgs clauses without macro expansion'
   description: 'Reference: 06c0a919 [WIP] Add tests for DomainArgs clauses without macro expansion'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-179
+  evidence: 'Commit 08d3f83f (ref 06c0a919): Add direct DomainArgs parser tests for emission clauses; all 10 xtask gates pass'
 - id: NH-181
   title: '6b78fda5: Fix literal suffix tests that accept a prefix match'
   description: 'Reference: 6b78fda5 [WIP] Fix literal suffix tests that accept a prefix match'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-180
+  evidence: 'Commit 52850cb8 (ref 6b78fda5): Fix literal suffix tests that miss prefix extensions; all 10 xtask gates pass'
 - id: NH-182
   title: 'ecc8f1f0: Fix the syntax test to check inside generated macro wrappers'
   description: 'Reference: ecc8f1f0 [WIP] Fix the syntax test to check inside generated macro wrappers'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-181
+  evidence: 'Commit 16c65ff7 (ref ecc8f1f0): Fix macro syntax oracle to inspect nested wrapper bodies; all 10 xtask gates pass'
 - id: NH-183
   title: '5427f125: Add tests for the Value check on every model field'
   description: 'Reference: 5427f125 [WIP] Add tests for the Value check on every model field'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-182
+  evidence: 'Commit 38da70ca (ref 5427f125): Add model expansion tests for per-field Value assertions; all 10 xtask gates pass'
 - id: NH-184
   title: '2d4bd750: Add tests for which error try_push returns if two rules fail'
   description: 'Reference: 2d4bd750 [WIP] Add tests for which error try_push returns if two rules fail'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-183
+  evidence: 'Commit ea84d748 (ref 2d4bd750): Add try_push error-precedence tests for composed Vec predicates; all 10 xtask gates pass'
 - id: NH-185
   title: 'dc5e6996: Add tests for the error order when both parts of a ratio overflow'
   description: 'Reference: dc5e6996 [WIP] Add tests for the error order when both parts of a ratio overflow'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-184
+  evidence: 'Commit a216ed18 (ref dc5e9996): Add ratio overflow-order tests for reduce_decimal_to_rational; all 10 xtask gates pass'
 - id: NH-186
   title: '39428514: Add tests that divide large powers of two by odd numbers'
   description: 'Reference: 39428514 [WIP] Add tests that divide large powers of two by odd numbers'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-185
+  evidence: 'Commit f9a7e620 (ref 39428514): Add exact division tests for large powers of two by odd divisors; all 10 xtask gates pass'
 - id: NH-187
   title: 'cab24598: Add tests for decimal intervals across the signed integer limit'
   description: 'Reference: cab24598 [WIP] Add tests for decimal intervals across the signed integer limit'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-186
+  evidence: 'Commit e966e6f4 (ref cab24598): Add decimal scale-witness tests across the signed i64 limit; all 10 xtask gates pass'
 - id: NH-188
   title: 'ecf433e0: Add tests for float bounds between adjacent representable values'
   description: 'Reference: ecf433e0 [WIP] Add tests for float bounds between adjacent representable values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-187
+  evidence: 'Commit 5c30262e (ref ecf433e0): Add float range tests between adjacent representable values; all 10 xtask gates pass'
 - id: NH-189
   title: 'd3f61de3: Add tests that catch narrowing casts of integer values'
   description: 'Reference: d3f61de3 [WIP] Add tests that catch narrowing casts of integer values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-188
+  evidence: 'Commit c7daa715 (ref d3f61de3): Add tests catching narrowing integer casts; all 10 xtask gates pass'
 - id: NH-190
   title: 'ef43f23a: Fix map key schemas that split if from then and else'
   description: 'Reference: ef43f23a [WIP] Fix map key schemas that split if from then and else'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-189
+  evidence: 'Commit 6521bceb (ref ef43f23a): Fix map key schemas splitting conditional clauses; all 10 xtask gates pass'
 - id: NH-191
   title: 'e8363215: Add tests for errors from single example directory entries'
   description: 'Reference: e8363215 [WIP] Add tests for errors from single example directory entries'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-190
+  evidence: 'Commit 58cebe82 (ref e8363215): Add tests for example directory entry read errors; all 10 xtask gates pass'
 - id: NH-192
   title: '739a2519: Add tests for which path error comes first'
   description: 'Reference: 739a2519 [WIP] Add tests for which path error comes first'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-191
+  evidence: 'Commit f334f444 (ref 739a2519): Add precedence tests for NormalRelativePath errors; all 10 xtask gates pass'
 - id: NH-193
   title: 'e6ac6434: Add String conversion tests for the standalone SourcePath'
   description: 'Reference: e6ac6434 [WIP] Add String conversion tests for the standalone SourcePath'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-192
+  evidence: 'Commit 088e4799 (ref e6ac6434): Add owned String conversion tests for standalone SourcePath; all 10 xtask gates pass'
 - id: NH-194
   title: '7606b310: Add tests that compact formats store a UUID as 16 bytes'
   description: 'Reference: 7606b310 [WIP] Add tests that compact formats store a UUID as 16 bytes'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-193
+  evidence: 'Commit 03844f52 (ref 7606b310): Add compact 16-byte UUID serde roundtrip tests; all 10 xtask gates pass'
 - id: NH-195
   title: '1995025b: Add tests for byte equality at interior offsets'
   description: 'Reference: 1995025b [WIP] Add tests for byte equality at interior offsets'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-194
+  evidence: 'Commit 51a91560 (ref 1995025b): Add interior byte-offset equality tests for bytes_eq; all 10 xtask gates pass'
 - id: NH-196
   title: '7bfb57f3: Fix shell scripts missed behind env -S'
   description: 'Reference: 7bfb57f3 [WIP] Fix shell scripts missed behind env -S'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-195
+  evidence: 'Commit c8ada336 (ref 7bfb57f3): Fix shell shebang parsing behind env -S; all 10 xtask gates pass'
 - id: NH-197
   title: '3d186819: Fix success reported after failed stdin writes'
   description: 'Reference: 3d186819 [WIP] Fix success reported after failed stdin writes'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-196
+  evidence: 'Commit 63dfede1 (ref 3d186819): Fix xtask reporting success after failed stdin writes; all 10 xtask gates pass'
 - id: NH-198
   title: 'd2920b50: Fix scratch files taken over from another run'
   description: 'Reference: d2920b50 [WIP] Fix scratch files taken over from another run'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-197
+  evidence: 'Commit 1c069c3b (ref d2920b50): Fix scratch file guards adopting pre-existing paths; all 10 xtask gates pass'
 - id: NH-199
   title: '719558a5: Fix Markdown file names changed by the docs task'
   description: 'Reference: 719558a5 [WIP] Fix Markdown file names changed by the docs task'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-198
+  evidence: 'Commit 449674b0 (ref 719558a5): Fix Markdown path mangling in the xtask docs check; all 10 xtask gates pass'
 - id: NH-200
   title: '0be967e3: Fix example bundle reading a different file'
   description: 'Reference: 0be967e3 [WIP] Fix example bundle reading a different file'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-199
+  evidence: 'Commit 4b569548 (ref 0be967e3): Fix example bundle substituting nested files on backslash names; all 10 xtask gates pass'
 - id: NH-201
   title: '1abda293: Fix Self beside an imported name of the type'
   description: 'Reference: 1abda293 [WIP] Fix Self beside an imported name of the type'
