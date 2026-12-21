@@ -2287,6 +2287,8 @@ struct SubsetShrink {
     active: usize,
     del_cursor: usize,
     item_cursor: usize,
+    /// Item index visited at each `item_cursor` step; empty uses index order.
+    order: Vec<usize>,
     last: Option<ShrinkOp>,
 }
 
@@ -2298,6 +2300,7 @@ impl SubsetShrink {
             active: len,
             del_cursor: 0,
             item_cursor: 0,
+            order: Vec::new(),
             last: None,
         }
     }
@@ -2323,7 +2326,7 @@ impl SubsetShrink {
 
     fn next_included_from_item_cursor(&mut self) -> Option<usize> {
         while self.item_cursor < self.included.len() {
-            let idx = self.item_cursor;
+            let idx = self.order.get(self.item_cursor).copied().unwrap_or(self.item_cursor);
             if self.included[idx] {
                 return Some(idx);
             }
@@ -2394,6 +2397,13 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
         is_valid: VecValidFn<T>,
     ) -> Self {
         Self { items: VecItems::new(trees, min_len), is_valid }
+    }
+
+    /// Shrink items in `order` (smallest key to largest) so smaller items free
+    /// keys before larger items try to move into them.
+    fn in_order(mut self, order: Vec<usize>) -> Self {
+        self.items.shrink.order = order;
+        self
     }
 
     /// Offers the value that `trees[idx]` just stepped to. When that value
@@ -2560,13 +2570,18 @@ impl<T: Ord + core::fmt::Debug + 'static> Strategy for DistinctVecStrategy<T> {
                 first_seen.entry(val).or_insert((attempts, tree));
                 attempts += 1;
             }
-            let mut ordered: Vec<(usize, Box<dyn ValueTree<Value = T>>)> =
-                first_seen.into_values().collect();
-            ordered.sort_unstable_by_key(|(i, _)| *i);
-            let trees: Vec<Box<dyn ValueTree<Value = T>>> =
-                ordered.into_iter().map(|(_, t)| t).collect();
-            check_min_cardinality(trees.len(), self.min_len)
-                .map(|()| DistinctVecTree::new(trees, self.min_len, Box::new(all_distinct_ord)))
+            let mut drawn: Vec<_> = first_seen.into_values().enumerate().collect();
+            drawn.sort_unstable_by_key(|&(_, (attempt, _))| attempt);
+            let mut order = alloc::vec![0; drawn.len()];
+            let mut trees = Vec::with_capacity(drawn.len());
+            for (rank, (_, tree)) in drawn {
+                order[rank] = trees.len();
+                trees.push(tree);
+            }
+            check_min_cardinality(trees.len(), self.min_len).map(|()| {
+                DistinctVecTree::new(trees, self.min_len, Box::new(all_distinct_ord))
+                    .in_order(order)
+            })
         })
     }
 }
@@ -2625,6 +2640,7 @@ where
                         items.iter().all(|item| seen.insert((key_fn)(item)))
                     }),
                 )
+                .in_order(order)
             })
         })
     }
@@ -3007,6 +3023,7 @@ struct DistinctPredVecStrategy<T> {
     multiple: bool,
     is_fresh: fn(&Vec<T>) -> bool,
     is_valid: fn(&Vec<T>) -> bool,
+    order: fn(&Vec<T>) -> Option<Vec<usize>>,
 }
 
 impl<T> core::fmt::Debug for DistinctPredVecStrategy<T> {
@@ -3055,8 +3072,10 @@ where
                     trees.extend(fresh.then_some(tree));
                 }
             }
-            check_min_cardinality(trees.len(), self.min_len)
-                .map(|()| DistinctVecTree::new(trees, self.min_len, Box::new(self.is_valid)))
+            check_min_cardinality(trees.len(), self.min_len).map(|()| {
+                DistinctVecTree::new(trees, self.min_len, Box::new(self.is_valid))
+                    .in_order((self.order)(&vals).unwrap_or_default())
+            })
         })
     }
 }
@@ -3067,6 +3086,7 @@ fn raw_vec_schema_strategy<T>(
     multiple: bool,
     is_fresh: fn(&Vec<T>) -> bool,
     is_valid: fn(&Vec<T>) -> bool,
+    order: fn(&Vec<T>) -> Option<Vec<usize>>,
 ) -> BoxedStrategy<Vec<T>>
 where
     T: Arbitrary + core::fmt::Debug + 'static,
@@ -3089,6 +3109,7 @@ where
                         multiple,
                         is_fresh,
                         is_valid,
+                        order,
                     }
                     .boxed(),
                     min_len,
@@ -3116,6 +3137,7 @@ where
             P::__VEC_PROJECTIONS > 1,
             P::__vec_last_is_fresh,
             |v| P::check(v).is_ok(),
+            P::__vec_order,
         )
         .prop_filter_map("admissible refined vec", |v| Refined::<Self, P>::try_new(v).ok())
         .boxed()
@@ -3876,6 +3898,7 @@ mod test_support {
                     multiple: false,
                     is_fresh: Distinct::__vec_last_is_fresh,
                     is_valid: super::super::all_distinct_ord,
+                    order: Distinct::__vec_order,
                 };
                 assert_eq!(refined.new_tree(&mut r).unwrap().current(), [first, !first]);
                 assert_eq!(keys.draws.replace(0), 1);
@@ -4236,6 +4259,7 @@ mod test_support {
                 multiple: <Constant as crate::PredicateSchema<Vec<u8>>>::__VEC_PROJECTIONS > 1,
                 is_fresh: |xs| xs.len() == 1,
                 is_valid: super::super::all_distinct_ord,
+                order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
             };
             assert!(single.new_tree(&mut runner(seed)).is_err());
             assert_eq!(calls.get(), 64);
@@ -4271,6 +4295,7 @@ mod test_support {
                     })
                 },
                 is_valid: super::scripted::probe_keys_distinct,
+                order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
             };
             assert_eq!(
                 triple.new_tree(&mut runner(seed)).unwrap().current(),
@@ -5211,6 +5236,199 @@ mod test_support {
             let target = 1 + pick.index(expected.len());
             expected.truncate(target);
             (target, expected)
+        }
+    }
+
+    /// Three-bit rows whose real `bool` children each clear one bit per step.
+    pub mod bit_rows {
+        use alloc::collections::BTreeSet;
+        use alloc::vec::Vec;
+        use core::cell::Cell;
+
+        use proptest::arbitrary::any;
+        use proptest::strategy::{BoxedStrategy, Just, NewTree, Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngSeed, TestCaseError, TestRunner};
+
+        use super::super::{
+            DistinctByVecStrategy, DistinctPredVecStrategy, DistinctVecStrategy, RefinedSample,
+        };
+        use crate::{
+            And, Distinct, DistinctBy, DistinctChecker, DuplicateError, LenItems, Predicate,
+            PredicateSchema, check_distinct_by,
+        };
+
+        type Row = (bool, bool, bool);
+
+        fn code((a, b, c): Row) -> u8 {
+            4 * u8::from(a) + 2 * u8::from(b) + u8::from(c)
+        }
+
+        fn runner(seed: u64) -> TestRunner {
+            TestRunner::new(Config {
+                rng_seed: RngSeed::Fixed(seed),
+                failure_persistence: None,
+                max_shrink_iters: 256,
+                max_shrink_time: 0,
+                ..Config::default()
+            })
+        }
+
+        /// A seed of the standard row strategy for each code.
+        pub fn seeds() -> Vec<u64> {
+            (0..8)
+                .map(|want| {
+                    (0..256)
+                        .find(|&seed| {
+                            let row = any::<Row>().new_tree(&mut runner(seed)).unwrap();
+                            code(row.current()) == want
+                        })
+                        .unwrap()
+                })
+                .collect()
+        }
+
+        /// Draws the rows with the given codes, one per `new_tree` call.
+        #[derive(Debug)]
+        struct Rows {
+            draws: Vec<u64>,
+            next: Cell<usize>,
+        }
+
+        impl Strategy for Rows {
+            type Tree = <BoxedStrategy<Row> as Strategy>::Tree;
+            type Value = Row;
+
+            fn new_tree(&self, _runner: &mut TestRunner) -> NewTree<Self> {
+                let index = self.next.replace(self.next.get() + 1);
+                any::<Row>().boxed().new_tree(&mut runner(self.draws[index]))
+            }
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        pub enum Route {
+            Whole,
+            LowBits,
+            HighBits,
+            Refined,
+            /// Whole rows and their low bits, through the predicate strategy.
+            Both,
+        }
+
+        impl Route {
+            pub const ALL: [Self; 4] = [Self::Whole, Self::LowBits, Self::HighBits, Self::Refined];
+
+            /// The bits that must differ between two rows.
+            pub const fn mask(self) -> u8 {
+                match self {
+                    Self::Whole | Self::Refined => 7,
+                    Self::LowBits | Self::Both => 3,
+                    Self::HighBits => 6,
+                }
+            }
+        }
+
+        const KEYS: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+
+        fn low_bits(row: &Row) -> &u8 {
+            &KEYS[usize::from(code(*row) & 3)]
+        }
+
+        struct LowBits;
+
+        impl DistinctChecker<Row> for LowBits {
+            fn check_distinct(rows: &[Row]) -> Result<(), DuplicateError> {
+                check_distinct_by(rows, low_bits)
+            }
+        }
+
+        pub fn legal(rows: &[u8], mask: u8) -> bool {
+            rows.iter().map(|row| row & mask).collect::<BTreeSet<_>>().len() == rows.len()
+        }
+
+        /// Every value that proptest saw while it shrank `start`, and the last
+        /// failure, with at least `min_len` rows.
+        pub fn shrink(
+            (route, seeds): (Route, &[u64]),
+            start: &[u8],
+            min_len: usize,
+            fails: &dyn Fn(&[u8]) -> bool,
+        ) -> (Vec<Vec<u8>>, Vec<u8>) {
+            type Known = And<LenItems<0, 8>, Distinct>;
+            type Mixed = And<Distinct, DistinctBy<LowBits>>;
+            let len_strat = Just(start.len()).boxed();
+            let draws = start.iter().map(|&row| seeds[usize::from(row)]).collect();
+            let elem_strat = Rows { draws, next: Cell::new(0) }.boxed();
+            let by = |key_fn: fn(&Row) -> &u8, len_strat, elem_strat| {
+                DistinctByVecStrategy {
+                    len_strat,
+                    elem_strat,
+                    min_len,
+                    key_fn,
+                    _key: core::marker::PhantomData,
+                }
+                .boxed()
+            };
+            let strategy = match route {
+                Route::Whole => DistinctVecStrategy { len_strat, elem_strat, min_len }.boxed(),
+                Route::LowBits => by(low_bits, len_strat, elem_strat),
+                Route::HighBits => {
+                    by(|row| &KEYS[usize::from(code(*row) & 6)], len_strat, elem_strat)
+                }
+                Route::Refined => DistinctPredVecStrategy {
+                    len_strat,
+                    elem_strat,
+                    min_len,
+                    multiple: false,
+                    is_fresh: Known::__vec_last_is_fresh,
+                    is_valid: super::super::all_distinct_ord,
+                    order: Known::__vec_order,
+                }
+                .boxed(),
+                Route::Both => DistinctPredVecStrategy {
+                    len_strat,
+                    elem_strat,
+                    min_len,
+                    multiple: false,
+                    is_fresh: Mixed::__vec_last_is_fresh,
+                    is_valid: |rows| Mixed::check(rows).is_ok(),
+                    order: Mixed::__vec_order,
+                }
+                .boxed(),
+            };
+            let mut runner = runner(0);
+            let tree = strategy.new_tree(&mut runner).unwrap();
+            let seen = core::cell::RefCell::new(Vec::new());
+            let result = runner.run_one(tree, |rows| {
+                let rows: Vec<u8> = rows.into_iter().map(code).collect();
+                let failed = fails(&rows);
+                seen.borrow_mut().push(rows);
+                if failed { Err(TestCaseError::fail("fails")) } else { Ok(()) }
+            });
+            assert!(result.is_err());
+            let seen = seen.into_inner();
+            let last = seen.iter().rfind(|rows| fails(rows)).unwrap().clone();
+            (seen, last)
+        }
+
+        /// The end of a shrink of three refined rows when every value fails.
+        pub fn refined_shrink(seed: u64) -> Vec<u8> {
+            let mut runner = runner(seed);
+            let strategy = Vec::<Row>::refined_strategy::<And<LenItems<3, 3>, Distinct>>();
+            let mut tree = strategy.new_tree(&mut runner).unwrap();
+            while tree.simplify() {}
+            tree.current().into_inner().into_iter().map(code).collect()
+        }
+
+        /// The legal rows that still fail after one more bit is cleared.
+        pub fn reductions(end: &[u8], mask: u8, fails: &dyn Fn(&[u8]) -> bool) -> Vec<Vec<u8>> {
+            (0..3 * end.len())
+                .map(|bit| {
+                    let mut next = end.to_vec();
+                    next[bit / 3] &= !(1 << (bit % 3));
+                    next
+                })
+                .filter(|next| (next != end) & legal(next, mask) & fails(next))
+                .collect()
         }
     }
 
@@ -10535,6 +10753,7 @@ mod tests {
                         multiple: false,
                         is_fresh: <Distinct as PredicateSchema<Vec<Probe>>>::__vec_last_is_fresh,
                         is_valid: all_distinct_ord,
+                        order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                     };
 
                     let start = strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
@@ -10555,6 +10774,7 @@ mod tests {
                         multiple: false,
                         is_fresh: probe_keys_distinct,
                         is_valid: probe_keys_distinct,
+                        order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                     };
 
                     let start = strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
@@ -10577,6 +10797,122 @@ mod tests {
                     StepsOnce, fixed_five_and, high_key_pair, shrink,
                 };
                 use super::super::super::super::{DistinctVecTree, all_distinct_ord};
+
+                #[test]
+                fn frees_key_before_larger_item_needs_it() {
+                    use super::super::super::super::test_support::bit_rows::{
+                        Route, seeds, shrink,
+                    };
+
+                    let seeds = seeds();
+                    for route in [Route::Whole, Route::LowBits, Route::Refined] {
+                        let (mut seen, _) = shrink((route, &seeds), &[3, 1, 2], 3, &|_| true);
+                        // A collision offers the last value again.
+                        seen.dedup();
+                        assert_eq!(seen, [[3, 1, 2], [3, 0, 2], [1, 0, 2]], "{route:?}");
+                    }
+                    let (mut seen, _) = shrink((Route::HighBits, &seeds), &[6, 2, 4], 3, &|_| true);
+                    seen.dedup();
+                    assert_eq!(seen, [[6, 2, 4], [6, 0, 4], [2, 0, 4]]);
+                }
+
+                #[test]
+                fn refined_vectors_leave_no_single_bit_to_clear() {
+                    use super::super::super::super::test_support::bit_rows::{
+                        reductions, refined_shrink,
+                    };
+                    use crate::{And, Distinct, LenItems, PredicateSchema};
+
+                    for seed in 0..256 {
+                        let end = refined_shrink(seed);
+                        assert_eq!(
+                            reductions(&end, 7, &|_| true),
+                            alloc::vec::Vec::<alloc::vec::Vec<u8>>::new(),
+                            "{seed}"
+                        );
+                    }
+                    let items = alloc::vec![3_u8, 1, 2];
+                    assert_eq!(
+                        And::<Distinct, LenItems<0, 8>>::__vec_order(&items).unwrap(),
+                        [1, 2, 0]
+                    );
+                    assert_eq!(
+                        And::<LenItems<0, 8>, Distinct>::__vec_order(&items).unwrap(),
+                        [1, 2, 0]
+                    );
+                }
+
+                #[test]
+                fn keeps_draw_order_for_two_kinds_of_key() {
+                    use super::super::super::super::test_support::bit_rows::{
+                        Route, seeds, shrink,
+                    };
+
+                    // By whole rows the order would be 3, 5, 6. Then 3 stays, because
+                    // 5 and 6 still have the low bits of its smaller values.
+                    let (_, end) = shrink((Route::Both, &seeds()), &[5, 3, 6], 3, &|_| true);
+                    assert_eq!(end, [0, 1, 2]);
+                }
+
+                #[test]
+                fn leaves_no_single_bit_to_clear() {
+                    use super::super::super::super::test_support::bit_rows::{
+                        Route, legal, reductions, seeds, shrink,
+                    };
+
+                    let seeds = seeds();
+                    for (route, len, starts) in [
+                        (Route::Whole, 4, 1_680),
+                        (Route::LowBits, 3, 192),
+                        (Route::HighBits, 3, 192),
+                        (Route::Refined, 3, 336),
+                    ] {
+                        let mut count = 0;
+                        for packed in 0..1_usize << (3 * len) {
+                            let start: alloc::vec::Vec<u8> = (0..len)
+                                .map(|i| u8::try_from((packed >> (3 * i)) & 7).unwrap())
+                                .collect();
+                            if !legal(&start, route.mask()) {
+                                continue;
+                            }
+                            count += 1;
+                            let (seen, end) = shrink((route, &seeds), &start, len, &|_| true);
+                            assert_eq!(seen[0], start);
+                            assert!(seen.iter().all(|rows| legal(rows, route.mask())));
+                            assert_eq!(
+                                reductions(&end, route.mask(), &|_| true),
+                                alloc::vec::Vec::<alloc::vec::Vec<u8>>::new(),
+                                "{route:?} {start:?} {seen:?}"
+                            );
+                        }
+                        assert_eq!(count, starts);
+                    }
+                }
+
+                #[test]
+                fn leaves_no_bit_that_selective_test_allows() {
+                    use super::super::super::super::test_support::bit_rows::{
+                        Route, legal, reductions, seeds, shrink,
+                    };
+
+                    let seeds = seeds();
+                    let fails = |rows: &[u8]| rows.contains(&2);
+                    let mut count = 0;
+                    for packed in 0..64_u8 {
+                        let start = [packed >> 4, (packed >> 2) & 3, packed & 3];
+                        if !legal(&start, 3) || !fails(&start) {
+                            continue;
+                        }
+                        count += 1;
+                        let (seen, end) = shrink((Route::Whole, &seeds), &start, 3, &fails);
+                        assert_eq!(
+                            reductions(&end, 3, &fails),
+                            alloc::vec::Vec::<alloc::vec::Vec<u8>>::new(),
+                            "{start:?} {seen:?}"
+                        );
+                    }
+                    assert_eq!(count, 18);
+                }
 
                 #[test]
                 fn offers_values_between_collision_and_last_failure() {
@@ -11282,6 +11618,7 @@ mod tests {
                                 false,
                                 super::super::super::super::all_distinct_ord,
                                 super::super::super::super::all_distinct_ord,
+                                <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                             ),
                             &mut runner,
                         )
@@ -11300,6 +11637,7 @@ mod tests {
                                 multiple: false,
                                 is_fresh: |items| items.len() <= 1,
                                 is_valid: super::super::super::super::all_distinct_ord,
+                                order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                             },
                             &mut runner,
                         )
@@ -11318,6 +11656,7 @@ mod tests {
                                 multiple: false,
                                 is_fresh: super::super::super::super::all_distinct_ord,
                                 is_valid: super::super::super::super::all_distinct_ord,
+                                order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                             },
                             &mut runner,
                         )
@@ -11582,6 +11921,7 @@ mod proptests {
                         false,
                         all_distinct_ord,
                         all_distinct_ord,
+                        <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                     )
                 };
                 let point = f64::from(end);
@@ -14618,6 +14958,7 @@ mod proptests {
                             multiple: false,
                             is_fresh: <Distinct as PredicateSchema<Vec<Probe>>>::__vec_last_is_fresh,
                             is_valid: all_distinct_ord,
+                            order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                         };
 
                         let start =
@@ -14639,6 +14980,7 @@ mod proptests {
                             multiple: false,
                             is_fresh: probe_keys_distinct,
                             is_valid: probe_keys_distinct,
+                            order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
                         };
 
                         let start =
@@ -14658,6 +15000,9 @@ mod proptests {
                 use proptest::sample::Index;
                 use proptest::test_runner::TestError;
 
+                use super::super::super::super::test_support::bit_rows::{
+                    self, Route, legal, reductions, seeds,
+                };
                 use super::super::super::super::test_support::collision::{high_key_pair, shrink};
 
                 proptest! {
@@ -14667,6 +15012,26 @@ mod proptests {
                         failure_persistence: None,
                         ..proptest::test_runner::Config::default()
                     })]
+
+                    #[test]
+                    fn leaves_no_single_bit_to_clear_after_removals(
+                        draws in Just([0_u8, 1, 2, 3, 4, 5, 6, 7]).prop_shuffle(),
+                        len in 2_usize..=6,
+                        keep in 1_usize..=6,
+                        route in proptest::sample::select(&Route::ALL[..]),
+                    ) {
+                        let mut start = alloc::vec::Vec::new();
+                        for row in draws.into_iter().take(len) {
+                            start.push(row);
+                            start.truncate(start.len() - usize::from(!legal(&start, route.mask())));
+                        }
+                        let keep = keep.min(start.len());
+                        let fails = |rows: &[u8]| rows.len() >= keep;
+                        let (seen, end) = bit_rows::shrink((route, &seeds()), &start, 1, &fails);
+                        prop_assert!(seen.iter().all(|rows| legal(rows, route.mask())));
+                        prop_assert_eq!(end.len(), keep);
+                        prop_assert_eq!(reductions(&end, route.mask(), &fails).len(), 0);
+                    }
 
                     /// Failing pairs have a high item at least `threshold`, so the
                     /// minimal valid counterexample has high item `max(threshold, 64)`

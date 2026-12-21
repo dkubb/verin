@@ -1822,6 +1822,15 @@ pub trait PredicateSchema<T: ?Sized> {
     fn __vec_last_is_fresh(_items: &T) -> bool {
         true
     }
+
+    /// Positions of items ordered from smallest to largest value, or `None`
+    /// when the predicate has no single total key order.
+    #[cfg(any(test, feature = "proptest"))]
+    #[doc(hidden)]
+    #[must_use]
+    fn __vec_order(_items: &T) -> Option<Vec<usize>> {
+        None
+    }
 }
 
 impl<T: Numeric, const MIN: i128, const MAX: i128> PredicateSchema<T> for Within<MIN, MAX> {
@@ -1945,6 +1954,13 @@ impl<T: Ord> PredicateSchema<Vec<T>> for Distinct {
     #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &Vec<T>) -> bool {
         items.split_last().is_none_or(|(last, rest)| !rest.contains(last))
+    }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __vec_order(items: &Vec<T>) -> Option<Vec<usize>> {
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_unstable_by(|&a, &b| items[a].cmp(&items[b]));
+        Some(order)
     }
 }
 
@@ -2097,6 +2113,13 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
     #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &T) -> bool {
         L::__vec_last_is_fresh(items) && R::__vec_last_is_fresh(items)
+    }
+
+    #[cfg(any(test, feature = "proptest"))]
+    fn __vec_order(items: &T) -> Option<Vec<usize>> {
+        L::__vec_order(items)
+            .or_else(|| R::__vec_order(items))
+            .filter(|_| Self::__VEC_PROJECTIONS == 0)
     }
 }
 
