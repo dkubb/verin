@@ -1116,11 +1116,9 @@ pub fn bounded_str_strategy(
         6 => lo..=span_hi,
     ];
     let lens = ranks_in_order(lo, len_starts(window.boxed(), span_hi, hi));
-    lens.prop_flat_map(move |len| {
-        proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
-    })
-    .prop_map(|chars| chars.into_iter().collect::<String>())
-    .boxed()
+    PrefixVecStrategy { lens, items: proptest::sample::select(pool), min_len: lo }
+        .prop_map(|chars| chars.into_iter().collect::<String>())
+        .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for any string
@@ -6442,10 +6440,11 @@ mod tests {
         use alloc::string::String;
         use alloc::vec::Vec;
 
+        use proptest::arbitrary::any;
         use proptest::strategy::{Just, Strategy, ValueTree};
         use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
-        use super::super::test_support::lost_minima;
+        use super::super::test_support::{first_moved_start, lost_minima, returned_failures};
         use super::super::{bounded_str_strategy, len_window, start_choices, tail_choices};
 
         fn drawn_lens(strategy: &impl Strategy<Value = usize>) -> BTreeSet<usize> {
@@ -6571,6 +6570,43 @@ mod tests {
                 saw_descent |= trace.len() > 1;
             }
             assert!(saw_descent);
+        }
+
+        #[test]
+        fn shrink_reaches_shortest_failing_length_within_default_budget() {
+            let strategy = bounded_str_strategy(0, Some(256), 0, None);
+
+            let returned = returned_failures(&strategy, String::len, |&len| len < 250);
+
+            assert_eq!(returned, [250]);
+        }
+
+        #[test]
+        fn shrink_keeps_only_failing_letter() {
+            let strategy = bounded_str_strategy(0, Some(64), 0, None);
+
+            let returned =
+                returned_failures(&strategy, String::clone, |word| word.bytes().all(|b| b < b'm'));
+
+            assert_eq!(returned, ["m"]);
+        }
+
+        #[test]
+        fn starts_and_later_draws_keep_their_weights() {
+            let strategy = (bounded_str_strategy(0, Some(40), 0, None), any::<u64>());
+            let weighted = proptest::prop_oneof![
+                2 => proptest::sample::select(alloc::vec![0, 40, 20]),
+                6 => 0_usize..=40,
+            ]
+            .prop_flat_map(|len| {
+                let letters: Vec<char> = ('a'..='z').collect();
+                proptest::collection::vec(proptest::sample::select(letters), len..=len)
+            })
+            .prop_map(|letters| letters.into_iter().collect::<String>());
+
+            let moved = first_moved_start(&strategy, &(weighted, any::<u64>()));
+
+            assert_eq!(moved, None);
         }
     }
 
@@ -10894,11 +10930,14 @@ mod proptests {
     }
 
     mod bounded_str_strategy {
+        use alloc::string::String;
+
         use proptest::prelude::*;
         use proptest::strategy::ValueTree;
         use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::bounded_str_strategy;
+        use super::super::test_support::{check, failures};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -10973,6 +11012,19 @@ mod proptests {
                 }
                 prop_assert_eq!(previous, "a");
             }
+        }
+
+        #[test]
+        fn shrink_reaches_shortest_failing_length_within_default_budget() {
+            check(&(any::<u64>(), 0_usize..=100, 200_usize..=256), |(seed, min, least)| {
+                let strategy = bounded_str_strategy(min, Some(256), 0, None);
+                let least = least.min(super::super::test_support::start(seed, &strategy).len());
+
+                let (_, returned) = failures(seed, &strategy, String::len, |&len| len < least);
+
+                prop_assert_eq!(returned, least);
+                Ok(())
+            });
         }
     }
 
