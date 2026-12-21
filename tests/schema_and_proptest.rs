@@ -6083,6 +6083,148 @@ mod string_error_reachability {
     }
 }
 
+mod boundary_matrix {
+    use proptest::test_runner::{Config, TestRunner};
+    use std::cell::RefCell;
+    use std::num::NonZeroI8;
+    use verin::testing::{BoundaryProbe, assert_boundaries};
+    use verin::{DomainType, Numeric, Predicate, Refined, Schema, Value};
+
+    fn runner() -> TestRunner {
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    thread_local! {
+        static SCHEMA: RefCell<Schema> = const { RefCell::new(Schema::Empty) };
+        static INTS: RefCell<Vec<i128>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct Record;
+    struct Probe<T: Value, P>(Refined<T, P>);
+    impl<T: Value, P> Value for Probe<T, P> {}
+    impl<T: Value, P> DomainType for Probe<T, P>
+    where
+        P: Predicate<T, Error = ()>,
+    {
+        type Raw = T;
+        type Predicate = P;
+        type Error = ();
+        fn try_new(raw: T) -> Result<Self, ()> {
+            Refined::try_new(raw).map(Self)
+        }
+        fn as_inner(&self) -> &T {
+            self.0.as_inner()
+        }
+        fn into_inner(self) -> T {
+            self.0.into_inner()
+        }
+        fn as_refined(&self) -> &Refined<T, P> {
+            &self.0
+        }
+        fn into_refined(self) -> Refined<T, P> {
+            self.0
+        }
+        fn from_refined(r: Refined<T, P>) -> Self {
+            Self(r)
+        }
+        fn schema() -> Schema {
+            SCHEMA.with_borrow(Clone::clone)
+        }
+    }
+
+    impl<T: Numeric> Predicate<T> for Record {
+        type Error = ();
+        fn check(raw: &T) -> Result<(), ()> {
+            let n = raw.to_i128();
+            INTS.with_borrow_mut(|seen| seen.push(n));
+            SCHEMA.with_borrow(|s| s.denotes_i128(n)).then_some(()).ok_or(())
+        }
+    }
+
+    fn compare_ints<T: Numeric + BoundaryProbe>(a: i8, b: i8) {
+        let min = i128::from(a.min(b));
+        let max = i128::from(a.max(b));
+        let split = !T::ALLOWS_ZERO && min < 0 && max > 0;
+        SCHEMA.set(if split {
+            Schema::NonZeroIntInterval { min, max }
+        } else {
+            Schema::IntInterval { min, max }
+        });
+        assert_boundaries::<Probe<T, Record>>();
+        let mut actual = INTS.take();
+        actual.sort_unstable();
+        let mut expected = vec![min - 1, min, (min + max).div_euclid(2), max, max + 1];
+        if split {
+            expected.extend([-1, 1]);
+        }
+        expected.retain(|&n| i8::try_from(n).is_ok() && (T::ALLOWS_ZERO || n != 0));
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(actual, expected, "{min}..={max}");
+    }
+
+    mod tests {
+        mod assert_boundaries {
+            use super::super::*;
+
+            #[test]
+            fn every_signed_byte_interval() {
+                for a in i8::MIN..=i8::MAX {
+                    for b in a..=i8::MAX {
+                        compare_ints::<i8>(a, b);
+                        if a != 0 && b != 0 {
+                            compare_ints::<NonZeroI8>(a, b);
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            #[should_panic(expected = "schema value 3 must be accepted")]
+            fn rejects_only_three() {
+                struct ExceptThree;
+                impl Predicate<NonZeroI8> for ExceptThree {
+                    type Error = ();
+                    fn check(raw: &NonZeroI8) -> Result<(), ()> {
+                        let n = raw.get();
+                        ((-2..=8).contains(&n) && n != 3).then_some(()).ok_or(())
+                    }
+                }
+                SCHEMA.set(Schema::NonZeroIntInterval { min: -2, max: 8 });
+                assert_boundaries::<Probe<NonZeroI8, ExceptThree>>();
+            }
+        }
+    }
+
+    mod proptests {
+        mod assert_boundaries {
+            use super::super::*;
+
+            #[test]
+            fn signed_byte_intervals() {
+                runner()
+                    .run(&(proptest::num::i8::ANY, proptest::num::i8::ANY), |(a, b)| {
+                        compare_ints::<i8>(a, b);
+                        let radius = a.saturating_abs().max(1);
+                        compare_ints::<NonZeroI8>(-radius, radius);
+                        compare_ints::<NonZeroI8>(
+                            if a == 0 { 1 } else { a },
+                            if b == 0 { -1 } else { b },
+                        );
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 mod proptests {
     mod str_domain_strategy {
         use proptest::test_runner::{Config, TestRunner};

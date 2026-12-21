@@ -2687,19 +2687,19 @@ fn assert_int_boundaries_impl(
         Schema::NonZeroIntInterval { min, max } => (min, max, true),
         _ => return,
     };
-    if excludes_zero {
-        for v in [min, -1, 1, max] {
-            assert!(try_ok(v), "schema value {v} must be accepted");
-            assert!(schema.denotes_i128(v));
+    let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
+    let points = [min, max, mid, -1, 1];
+    let count = if excludes_zero { 5 } else { 3 };
+    for (index, &v) in points[..count].iter().enumerate() {
+        if points[..index].contains(&v) || (excludes_zero && v == 0) {
+            continue;
         }
+        assert!(try_ok(v), "schema value {v} must be accepted");
+        assert!(schema.denotes_i128(v));
+    }
+    if excludes_zero {
         assert!(!try_ok(0), "0 must be rejected for non-zero integer schema");
         assert!(!schema.denotes_i128(0));
-    } else {
-        let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
-        for v in [min, max, mid] {
-            assert!(try_ok(v), "schema value {v} must be accepted");
-            assert!(schema.denotes_i128(v));
-        }
     }
     if let Some(below) = min.checked_sub(1).filter(|&v| v >= carrier_min) {
         assert!(!try_ok(below), "min - 1 ({below}) must be rejected");
@@ -10740,15 +10740,25 @@ mod proptests {
                 min in -1000_i32..=0_i32,
                 span in 0_i32..=1000_i32,
             ) {
-                let max = min + span;
-                PROP_MIN.store(min, Ordering::Relaxed);
-                PROP_MAX.store(max, Ordering::Relaxed);
-                PROP_LEN.store(0, Ordering::Relaxed);
-                assert_boundaries::<PropRecordingInt>();
-                let len = PROP_LEN.load(Ordering::Relaxed);
-                let seen: Vec<i32> = (0..len).map(|i| PROP_SEEN[i].load(Ordering::Relaxed)).collect();
-                let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
-                prop_assert_eq!(seen, alloc::vec![min, max, mid, min - 1, max + 1]);
+                for step in [0, 1, span] {
+                    let max = min + step;
+                    PROP_MIN.store(min, Ordering::Relaxed);
+                    PROP_MAX.store(max, Ordering::Relaxed);
+                    PROP_LEN.store(0, Ordering::Relaxed);
+                    assert_boundaries::<PropRecordingInt>();
+                    let len = PROP_LEN.load(Ordering::Relaxed);
+                    let seen: Vec<i32> =
+                        (0..len).map(|i| PROP_SEEN[i].load(Ordering::Relaxed)).collect();
+                    let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
+                    let mut expected = alloc::vec::Vec::with_capacity(5);
+                    for point in [min, max, mid] {
+                        if !expected.contains(&point) {
+                            expected.push(point);
+                        }
+                    }
+                    expected.extend([min - 1, max + 1]);
+                    prop_assert_eq!(seen, expected);
+                }
                 let sample = PropRecordingInt::try_new(min).unwrap();
                 prop_assert_eq!(*sample.as_inner(), min);
                 prop_assert_eq!(*sample.as_refined().as_inner(), min);
