@@ -1987,7 +1987,15 @@ mod tests {
                     (quote!(index_below(4foo)), "unexpected literal suffix"),
                     (quote!(max_scale = 2foo), "unexpected literal suffix"),
                     (quote!(-8s..=4), "unexpected literal suffix"),
-                    (quote!(1..=4foo), "unsupported duration unit"),
+                    (quote!(1..=4foo), "unsupported literal suffix `foo`"),
+                    (quote!(..=4foo), "unsupported literal suffix `foo`"),
+                    (quote!(1foo..), "unsupported literal suffix `foo`"),
+                    (quote!(-1..=4foo), "unsupported literal suffix `foo`"),
+                    (quote!(MIN..=4foo), "unsupported literal suffix `foo`"),
+                    (quote!(1s..=4foo), "unsupported literal suffix `foo`"),
+                    (quote!(1..=4s), "unsupported duration unit ``"),
+                    (quote!(1u8..=4s), "unsupported duration unit `u8`"),
+                    (quote!(1f64..=4s), "unsupported duration unit `f64`"),
                 ] {
                     let err = syn::parse2::<DomainArgs>(bad).err().unwrap().to_string();
                     assert!(

@@ -1,0 +1,5 @@
+error: unsupported literal suffix `u88`; expected a Rust number type or a duration unit: ns, us, ms, s, m, h, or d
+ --> tests/ui/reject_unknown_bound_suffix.rs:1:21
+  |
+1 | #[verin::domain(1..=100u88)]
+  |                     ^^^^^^

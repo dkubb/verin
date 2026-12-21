@@ -55,7 +55,29 @@ pub fn looks_like_duration_range(range: &ExprRange) -> bool {
     range.start.as_deref().is_some_and(is_dur) || range.end.as_deref().is_some_and(is_dur)
 }
 
+/// Reject a literal suffix that is neither a Rust numeric suffix nor a duration
+/// unit, pointing directly at the offending bound.
+fn reject_unknown_suffix(expr: &Expr) -> syn::Result<()> {
+    if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(expr)
+        && !matches!(lit.suffix(), "" | "ns" | "us" | "ms" | "s" | "m" | "h" | "d")
+        && !crate::is_rust_int_suffix(lit.suffix())
+        && !crate::is_rust_float_suffix(lit.suffix())
+    {
+        return Err(syn::Error::new(
+            lit.span(),
+            format!(
+                "unsupported literal suffix `{}`; expected a Rust number type or a duration unit: ns, us, ms, s, m, h, or d",
+                lit.suffix()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub fn parse_duration_range(range: &ExprRange) -> syn::Result<DurationConstraint> {
+    for end in [&range.start, &range.end].into_iter().flatten() {
+        reject_unknown_suffix(end)?;
+    }
     match (&range.start, &range.limits, &range.end) {
         (Some(start), RangeLimits::Closed(_), Some(end)) => {
             let min = parse_duration_nanos(start)?;
