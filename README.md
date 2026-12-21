@@ -235,7 +235,7 @@ optional and unused here.
 | `11_rate_limit_widening` | Zero-cost `widens_to` along sealed `Implies` edges |
 | `12_api_payload_dos_caps` | Streaming `MAX + 1` serde DoS caps and strict model serde |
 | `13_schema_and_openapi` | Self-hosted `Schema` algebra and `schemars` OpenAPI export |
-| `14_proptest_boundaries` | Constructive `proptest` generators and `assert_boundaries` |
+| `14_proptest_boundaries` | Constructive `proptest` generators and `try_assert_boundaries` |
 | `15_custom_iban_check` | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |
 | `16_verus_ledger_proof` | `verin::verus!` with carried `#[verifier::type_invariant]` bounds |
 | `17_entity_uuid` | Nominal RFC 9562 `uuid_v7` / `uuid_v4` entity IDs |

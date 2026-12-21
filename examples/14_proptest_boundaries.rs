@@ -5,7 +5,7 @@
 //! values constructively WITH ZERO REJECTION LOOPS and works seamlessly even
 //! when `trim` is combined with `chars(3..=8)`.
 
-use verin::testing::{assert_boundaries, prop_total};
+use verin::testing::{prop_total, try_assert_boundaries};
 
 /// Percentage discount in `0..=100`.
 #[verin::domain(..=100)]
@@ -28,10 +28,13 @@ fn apply_discount(rate: DiscountRate, price_cents: u64) -> u64 {
 }
 
 fn main() {
-    // 1. One-line boundary test matrix derived directly from each type's `Schema`:
-    //    checks min, min-1, max, max+1, edge chars, and schema-vs-runtime agreement.
-    assert_boundaries::<DiscountRate>();
-    assert_boundaries::<FlightCode>();
+    // Check numeric endpoints, midpoint, and representable neighbors.
+    assert!(try_assert_boundaries::<DiscountRate>());
+
+    // Trimming makes the flight code schema opaque; check normalization explicitly.
+    assert!(!try_assert_boundaries::<FlightCode>());
+    assert!(FlightCode::try_new(" ab1 ".to_owned()).is_ok_and(|code| code.as_inner() == "AB1"));
+    assert!(FlightCode::try_new(" ab ".to_owned()).is_err());
 
     // 2. Constructive property test: every generated `(DiscountRate, u64)` is
     //    guaranteed valid (no rejection sampling) and `apply_discount` never panics.

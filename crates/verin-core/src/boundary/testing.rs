@@ -2673,7 +2673,12 @@ where
 /// Sealed helper executing schema-derived boundary assertions for a carrier.
 pub trait BoundaryProbe: Sealed + Value + Sized {
     /// Run boundary matrix assertions for domain type `D`.
-    fn assert_domain_boundaries<D: DomainType<Raw = Self>>();
+    fn assert_domain_boundaries<D: DomainType<Raw = Self>>() {
+        Self::try_assert_domain_boundaries::<D>();
+    }
+
+    /// Run boundary assertions and return whether any probe executed.
+    fn try_assert_domain_boundaries<D: DomainType<Raw = Self>>() -> bool;
 }
 
 fn assert_int_boundaries_impl(
@@ -2681,11 +2686,11 @@ fn assert_int_boundaries_impl(
     carrier_min: i128,
     carrier_max: i128,
     try_ok: &mut dyn FnMut(i128) -> bool,
-) {
+) -> bool {
     let (min, max, excludes_zero) = match *schema {
         Schema::IntInterval { min, max } => (min, max, false),
         Schema::NonZeroIntInterval { min, max } => (min, max, true),
-        _ => return,
+        _ => return false,
     };
     let mid = min.wrapping_add_unsigned(max.abs_diff(min) / 2);
     let points = [min, max, mid, -1, 1];
@@ -2709,21 +2714,22 @@ fn assert_int_boundaries_impl(
         assert!(!try_ok(above), "max + 1 ({above}) must be rejected");
         assert!(!schema.denotes_i128(above));
     }
+    true
 }
 
-fn assert_int_boundaries<T: Numeric, D: DomainType<Raw = T>>() {
+fn assert_int_boundaries<T: Numeric, D: DomainType<Raw = T>>() -> bool {
     let schema = D::schema();
     assert_int_boundaries_impl(&schema, T::MIN_I128, T::MAX_I128, &mut |v| {
         T::from_i128(v).is_some_and(|raw| D::try_new(raw).is_ok())
-    });
+    })
 }
 
 macro_rules! impl_int_boundary_probe {
     ($($ty:ty),* $(,)?) => {
         $(
             impl BoundaryProbe for $ty {
-                fn assert_domain_boundaries<D: DomainType<Raw = Self>>() {
-                    assert_int_boundaries::<$ty, D>();
+                fn try_assert_domain_boundaries<D: DomainType<Raw = Self>>() -> bool {
+                    assert_int_boundaries::<$ty, D>()
                 }
             }
         )*
@@ -2775,10 +2781,10 @@ fn synthesize_utf8_str(char_count: usize, min_bytes: usize, filler: char) -> Str
     out
 }
 
-fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) -> bool) {
+fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) -> bool) -> bool {
     if let Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque } = *schema {
         if opaque {
-            return;
+            return false;
         }
         let alphabet = charset.ascii_chars();
         let probe = alphabet
@@ -2843,22 +2849,37 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
                 schema.denotes_str(""),
                 "schema empty string must be accepted"
             );
+        } else {
+            return false;
         }
+        return true;
     }
+    false
 }
 
 impl BoundaryProbe for String {
-    fn assert_domain_boundaries<D: DomainType<Raw = Self>>() {
+    fn try_assert_domain_boundaries<D: DomainType<Raw = Self>>() -> bool {
         let schema = D::schema();
         assert_str_boundaries_impl(&schema, &mut |s| {
             <D::Predicate as Predicate<Self>>::check(&s).is_ok()
-        });
+        })
     }
+}
+
+/// Run [`assert_boundaries`] and return `false` if no probes ran, such as when
+/// the domain schema is opaque. Any schema-vs-predicate disagreement still panics.
+#[must_use]
+pub fn try_assert_boundaries<D>() -> bool
+where
+    D: DomainType,
+    D::Raw: BoundaryProbe,
+{
+    D::Raw::try_assert_domain_boundaries::<D>()
 }
 
 /// Assert the boundary test matrix (`min`, `min - 1`, `max`, `max + 1`,
 /// midpoint, and excluded character classes) derived directly from
-/// [`DomainType::schema`].
+/// [`DomainType::schema`]. Use [`try_assert_boundaries`] to detect skipped checks.
 pub fn assert_boundaries<D>()
 where
     D: DomainType,

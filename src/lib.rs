@@ -121,8 +121,8 @@ pub mod testing {
         map_domain_strategy, normal_relative_path_strategy,
         normal_relative_path_strategy_with_lens, prop_total, str_domain_strategy,
         str_domain_strategy_from_pred, str_domain_strategy_trimmed, str_domain_strategy_with_lens,
-        text_field_strategy, vec_distinct_by_domain_strategy, vec_distinct_domain_strategy,
-        vec_domain_strategy,
+        text_field_strategy, try_assert_boundaries, vec_distinct_by_domain_strategy,
+        vec_distinct_domain_strategy, vec_domain_strategy,
     };
 }
 

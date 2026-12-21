@@ -6169,7 +6169,9 @@ mod boundary_matrix {
         assert_eq!(actual, expected, "{min}..={max}");
     }
 
+    use super::{FlightCode, OpaqueInt};
     use verin::CharSet;
+    use verin::testing::try_assert_boundaries;
 
     thread_local! {
         static STRINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -6186,8 +6188,10 @@ mod boundary_matrix {
 
     fn strings(schema: Schema) -> Vec<String> {
         SCHEMA.set(schema);
-        assert_boundaries::<Probe<String, RecordString>>();
-        STRINGS.take()
+        let checked = try_assert_boundaries::<Probe<String, RecordString>>();
+        let seen = STRINGS.take();
+        assert_eq!(checked, !seen.is_empty());
+        seen
     }
 
     fn text(
@@ -6239,9 +6243,24 @@ mod boundary_matrix {
             }
 
             #[test]
-            fn empty_witness() {
+            fn visible_skips_and_empty_witness() {
+                let assert_flight_boundaries: fn() = assert_boundaries::<FlightCode>;
+                assert_flight_boundaries();
+                assert!(!try_assert_boundaries::<FlightCode>());
+                assert!(!try_assert_boundaries::<OpaqueInt>());
+                assert_eq!(strings(Schema::Opaque), Vec::<String>::new());
                 assert_eq!(strings(text(0, 5, 0, None, CharSet::EMPTY)), [""]);
                 assert_eq!(strings(text(0, 6, 0, None, CharSet::literal('é'))), [] as [String; 0]);
+                for (raw, canonical) in [(" ab1 ", "AB1"), ("ab123456", "AB123456")] {
+                    assert_eq!(FlightCode::try_new(raw.to_owned()).unwrap().as_inner(), canonical);
+                    assert!(<FlightCode as DomainType>::Predicate::check(&raw.to_owned()).is_err());
+                    assert!(
+                        <FlightCode as DomainType>::Predicate::check(&canonical.to_owned()).is_ok()
+                    );
+                }
+                for raw in [" ab ", " ab1234567 ", " AB! "] {
+                    assert!(FlightCode::try_new(raw.to_owned()).is_err());
+                }
             }
 
             #[test]
@@ -6281,14 +6300,23 @@ mod boundary_matrix {
             }
 
             #[test]
-            fn empty_alphabet() {
+            fn skipped_or_empty() {
                 runner()
-                    .run(&(0usize..=8), |max| {
+                    .run(&(0usize..=8, "[a-z0-9]{3,8}"), |(max, code)| {
                         assert_eq!(strings(text(0, max, 0, None, CharSet::EMPTY)), [""]);
                         assert_eq!(
                             strings(text(0, max + 1, 0, None, CharSet::literal('é'))),
                             [] as [String; 0]
                         );
+                        assert_eq!(strings(Schema::Opaque), Vec::<String>::new());
+                        assert!(!try_assert_boundaries::<FlightCode>());
+                        assert!(!try_assert_boundaries::<OpaqueInt>());
+                        let expected = code.to_ascii_uppercase();
+                        assert_eq!(
+                            FlightCode::try_new(format!(" {code} ")).unwrap().as_inner(),
+                            &expected
+                        );
+                        assert!(<FlightCode as DomainType>::Predicate::check(&expected).is_ok());
                         Ok(())
                     })
                     .unwrap();
