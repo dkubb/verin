@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: combined `each_char` clauses leave an empty character set for a non-empty string domain
+ --> tests/ui/reject_named_empty_alphabet.rs:3:1
+  |
+3 | #[verin::domain(chars(ONE..=2), each_char('x'), each_char('y'))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: combined `each_char` clauses leave an empty character set for a non-empty string domain
+ --> tests/ui/reject_named_empty_alphabet.rs:7:1
+  |
+7 | #[verin::domain(normalize(ascii_uppercase), each_char(ascii_lowercase), bytes(ONE..=2))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here

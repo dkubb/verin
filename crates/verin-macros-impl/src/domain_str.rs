@@ -1269,7 +1269,7 @@ pub fn expand_string_domain_with_emit(
         }
     };
     let str_pred_ty = compiled.pred_ty;
-    let gate_asserts = compiled.gate_assert;
+    let mut gate_asserts = compiled.gate_assert;
     let (err_variants, display_arms): (Vec<TokenStream>, Vec<TokenStream>) = compiled
         .variants
         .into_iter()
@@ -1452,13 +1452,22 @@ pub fn expand_string_domain_with_emit(
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
     });
-    let requires_non_empty = plan.empty.is_some();
-    if combined_charset.is_empty() && requires_non_empty {
-        return syn::Error::new(
-            name.span(),
-            "combined `each_char` clauses leave an empty character set for a non-empty string domain",
-        )
-        .into_compile_error();
+    if combined_charset.is_empty() {
+        let message = "combined `each_char` clauses leave an empty character set for a non-empty string domain";
+        if plan.empty.is_some() {
+            return syn::Error::new(name.span(), message).into_compile_error();
+        }
+        // Only the empty string can satisfy the alphabet; require every named minimum to be zero.
+        for pred in args.predicates() {
+            if let StrPredSpec::Chars(min @ UsizeBound::Const(_), _)
+            | StrPredSpec::Bytes(min @ UsizeBound::Const(_), _) = pred
+            {
+                let min = min.const_usize_arg(name);
+                gate_asserts.extend(quote! {
+                    const _: () = ::core::assert!(#min == 0, #message);
+                });
+            }
+        }
     }
     let path_segment_possible = verin_core::CharSet::PATH_SEGMENT_SAFE
         .union(verin_core::CharSet::literal('.'))
@@ -2050,6 +2059,33 @@ pub fn expand_string_domain_with_emit(
 }
 
 #[cfg(test)]
+fn check_named_minima(ch: char) {
+    let name = format_ident!("Label");
+    let min = UsizeBound::Const(Box::new(syn::parse_quote!(Self::MIN)));
+    let args = StrDomainArgs {
+        normalizers: vec![StrNorm::AsciiUppercase],
+        first_pred: StrPredSpec::Chars(min.clone(), UsizeBound::Lit(4)),
+        rest_preds: vec![
+            StrPredSpec::EachChar(CharAtom::Literal(ch), vec![]),
+            StrPredSpec::Bytes(min, UsizeBound::Lit(8)),
+        ],
+        borrowed: None,
+        no_proptest: false,
+        error_copy: false,
+    };
+    let out = expand_string_domain(
+        &syn::Visibility::Inherited,
+        &name,
+        &[],
+        &syn::parse_quote!(String),
+        &args,
+    )
+    .to_string();
+    let possible = (0..=127u8).any(|byte| char::from(byte).to_ascii_uppercase() == ch);
+    assert_eq!(out.matches("{ Label :: MIN } == 0").count(), if possible { 0 } else { 2 });
+}
+
+#[cfg(test)]
 fn check_string_errors(n: usize, extra: char) {
     use CharAtom::{AsciiDigit, Literal};
     use StrPredSpec::{EachChar, NormalRelativePath};
@@ -2449,6 +2485,12 @@ mod tests {
         use quote::format_ident;
 
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        #[test]
+        fn checks_named_minima_only_for_empty_alphabets() {
+            super::super::check_named_minima('x');
+            super::super::check_named_minima('X');
+        }
 
         #[test]
         fn keeps_only_reachable_string_error_variants() {
@@ -4050,6 +4092,26 @@ mod proptests {
         use quote::format_ident;
 
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        #[test]
+        fn checks_named_minima_against_ascii_uppercase_outputs() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(b'a'..=b'z'), |letter| {
+                    super::super::check_named_minima(char::from(letter));
+                    super::super::check_named_minima(char::from(letter.to_ascii_uppercase()));
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         #[test]
         fn string_error_pruning_agrees_with_rust_strings() {
