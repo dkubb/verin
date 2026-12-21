@@ -2138,136 +2138,155 @@ tasks:
 - id: NH-242
   title: 'fcf9c013: Fix weighted choices losing shorter failing strings'
   description: 'Reference: fcf9c013 [WIP] Fix weighted choices losing shorter failing strings'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-241
+  evidence: 'main 36b54654 (ref fcf9c013): weighted string shrinks preserve shorter failures; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-243
   title: '8b305f94: Fix integer shrinks moving away from zero'
   description: 'Reference: 8b305f94 [WIP] Fix integer shrinks moving away from zero'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-242
+  evidence: 'main 38bcfd0c (ref 8b305f94): integer shrinks move toward zero; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-244
   title: '2c9e1e79: Fix duration shrinks losing a shorter failure'
   description: 'Reference: 2c9e1e79 [WIP] Fix duration shrinks losing a shorter failure'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-243
+  evidence: 'main 2e6a3aaf (ref 2c9e1e79): duration shrinks preserve shorter failures; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-245
   title: '03440c81: Fix decimal shrinks changing value when dropping scale'
   description: 'Reference: 03440c81 [WIP] Fix decimal shrinks changing value when dropping scale'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-244
+  evidence: 'main ebf32cc8 (ref 03440c81): decimal shrinks keep value when dropping scale; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-246
   title: 'e5e7a589: Fix date shrinks losing a failure nearer day zero'
   description: 'Reference: e5e7a589 [WIP] Fix date shrinks losing a failure nearer day zero'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-245
+  evidence: 'main b8644a0b (ref e5e7a589): date shrinks preserve failures nearer day zero; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-247
   title: '33091ccb: Fix float shrinks that move away from zero'
   description: 'Reference: 33091ccb [WIP] Fix float shrinks that move away from zero'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-246
+  evidence: 'main 8735cbb8 (ref 33091ccb): float shrinks move toward zero; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-248
   title: 'da19db59: Fix vector shrinks losing shorter failures'
   description: 'Reference: da19db59 [WIP] Fix vector shrinks losing shorter failures'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-247
+  evidence: 'main adcfa522 (ref da19db59): vector shrinks preserve shorter failures; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-249
   title: '5c88b98f: Fix ASCII string shrinks running out of steps'
   description: 'Reference: 5c88b98f [WIP] Fix ASCII string shrinks running out of steps'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-248
+  evidence: 'main b80f9a85 (ref 5c88b98f): ASCII string shrinks shrink length and characters across full step budget; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-250
   title: '16b4d9cd: Fix missing midpoints in signed NonZero boundary checks'
   description: 'Reference: 16b4d9cd [WIP] Fix missing midpoints in signed NonZero boundary checks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-249
+  evidence: 'main be898e76 (ref 16b4d9cd): signed NonZero boundary checks include negative and positive midpoints; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-251
   title: '72be280f: Fix empty string checks for an empty alphabet'
   description: 'Reference: 72be280f [WIP] Fix empty string checks for an empty alphabet'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-250
+  evidence: 'main f6d6d2ab (ref 72be280f): assert_boundaries checks empty string for empty alphabets; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-252
   title: 'af6893f5: Fix silent skips in the boundary testing example'
   description: 'Reference: af6893f5 [WIP] Fix silent skips in the boundary testing example'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-251
+  evidence: 'main fa47a77d (ref af6893f5): add try_assert_boundaries and remove silent skips in example 14; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-253
   title: 'a1102e33: Fix missing string midpoints in boundary checks'
   description: 'Reference: a1102e33 [WIP] Fix missing string midpoints in boundary checks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-252
+  evidence: 'main 93affd01 (ref a1102e33): string boundary checks include interior midpoint lengths; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-254
   title: '969080e6: Fix string rule mismatches that assert_boundaries misses'
   description: 'Reference: 969080e6 [WIP] Fix string rule mismatches that assert_boundaries misses'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-253
+  evidence: 'main f892e8dc (ref 969080e6): assert_boundaries catches string rule mismatches across chars, edges, and normalization; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-255
   title: '03d16b2d: Fix empty alphabets with named string minima'
   description: 'Reference: 03d16b2d [WIP] Fix empty alphabets with named string minima'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-254
+  evidence: 'main 16202756 (ref 03d16b2d): allow empty alphabet with named string minima when zero-length may be valid; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-256
   title: 'ea7534f7: Fix docs that treat named limits like literal ones'
   description: 'Reference: ea7534f7 [WIP] Fix docs that treat named limits like literal ones'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-255
+  evidence: 'main 9e9b5f39 (ref ea7534f7): fix docs and skill guidance distinguishing named vs literal limits; all 10 xtask gates pass'
 - id: NH-257
   title: '9cdd372c: Add a guide to literal bounds on inline model fields'
   description: 'Reference: 9cdd372c [WIP] Add a guide to literal bounds on inline model fields'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-256
+  evidence: 'main 6eddddb9 (ref 9cdd372c): add skill guidance on literal bounds for inline model fields; all 10 xtask gates pass'
 - id: NH-258
   title: 'd1bb80ce: Fix the guidance for exact decimal input'
   description: 'Reference: d1bb80ce [WIP] Fix the guidance for exact decimal input'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-257
+  evidence: 'main 7f476bed (ref d1bb80ce): fix guidance and example 04 for exact decimal input; all 10 xtask gates pass'
 - id: NH-259
   title: '3994a8cd: Add a precision check of the JSON schema comparison'
   description: 'Reference: 3994a8cd [WIP] Add a precision check of the JSON schema comparison'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-258
+  evidence: 'main f6482271 (ref 3994a8cd): add precision check for JSON schema wide integer comparison; all 10 xtask gates pass'
 - id: NH-260
   title: '392812af: Add a check for rust-src before comparing UI diagnostics'
   description: 'Reference: 392812af [WIP] Add a check for rust-src before comparing UI diagnostics'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-259
+  evidence: 'main 88eb8b34 (ref 392812af): add rust-src preflight check before running UI diagnostics; all 10 xtask gates pass'
 - id: NH-261
   title: 'd8868382: Fix the RTI test that rejects a forwarded scope flag'
   description: 'Reference: d8868382 [WIP] Fix the RTI test that rejects a forwarded scope flag'
