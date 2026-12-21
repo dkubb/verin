@@ -3538,6 +3538,7 @@ mod tests {
         #[test]
         fn accepts_only_unqualified_primitive_integer_types() {
             for ty_str in [
+                "((::std::primitive::u8))",
                 "i8",
                 "i16",
                 "i32",
@@ -3582,6 +3583,7 @@ mod tests {
         #[test]
         fn accepts_only_unqualified_primitive_scalar_types() {
             for ty_str in [
+                "((::std::primitive::u8))",
                 "bool",
                 "char",
                 "i8",
@@ -3658,6 +3660,8 @@ mod tests {
         #[test]
         fn accepts_scalars_strings_and_recursively_valid_collections() {
             for ty_str in [
+                "BTreeMap<u32, String>",
+                "Vec<BTreeMap<u64, u8>>",
                 "u32",
                 "bool",
                 "String",
@@ -3673,6 +3677,10 @@ mod tests {
                 assert!(is_verus_builtin_type(&ty), "expected builtin: {ty_str}");
             }
             for ty_str in [
+                "Custom",
+                "Vec<Custom>",
+                "BTreeMap<u32, Custom>",
+                "(u8,)",
                 "CustomItem",
                 "my_mod::String",
                 "my_mod::u32",
@@ -3697,6 +3705,7 @@ mod tests {
         #[test]
         fn builds_joint_extensional_equality_token_sequence() {
             let ts = verus_ext_eq();
+            assert_eq!(ts.clone().into_iter().count(), 3);
             assert_eq!(ts.to_string(), "=~=");
         }
     }
@@ -3707,6 +3716,7 @@ mod tests {
         #[test]
         fn builds_joint_implication_token_sequence() {
             let ts = verus_implies();
+            assert_eq!(ts.clone().into_iter().count(), 3);
             assert_eq!(ts.to_string(), "==>");
         }
     }
@@ -5318,6 +5328,43 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    use proptest::test_runner::{Config, TestRunner};
+
+    fn runner() -> TestRunner {
+        TestRunner::new(Config {
+            cases: 32,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    fn check_primitive_paths(names: &'static [&'static str], classify: fn(&syn::Type) -> bool) {
+        runner()
+            .run(&(proptest::sample::select(names), 1usize..=5), |(name, depth)| {
+                for path in [
+                    name.to_owned(),
+                    format!("core::primitive::{name}"),
+                    format!("::std::primitive::{name}"),
+                ] {
+                    let ty = syn::parse_str(&path).unwrap();
+                    proptest::prop_assert!(classify(&ty));
+                    let wrapped = format!("{}{path}{}", "(".repeat(depth), ")".repeat(depth));
+                    proptest::prop_assert!(classify(&syn::parse_str(&wrapped).unwrap()));
+                }
+                for path in [
+                    format!("core::primitive::<{name}>::{name}"),
+                    format!("crate::primitive::{name}"),
+                    format!("({name},)"),
+                ] {
+                    proptest::prop_assert!(!classify(&syn::parse_str(&path).unwrap()));
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
     mod collect_model_method_idents {
         use std::collections::BTreeSet;
 
@@ -5439,263 +5486,99 @@ mod proptests {
     }
 
     mod is_verus_int_key_type {
-        use proptest::prelude::*;
-
         use super::super::is_verus_int_key_type;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn classifies_integers_and_rejects_bool_char_and_non_ints(idx in 0usize..12usize) {
-                const INTS: [&str; 12] = [
-                    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
-                    "usize",
-                ];
-                let int_ty: syn::Type = syn::parse_str(INTS[idx]).unwrap();
-                prop_assert!(is_verus_int_key_type(&int_ty));
-                let qual_ty: syn::Type =
-                    syn::parse_str(&format!("core::primitive::{}", INTS[idx])).unwrap();
-                prop_assert!(is_verus_int_key_type(&qual_ty));
-                let std_ty: syn::Type =
-                    syn::parse_str(&format!("::std::primitive::{}", INTS[idx])).unwrap();
-                prop_assert!(is_verus_int_key_type(&std_ty));
-
-                for bad in [
-                    "bool",
-                    "char",
-                    "String",
-                    "crate::primitive::u8",
-                    "core::other::u8",
-                    "core::<u8>::primitive::u8",
-                    "core::primitive::<u8>::u8",
-                    "<u8 as Into<u8>>::Output",
-                    "u8<i32>",
-                    "(u8,)",
-                ] {
-                    let ty: syn::Type = syn::parse_str(bad).unwrap();
-                    prop_assert!(!is_verus_int_key_type(&ty));
-                }
-            }
+        #[test]
+        fn recognizes_wrapped_primitives_only_on_standard_paths() {
+            const INTS: [&str; 12] = [
+                "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
+                "usize",
+            ];
+            super::check_primitive_paths(&INTS, is_verus_int_key_type);
         }
     }
 
     mod is_verus_scalar_type {
-        use proptest::prelude::*;
-
         use super::super::is_verus_scalar_type;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn classifies_scalars_and_rejects_non_scalars(idx in 0usize..14usize) {
-                const SCALARS: [&str; 14] = [
-                    "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
-                    "u64", "u128", "usize",
-                ];
-                let scalar: syn::Type = syn::parse_str(SCALARS[idx]).unwrap();
-                prop_assert!(is_verus_scalar_type(&scalar));
-                let qual_scalar: syn::Type =
-                    syn::parse_str(&format!("::std::primitive::{}", SCALARS[idx])).unwrap();
-                prop_assert!(is_verus_scalar_type(&qual_scalar));
-                let core_scalar: syn::Type =
-                    syn::parse_str(&format!("core::primitive::{}", SCALARS[idx])).unwrap();
-                prop_assert!(is_verus_scalar_type(&core_scalar));
-
-                for bad in [
-                    "String",
-                    "crate::primitive::u8",
-                    "core::other::bool",
-                    "core::<u8>::primitive::bool",
-                    "core::primitive::<u8>::bool",
-                    "<u8 as Into<u8>>::Output",
-                    "u8<i32>",
-                    "(u8,)",
-                ] {
-                    let ty: syn::Type = syn::parse_str(bad).unwrap();
-                    prop_assert!(!is_verus_scalar_type(&ty));
-                }
-            }
+        #[test]
+        fn recognizes_wrapped_primitives_only_on_standard_paths() {
+            const SCALARS: [&str; 14] = [
+                "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
+                "u64", "u128", "usize",
+            ];
+            super::check_primitive_paths(&SCALARS, is_verus_scalar_type);
         }
     }
 
     mod is_std_string_type {
-        use proptest::prelude::*;
-        use verin_core::{IndexBelow, Refined};
-
         use super::super::is_std_string_type;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn accepts_only_standard_string_paths(
-                good_idx in any::<Refined<usize, IndexBelow<5>>>(),
-                bad_idx in any::<Refined<usize, IndexBelow<9>>>(),
-            ) {
-                const GOOD: [&str; 5] = [
-                    "String",
-                    "alloc::string::String",
-                    "std::string::String",
-                    "::alloc::string::String",
-                    "::std::string::String",
-                ];
-                const BAD: [&str; 9] = [
-                    "my_mod::String",
-                    "my_mod::string::String",
-                    "std::other::String",
-                    "std<u8>::string::String",
-                    "std::string<u8>::String",
-                    "String<u8>",
-                    "std::string::Str",
-                    "<String as ToOwned>::Owned",
-                    "(String,)",
-                ];
-                let good: syn::Type = syn::parse_str(good_idx.get_from(&GOOD)).unwrap();
-                let bad: syn::Type = syn::parse_str(bad_idx.get_from(&BAD)).unwrap();
-                prop_assert!(is_std_string_type(&good));
-                prop_assert!(!is_std_string_type(&bad));
-            }
+        #[test]
+        fn ignores_parentheses_but_rejects_arguments() {
+            super::runner()
+                .run(
+                    &(proptest::sample::select(&["alloc", "std"][..]), 1usize..=5),
+                    |(root, depth)| {
+                        let path = format!("{root}::string::String");
+                        let good = format!("{}{path}{}", "(".repeat(depth), ")".repeat(depth));
+                        let bad = format!("{path}<{good}>");
+                        proptest::prop_assert!(is_std_string_type(&syn::parse_str(&good).unwrap()));
+                        proptest::prop_assert!(!is_std_string_type(&syn::parse_str(&bad).unwrap()));
+                        Ok(())
+                    },
+                )
+                .unwrap();
         }
     }
 
     mod is_verus_builtin_type {
-        use proptest::prelude::*;
-
         use super::super::is_verus_builtin_type;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn classifies_builtin_and_non_builtin_types(idx in 0usize..5usize) {
-                const GOOD: [&str; 5] = [
-                    "u32",
-                    "String",
-                    "Vec<String>",
-                    "BTreeMap<u32, String>",
-                    "Vec<BTreeMap<u64, u8>>",
-                ];
-                const BAD: [&str; 5] = [
-                    "Custom",
-                    "Vec<Custom>",
-                    "BTreeMap<String, u64>",
-                    "<String as ToOwned>::Owned",
-                    "String<u8>",
-                ];
-                let good: syn::Type = syn::parse_str(GOOD[idx]).unwrap();
-                let bad: syn::Type = syn::parse_str(BAD[idx]).unwrap();
-                let tuple: syn::Type = syn::parse_str("(u8,)").unwrap();
-                let map_bad_val: syn::Type = syn::parse_str("BTreeMap<u32, Custom>").unwrap();
-                prop_assert!(is_verus_builtin_type(&good));
-                prop_assert!(!is_verus_builtin_type(&bad));
-                prop_assert!(!is_verus_builtin_type(&tuple));
-                prop_assert!(!is_verus_builtin_type(&map_bad_val));
-            }
-        }
-    }
-
-    mod verus_ext_eq {
-        use proptest::prelude::*;
-
-        use super::super::verus_ext_eq;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 16,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_emits_three_punct_tokens_rendering_ext_eq(_seed in 0u8..16u8) {
-                let ts = verus_ext_eq();
-                prop_assert_eq!(ts.clone().into_iter().count(), 3);
-                prop_assert_eq!(ts.to_string(), "=~=");
-            }
-        }
-    }
-
-    mod verus_implies {
-        use proptest::prelude::*;
-
-        use super::super::verus_implies;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 16,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_emits_three_punct_tokens_rendering_implies(_seed in 0u8..16u8) {
-                let ts = verus_implies();
-                prop_assert_eq!(ts.clone().into_iter().count(), 3);
-                prop_assert_eq!(ts.to_string(), "==>");
-            }
+        #[test]
+        fn checks_the_leaf_through_nested_collections() {
+            super::runner()
+                .run(&proptest::collection::vec(proptest::bool::ANY, 1..=6), |layers| {
+                    let nested = |leaf: &str| {
+                        let mut ty = syn::parse_str::<syn::Type>(leaf).unwrap();
+                        for map in [false, true].into_iter().chain(layers.iter().copied()) {
+                            ty = if map {
+                                syn::parse_quote!(BTreeMap<u32, #ty>)
+                            } else {
+                                syn::parse_quote!(Vec<#ty>)
+                            };
+                        }
+                        ty
+                    };
+                    proptest::prop_assert!(is_verus_builtin_type(&nested("String")));
+                    proptest::prop_assert!(!is_verus_builtin_type(&nested("Custom")));
+                    proptest::prop_assert!(!is_verus_builtin_type(&nested("BTreeMap<bool, u8>")));
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 
     mod open_spec_vis {
-        use proptest::prelude::*;
-        use quote::{format_ident, quote};
-
         use super::super::{open_spec_vis, trait_open_spec_vis};
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 32,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn maps_all_visibilities_for_arbitrary_submodules(suffix in 1u32..500u32) {
-                let sub = format_ident!("m_{suffix}");
-                let cases = [
-                    (quote!(pub), "pub open".to_owned(), "open".to_owned()),
-                    (quote!(), String::new(), "closed".to_owned()),
-                    (quote!(pub(self)), String::new(), "closed".to_owned()),
-                    (
-                        quote!(pub(crate)),
-                        "# [allow (unreachable_pub)] pub open (crate)".to_owned(),
-                        "open (crate)".to_owned(),
-                    ),
-                    (
-                        quote!(pub(super)),
-                        "# [allow (unreachable_pub)] pub open (super)".to_owned(),
-                        "open (super)".to_owned(),
-                    ),
-                    (
-                        quote!(pub(in crate::#sub)),
-                        format!("# [allow (unreachable_pub)] pub open (in crate :: {sub})"),
-                        format!("open (in crate :: {sub})"),
-                    ),
-                ];
-                for (vis_ts, expected_open, expected_trait) in cases {
-                    let vis: syn::Visibility = syn::parse2(vis_ts).unwrap();
-                    prop_assert_eq!(open_spec_vis(&vis).to_string(), expected_open);
-                    prop_assert_eq!(trait_open_spec_vis(&vis).to_string(), expected_trait);
-                }
-            }
+        #[test]
+        fn maps_pub_in_paths_at_varying_depths() {
+            super::runner()
+                .run(&(1u32..500, 1usize..=4), |(suffix, depth)| {
+                    let tail = format!(" :: m_{suffix}").repeat(depth);
+                    let vis = syn::parse_str(&format!("pub(in crate{tail})")).unwrap();
+                    proptest::prop_assert_eq!(
+                        open_spec_vis(&vis).to_string(),
+                        format!("# [allow (unreachable_pub)] pub open (in crate{tail})")
+                    );
+                    proptest::prop_assert_eq!(
+                        trait_open_spec_vis(&vis).to_string(),
+                        format!("open (in crate{tail})")
+                    );
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 
