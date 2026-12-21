@@ -92,7 +92,12 @@ needed) while deleting 100% of `verin`'s framework plumbing (`Refined<T, P>`,
   defining module with a compile-time `const { assert!(...) }` guard checking
   the bound containment — no `.widen()` inherent method.
 - **Serde:** Plain `#[serde(try_from = "u16", into = "u16")]` (only when
-  serialized).
+  serialized). Always name the original `verin` carrier integer type on the
+  wire even when the ported field is narrower (for example, use
+  `#[serde(try_from = "usize", into = "usize")]` around a `u8` field ported
+  from `index_below(4)`). Binary formats such as Bincode 1.3.3 free functions
+  encode integer widths distinctly, so narrowing the wire type misaligns later
+  fields on decode.
 
 ```rust
 use core::num::NonZeroU16;
