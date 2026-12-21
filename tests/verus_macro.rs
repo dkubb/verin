@@ -212,14 +212,14 @@ fn verus_macro_preserves_macro_defs_rust_types_where_bounds_and_proof_exprs() {
                 }
             };
         }
-        forward_expr!(proof {});
-        forward_block!({ proof {} });
+        forward_expr!(r#proof {});
+        forward_block!({ r#proof {} });
 
         verin::verus! {
             pub fn exercise(unit: proof) -> u8 {
-                let _: [proof; 1] = [proof {}];
-                drop(proof {});
-                let _: proof = (proof {});
+                let _: [proof; 1] = [r#proof {}];
+                drop(r#proof {});
+                let _: proof = (r#proof {});
                 match unit {
                     proof {} => 7,
                 }
@@ -413,13 +413,13 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
 
     verin::verus! {
         fn wrapped_sub() -> i8 {
-            proof {} - 1
+            r#proof {} - 1
         }
         fn wrapped_mul() -> i8 {
-            proof {} * &7
+            r#proof {} * &7
         }
         fn wrapped_idx() -> [i8; 1] {
-            proof {}[0]
+            r#proof {}[0]
         }
     }
 
@@ -514,27 +514,27 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
             }
             verin::verus! {
                 pub fn wrapped() {
-                    let _ = { proof {} };
+                    let _ = { r#proof {} };
                 }
                 pub fn direct() {
-                    let _ = proof {};
+                    let _ = r#proof {};
                 }
                 pub fn grouped() {
-                    let _ = ({ proof {} });
+                    let _ = ({ r#proof {} });
                 }
                 pub fn if_let_wrapped() {
-                    if let _ = { proof {} } {}
+                    if let _ = { r#proof {} } {}
                 }
                 pub fn if_let_parens() {
-                    if let _ = ({ proof {} }) {}
+                    if let _ = ({ r#proof {} }) {}
                 }
                 pub fn while_let_wrapped() {
-                    while let _ = { proof {} } {
+                    while let _ = { r#proof {} } {
                         break;
                     }
                 }
                 pub fn while_let_parens() {
-                    while let _ = ({ proof {} }) {
+                    while let _ = ({ r#proof {} }) {
                         break;
                     }
                 }
@@ -545,7 +545,7 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
                     }
                 }
                 pub fn typed() -> proof {
-                    let p: proof = { proof {} };
+                    let p: proof = { r#proof {} };
                     p
                 }
             }
@@ -1409,7 +1409,7 @@ mod verus_s16_b2_loops_and_erasure {
 
         pub fn match_arm_receiver(b: bool, tag: &Cell<u8>) {
             match b {
-                true => { proof {} }.touch(tag),
+                true => { r#proof {} }.touch(tag),
                 false => (),
             }
         }
@@ -1417,11 +1417,11 @@ mod verus_s16_b2_loops_and_erasure {
         #[allow(unused_braces)]
         pub fn else_if_braced_cond(c: bool) -> proof {
             if c {
-                proof {}
+                r#proof {}
             } else if { true } {
-                proof {}
+                r#proof {}
             } else {
-                proof {}
+                r#proof {}
             }
         }
 
@@ -1438,14 +1438,14 @@ mod verus_s16_b2_loops_and_erasure {
 
         pub fn match_semi_drops() {
             match true {
-                true => { proof {} },
-                false => { proof {} },
+                true => { r#proof {} },
+                false => { r#proof {} },
             };
         }
 
         pub fn match_semi_mixed_arm() {
             match true {
-                true => { proof {} },
+                true => { r#proof {} },
                 false => make_proof(),
             };
         }
@@ -1762,7 +1762,7 @@ mod verus_s16_d1_loops_and_erasure {
         }
 
         pub fn value_binding_proof_drops() {
-            let _p = { proof {} };
+            let _p = { r#proof {} };
         }
 
         // L61: guarded `proof {}` pattern after compound scrutinees.
@@ -2080,7 +2080,7 @@ mod verus_s16_e2_regressions {
 
         pub fn tail_paren_bare() -> usize { proof {} (7) }
         pub fn tail_index_bare() -> usize { proof {} [7usize][0] }
-        pub fn tail_index_struct() -> usize { proof {} [1usize] }
+        pub fn tail_index_struct() -> usize { r#proof {} [1usize] }
 
         pub fn ending_assignment_check() -> usize {
             let mut n = 0;
@@ -2144,8 +2144,8 @@ mod verus_s16_e2_regressions {
             let () = ({ proof {} });
             let f = || -> (()) { proof {} };
             f();
-            let () = { proof {} }.touch();
-            let _ = ({ proof {} });
+            let () = { r#proof {} }.touch();
+            let _ = ({ r#proof {} });
             7
         }
     }
@@ -2254,5 +2254,48 @@ mod loop_boundaries {
     #[test]
     fn preserves_match_return_body() {
         assert!(matched());
+    }
+}
+
+#[allow(non_camel_case_types, unused_parens, unused_braces)]
+mod empty_proof_positions {
+    struct proof {}
+
+    impl core::ops::Index<usize> for proof {
+        type Output = [usize; 2];
+        fn index(&self, _: usize) -> &Self::Output {
+            &[11, 13]
+        }
+    }
+
+    fn pick<A, B>() -> usize {
+        core::mem::size_of::<(A, B)>()
+    }
+
+    verin::verus! {
+        #[allow(unused_parens)]
+        fn grouped() -> () { ({ proof {} }) }
+
+        #[allow(clippy::let_unit_value)]
+        fn values() -> (usize, usize, usize, usize) {
+            let a = { proof {} };
+            let b = ({ proof {} });
+            let c = (proof {});
+            let _: ((), (), ()) = (a, b, c);
+            let f = || -> () { ({ proof {} }) };
+            f();
+            let _: [u8; { proof {} [7usize].len() }] = [0];
+            let _: [usize; 1] = { proof {} [7usize] };
+            let len = { proof {} [7usize].len() };
+            let first = { proof {} [7usize][0] };
+            let generic = { proof {} [pick::<u8, u16>()].len() };
+            (len, first, generic, (r#proof {})[7usize][0])
+        }
+    }
+
+    #[test]
+    fn empty_proof_positions() {
+        grouped();
+        assert_eq!(values(), ([7].len(), 7, [pick::<u8, u16>()].len(), proof {}[7][0]));
     }
 }

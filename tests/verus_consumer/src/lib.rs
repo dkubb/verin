@@ -4152,6 +4152,15 @@ pub mod s16_e2 {
             proof {} [7usize][0]
         }
 
+        /// An array follows `proof {}` even when a struct named `proof` is in scope.
+        pub fn tail_len_beside_a_struct() -> (out: usize)
+            ensures out == 1
+        {
+            #[allow(non_camel_case_types, dead_code)]
+            struct proof {}
+            proof {} [7usize].len()
+        }
+
         pub fn bare_unit_loop_check() -> (hit: bool)
             ensures !hit
         {

@@ -79,11 +79,11 @@ pub fn derive_value(input: TokenStream) -> TokenStream {
 /// verify under `cargo verus verify` and compile cleanly under plain `cargo`
 /// with zero Verus dependency and zero runtime overhead.
 ///
-/// Under plain `cargo`, standalone `proof { ... }` / `proof { ... };`
-/// statements (including any outer attributes attached directly to them) are
-/// erased as Verus ghost proof blocks; avoid naming an ordinary zero-field
-/// struct `proof` with a `Drop` side effect as a bare `proof {};` statement
-/// inside `verin::verus!`.
+/// In a block, `proof {}` starts a proof statement even at the end of the
+/// block or before an array (for example, `proof {} [7].len()` evaluates to
+/// `1`). In expression position, `(proof {})` evaluates to `()`. To construct
+/// or index an empty Rust struct named `proof`, write `r#proof {}` or
+/// `(r#proof {})[i]`; parentheses alone do not escape the Verus keyword.
 #[proc_macro]
 pub fn verus(input: TokenStream) -> TokenStream {
     let ts: proc_macro2::TokenStream = input.into();
