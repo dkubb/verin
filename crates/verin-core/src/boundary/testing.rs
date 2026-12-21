@@ -1526,6 +1526,22 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
             .map(|(t, _)| t.current())
             .collect()
     }
+
+    /// Offers the value that `trees[idx]` just stepped to. When that value
+    /// collides with another active element, complicates the child step by step
+    /// (matching `prop_filter`) and offers the first valid value encountered on
+    /// the way back. Any child obeying the `ValueTree` contract reaches its
+    /// last valid value before exhausting `complicate`; running out of steps
+    /// while still colliding panics loudly instead of exposing a duplicate.
+    fn offer(&mut self, idx: usize) {
+        while !(self.is_valid)(&self.active_vec()) {
+            assert!(
+                self.trees[idx].complicate(),
+                "distinct vec item ran out of complicate steps with its key still taken"
+            );
+        }
+        self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
+    }
 }
 
 impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
@@ -1540,12 +1556,9 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
             return true;
         }
         while let Some(idx) = self.shrink.next_included_from_item_cursor() {
-            while self.trees[idx].simplify() {
-                if (self.is_valid)(&self.active_vec()) {
-                    self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
-                    return true;
-                }
-                while self.trees[idx].complicate() {}
+            if self.trees[idx].simplify() {
+                self.offer(idx);
+                return true;
             }
             self.shrink.item_cursor += 1;
         }
@@ -1560,13 +1573,13 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
                 true
             }
             Some(ShrinkOp::ShrinkItem(idx)) => {
-                while self.trees[idx].complicate() {
-                    if (self.is_valid)(&self.active_vec()) {
-                        return true;
-                    }
+                let stepped = self.trees[idx].complicate();
+                if stepped {
+                    self.offer(idx);
+                } else {
+                    self.shrink.last = None;
                 }
-                self.shrink.last = None;
-                false
+                stepped
             }
             None => false,
         }
@@ -2852,6 +2865,105 @@ mod test_support {
             let target = 1 + pick.index(expected.len());
             expected.truncate(target);
             (target, expected)
+        }
+    }
+
+    /// Helpers for exercising collision handling in `DistinctVecTree` shrinking.
+    pub mod collision {
+        use alloc::boxed::Box;
+        use alloc::collections::BTreeSet;
+        use alloc::vec::Vec;
+        use core::cell::RefCell;
+
+        use proptest::num::u8::BinarySearch;
+        use proptest::num::u16;
+        use proptest::strategy::{Just, ValueTree};
+        use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
+
+        use super::super::{DistinctVecTree, all_distinct_ord};
+
+        /// Distinctness predicate keyed by `n >= 64`: a valid pair must hold one
+        /// value below 64 and one at or above 64, so shrinking the high item past
+        /// 64 collides with the low item.
+        #[allow(clippy::ptr_arg)]
+        pub fn high_keys_distinct(items: &Vec<u8>) -> bool {
+            let mut seen = BTreeSet::new();
+            items.iter().all(|&n| seen.insert(n >= 64))
+        }
+
+        /// Fixed-length pair of `u8` binary searches under [`high_keys_distinct`].
+        pub fn high_key_pair(first: u8, second: u8) -> DistinctVecTree<u8> {
+            DistinctVecTree::new(
+                alloc::vec![
+                    Box::new(BinarySearch::new(first)),
+                    Box::new(BinarySearch::new(second))
+                ],
+                2,
+                Box::new(high_keys_distinct),
+            )
+        }
+
+        /// Fixed `5` paired with a `u16` binary search from `start`, distinct by value.
+        pub fn fixed_five_and(start: u16) -> DistinctVecTree<u16> {
+            DistinctVecTree::new(
+                alloc::vec![Box::new(Just(5_u16)), Box::new(u16::BinarySearch::new(start))],
+                2,
+                Box::new(all_distinct_ord),
+            )
+        }
+
+        /// Child tree that simplifies once to `to` and refuses to complicate back.
+        #[derive(Debug)]
+        pub struct StepsOnce {
+            pub now: u16,
+            pub to: u16,
+        }
+
+        impl ValueTree for StepsOnce {
+            type Value = u16;
+
+            fn current(&self) -> u16 {
+                self.now
+            }
+
+            fn simplify(&mut self) -> bool {
+                let moved = self.now != self.to;
+                self.now = self.to;
+                moved
+            }
+
+            fn complicate(&mut self) -> bool {
+                false
+            }
+        }
+
+        /// Recorded sequence of offered vectors alongside the runner result.
+        pub type Shrunk = (Vec<Vec<u8>>, Result<bool, TestError<Vec<u8>>>);
+
+        /// Fixed shrink iteration cap well above any trace needed here, preventing
+        /// environment overrides from truncating shrink traces.
+        pub const SHRINK_ITERS: u32 = 64;
+
+        /// Runs `tree` through proptest's shrinking loop with a predicate that
+        /// fails whenever `fails` holds, returning every offered vector and the
+        /// final runner result.
+        pub fn shrink<V: ValueTree<Value = Vec<u8>>>(
+            tree: V,
+            fails: impl Fn(&Vec<u8>) -> bool,
+        ) -> Shrunk {
+            let seen = RefCell::new(Vec::new());
+            let config = Config {
+                failure_persistence: None,
+                max_shrink_iters: SHRINK_ITERS,
+                max_shrink_time: 0,
+                ..Config::default()
+            };
+            let result = TestRunner::new(config).run_one(tree, |value| {
+                let failed = fails(&value);
+                seen.borrow_mut().push(value);
+                if failed { Err(TestCaseError::fail("fails")) } else { Ok(()) }
+            });
+            (seen.into_inner(), result)
         }
     }
 }
@@ -6217,18 +6329,6 @@ mod tests {
             while proptest::strategy::ValueTree::complicate(&mut pair_tree) {}
             assert_eq!(proptest::strategy::ValueTree::current(&pair_tree), alloc::vec![5, 10]);
             assert!(!proptest::strategy::ValueTree::complicate(&mut pair_tree));
-            // Collision on simplify: [5, 10] where 5 is fixed -> 10 simplifies to 5 (collides!),
-            // restores 10 and finishes without exposing a duplicate.
-            let mut pair_tree2 = super::super::DistinctVecTree::new(
-                alloc::vec![
-                    alloc::boxed::Box::new(proptest::strategy::Just(5_u16)),
-                    alloc::boxed::Box::new(proptest::num::u16::BinarySearch::new(10)),
-                ],
-                2,
-                alloc::boxed::Box::new(super::super::all_distinct_ord),
-            );
-            assert!(!proptest::strategy::ValueTree::simplify(&mut pair_tree2));
-            assert_eq!(proptest::strategy::ValueTree::current(&pair_tree2), alloc::vec![5, 10]);
             // Collision on complicate: [8, 10] -> 10 simplifies to 5 ([8, 5]), then complicate
             // skips colliding 8 and lands on 9 ([8, 9]).
             let mut pair_tree3 = super::super::DistinctVecTree::new(
@@ -6274,7 +6374,9 @@ mod tests {
             assert_eq!(proptest::strategy::ValueTree::current(&shrink_tree), alloc::vec![0]);
 
             // Key collision on a multi-coordinate item restores the rejected key and continues
-            // shrinking independent payload coordinates down to the minimal valid pair.
+            // shrinking independent payload coordinates down to the minimal valid pair. As with
+            // `prop_filter`, the value that complicate restores is offered once because the tree
+            // cannot distinguish it from a smaller candidate between the collision and prior value.
             let mut runner = TestRunner::new(Config {
                 cases: 8,
                 failure_persistence: None,
@@ -6297,6 +6399,11 @@ mod tests {
                     let mut seen = alloc::collections::BTreeSet::new();
                     items.iter().all(|(k, _)| seen.insert(*k))
                 }),
+            );
+            assert!(proptest::strategy::ValueTree::simplify(&mut payload_tree));
+            assert_eq!(
+                proptest::strategy::ValueTree::current(&payload_tree),
+                alloc::vec![(false, 0), (true, 10)]
             );
             assert!(proptest::strategy::ValueTree::simplify(&mut payload_tree));
             assert_eq!(
@@ -6550,6 +6657,87 @@ mod tests {
                     let start = strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
 
                     assert_eq!(start, alloc::vec![draws[0], draws[1], draws[2], draws[5]]);
+                }
+            }
+        }
+    }
+
+    mod distinct_vec_tree {
+        pub mod value_tree {
+            pub mod simplify {
+                use alloc::boxed::Box;
+
+                use proptest::strategy::{Just, ValueTree};
+                use proptest::test_runner::TestError;
+
+                use super::super::super::super::test_support::collision::{
+                    StepsOnce, fixed_five_and, high_key_pair, shrink,
+                };
+                use super::super::super::super::{DistinctVecTree, all_distinct_ord};
+
+                #[test]
+                fn offers_values_between_collision_and_last_failure() {
+                    let tree = high_key_pair(178, 52);
+
+                    let (seen, result) = shrink(tree, |v| v.iter().any(|&n| n >= 80));
+
+                    // 89 -> 44 collides with 52 (both < 64). Stepping back must offer
+                    // intermediate values (67, 78 pass; 84 fails) and converge at 80.
+                    assert_eq!(
+                        seen,
+                        [
+                            [178, 52],
+                            [89, 52],
+                            [67, 52],
+                            [78, 52],
+                            [84, 52],
+                            [81, 52],
+                            [80, 52],
+                            [79, 52],
+                            [80, 52],
+                            [80, 26],
+                            [80, 13],
+                            [80, 6],
+                            [80, 3],
+                            [80, 1],
+                            [80, 0],
+                        ]
+                    );
+                    assert_eq!(result, Err(TestError::Fail("fails".into(), alloc::vec![80, 0])));
+                }
+
+                #[test]
+                fn offers_free_value_on_way_back_from_collision() {
+                    let mut tree = fixed_five_and(10);
+
+                    let simplified = tree.simplify();
+
+                    // 10 -> 5 collides with fixed 5; complicating back lands on 8.
+                    assert!(simplified);
+                    assert_eq!(tree.current(), alloc::vec![5, 8]);
+                }
+
+                #[test]
+                fn ends_at_smallest_free_value_when_every_step_is_accepted() {
+                    let mut tree = fixed_five_and(10);
+
+                    while tree.simplify() {}
+
+                    assert_eq!(tree.current(), alloc::vec![5, 6]);
+                }
+
+                #[test]
+                #[should_panic(
+                    expected = "distinct vec item ran out of complicate steps with its key still taken"
+                )]
+                fn panics_when_colliding_child_cannot_step_back() {
+                    let mut tree = DistinctVecTree::new(
+                        alloc::vec![Box::new(Just(5_u16)), Box::new(StepsOnce { now: 10, to: 5 })],
+                        2,
+                        Box::new(all_distinct_ord),
+                    );
+
+                    tree.simplify();
                 }
             }
         }
@@ -9577,6 +9765,54 @@ mod proptests {
                             strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
 
                         prop_assert_eq!(start, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_vec_tree {
+        pub mod value_tree {
+            pub mod simplify {
+                use proptest::prelude::*;
+                use proptest::sample::Index;
+                use proptest::test_runner::TestError;
+
+                use super::super::super::super::test_support::collision::{high_key_pair, shrink};
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    /// Failing pairs have a high item at least `threshold`, so the
+                    /// minimal valid counterexample has high item `max(threshold, 64)`
+                    /// and low item `0`.
+                    #[test]
+                    fn stops_at_failure_boundary_past_collisions(
+                        low in 0_u8..64,
+                        high in 64_u8..=255,
+                        high_first in any::<bool>(),
+                        pick in any::<Index>(),
+                    ) {
+                        let threshold = u8::try_from(pick.index(usize::from(high) + 1)).unwrap();
+                        let (start, expected) = if high_first {
+                            ([high, low], alloc::vec![threshold.max(64), 0])
+                        } else {
+                            ([low, high], alloc::vec![0, threshold.max(64)])
+                        };
+                        let fails = |v: &alloc::vec::Vec<u8>| v.iter().any(|&n| n >= threshold);
+
+                        let (seen, result) = shrink(high_key_pair(start[0], start[1]), fails);
+
+                        prop_assert!(seen
+                            .iter()
+                            .all(|v| (v.len(), v.iter().filter(|&&n| n < 64).count()) == (2, 1)));
+                        prop_assert_eq!(seen.iter().rev().find(|v| fails(v)), Some(&expected));
+                        prop_assert_eq!(result, Err(TestError::Fail("fails".into(), expected)));
                     }
                 }
             }
