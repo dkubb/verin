@@ -1966,13 +1966,30 @@ type MapEntryTree<K, V> = (Box<dyn ValueTree<Value = K>>, Box<dyn ValueTree<Valu
 
 struct DistinctMapTree<K, V> {
     trees: Vec<MapEntryTree<K, V>>,
+    shrinking_value: bool,
     shrink: SubsetShrink,
 }
 
 impl<K, V> DistinctMapTree<K, V> {
     fn new(trees: Vec<MapEntryTree<K, V>>, min_len: usize) -> Self {
         let shrink = SubsetShrink::new(trees.len(), min_len);
-        Self { trees, shrink }
+        Self { trees, shrink, shrinking_value: false }
+    }
+}
+
+impl<K: Ord + core::fmt::Debug, V> DistinctMapTree<K, V> {
+    // Like distinct vectors, walk back through collisions on both simplify
+    // and complicate. Only the changed key can introduce a collision.
+    fn restore_unique(&mut self, idx: usize) {
+        while self.shrink.active > 1 {
+            let key = self.trees[idx].0.current();
+            if !self.shrink.included.iter().enumerate().any(|(other, &active)| {
+                active && other != idx && self.trees[other].0.current() == key
+            }) {
+                return;
+            }
+            assert!(self.trees[idx].0.complicate(), "map key could not restore uniqueness");
+        }
     }
 }
 
@@ -1993,10 +2010,18 @@ impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTr
             return true;
         }
         while let Some(idx) = self.shrink.next_included_from_item_cursor() {
+            // Equal keys can expose different data, even after a collision.
+            if !self.shrinking_value && self.trees[idx].0.simplify() {
+                self.restore_unique(idx);
+                self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
+                return true;
+            }
+            self.shrinking_value = true;
             if self.trees[idx].1.simplify() {
                 self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
                 return true;
             }
+            self.shrinking_value = false;
             self.shrink.item_cursor += 1;
         }
         self.shrink.last = None;
@@ -2009,7 +2034,16 @@ impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTr
                 self.shrink.restore_removed(idx);
                 true
             }
-            Some(ShrinkOp::ShrinkItem(idx)) => self.trees[idx].1.complicate(),
+            Some(ShrinkOp::ShrinkItem(idx)) => {
+                if self.shrinking_value {
+                    return self.trees[idx].1.complicate();
+                }
+                let stepped = self.trees[idx].0.complicate();
+                if stepped {
+                    self.restore_unique(idx);
+                }
+                stepped
+            }
             None => false,
         }
     }
@@ -3024,6 +3058,154 @@ mod test_support {
         let strategy = PrefixVecStrategy { lens, items: &items, min_len: 0 };
         let (_, returned) = failures(seed, &strategy, Vec::len, |&len| len < count - 1);
         (items.0.get(), returned)
+    }
+
+    pub fn equal_keys(payload: u8) {
+        extern crate std;
+
+        use alloc::boxed::Box;
+        use proptest::strategy::Just;
+        use std::path::PathBuf;
+
+        // Rust compares paths by component, ignoring trailing slashes.
+        let key = super::FromTree(proptest::num::u8::BinarySearch::new(payload))
+            .prop_map(|n| PathBuf::from(alloc::format!("k{}", "/".repeat(usize::from(n)))))
+            .new_tree(&mut sampler(0))
+            .unwrap();
+        let mut map =
+            super::DistinctMapTree::new(alloc::vec![(Box::new(key), Box::new(Just(())))], 1);
+        let original = map.current();
+        assert!(map.simplify());
+        assert_eq!(map.current(), original);
+        assert_eq!(
+            map.current().keys().next().unwrap().as_os_str().len(),
+            1 + usize::from(payload / 2)
+        );
+        while map.complicate() {}
+        assert_eq!(
+            map.current().keys().next().unwrap().as_os_str().len(),
+            1 + usize::from(payload)
+        );
+
+        // 8 -> 4 collides with "a". The first free key at 6 compares equal to 8.
+        let key = super::FromTree(proptest::num::u8::BinarySearch::new(8))
+            .prop_map(|n| {
+                PathBuf::from(match n {
+                    4 => "a",
+                    6 => "b/",
+                    _ => "b///",
+                })
+            })
+            .new_tree(&mut sampler(0))
+            .unwrap();
+        let mut pair = super::DistinctMapTree::new(
+            alloc::vec![
+                (Box::new(Just(PathBuf::from("a"))), Box::new(Just(()))),
+                (Box::new(key), Box::new(Just(())))
+            ],
+            2,
+        );
+        assert!(pair.simplify());
+        assert_eq!(pair.current().keys().last().unwrap().as_os_str(), "b/");
+        assert!(pair.complicate());
+        assert_eq!(pair.current().keys().last().unwrap().as_os_str(), "b///");
+    }
+
+    pub fn map_shrinks(seed: u8, len: usize) {
+        use alloc::boxed::Box;
+        use proptest::strategy::Just;
+
+        // Offer the restored key before shrinking the value.
+        let mut capped = super::DistinctMapTree::new(
+            alloc::vec![
+                (Box::new(Just(0_u8)), Box::new(Just(7_u8))),
+                (
+                    Box::new(proptest::num::u8::BinarySearch::new(1)),
+                    Box::new(proptest::num::u8::BinarySearch::new(1)),
+                ),
+            ],
+            2,
+        );
+        assert!(capped.simplify());
+        assert_eq!(capped.current(), BTreeMap::from([(0, 7), (1, 1)]));
+        assert!(capped.simplify());
+        assert_eq!(capped.current(), BTreeMap::from([(0, 7), (1, 0)]));
+        assert!(capped.complicate());
+        assert_eq!(capped.current(), BTreeMap::from([(0, 7), (1, 1)]));
+
+        // (1, 1) -> (0, 1) is taken. The same key can still move to (1, 0).
+        let mut pairs = super::DistinctMapTree::new(
+            alloc::vec![
+                (Box::new(Just((0_u8, 0_u8))), Box::new(Just(0_u8))),
+                (Box::new(Just((0, 1))), Box::new(Just(0))),
+                (
+                    Box::new(proptest::tuple::TupleValueTree::new((
+                        proptest::num::u8::BinarySearch::new(1),
+                        proptest::num::u8::BinarySearch::new(1),
+                    ))),
+                    Box::new(Just(0)),
+                ),
+            ],
+            3,
+        );
+        assert!(pairs.simplify());
+        assert!(pairs.current().keys().copied().eq([(0, 0), (0, 1), (1, 1)]));
+        assert!(pairs.simplify());
+        assert!(pairs.current().keys().copied().eq([(0, 0), (0, 1), (1, 0)]));
+        assert!(pairs.complicate());
+        assert!(pairs.current().keys().copied().eq([(0, 0), (0, 1), (1, 1)]));
+
+        // 8 -> 4 -> 2 collides on simplify. 8 -> 4 -> 6 collides on rollback.
+        for (reject, expected) in [(false, 3), (true, 7)] {
+            let mut map = super::DistinctMapTree::new(
+                alloc::vec![
+                    (Box::new(Just(2_u8)), Box::new(Just('a'))),
+                    (Box::new(Just(6_u8)), Box::new(Just('b'))),
+                    (Box::new(proptest::num::u8::BinarySearch::new(8)), Box::new(Just('c'))),
+                ],
+                3,
+            );
+            assert!(map.simplify());
+            assert_eq!(map.current()[&4], 'c');
+            assert!(if reject { map.complicate() } else { map.simplify() });
+            assert_eq!(map.current(), BTreeMap::from([(2, 'a'), (6, 'b'), (expected, 'c')]));
+        }
+        // A removed key is available. A rejected value must restore its own tree.
+        let mut removed = super::DistinctMapTree::new(
+            alloc::vec![
+                (Box::new(Just(0_u16)), Box::new(Just(0_u8))),
+                (Box::new(Just(3_u16)), Box::new(Just(0_u8))),
+                (
+                    Box::new(proptest::num::u16::BinarySearch::new(1)),
+                    Box::new(proptest::num::u8::BinarySearch::new(2)),
+                ),
+            ],
+            2,
+        );
+        assert!(removed.simplify());
+        assert!(removed.simplify());
+        assert_eq!(removed.current()[&0], 2);
+        assert!(removed.simplify());
+        assert_eq!(removed.current()[&0], 1);
+        assert!(removed.complicate());
+        assert_eq!(removed.current()[&0], 2);
+        let strategy = super::bounded_map_strategy::<u16, u8>(len, len);
+        let mut tree = strategy.new_tree(&mut sampler(seed)).unwrap();
+        let start = tree.current();
+        assert!(tree.simplify());
+        while tree.complicate() {
+            assert_eq!(tree.current().len(), len);
+        }
+        assert_eq!(tree.current(), start);
+        while tree.simplify() {
+            assert_eq!(tree.current().len(), len);
+        }
+        assert!(tree.current().values().all(|&value| value == 0));
+
+        let mut singleton =
+            super::bounded_map_strategy::<u16, u8>(1, 1).new_tree(&mut sampler(seed)).unwrap();
+        while singleton.simplify() {}
+        assert!(singleton.current().keys().copied().eq([0]));
     }
 
     pub struct ExceptZero<const MIN: i8, const MAX: i8>;
@@ -8944,6 +9126,20 @@ mod tests {
         use super::super::bounded_map_strategy;
 
         #[test]
+        fn equal_keys() {
+            super::super::test_support::equal_keys(8);
+        }
+
+        #[test]
+        fn sampler_shrinks_keys_and_values() {
+            use super::super::test_support::map_shrinks;
+
+            for seed in 0..16 {
+                map_shrinks(seed, 3);
+            }
+        }
+
+        #[test]
         fn generates_maps_within_entry_bounds() {
             let cfg = || Config {
                 cases: 16,
@@ -12801,6 +12997,24 @@ mod proptests {
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::bounded_map_strategy;
+
+        #[test]
+        fn equal_keys() {
+            super::super::test_support::check(&(1_u8..=255), |n| {
+                super::super::test_support::equal_keys(n);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn sampler_restores_unique_keys() {
+            use super::super::test_support::{check, map_shrinks};
+
+            check(&(any::<u8>(), 2_usize..=6), |(seed, len)| {
+                map_shrinks(seed, len);
+                Ok(())
+            });
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
