@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
+use syn::visit_mut::VisitMut;
 use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
 
 use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema};
@@ -79,6 +80,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let (no_proptest, emit_inherent_spec_wire_bytes, emit) = parse_closed_set_options(attr)?;
 
     let mut item_enum: ItemEnum = syn::parse2(item)?;
+    crate::ForwardedOperands.visit_item_enum_mut(&mut item_enum);
     for attr in &item_enum.attrs {
         crate::model::reject_forbidden_derive(
             attr,

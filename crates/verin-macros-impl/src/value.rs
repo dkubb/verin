@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
+use syn::visit_mut::VisitMut;
 use syn::{
     Data, DeriveInput, Fields, GenericArgument, PathArguments, Token, Type, parse_quote,
     punctuated::Punctuated,
@@ -17,7 +18,8 @@ use syn::{
 /// Returns a [`syn::Error`] if the input cannot be parsed as a [`DeriveInput`]
 /// or targets a `union`.
 pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
-    let input: DeriveInput = syn::parse2(input)?;
+    let mut input: DeriveInput = syn::parse2(input)?;
+    crate::ForwardedOperands.visit_derive_input_mut(&mut input);
     let name = &input.ident;
 
     let mut allow_dep = crate::parse_util::member_allow(&input.attrs);
@@ -105,7 +107,10 @@ fn explicit_bounds(input: &DeriveInput) -> syn::Result<Option<Vec<Type>>> {
     for attr in &input.attrs {
         if is_bounds_attr(attr) {
             let listed = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
-            types.get_or_insert_with(Vec::new).extend(listed);
+            types.get_or_insert_with(Vec::new).extend(listed.into_iter().map(|mut ty| {
+                crate::ForwardedOperands.visit_type_mut(&mut ty);
+                ty
+            }));
         }
     }
     Ok(types)

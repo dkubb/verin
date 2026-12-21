@@ -4369,6 +4369,84 @@ mod serde_imported_reader_isolation {
     }
 }
 
+/// Forwarded macro expressions retain their grouping as single operands, while
+/// forwarded types and attributes remain untouched.
+#[deny(unused_parens)]
+mod forwarded_expressions {
+    use verin::DomainType;
+
+    trait Row {
+        type Cell;
+    }
+    impl Row for [u8; 4] {
+        type Cell = u8;
+    }
+    impl Row for [u8; 3] {
+        type Cell = core::cell::Cell<u8>;
+    }
+
+    macro_rules! declare {
+        ($two:expr, $row:ty, $note:meta) => {
+            enum Plain {
+                Zero = $two - 2,
+                Two = $two,
+                Four = $two * 2,
+                Five,
+            }
+
+            #[verin::closed_set]
+            #[$note]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum State {
+                Zero = $two - 2,
+                Two = $two,
+                Four = $two * 2,
+                Five,
+            }
+
+            #[verin::domain(len(1..=2))]
+            #[$note]
+            #[derive(Debug, PartialEq, Eq)]
+            struct Rows(Vec<[u8; $two * 2]>);
+
+            #[verin::domain(len(1..=2))]
+            #[derive(Debug, PartialEq, Eq)]
+            struct WholeRows(Vec<$row>);
+
+            #[derive(verin::Value)]
+            #[$note]
+            struct Generic<T>(T, <[u8; $two * 2] as Row>::Cell);
+
+            #[derive(verin::Value)]
+            #[verin_value_bounds(T, <[u8; $two * 2] as Row>::Cell)]
+            struct Listed<T>(T);
+        };
+    }
+    declare!(1 + 1, [u8; 4], allow(dead_code));
+
+    #[test]
+    fn keep_their_value() {
+        fn needs_value<T: verin::Value>() {}
+        needs_value::<Generic<u8>>();
+        needs_value::<Listed<u8>>();
+        assert_eq!(State::Zero as usize, Plain::Zero as usize);
+        assert_eq!(State::Two as usize, Plain::Two as usize);
+        assert_eq!(State::Four as usize, Plain::Four as usize);
+        assert_eq!(State::Five as usize, Plain::Five as usize);
+        let rows = Rows::try_new(vec![[1, 2, 3, 4]]).unwrap();
+        assert_eq!(rows.as_inner(), &[[1, 2, 3, 4]]);
+        let _: fn(<WholeRows as DomainType>::Raw) -> <Rows as DomainType>::Raw = |raw| raw;
+        assert_eq!(WholeRows::try_new(vec![[1, 2, 3, 4]]).unwrap().as_inner(), rows.as_inner());
+
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(serde_json::to_string(&rows).unwrap(), "[[1,2,3,4]]");
+            assert_eq!(serde_json::from_str::<Rows>("[[1,2,3,4]]").unwrap(), rows);
+            assert!(serde_json::from_str::<Rows>("[[1,2,3]]").is_err());
+        }
+    }
+}
+
 #[allow(non_upper_case_globals)]
 mod constants_named_like_booleans {
     const r#true: bool = false;

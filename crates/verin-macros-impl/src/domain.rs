@@ -5,6 +5,7 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
+use syn::visit_mut::VisitMut;
 use syn::{
     Expr, ExprLit, ExprRange, ExprUnary, Fields, Ident, ItemStruct, Lit, RangeLimits, Token, Type,
     UnOp, Visibility, parenthesized,
@@ -578,7 +579,8 @@ pub(crate) fn extract_numeric_const_param_prim(ty: &Type) -> Option<&'static str
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let args: DomainArgs = syn::parse2(attr)?;
-    let item_struct: ItemStruct = syn::parse2(item)?;
+    let mut item_struct: ItemStruct = syn::parse2(item)?;
+    crate::ForwardedOperands.visit_item_struct_mut(&mut item_struct);
 
     if matches!(args.kind, DomainKind::Collection(_)) {
         for param in &item_struct.generics.params {

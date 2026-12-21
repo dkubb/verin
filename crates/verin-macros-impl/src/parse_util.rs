@@ -100,18 +100,42 @@ pub(crate) fn is_macro_invocation_head(
 }
 
 pub(crate) fn none_group_needs_parens(inner: &TokenStream) -> bool {
-    syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| {
-        !matches!(
-            peel_expr_group(&expr),
-            syn::Expr::Path(_)
-                | syn::Expr::Lit(_)
-                | syn::Expr::Paren(_)
-                | syn::Expr::Tuple(_)
-                | syn::Expr::Array(_)
-                | syn::Expr::Block(_)
-                | syn::Expr::Macro(_)
-        )
-    })
+    syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| is_compound(&expr))
+}
+
+/// Return `true` when an adjacent operator could bind tighter than `expr`.
+fn is_compound(expr: &syn::Expr) -> bool {
+    !matches!(
+        peel_expr_group(expr),
+        syn::Expr::Path(_)
+            | syn::Expr::Lit(_)
+            | syn::Expr::Paren(_)
+            | syn::Expr::Tuple(_)
+            | syn::Expr::Array(_)
+            | syn::Expr::Block(_)
+            | syn::Expr::Macro(_)
+    )
+}
+
+/// Parenthesize compound expressions wrapped in invisible `Delimiter::None`
+/// groups (such as a `macro_rules!` `$n:expr` expanding to `1 + 1`) so
+/// re-emitted items preserve operand grouping without touching types or
+/// attributes that happen to parse as expressions.
+pub struct ForwardedOperands;
+
+impl syn::visit_mut::VisitMut for ForwardedOperands {
+    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
+        syn::visit_mut::visit_expr_mut(self, expr);
+        if let syn::Expr::Group(group) = expr
+            && is_compound(&group.expr)
+        {
+            *expr = syn::Expr::Paren(syn::ExprParen {
+                attrs: group.attrs.clone(),
+                paren_token: syn::token::Paren(group.group_token.span),
+                expr: group.expr.clone(),
+            });
+        }
+    }
 }
 
 /// Convert non-macro `Delimiter::None` groups that wrap compound Rust
@@ -812,6 +836,22 @@ pub(crate) fn wrap_with_attrs(attrs: &TokenStream, tokens: TokenStream) -> Token
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod test_support {
+    use proc_macro2::{Delimiter, Group, TokenTree};
+    use quote::{ToTokens as _, quote};
+    use syn::visit_mut::VisitMut as _;
+
+    /// Render `[u8; $n * 2]` after `ForwardedOperands` when `$n` is `operand`.
+    pub fn forwarded_operands(operand: &str) -> String {
+        let n = TokenTree::from(Group::new(Delimiter::None, operand.parse().unwrap()));
+        let mut ty: syn::Type = syn::parse2(quote!([u8; #n * 2])).unwrap();
+        super::ForwardedOperands.visit_type_mut(&mut ty);
+        ty.into_token_stream().to_string()
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod hygienic_ident {
@@ -1388,6 +1428,20 @@ mod tests {
         }
     }
 
+    mod visit_expr_mut {
+        use super::super::test_support::forwarded_operands;
+
+        #[test]
+        fn parenthesizes_compound_forwarded_operands_only() {
+            assert_eq!(forwarded_operands("1 + 1"), "[u8 ; (1 + 1) * 2]");
+            assert_eq!(forwarded_operands("&N"), "[u8 ; (& N) * 2]");
+            for atom in ["N", "3", "(1 + 1)", "N ! (1 + 1)", "{ 1 + 1 }"] {
+                let plain = atom.parse::<proc_macro2::TokenStream>().unwrap();
+                assert_eq!(forwarded_operands(atom), format!("[u8 ; {plain} * 2]"));
+            }
+        }
+    }
+
     mod none_group_needs_parens {
         use quote::quote;
 
@@ -1733,6 +1787,35 @@ mod proptests {
                 prop_assert!(!is_macro_invocation_head(None, &mac, &bang, &none));
                 prop_assert!(!is_macro_invocation_head(None, &kw, &bang, &paren));
                 prop_assert!(!is_macro_invocation_head(Some(&quote_tt), &mac, &bang, &paren));
+            }
+        }
+    }
+
+    mod visit_expr_mut {
+        use proptest::prelude::*;
+
+        use super::super::test_support::forwarded_operands;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn parenthesizes_compound_forwarded_operands_for_any_literals(
+                a in 1_u16..100,
+                b in 1_u16..100,
+            ) {
+                prop_assert_eq!(
+                    forwarded_operands(&format!("{a} + {b}")),
+                    format!("[u8 ; ({a} + {b}) * 2]")
+                );
+                prop_assert_eq!(
+                    forwarded_operands(&format!("{a}")),
+                    format!("[u8 ; {a} * 2]")
+                );
             }
         }
     }
