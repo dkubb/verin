@@ -6235,6 +6235,76 @@ mod boundary_matrix {
         assert_eq!(actual, expected);
     }
 
+    /// Lengths of the probes that contain no excluded character.
+    fn dimensions(charset: CharSet, schema: Schema) -> Vec<(usize, usize)> {
+        let mut pairs: Vec<_> = strings(schema)
+            .iter()
+            .filter(|s| s.chars().all(|c| charset.contains(c)))
+            .map(|s| (s.chars().count(), s.len()))
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    }
+
+    // Enumerate the small grid independently; for each axis keep its ends,
+    // lower midpoint, and neighbors.
+    fn compare_grid(min_chars: usize, max_chars: usize, min_bytes: usize, max_bytes: usize) {
+        for (narrow, charset) in [(1, CharSet::ANY), (2, CharSet::literal('é'))] {
+            compare_grid_of(narrow, charset, (min_chars, max_chars), (min_bytes, max_bytes));
+        }
+    }
+
+    // `narrow` is the fewest bytes that one scalar of `charset` takes.
+    fn compare_grid_of(
+        narrow: usize,
+        charset: CharSet,
+        (min_chars, max_chars): (usize, usize),
+        (min_bytes, max_bytes): (usize, usize),
+    ) {
+        let grid: Vec<_> =
+            (0..=max_chars + 1).flat_map(|n| (narrow * n..=4 * n).map(move |m| (n, m))).collect();
+        let valid: Vec<_> = grid
+            .iter()
+            .copied()
+            .filter(|(n, m)| {
+                (min_chars..=max_chars).contains(n) && (min_bytes..=max_bytes).contains(m)
+            })
+            .collect();
+        let Some(&(first, _)) = valid.first() else { return };
+        let last = valid.last().unwrap().0;
+        let low = valid.iter().map(|p| p.1).min().unwrap();
+        let high = valid.iter().map(|p| p.1).max().unwrap();
+        let edges = |x: usize, y: usize| [x, x.saturating_sub(1), x + (y - x) / 2, y, y + 1];
+        let mut expected = Vec::new();
+        for n in edges(first, last) {
+            expected.push(
+                *grid.iter().filter(|p| p.0 == n).min_by_key(|p| p.1.abs_diff(min_bytes)).unwrap(),
+            );
+        }
+        if narrow == 1 && min_bytes > max_chars {
+            expected.push((first, min_bytes - 1));
+        }
+        for m in edges(low, high) {
+            // No string of two-byte scalars is one byte long.
+            expected
+                .extend(grid.iter().filter(|p| p.1 == m).min_by_key(|p| p.0.abs_diff(max_chars)));
+        }
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(
+            dimensions(charset, text(min_chars, max_chars, min_bytes, Some(max_bytes), charset)),
+            expected,
+            "{narrow} bytes or more each, chars {min_chars}..={max_chars}, bytes {min_bytes}..={max_bytes}"
+        );
+    }
+
+    #[verin::domain(normalize(ascii_uppercase), chars(1), no_proptest)]
+    #[derive(Debug)]
+    struct Upper(String);
+    #[verin::domain(normalize(ascii_lowercase), chars(1), no_proptest)]
+    #[derive(Debug)]
+    struct Lower(String);
+
     mod tests {
         mod assert_boundaries {
             use super::super::*;
@@ -6344,6 +6414,53 @@ mod boundary_matrix {
             fn byte_minimum_neighbors() {
                 compare_neighbors(3);
             }
+
+            #[test]
+            fn mixed_dimensions() {
+                let seen = dimensions(CharSet::ANY, text(2, 3, 3, Some(5), CharSet::ANY));
+                assert_eq!(seen, [(1, 3), (2, 2), (2, 3), (3, 3), (3, 4), (3, 5), (3, 6), (4, 4)]);
+                // One byte is allowed but cannot be filled, so the middle is three.
+                assert!(
+                    strings(text(0, 2, 1, Some(4), CharSet::literal('é'))).contains(&"中".into())
+                );
+                for c in 0..=4 {
+                    for d in c..=4 {
+                        for b in 0..=8 {
+                            for e in b..=8 {
+                                compare_grid(c, d, b, e);
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn canonical_complements() {
+                assert!(
+                    strings(text(2, 3, 0, None, CharSet::literal('a'))).contains(&"\0\0".into())
+                );
+                assert_eq!(Upper::try_new("a".into()).unwrap().as_inner(), "A");
+                assert_eq!(Lower::try_new("A".into()).unwrap().as_inner(), "a");
+                assert!(<Upper as DomainType>::Predicate::check(&"a".to_owned()).is_err());
+                assert!(<Lower as DomainType>::Predicate::check(&"A".to_owned()).is_err());
+                assert!(strings(Upper::schema()).contains(&"a".into()));
+                assert!(strings(Lower::schema()).contains(&"A".into()));
+                assert_boundaries::<Upper>();
+                assert_boundaries::<Lower>();
+                assert!(
+                    strings(text(
+                        1,
+                        2,
+                        0,
+                        None,
+                        CharSet { ascii_mask: u128::MAX, allow_non_ascii: false }
+                    ))
+                    .contains(&"é".into())
+                );
+                assert!(
+                    strings(text(1, 2, 2, Some(6), CharSet::literal('é'))).contains(&"é".into())
+                );
+            }
         }
     }
 
@@ -6398,6 +6515,30 @@ mod boundary_matrix {
                         compare_neighbors(3 + a % 4);
                         Ok(())
                     })
+                    .unwrap();
+            }
+
+            #[test]
+            fn utf8_edges_and_exclusions() {
+                runner()
+                    .run(
+                        &(1usize..=5, 0usize..=4, 0usize..=3, 0u8..128),
+                        |(n, extra, gap, excluded)| {
+                            compare_grid(n - 1, n + gap, n, n + extra);
+                            compare_grid(1, 3, 7, 7 + extra);
+                            let charset =
+                                CharSet { ascii_mask: !(1u128 << excluded), allow_non_ascii: true };
+                            assert!(
+                                strings(text(1, n, 0, None, charset))
+                                    .contains(&char::from(excluded).to_string())
+                            );
+                            assert!(
+                                strings(text(1, n, 2, Some(4 * n), CharSet::literal('é')))
+                                    .contains(&"é".into())
+                            );
+                            Ok(())
+                        },
+                    )
                     .unwrap();
             }
         }

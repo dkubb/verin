@@ -2840,12 +2840,38 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
         }
     }
 
-    if let Some(bad) = ['\0', '\x01', '!', '@', '#'].into_iter().find(|&ch| !charset.contains(ch)) {
+    // Probe byte-length boundaries with a legal scalar count whenever one exists.
+    if min_bytes > 0 || max_bytes.is_some() {
+        let first = min_bytes.max(lo.saturating_mul(narrow));
+        let last =
+            crate::algebra::schema::min_opt(max_bytes, max_chars.map(|n| n.saturating_mul(wide)));
+        for (bytes, reason) in boundary_lengths(first, last) {
+            let fewest = bytes.div_ceil(wide);
+            let most = bytes / narrow;
+            if fewest <= most {
+                check(max_chars.unwrap_or(most).clamp(fewest, most), bytes, reason);
+            }
+        }
+    }
+
+    // Keep the repeated excluded character and also isolate a single violation.
+    let mut candidates =
+        ['\0', '\x01', '!', '@', '#'].into_iter().chain('\0'..='\x7f').chain(['é']);
+    if let Some(bad) = candidates.find(|&ch| !charset.contains(ch)) {
         let count = min_chars.max(min_bytes).max(1);
-        let bytes = count.saturating_mul(bad.len_utf8());
-        if let Some(repeated) = synthesize_utf8_str(count, bytes, bad, "") {
+        if count > 1
+            && let Some(repeated) =
+                synthesize_utf8_str(count, count.saturating_mul(bad.len_utf8()), bad, "")
+        {
             ran = true;
             assert!(!try_ok(repeated), "excluded char must be rejected");
+        }
+        let needed = min_bytes.saturating_sub(bad.len_utf8());
+        let rest = min_chars.saturating_sub(1).max(needed.div_ceil(wide));
+        let bytes = needed.max(rest.saturating_mul(narrow));
+        if let Some(value) = synthesize_utf8_str(rest, bytes, good, bad.encode_utf8(&mut [0; 4])) {
+            ran = true;
+            assert!(!try_ok(value), "excluded char must be rejected");
         }
     }
     ran
@@ -3574,6 +3600,27 @@ mod test_support {
         assert!(!super::assert_str_boundaries_impl(&impossible, &mut probe));
         assert_eq!(probes[0], "é".repeat(min));
         assert_eq!(probes.last().unwrap().as_bytes().last(), Some(&0));
+    }
+
+    pub fn uneven_bounds(min: usize) {
+        let wide = CharSet { ascii_mask: 0, allow_non_ascii: true };
+        // The byte minimum is below the character minimum or below the narrowest
+        // character, so one byte less is not an independent probe.
+        for (chars, bytes, charset) in [(min + 1, min, CharSet::literal('a')), (1, 1, wide)] {
+            let schema = Schema::Str {
+                min_chars: chars,
+                max_chars: Some(8),
+                min_bytes: bytes,
+                max_bytes: None,
+                charset,
+                opaque: false,
+            };
+            let mut probe = |s: String| {
+                (chars..=8).contains(&s.chars().count())
+                    && s.chars().all(|c| if bytes == min { c == 'a' } else { !c.is_ascii() })
+            };
+            assert!(super::assert_str_boundaries_impl(&schema, &mut probe));
+        }
     }
 }
 
@@ -6051,6 +6098,11 @@ mod tests {
         fn huge_bounds() {
             super::super::test_support::huge_bounds(0);
             super::super::test_support::huge_bounds(2);
+        }
+
+        #[test]
+        fn uneven_bounds() {
+            super::super::test_support::uneven_bounds(2);
         }
 
         static UNIT_SEEN: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
@@ -10734,6 +10786,14 @@ mod proptests {
         fn huge_bounds() {
             super::super::test_support::check(&(0_usize..=4), |n| {
                 super::super::test_support::huge_bounds(n);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn uneven_bounds() {
+            super::super::test_support::check(&(2_usize..=7), |n| {
+                super::super::test_support::uneven_bounds(n);
                 Ok(())
             });
         }
