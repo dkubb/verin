@@ -1625,15 +1625,34 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
             }
         }
 
+        // Serde's content buffer (used by untagged, internally/adjacently tagged,
+        // and flattened containers) always reports human-readable even when
+        // replaying binary bytes, so accept either hyphenated text or 16 bytes
+        // in human-readable mode while keeping direct binary reads byte-only.
+        struct UuidReadableVisitor<'a, const V: u8>(FieldLabel<'a>);
+
+        impl<const V: u8> Visitor<'_> for UuidReadableVisitor<'_, V> {
+            type Value = Uuid;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("a hyphenated UUID string or 16 bytes")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                check_str_cap(StrCap::Bytes(UUID_STR_LEN), v)
+                    .map_err(|msg| self.0.format_err(msg))?;
+                parse_uuid_version::<V>(v)
+                    .map(Refined::into_inner)
+                    .map_err(|err| self.0.format_err(err))
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                UuidBytesVisitor(self.0).visit_bytes(v)
+            }
+        }
+
         if deserializer.is_human_readable() {
-            let raw = deserialize_capped_string_with_label(
-                deserializer,
-                StrCap::Bytes(UUID_STR_LEN),
-                label,
-            )?;
-            parse_uuid_version::<V>(&raw)
-                .map(Refined::into_inner)
-                .map_err(|err| label.format_err(err))
+            deserializer.deserialize_string(UuidReadableVisitor::<V>(label))
         } else {
             deserializer.deserialize_bytes(UuidBytesVisitor(label))
         }
@@ -2987,7 +3006,10 @@ mod test_support {
         }
 
         fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-            visitor.visit_str(self.1)
+            match self.2 {
+                Some(bytes) => visitor.visit_bytes(bytes),
+                None => visitor.visit_str(self.1),
+            }
         }
 
         serde::forward_to_deserialize_any! {
@@ -4697,6 +4719,7 @@ mod tests {
             pub mod deserialize_raw {
                 pub mod uuid {
                     use ::uuid::Uuid;
+                    use alloc::string::ToString;
 
                     use super::super::super::super::super::DeserializeRule;
                     use super::super::super::super::super::test_support::UuidWireDe;
@@ -4758,6 +4781,57 @@ mod tests {
                             .unwrap_err()
                             .0
                             .contains("16-byte RFC 9562 UUID")
+                        );
+                    }
+
+                    #[test]
+                    fn human_readable_input_takes_text_or_sixteen_bytes() {
+                        let bytes: [u8; 17] = core::array::from_fn(|i| match i {
+                            6 => 0x7a,
+                            8 => 0x8b,
+                            _ => 0xe0,
+                        });
+                        let read = |wire| {
+                            <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw_labeled(
+                                wire,
+                                Some("id"),
+                            )
+                        };
+                        let uuid = read(UuidWireDe(true, "", Some(&bytes[..16]))).unwrap();
+                        assert_eq!(uuid.as_bytes()[..], bytes[..16]);
+                        let text = "e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0";
+                        assert_eq!(read(UuidWireDe(true, text, None)), Ok(uuid));
+
+                        for len in [0, 15, 17] {
+                            assert_eq!(
+                                read(UuidWireDe(true, text, Some(&bytes[..len]))).unwrap_err().0,
+                                alloc::format!(
+                                    "field `id`: invalid length {len}, \
+                                     expected a 16-byte RFC 9562 UUID"
+                                )
+                            );
+                        }
+                        for (text, error) in [
+                            ("bad", "field `id`: input is not a canonical 36-byte hyphenated UUID"),
+                            (
+                                "e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0x",
+                                "field `id`: string byte length exceeds ingress cap",
+                            ),
+                        ] {
+                            assert_eq!(read(UuidWireDe(true, text, None)).unwrap_err().0, error);
+                        }
+                    }
+
+                    #[test]
+                    fn human_readable_input_names_both_forms() {
+                        let error = <UuidVersion<7> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                            &mut serde_json::Deserializer::from_str("true"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            error.contains("expected a hyphenated UUID string or 16 bytes"),
+                            "{error}"
                         );
                     }
                 }
@@ -7906,10 +7980,11 @@ mod proptests {
                 pub mod uuid {
                     use ::uuid::Uuid;
                     use alloc::format;
+                    use alloc::string::ToString;
                     use proptest::prelude::*;
 
                     use super::super::super::super::super::DeserializeRule;
-                    use super::super::super::super::super::test_support::UuidWireDe;
+                    use super::super::super::super::super::test_support::{TestErr, UuidWireDe};
                     use crate::boundary::uuid::UuidVersion;
 
                     proptest! {
@@ -7973,6 +8048,54 @@ mod proptests {
                                 .is_err()
                             );
                         }
+                    }
+
+                    #[test]
+                    fn human_readable_input_takes_text_or_sixteen_bytes() {
+                        use proptest::test_runner::{Config, TestRunner};
+
+                        fn read(wire: UuidWireDe<'_>) -> Result<Uuid, TestErr> {
+                            <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(wire)
+                        }
+
+                        TestRunner::new(Config {
+                            cases: 128,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        })
+                        .run(
+                            &(any::<[u8; 32]>(), 0_usize..=32, any::<bool>()),
+                            |(raw, len, flag)| {
+                                let sent = &raw[..len];
+                                let result = read(UuidWireDe(true, "", Some(sent)));
+                                prop_assert_eq!(result.is_ok(), len == 16);
+                                let uuid = read(UuidWireDe(true, "", Some(&raw[..16]))).unwrap();
+                                prop_assert_eq!(&uuid.as_bytes()[..], &raw[..16]);
+
+                                let mut bytes = *uuid.as_bytes();
+                                bytes[6] = 0x40 | (bytes[6] & 0x0f);
+                                bytes[8] = 0x80 | (bytes[8] & 0x3f);
+                                let uuid = Uuid::from_bytes(bytes);
+                                let mut text = uuid.to_string();
+                                prop_assert_eq!(read(UuidWireDe(true, &text, None)), Ok(uuid));
+                                prop_assert!(read(UuidWireDe(true, &text[..len], None)).is_err());
+                                text.push('0');
+                                prop_assert!(read(UuidWireDe(true, &text, None)).is_err());
+
+                                let json = flag.to_string();
+                                let error =
+                                    <UuidVersion<4> as DeserializeRule<'_, Uuid>>::deserialize_raw(
+                                        &mut serde_json::Deserializer::from_str(&json),
+                                    )
+                                    .unwrap_err()
+                                    .to_string();
+                                prop_assert!(error.contains("UUID string or 16 bytes"));
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
                     }
                 }
             }
