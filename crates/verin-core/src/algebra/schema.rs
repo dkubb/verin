@@ -177,7 +177,11 @@ vstd::prelude::verus! {
     }
 
     impl CharSet {
-        /// Character set containing a single character literal.
+        /// Character set for a single character literal.
+        ///
+        /// Exact for ASCII characters; all non-ASCII characters share a single
+        /// flag, so any non-ASCII literal matches every non-ASCII character. Use
+        /// [`crate::primitive::CharLiteral`] for an exact non-ASCII check.
         #[must_use]
         pub const fn literal(ch: char) -> (out: Self)
             ensures
@@ -304,7 +308,8 @@ vstd::prelude::verus! {
             out
         }
 
-        /// Exact membership test for a Unicode scalar value.
+        /// Membership test for a Unicode scalar value. Exact for ASCII; all
+        /// non-ASCII characters return the same result.
         #[must_use]
         pub const fn contains(self, ch: char) -> (out: bool)
             ensures
@@ -427,7 +432,23 @@ impl CharSet {
         allow_non_ascii: false,
     };
 
-    /// Character set containing a single character literal.
+    /// Character set for a single character literal.
+    ///
+    /// Exact for ASCII characters; all non-ASCII characters share a single
+    /// flag, so any non-ASCII literal matches every non-ASCII character. Use
+    /// [`crate::primitive::CharLiteral`] for an exact non-ASCII check.
+    ///
+    /// ```
+    /// use verin_core::CharSet;
+    /// use verin_core::primitive::{CharLiteral, CharPredicate};
+    ///
+    /// assert!(CharSet::literal('a').contains('a'));
+    /// assert!(!CharSet::literal('a').contains('b'));
+    /// assert!(CharSet::literal('é').contains('猫'));
+    /// assert!(CharSet::literal('a').intersect(CharSet::literal('é')).is_empty());
+    /// assert!(CharSet::literal('é').intersect(CharSet::literal('猫')).contains('é'));
+    /// assert!(!CharLiteral::<'é'>::test('猫'));
+    /// ```
     #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub const fn literal(ch: char) -> Self {
@@ -466,7 +487,8 @@ impl CharSet {
         self.ascii_mask == 0 && !self.allow_non_ascii
     }
 
-    /// Exact membership test for a Unicode scalar value.
+    /// Membership test for a Unicode scalar value. Exact for ASCII; all
+    /// non-ASCII characters return the same result.
     #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
     #[must_use]
     pub const fn contains(self, ch: char) -> bool {
