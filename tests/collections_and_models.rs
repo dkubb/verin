@@ -1094,7 +1094,9 @@ fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payl
     assert_eq!(shrunk_m.as_inner().len(), 2);
     assert_eq!(shrunk_map_partner, 100);
 
-    // 2. Per-position deletion isolates a failing final element ([false, true] -> [true]).
+    // 2. Seed byte 11 only draws singletons before failing; pair shrinking is pinned by
+    //    `distinct_vec_shrinking_deletes_the_head_of_a_fixed_pair` and
+    //    `distinct_vec_shrinking_keeps_only_the_selected_failing_item`.
     let shrunk_tail = unwrap_fail(
         runner()
             .run(&any::<BoolSet>(), |v| {
@@ -1118,6 +1120,72 @@ fn distinct_collection_shrinking_terminates_isolates_tail_and_shrinks_fixed_payl
     );
     assert_eq!(shrunk_map.as_inner().len(), 1);
     assert_eq!(shrunk_map.as_inner().values().copied().next(), Some(0));
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn distinct_vec_shrinking_deletes_the_head_of_a_fixed_pair() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, RngAlgorithm, TestError, TestRng, TestRunner};
+
+    #[verin::domain(len(0..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoolSet(Vec<bool>);
+
+    let mut runner = TestRunner::new_with_rng(
+        Config { failure_persistence: None, ..Config::default() },
+        TestRng::from_seed(RngAlgorithm::ChaCha, &[5; 32]),
+    );
+    let tree = any::<BoolSet>().new_tree(&mut runner).unwrap();
+    assert_eq!(tree.current().as_inner(), &[false, true]);
+
+    let result = runner.run_one(tree, |v| {
+        if v.as_inner().contains(&true) {
+            Err(TestCaseError::fail("contains true"))
+        } else {
+            Ok(())
+        }
+    });
+
+    assert_eq!(
+        result,
+        Err(TestError::Fail("contains true".into(), BoolSet::try_new(vec![true]).unwrap()))
+    );
+}
+
+#[cfg(feature = "proptest")]
+#[test]
+fn distinct_vec_shrinking_keeps_only_the_selected_failing_item() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestError, TestRunner};
+
+    #[verin::domain(len(1..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct U16Set(Vec<u16>);
+
+    let mut runner = TestRunner::new(Config { failure_persistence: None, ..Config::default() });
+    for draw in 0..16_usize {
+        let tree = std::iter::repeat_with(|| any::<U16Set>().new_tree(&mut runner).unwrap())
+            .take(64)
+            .find(|t| t.current().as_inner().len() >= 2)
+            .expect("64 draws from len(1..=4) must include a vector of two or more items");
+        let initial = tree.current();
+        let target = initial.as_inner()[draw % initial.as_inner().len()];
+
+        let result = runner.run_one(tree, |v| {
+            if v.as_inner().contains(&target) {
+                Err(TestCaseError::fail("contains target"))
+            } else {
+                Ok(())
+            }
+        });
+
+        assert_eq!(
+            result,
+            Err(TestError::Fail("contains target".into(), U16Set::try_new(vec![target]).unwrap())),
+            "initial {initial:?}"
+        );
+    }
 }
 
 #[verin::model]
