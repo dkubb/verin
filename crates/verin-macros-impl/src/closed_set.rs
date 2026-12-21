@@ -145,7 +145,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         variant.attrs = retained_attrs;
 
         let wire_str = wire.unwrap_or_else(|| crate::unraw_ident(&variant.ident));
-        if !seen_wires.insert(wire_str.clone()) {
+        if !seen_wires.insert((wire_str.len(), wire_str.clone())) {
             return Err(syn::Error::new(
                 variant.ident.span(),
                 format!("duplicate `#[verin::closed_set]` wire value {wire_str:?}"),
@@ -182,13 +182,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         })
         .collect();
     let mut wire_diff_indices = std::collections::BTreeSet::new();
-    for (i, a) in wires.iter().enumerate() {
-        let ab = a.as_bytes();
-        for b in &wires[i + 1..] {
-            let bb = b.as_bytes();
-            if ab.len() == bb.len() {
-                wire_diff_indices.extend(ab.iter().zip(bb.iter()).position(|(x, y)| x != y));
-            }
+    // Within each length, wires with the same prefix are contiguous.
+    // Each first difference occurs at a boundary between adjacent runs.
+    for ((n, a), (m, b)) in seen_wires.iter().zip(seen_wires.iter().skip(1)) {
+        #[cfg(test)]
+        WIRE_PAIRS.with(|count| count.set(count.get() + 1));
+        if n == m {
+            wire_diff_indices.extend(a.bytes().zip(b.bytes()).position(|(x, y)| x != y));
         }
     }
     let mut reserved = std::collections::BTreeSet::new();
@@ -701,12 +701,51 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
 }
 
 #[cfg(test)]
+std::thread_local! {
+    static WIRE_PAIRS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn check_wire_pairs(labels: &[&str]) {
+    let variants = labels.iter().enumerate().map(|(i, label)| {
+        let id = quote::format_ident!("V{i}");
+        quote!(#[verin(wire = #label)] #id)
+    });
+    WIRE_PAIRS.with(|n| n.set(0));
+    let out = expand(&quote!(), quote!(enum Code { #(#variants),* })).unwrap().to_string();
+    assert_eq!(WIRE_PAIRS.with(core::cell::Cell::get), labels.len() - 1);
+    let mut expected = BTreeSet::new();
+    for (i, a) in labels.iter().enumerate() {
+        for b in &labels[..i] {
+            if a.len() == b.len() {
+                expected.insert(a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count());
+            }
+        }
+    }
+    let offsets: Vec<_> = out
+        .split("if (")
+        .skip(1)
+        .filter_map(|tail| {
+            tail.split_once("usize as :: verin :: __private :: vstd :: prelude :: int) < ")
+                .and_then(|(n, _)| n.parse::<usize>().ok())
+        })
+        .collect();
+    assert_eq!(offsets, expected.into_iter().collect::<Vec<_>>());
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod expand {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn compares_neighbours_for_wire_proofs() {
+            super::super::check_wire_pairs(&["ab", "a", "aa", "aaa", "猫", "aaé", "", "éx", "éy"]);
+        }
 
         /// Extracts brace-delimited bodies following `header` in token-stream string output.
         fn extract_impl_bodies<'a>(rendered: &'a str, header: &str) -> Vec<&'a str> {
@@ -1323,6 +1362,28 @@ mod tests {
 mod proptests {
     mod expand {
         use proptest::prelude::*;
+
+        #[test]
+        fn compares_neighbours_for_wire_proofs() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::collection::vec("[abé]{0,5}", 4..16), |mut labels| {
+                for (i, label) in labels.iter_mut().enumerate() {
+                    label.push_str(&i.to_string());
+                }
+                let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+                super::super::check_wire_pairs(&labels);
+                Ok(())
+            })
+            .unwrap();
+        }
         use quote::{format_ident, quote};
         use verin_core::{And, AsciiLowercase, EachChar, LenChars, Refined, StrRule};
 
