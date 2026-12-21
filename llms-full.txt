@@ -120,6 +120,9 @@ Reach for the smallest tool that expresses your invariant:
 > `serde_json` parses back the exact IEEE-754 bit pattern. For `rust_decimal`
 > or `chrono` parse errors propagated as `Box<dyn Error>`, enable the upstream
 > `rust_decimal/std` or `chrono/core-error` feature as needed.
+>
+> Some values change in JSON. See
+> [JSON Round-Trip Limits](#json-round-trip-limits).
 
 ## Cargo Features
 
@@ -136,6 +139,20 @@ Reach for the smallest tool that expresses your invariant:
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
 | `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
+
+## JSON Round-Trip Limits
+
+Serde and each type's codec decide how a value looks in JSON. These values do
+not survive a round trip, even inside a Verin type:
+
+**Floats:** JSON has no number for NaN or either infinity. `serde_json`
+writes raw `f32` and `f64` non-finite values as `null` in model fields, vector
+elements, and map values. A required float cannot read `null` back. An
+`Option<f64>` field silently decodes it as `None`, matching a serialized
+`None`, while a missing key remains a model error. For lossless round trips,
+use a `#[verin::domain(finite)]` newtype or a
+[bounded float](examples/05_confidence_score.rs) in each position, including
+inside `Option`.
 
 ## Runnable Examples
 
@@ -334,6 +351,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
     when equal keys remain equal and distinct keys remain distinct across
     encoding and decoding under every supported format and feature set.
+    For JSON round trips, wrap raw `f32` and `f64` fields, vector elements, and
+    map values in a `#[verin::domain(finite)]` or bounded float newtype, using
+    `Option<Score>` with a finite `Score` for nullable fields (`serde_json`
+    writes NaN and infinities as `null`, which fails on required floats and
+    silently decodes as `None` on optional floats, while missing keys still
+    fail).
     Downstream crates round-tripping singleton or 1-ULP-tight `f64` domains
     through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
     parsing does not shift a valid singleton by 1 ULP outside its bounds.

@@ -115,6 +115,9 @@ Reach for the smallest tool that expresses your invariant:
 > `serde_json` parses back the exact IEEE-754 bit pattern. For `rust_decimal`
 > or `chrono` parse errors propagated as `Box<dyn Error>`, enable the upstream
 > `rust_decimal/std` or `chrono/core-error` feature as needed.
+>
+> Some values change in JSON. See
+> [JSON Round-Trip Limits](#json-round-trip-limits).
 
 ## Cargo Features
 
@@ -131,6 +134,20 @@ Reach for the smallest tool that expresses your invariant:
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
 | `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
+
+## JSON Round-Trip Limits
+
+Serde and each type's codec decide how a value looks in JSON. These values do
+not survive a round trip, even inside a Verin type:
+
+**Floats:** JSON has no number for NaN or either infinity. `serde_json`
+writes raw `f32` and `f64` non-finite values as `null` in model fields, vector
+elements, and map values. A required float cannot read `null` back. An
+`Option<f64>` field silently decodes it as `None`, matching a serialized
+`None`, while a missing key remains a model error. For lossless round trips,
+use a `#[verin::domain(finite)]` newtype or a
+[bounded float](examples/05_confidence_score.rs) in each position, including
+inside `Option`.
 
 ## Runnable Examples
 
