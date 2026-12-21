@@ -1045,6 +1045,24 @@ mod carrier_limits {
     }
 }
 
+mod verus_try_from_pairs {
+    use super::TestTier::{Basic, Pro};
+    use verin::{TotalMap, TotalMapError};
+
+    #[test]
+    fn first_duplicate_in_input_order() {
+        for (a, b) in [(Basic, Pro), (Pro, Basic)] {
+            for (third, last) in [(a, b), (b, a)] {
+                let pairs = vec![(a, 1), (b, 2), (third, 3), (last, 4)];
+                let expected = Err(TotalMapError::DuplicateKey(third));
+                assert_eq!(TotalMap::try_new(pairs.clone()), expected);
+                assert_eq!(TotalMap::verus_try_from_pairs(pairs), expected);
+            }
+            assert_eq!(TotalMap::verus_try_from_pairs(vec![(b, 2), (a, 1)]).unwrap()[a], 1);
+        }
+    }
+}
+
 mod typed_constants {
     type Byte = u8;
     type Port = core::num::NonZeroU8;
