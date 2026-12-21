@@ -978,6 +978,17 @@ fn char_atom_charset(atom: &CharAtom) -> verin_core::CharSet {
     }
 }
 
+fn clause_charset(first: &CharAtom, rest: &[CharAtom]) -> verin_core::CharSet {
+    rest.iter().fold(char_atom_charset(first), |set, atom| set.union(char_atom_charset(atom)))
+}
+
+/// ASCII characters that can cause a non-empty `NormalRelativePath` to fail:
+/// control/DEL bytes, `\`, `/`, `:`, and `.`.
+const PATH_SPECIAL: verin_core::CharSet = verin_core::CharSet {
+    ascii_mask: 0xffff_ffff | 1 << b'\\' | 1 << 0x7f | 1 << b'/' | 1 << b':' | 1 << b'.',
+    allow_non_ascii: false,
+};
+
 #[derive(Clone, Copy)]
 enum PostAtomKind {
     TrimUnicode,
@@ -1077,6 +1088,7 @@ pub(crate) struct StrPlan {
     empty: Option<BuiltinVariantKey>,
     min_bytes: usize,
     max_bytes: usize,
+    alphabet: verin_core::CharSet,
 }
 
 impl StrPlan {
@@ -1106,9 +1118,24 @@ impl StrPlan {
     }
 
     pub(crate) fn new(first: &StrPredSpec, rest: &[StrPredSpec], narrow_literals: bool) -> Self {
-        let mut plan = Self { rest: Vec::new(), empty: None, min_bytes: 0, max_bytes: usize::MAX };
+        let mut plan = Self {
+            rest: Vec::new(),
+            empty: None,
+            min_bytes: 0,
+            max_bytes: usize::MAX,
+            alphabet: verin_core::CharSet::ANY,
+        };
         plan.record(first);
         for pred in rest {
+            // Without path-special characters, any non-empty string is already one normal segment.
+            let pred = match pred {
+                StrPredSpec::NormalRelativePath
+                    if plan.alphabet.intersect(PATH_SPECIAL).is_empty() =>
+                {
+                    &StrPredSpec::NonEmpty
+                }
+                _ => pred,
+            };
             match pred {
                 StrPredSpec::NonEmpty if plan.empty.is_some() => continue,
                 StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
@@ -1168,7 +1195,13 @@ impl StrPlan {
                 }
                 self.max_bytes = self.max_bytes.min(pair.first().max(pair.second()));
             }
-            _ => {}
+            StrPredSpec::EachChar(head, tail) => {
+                self.alphabet = self.alphabet.intersect(clause_charset(head, tail));
+            }
+            StrPredSpec::PrintableLine => {
+                self.alphabet = self.alphabet.intersect(verin_core::CharSet::PRINTABLE_LINE);
+            }
+            StrPredSpec::Custom(..) => {}
         }
     }
 }
@@ -1457,12 +1490,7 @@ pub fn expand_string_domain_with_emit(
     let is_path_domain = args.predicates().any(|p| matches!(p, StrPredSpec::NormalRelativePath));
     let combined_charset =
         args.predicates().fold(verin_core::CharSet::ANY, |acc, pred| match pred {
-            StrPredSpec::EachChar(first, rest) => {
-                let clause_cs = core::iter::once(first)
-                    .chain(rest)
-                    .fold(verin_core::CharSet::EMPTY, |cs, atom| cs.union(char_atom_charset(atom)));
-                acc.intersect(clause_cs)
-            }
+            StrPredSpec::EachChar(first, rest) => acc.intersect(clause_charset(first, rest)),
             StrPredSpec::PrintableLine => acc.intersect(verin_core::CharSet::PRINTABLE_LINE),
             _ => acc,
         });
@@ -2139,6 +2167,27 @@ fn check_named_minima(ch: char) {
 }
 
 #[cfg(test)]
+fn check_path_special() {
+    use verin_core::Predicate as _;
+
+    for byte in 0..=127_u8 {
+        let ch = char::from(byte);
+        let fails = [format!("{ch}"), format!("a{ch}"), format!("{ch}a"), format!("a{ch}a")]
+            .iter()
+            .any(|path| verin_core::NormalRelativePath::check(path).is_err());
+        assert_eq!(fails, PATH_SPECIAL.contains(ch), "{ch:?}");
+        let alphabet = StrPredSpec::EachChar(CharAtom::AsciiDigit, vec![CharAtom::Literal(ch)]);
+        let plan = StrPlan::new(&alphabet, &[StrPredSpec::NormalRelativePath], false);
+        let expected = if fails { StrPredSpec::NormalRelativePath } else { StrPredSpec::NonEmpty };
+        assert_eq!(plan.rest, [expected]);
+    }
+    for first in [StrPredSpec::PrintableLine, StrPredSpec::chars_lit(1, 2)] {
+        let plan = StrPlan::new(&first, &[StrPredSpec::NormalRelativePath], false);
+        assert_eq!(plan.rest, [StrPredSpec::NormalRelativePath]);
+    }
+}
+
+#[cfg(test)]
 fn check_string_errors(n: usize, extra: char) {
     use CharAtom::{AsciiDigit, Literal};
     use StrPredSpec::{EachChar, NormalRelativePath};
@@ -2643,6 +2692,7 @@ mod tests {
 
         #[test]
         fn keeps_only_reachable_string_error_variants() {
+            super::super::check_path_special();
             super::super::check_string_errors(1, 'é');
         }
 

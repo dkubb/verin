@@ -6001,6 +6001,34 @@ mod string_error_reachability {
         }
     }
 
+    #[verin::domain(each_char(ascii_digit), normal_relative_path, borrowed = DigitsRef)]
+    #[derive(Debug)]
+    struct Digits(String);
+
+    #[verin::domain(bytes(1..=4), each_char(ascii_digit), normal_relative_path)]
+    #[derive(Debug)]
+    struct Year(String);
+
+    #[test]
+    fn alphabet_without_path_special_chars_collapses_path_check_to_non_empty() {
+        for raw in ["", "1", "12", ".", "/", "1/2", "\\", "é"] {
+            let result = Digits::try_from(raw);
+            assert_eq!(result.as_ref().err(), DigitsRef::try_new(raw).as_ref().err());
+            match result {
+                Ok(_) => assert!(matches!(raw, "1" | "12")),
+                Err(DigitsError::Empty) => assert_eq!(raw, ""),
+                Err(DigitsError::InvalidChar { byte_offset, ch }) => {
+                    assert_eq!(raw[byte_offset..].chars().next(), Some(ch));
+                }
+            }
+            match Year::try_from(raw) {
+                Ok(_) => assert!(matches!(raw, "1" | "12")),
+                Err(YearError::ByteLen { actual }) => assert_eq!((raw, actual), ("", 0)),
+                Err(YearError::InvalidChar { .. }) => assert_ne!(raw, ""),
+            }
+        }
+    }
+
     #[verin::domain(non_empty, chars(0..=1), bytes(1..=4))]
     #[derive(Debug)]
     struct Scalar(String);
