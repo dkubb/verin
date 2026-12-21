@@ -2714,136 +2714,155 @@ tasks:
 - id: NH-314
   title: '5fd007ee: Fix ghost statements left in plain Rust by verin::verus!'
   description: 'Reference: 5fd007ee [WIP] Fix ghost statements left in plain Rust by verin::verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-313
+  evidence: Implemented on main as eb2bb009 (ref 5fd007ee); passed all 10 xtask gates.
 - id: NH-315
   title: 'ab88d061: Remove the empty type invariant from models without rules'
   description: 'Reference: ab88d061 [WIP] Remove the empty type invariant from models without rules'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-314
+  evidence: Implemented on main as 77394d85 (ref ab88d061); passed all 10 xtask gates.
 - id: NH-316
   title: '42fcaf3b: Add proof specifications for `==` on verin types'
   description: 'Reference: 42fcaf3b [WIP] Add proof specifications for `==` on verin types'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-315
+  evidence: Implemented on main as 6ccd4d4d (ref 42fcaf3b); passed all 10 xtask gates.
 - id: NH-317
   title: '29812733: Add the Verus form of a `predicate(..)` domain to the docs'
   description: 'Reference: 29812733 [WIP] Add the Verus form of a `predicate(..)` domain to the docs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-316
+  evidence: Implemented on main as 3403cd8c (ref 29812733); passed all 10 xtask gates.
 - id: NH-318
   title: 'cd689290: Fix errors of verin::verus! that mark the whole block'
   description: 'Reference: cd689290 [WIP] Fix errors of verin::verus! that mark the whole block'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-317
+  evidence: Implemented on main as 2fabbfb8 (ref cd689290); passed all 10 xtask gates.
 - id: NH-319
   title: 'e53d1bdd: Add `type` aliases to verin::verus!'
   description: 'Reference: e53d1bdd [WIP] Add `type` aliases to verin::verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-318
+  evidence: Implemented on main as d5172e8e (ref e53d1bdd); passed all 10 xtask gates.
 - id: NH-320
   title: '7e018bf0: Fix `spec(checked) fn` refused by verin::verus!'
   description: 'Reference: 7e018bf0 [WIP] Fix `spec(checked) fn` refused by verin::verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-319
+  evidence: Implemented on main as ee58906e (ref 7e018bf0); passed all 10 xtask gates.
 - id: NH-321
   title: '0badaa6f: Fix empty `impl` left for a `ghost struct` in verus!'
   description: 'Reference: 0badaa6f [WIP] Fix empty `impl` left for a `ghost struct` in verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-320
+  evidence: Implemented on main as 7e0b549f (ref 0badaa6f); passed all 10 xtask gates.
 - id: NH-322
   title: '4e556a02: Fix clauses in verin::verus! that end in `else { .. }@`'
   description: 'Reference: 4e556a02 [WIP] Fix clauses in verin::verus! that end in `else { .. }@`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-321
+  evidence: Implemented on main as a2ef5a0b (ref 4e556a02); passed all 10 xtask gates.
 - id: NH-323
   title: '933d66d4: Fix named tuple results left in plain Rust by verus!'
   description: 'Reference: 933d66d4 [WIP] Fix named tuple results left in plain Rust by verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-322
+  evidence: Implemented on main as fc475f0e (ref 933d66d4); passed all 10 xtask gates.
 - id: NH-324
   title: '900e994c: Fix closure contracts left in plain Rust by verus!'
   description: 'Reference: 900e994c [WIP] Fix closure contracts left in plain Rust by verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-323
+  evidence: Implemented on main as f46bb997 (ref 900e994c); passed all 10 xtask gates.
 - id: NH-325
   title: 'cdd7915e: Fix proofs that lose which bound a number missed'
   description: 'Reference: cdd7915e [WIP] Fix proofs that lose which bound a number missed'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-324
+  evidence: Implemented on main as 3e2cd6a8 (ref cdd7915e); passed all 10 xtask gates.
 - id: NH-326
   title: '912f3ecc: Fix proofs that lose the length in a map''s error'
   description: 'Reference: 912f3ecc [WIP] Fix proofs that lose the length in a map''s error'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-325
+  evidence: Implemented on main as 0555b5f2 (ref 912f3ecc); passed all 10 xtask gates.
 - id: NH-327
   title: 'fc2c85ad: Fix proofs that lose why a string was rejected'
   description: 'Reference: fc2c85ad [WIP] Fix proofs that lose why a string was rejected'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-326
+  evidence: Implemented on main as d23b1de4 (ref fc2c85ad); passed all 10 xtask gates.
 - id: NH-328
   title: '143ee817: Fix a kernel proof that lets every number be rejected'
   description: 'Reference: 143ee817 [WIP] Fix a kernel proof that lets every number be rejected'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-327
+  evidence: Implemented on main as 99c2ad90 (ref 143ee817); passed all 10 xtask gates.
 - id: NH-329
   title: 'e99aa154: Fix text that a reader passes as bytes being refused'
   description: 'Reference: e99aa154 [WIP] Fix text that a reader passes as bytes being refused'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-328
+  evidence: Implemented on main as 1458db8b (ref e99aa154); passed all 10 xtask gates.
 - id: NH-330
   title: 'bb476788: Fix the error of a full collection in formats like bincode'
   description: 'Reference: bb476788 [WIP] Fix the error of a full collection in formats like bincode'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-329
+  evidence: Implemented on main as 39bcf85f (ref bb476788); passed all 10 xtask gates.
 - id: NH-331
   title: 'b6bac6ff: Fix nested model errors that do not name the outer field'
   description: 'Reference: b6bac6ff [WIP] Fix nested model errors that do not name the outer field'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-330
+  evidence: Implemented on main as d5501cee (ref b6bac6ff); passed all 10 xtask gates.
 - id: NH-332
   title: 'f9b930c6: Fix `try_push` panic when `Or` joins two full length rules'
   description: 'Reference: f9b930c6 [WIP] Fix `try_push` panic when `Or` joins two full length rules'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-331
+  evidence: Implemented on main as 3bb52b2a (ref f9b930c6); passed all 10 xtask gates.
 - id: NH-333
   title: '56b7e62a: Fix schemas of `Option` map keys that lose their rules'
   description: 'Reference: 56b7e62a [WIP] Fix schemas of `Option` map keys that lose their rules'
