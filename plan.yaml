@@ -2010,115 +2010,131 @@ tasks:
 - id: NH-226
   title: 'c2b9d182: Add guidance on renamed closed set derives'
   description: 'Reference: c2b9d182 [WIP] Add guidance on renamed closed set derives'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-225
+  evidence: Authored on main as 905365de (ref c2b9d182); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-227
   title: 'e54a31a5: Add a borrowed snapshot test for an inert Clone attribute'
   description: 'Reference: e54a31a5 [WIP] Add a borrowed snapshot test for an inert Clone attribute'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-226
+  evidence: Authored on main as 721214dc (ref e54a31a5); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-228
   title: '2072ff2e: Fix public Gate names that cargo xtask verify misses'
   description: 'Reference: 2072ff2e [WIP] Fix public Gate names that cargo xtask verify misses'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-227
+  evidence: Authored on main as 4ec6793e (ref 2072ff2e); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-229
   title: '1ddb1314: Fix self-referential seal tests that miss an added Clone'
   description: 'Reference: 1ddb1314 [WIP] Fix self-referential seal tests that miss an added Clone'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-228
+  evidence: Authored on main as 542de984 (ref 1ddb1314); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-230
   title: '8ab04a4b: Fix the NonEmptyVec seal test that passes without the seal'
   description: 'Reference: 8ab04a4b [WIP] Fix the NonEmptyVec seal test that passes without the seal'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-229
+  evidence: Authored on main as 65217b42 (ref 8ab04a4b); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-231
   title: '7acfda82: Add diagnostic tests for repeated emission options'
   description: 'Reference: 7acfda82 [WIP] Add diagnostic tests for repeated emission options'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-230
+  evidence: Authored on main as c2cb836b (ref 7acfda82); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-232
   title: 'd1868a6a: Fix a model sum check in the tests that could never fail'
   description: 'Reference: d1868a6a [WIP] Fix a model sum check in the tests that could never fail'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-231
+  evidence: Authored on main as 080e2e52 (ref d1868a6a); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-233
   title: '647401aa: Fix model callback tests that miss a skipped check'
   description: 'Reference: 647401aa [WIP] Fix model callback tests that miss a skipped check'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-232
+  evidence: Authored on main as f0da4c21 (ref 647401aa); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-234
   title: '319a9b3a: Fix forwarded macro tests that miss a skipped check'
   description: 'Reference: 319a9b3a [WIP] Fix forwarded macro tests that miss a skipped check'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-233
+  evidence: Authored on main as c2f5f003 (ref 319a9b3a); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-235
   title: 'e7203713: Fix test serializers that accept a wrong number of writes'
   description: 'Reference: e7203713 [WIP] Fix test serializers that accept a wrong number of writes'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-234
+  evidence: Authored on main as 521c04f2 (ref e7203713); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-236
   title: 'ac891224: Add tests for when model readers validate constrained fields'
   description: 'Reference: ac891224 [WIP] Add tests for when model readers validate constrained fields'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-235
+  evidence: Authored on main as 6387c5e5 (ref ac891224); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-237
   title: '722c53b9: Add model key limit tests with a longer second field'
   description: 'Reference: 722c53b9 [WIP] Add model key limit tests with a longer second field'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-236
+  evidence: Authored on main as b02df9fe (ref 722c53b9); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-238
   title: '12ef657c: Add UTF-8 byte limit tests for closed set labels'
   description: 'Reference: 12ef657c [WIP] Add UTF-8 byte limit tests for closed set labels'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-237
+  evidence: Authored on main as 77267f66 (ref 12ef657c); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-239
   title: 'f02f0d60: Add tests that refuse widening past an exclusive index bound'
   description: 'Reference: f02f0d60 [WIP] Add tests that refuse widening past an exclusive index bound'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-238
+  evidence: Authored on main as ebdcf4fa (ref f02f0d60); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-240
   title: '5c96223e: Add first enum payload tests for the Value derive'
   description: 'Reference: 5c96223e [WIP] Add first enum payload tests for the Value derive'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-239
+  evidence: Authored on main as 70190fd8 (ref 5c96223e); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-241
   title: 'e54f82d0: Add tests for date bounds in negative years'
   description: 'Reference: e54f82d0 [WIP] Add tests for date bounds in negative years'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-240
+  evidence: Authored on main as aa5bc866 (ref e54f82d0); verified via all 10 xtask gates with 100.00% 4-axis LLVM coverage.
 - id: NH-242
   title: 'fcf9c013: Fix weighted choices losing shorter failing strings'
   description: 'Reference: fcf9c013 [WIP] Fix weighted choices losing shorter failing strings'
