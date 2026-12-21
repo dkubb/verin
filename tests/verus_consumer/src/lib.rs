@@ -3254,6 +3254,7 @@ pub mod s14_scope {
         /// S16-D4 regressions: generic collection verified `Clone` bound parity and
         /// non-canonical derive alias safety (`fake::Clone` aliasing `Debug`).
         pub mod s16_d4_clone_parity {
+            use crate::s14_scope::s16_c1_attrs_getters_and_shims::InertCloneOnlyModel;
             use alloc::collections::BTreeMap;
             use alloc::vec::Vec;
 
@@ -3388,6 +3389,11 @@ pub mod s14_scope {
                     {
                         true
                     }
+                }
+
+                /// An inert tool attribute must leave the snapshot borrowed.
+                pub fn inert_snapshot(m: &InertCloneOnlyModel) -> &InertCloneOnlyModel {
+                    m.snapshot()
                 }
 
                 impl Receipt<FakeCloneIsDebug> {
@@ -4548,8 +4554,10 @@ mod s16_e4_runtime_and_spelling_checks {
     use alloc::vec;
     use core::num::NonZeroU8;
 
+    use crate::s14_scope::s16_c1_attrs_getters_and_shims::InertCloneOnlyModel;
     use crate::s14_scope::s16_d2_verus_regressions::s16_d4_clone_parity::{
-        FakeCloneIsDebug, GenuineCloneControl, check_fake_clone_debug, prove_fake_clone_lacks_clone,
+        FakeCloneIsDebug, GenuineCloneControl, check_fake_clone_debug, inert_snapshot,
+        prove_fake_clone_lacks_clone,
     };
     use crate::s16_e1::nonzero_primitive_alias::{
         prove_aliased_map_model, prove_bounded_distinct_aliased_vec, prove_distinct_aliased_vec,
@@ -4558,6 +4566,8 @@ mod s16_e4_runtime_and_spelling_checks {
 
     #[test]
     fn fake_clone_dispatch_and_nonzero_alias_runtime_controls() {
+        let inert = InertCloneOnlyModel::try_new(5).unwrap();
+        assert_eq!(inert_snapshot(&inert), &inert);
         let fake = FakeCloneIsDebug::try_new(5).unwrap();
         let real = GenuineCloneControl::try_new(5).unwrap();
         check_fake_clone_debug(&fake);
