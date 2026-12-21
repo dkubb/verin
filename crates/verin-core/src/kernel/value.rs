@@ -25,9 +25,34 @@ use vstd::prelude::*;
 
 /// Marker trait for carriers with no interior mutability.
 ///
-/// Every built-in immutable primitive and standard collection implements
-/// `Value`. Custom domain structs should derive `#[derive(verin::Value)]`,
-/// which statically verifies that every field implements `Value`.
+/// The following standard library types implement `Value`:
+///
+/// - `()`, `bool`, `char`, primitive integers and their `NonZero` forms, `f32`,
+///   `f64`, `str`, `String`, [`Duration`], and `PhantomData<T>` for any `T`;
+/// - `&T`, `Box<T>`, slices, arrays, `Vec<T>`, `BTreeSet<T>`, and `Option<T>`
+///   when `T: Value`;
+/// - `Result`, `BTreeMap`, and tuples of two to eight elements when every
+///   component implements `Value`;
+/// - `Cow` when both its borrowed and owned types implement `Value`.
+///
+/// Other standard collections (such as `VecDeque`) do not implement `Value`.
+/// Custom domain structs should derive `#[derive(verin::Value)]`, which
+/// statically verifies that every field implements `Value`.
+///
+/// ```
+/// use std::collections::{BTreeMap, BTreeSet};
+///
+/// fn assert_value<T: verin_core::kernel::Value>() {}
+///
+/// assert_value::<(Vec<u8>, BTreeMap<u8, String>)>();
+/// assert_value::<(BTreeSet<char>, Option<[u8; 4]>)>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn assert_value<T: verin_core::kernel::Value>() {}
+///
+/// assert_value::<std::collections::VecDeque<u8>>();
+/// ```
 ///
 /// Types with interior mutability (`Cell`, `RefCell`, `Mutex`, `RwLock`,
 /// `OnceCell`, `Atomic*`) intentionally do **not** implement `Value`.
