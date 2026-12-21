@@ -145,6 +145,36 @@ fn decimal_domain_macros() {
     assert_eq!(Rate::try_new(Decimal::new(1234, 4)), Err(RateError::ScaleExceedsMax { actual: 4 }));
 }
 
+#[cfg(feature = "decimal")]
+#[test]
+fn decimal_ranges_with_integer_endpoints() {
+    use rust_decimal::Decimal;
+
+    #[verin::domain(1..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Amount(Decimal);
+
+    #[verin::domain(-5..=-1)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Debt(rust_decimal::Decimal);
+
+    for (mantissa, scale) in [(1, 0), (150, 2), (100, 0)] {
+        let raw = Decimal::new(mantissa, scale);
+        assert_eq!(*Amount::try_new(raw).unwrap().as_inner(), raw);
+    }
+    let (below, above) = (Decimal::new(99, 2), Decimal::new(10_001, 2));
+    assert_eq!(Amount::try_new(below), Err(AmountError::BelowMin { value: below }));
+    assert_eq!(Amount::try_new(above), Err(AmountError::AboveMax { value: above }));
+
+    for (mantissa, scale) in [(-5, 0), (-15, 1), (-1, 0)] {
+        let raw = Decimal::new(mantissa, scale);
+        assert_eq!(*Debt::try_new(raw).unwrap().as_inner(), raw);
+    }
+    let (below, above) = (Decimal::new(-501, 2), Decimal::new(-99, 2));
+    assert_eq!(Debt::try_new(below), Err(DebtError::BelowMin { value: below }));
+    assert_eq!(Debt::try_new(above), Err(DebtError::AboveMax { value: above }));
+}
+
 #[cfg(feature = "url")]
 #[test]
 fn url_domain_macro() {

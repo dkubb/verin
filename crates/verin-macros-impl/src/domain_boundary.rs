@@ -212,6 +212,17 @@ fn is_binary_float_type(ty: &Type) -> bool {
         .is_some_and(|id| matches!(crate::unraw_ident(id).as_str(), "f32" | "f64"))
 }
 
+/// Returns whether `ty` is written as `Decimal` or a path rooted at `rust_decimal`.
+pub fn is_decimal_type(ty: &Type) -> bool {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
+        return false;
+    };
+    let names: Vec<_> = tp.path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident)).collect();
+    tp.qself.is_none()
+        && names.last().is_some_and(|last| last == "Decimal")
+        && (names.len() == 1 || names[0] == "rust_decimal")
+}
+
 fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {
     verin_core::reduce_decimal_to_rational(lit.mantissa, lit.scale).map_err(|err| match err {
         verin_core::DecimalRationalError::NumeratorOverflow => {

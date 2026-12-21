@@ -14,7 +14,7 @@ use syn::{
 use crate::bounds::{IntBound, UsizeBound, UsizeRange};
 use crate::domain_boundary::{
     BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DecimalLit, DecimalScale, Rfc9562Version,
-    expand_boundary_domain_with_emit, looks_like_float_or_decimal_range,
+    expand_boundary_domain_with_emit, is_decimal_type, looks_like_float_or_decimal_range,
     parse_decimal_or_float_range,
 };
 use crate::domain_collection::{
@@ -350,22 +350,7 @@ impl Parse for DomainArgs {
             (
                 Some(NumericConstraint::Within { min, max }),
                 Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
-            ) => match (min.lit_value(), max.lit_value()) {
-                (Some(lo), Some(hi)) => (
-                    None,
-                    Some(BoundaryDomainArgs::DecimalRange {
-                        min: DecimalLit { mantissa: lo, scale: DECIMAL_SCALE_ZERO },
-                        max: DecimalLit { mantissa: hi, scale: DECIMAL_SCALE_ZERO },
-                        max_scale: Some(ms),
-                    }),
-                ),
-                _ => {
-                    return Err(syn::Error::new(
-                        Span::call_site(),
-                        "decimal range bounds require numeric literals",
-                    ));
-                }
-            },
+            ) => (None, Some(decimal_range(&min, &max, Some(ms))?)),
             other => other,
         };
         let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len, boundary_kind)
@@ -465,6 +450,51 @@ impl Parse for DomainArgs {
         }
         Ok(Self { const_param, kind, emit })
     }
+}
+
+fn decimal_range(
+    min: &IntBound,
+    max: &IntBound,
+    max_scale: Option<DecimalScale>,
+) -> syn::Result<BoundaryDomainArgs> {
+    let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value()) else {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "decimal range bounds require numeric literals",
+        ));
+    };
+    Ok(BoundaryDomainArgs::DecimalRange {
+        min: DecimalLit { mantissa: lo, scale: DECIMAL_SCALE_ZERO },
+        max: DecimalLit { mantissa: hi, scale: DECIMAL_SCALE_ZERO },
+        max_scale,
+    })
+}
+
+/// Reinterpret integer-literal ranges on a `Decimal` field as a decimal range.
+fn resolve_decimal_range(
+    kind: DomainKind,
+    const_param: Option<&str>,
+    inner_ty: &Type,
+) -> syn::Result<DomainKind> {
+    let DomainKind::Numeric { constraint, widens_to, no_proptest } = &kind else {
+        return Ok(kind);
+    };
+    if !is_decimal_type(inner_ty) || matches!(constraint, NumericConstraint::IndexBelow(_)) {
+        return Ok(kind);
+    }
+    if !widens_to.is_empty() || const_param.is_some() {
+        return Err(syn::Error::new(
+            inner_ty.span(),
+            "`widens_to(...)` and `const_param(...)` do not support `Decimal`",
+        ));
+    }
+    let NumericConstraint::Within { min, max } = constraint else {
+        return Err(syn::Error::new(
+            inner_ty.span(),
+            "`Decimal` domains require a closed inclusive range `MIN..=MAX`",
+        ));
+    };
+    Ok(DomainKind::Boundary { args: decimal_range(min, max, None)?, no_proptest: *no_proptest })
 }
 
 fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn::Result<()> {
@@ -676,8 +706,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let name = &item_struct.ident;
     let attrs = &item_struct.attrs;
     let inner_ty = crate::peel_type_group(&field.ty);
+    let kind = resolve_decimal_range(args.kind, args.const_param, inner_ty)?;
 
-    let (raw_constraint, widens_to, no_proptest) = match args.kind {
+    let (raw_constraint, widens_to, no_proptest) = match kind {
         DomainKind::String(mut str_args) => {
             str_args.resolve_owner(name)?;
             return Ok(expand_string_domain_with_emit(
@@ -2583,6 +2614,39 @@ mod tests {
             assert!(
                 nz_i16.contains("const fn const_new < const N : :: core :: primitive :: i16 >")
             );
+        }
+
+        #[test]
+        fn reads_integer_ranges_on_a_decimal_as_decimal_ranges() {
+            for ty in [quote!(Decimal), quote!((r#Decimal)), quote!(::rust_decimal::Decimal)] {
+                let item = quote! { struct Amount(#ty); };
+                let output = expand(quote!(-5..=100), item.clone()).unwrap().to_string();
+                let min = -5_i128;
+                let predicate = quote!(::verin::DecimalInRange<#min, 0u32, 100i128, 0u32>);
+                assert!(output.contains(&predicate.to_string()));
+                for (attr, message) in [
+                    (quote!(1..), "require a closed inclusive range"),
+                    (quote!(..=-1), "require a closed inclusive range"),
+                    (quote!(1..=MAX), "decimal range bounds require numeric literals"),
+                    (quote!(1..=9, widens_to(Wide)), "do not support `Decimal`"),
+                    (quote!(1..=9, const_param(u8)), "do not support `Decimal`"),
+                ] {
+                    let error = expand(attr, item.clone()).unwrap_err().to_string();
+                    assert!(error.contains(message), "{error}");
+                }
+                assert!(expand(quote!(index_below(4)), item).is_ok());
+            }
+            for ty in [
+                quote!(u8),
+                quote!([Decimal; 1]),
+                quote!(Decimal2),
+                quote!(money::Decimal),
+                quote!(<Money as Carrier>::Decimal),
+                quote!(rust_decimal::Other),
+            ] {
+                let output = expand(quote!(1..=9), quote! { struct Amount(#ty); }).unwrap();
+                assert!(!output.to_string().contains("DecimalInRange"));
+            }
         }
 
         #[test]
