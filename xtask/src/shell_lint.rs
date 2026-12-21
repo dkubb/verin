@@ -411,46 +411,66 @@ fn extract_justfile_recipes_json(
     blocks
 }
 
-fn contains_script_attr(attr_line: &str) -> Result<bool, String> {
-    let Some(inner) = attr_line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
-        return Err("unclosed or multi-line attribute requires `just` CLI".to_owned());
-    };
+/// Extracts attribute names from a single-line `[name, name(...), name: ...]`
+/// header, optionally followed by a `#` comment.
+///
+/// Recognizes all three `just` quote styles (`'...'`, `"..."` with `\` escapes,
+/// and `` `...` ``), rejecting unclosed/unbalanced delimiters, trailing text,
+/// and triple-quoted strings fail-closed.
+fn attribute_names(attr_line: &str) -> Result<Vec<&str>, &'static str> {
+    let unclosed = "unclosed or multi-line attribute";
+    let inner = attr_line.strip_prefix('[').ok_or(unclosed)?;
+    let unbalanced = "unbalanced quote or bracket in attribute";
     let mut depth = 0_usize;
-    let mut in_quotes = false;
-    let mut current = String::new();
+    let mut quote = None;
+    let mut start = 0;
     let mut parts = Vec::new();
-    for ch in inner.chars() {
-        match ch {
-            '"' => {
-                in_quotes = !in_quotes;
-                current.push(ch);
+    let mut end = None;
+    let mut chars = inner.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match (quote, ch) {
+            (Some('"'), '\\') => {
+                chars.next();
             }
-            '(' if !in_quotes => {
-                depth += 1;
-                current.push(ch);
+            (Some(open), _) if open == ch => quote = None,
+            (None, '"' | '\'' | '`') => {
+                // Triple-quoted strings can embed their own quote delimiter.
+                if inner[idx..].chars().take_while(|&next| next == ch).count() >= 3 {
+                    return Err("triple quotes in attribute");
+                }
+                quote = Some(ch);
             }
-            ')' if !in_quotes => {
-                depth = depth.saturating_sub(1);
-                current.push(ch);
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.checked_sub(1).ok_or(unbalanced)?,
+            (None, ']') => {
+                end = Some(idx);
+                break;
             }
-            ',' if !in_quotes && depth == 0 => {
-                parts.push(std::mem::take(&mut current));
+            (None, ',') if depth == 0 => {
+                parts.push(&inner[start..idx]);
+                start = idx + 1;
             }
-            _ => current.push(ch),
+            _ => {}
         }
     }
-    parts.push(current);
-
-    for part in parts {
-        let trimmed = part.trim();
-        let name = trimmed
-            .split_once(|c: char| c == '(' || c == ':' || c.is_whitespace())
-            .map_or(trimmed, |(head, _)| head);
-        if name == "script" {
-            return Ok(true);
-        }
+    if quote.is_some() || depth != 0 {
+        return Err(unbalanced);
     }
-    Ok(false)
+    let end = end.ok_or(unclosed)?;
+    let trailing = inner[end + 1..].trim_start();
+    if !trailing.is_empty() && !trailing.starts_with('#') {
+        return Err("text after attribute");
+    }
+    parts.push(&inner[start..end]);
+    Ok(parts
+        .into_iter()
+        .map(|part| {
+            let trimmed = part.trim();
+            trimmed
+                .split_once(|c: char| c == '(' || c == ':' || c.is_whitespace())
+                .map_or(trimmed, |(head, _)| head)
+        })
+        .collect())
 }
 
 /// Fail-closed fallback audit for thin `justfile` dispatchers when `just` is not installed.
@@ -559,17 +579,17 @@ fn extract_thin_justfile_recipes(
             continue;
         }
         if trimmed.starts_with('[') {
-            match contains_script_attr(trimmed) {
-                Ok(true) => errors.push(ShellLintViolation::new(
+            match attribute_names(trimmed) {
+                Ok(names) if names.contains(&"script") => errors.push(ShellLintViolation::new(
                     ShellLintTag::ScriptAttr,
                     format!(
                         "justfile: line {line_no}: `[script]` recipe requires `just` CLI or migration to `xtask`"
                     ),
                 )),
-                Ok(false) => {}
+                Ok(_) => {}
                 Err(msg) => errors.push(ShellLintViolation::new(
                     ShellLintTag::JustSyntax,
-                    format!("justfile: line {line_no}: {msg}"),
+                    format!("justfile: line {line_no}: {msg} requires `just` CLI"),
                 )),
             }
             continue;
@@ -1744,6 +1764,46 @@ mod tests {
         }
 
         #[test]
+        fn parses_quotes_and_comments_in_thin_recipe_attributes() {
+            let repo = create_valid_fixture_repo("verin_sl_quotes");
+            let script = "`[script]` recipe requires";
+            let unbalanced = "unbalanced quote or bracket in attribute requires `just`";
+            let triple = "triple quotes in attribute requires `just`";
+            for (attr, expected) in [
+                ("[group('('), script('sh')]", Some(script)),
+                (r#"[group("\"("), script("sh")]"#, Some(script)),
+                (r"[group('\'), script('sh')]", Some(script)),
+                ("[group('''a'b'''), script('sh'), group('''c'd''')]", Some(triple)),
+                ("[group('''a'('''), script('sh')]", Some(triple)),
+                ("[group('')]", None),
+                ("[confirm(`(`), script('sh')]", Some(script)),
+                ("[private, script] # ]", Some(script)),
+                ("[private, script]# it's", Some(script)),
+                ("[private] # it's [script] (", None),
+                ("[private] script", Some("text after attribute requires `just`")),
+                ("[group('a]", Some(unbalanced)),
+                ("[group('a']", Some(unbalanced)),
+                ("[private)]", Some(unbalanced)),
+                ("[group(', script'), confirm(\"it's ], `(`\")]", None),
+            ] {
+                let justfile = crate::valid_justfile_text().replacen(
+                    "check:\n",
+                    &format!("{attr}\ncheck:\n"),
+                    1,
+                );
+                write_file(repo.path(), "justfile", &justfile);
+                let result = run(repo.path(), &mut runner_no_just());
+                match expected {
+                    Some(needle) => {
+                        let err = result.unwrap_err();
+                        assert!(err.contains(needle), "missing `{needle}` for `{attr}` in:\n{err}");
+                    }
+                    None => assert_eq!(result, Ok(()), "attribute `{attr}`"),
+                }
+            }
+        }
+
+        #[test]
         fn reports_multiple_thin_recipe_errors_together() {
             let bad_repo = create_valid_fixture_repo("verin_sl_thin_errors");
             let bad_thin = format!(
@@ -1871,6 +1931,51 @@ mod proptests {
                         Ok(())
                     },
                 )
+                .unwrap();
+        }
+
+        #[test]
+        fn detects_script_after_quoted_attribute_arguments() {
+            use proptest::test_runner::{Config, TestRunner};
+            let repo = create_valid_fixture_repo("verin_slp_quotes");
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("[a-z(),` \\]]{0,12}", any::<bool>()), |(text, double)| {
+                    let quoted =
+                        if double { format!(r#""\"{text}""#) } else { format!("'{text}'") };
+                    let run_with = |attr: &str| {
+                        let justfile = crate::valid_justfile_text().replacen(
+                            "check:\n",
+                            &format!("{attr}\ncheck:\n"),
+                            1,
+                        );
+                        write_file(repo.path(), "justfile", &justfile);
+                        run(repo.path(), &mut runner_no_just())
+                    };
+
+                    prop_assert_eq!(run_with(&format!("[group({quoted})]")), Ok(()));
+                    let script = run_with(&format!("[group({quoted}), script('sh')]"));
+                    prop_assert!(script.unwrap_err().contains("[script-attr]"));
+                    for open in [format!("[group({quoted}]"), format!("[group({quoted}')]")] {
+                        prop_assert!(run_with(&open).unwrap_err().contains("[just-syntax]"));
+                    }
+                    let triple = format!("[group('''{text}'a'''), script, group('''b'c''')]");
+                    prop_assert!(run_with(&triple).unwrap_err().contains("[just-syntax]"));
+                    let extra = run_with(&format!("[group({quoted}))]"));
+                    prop_assert!(extra.unwrap_err().contains("[just-syntax]"));
+                    prop_assert_eq!(run_with(&format!("[group({quoted})] # {text}")), Ok(()));
+                    let comment = run_with(&format!("[group({quoted}), script] # {text}]"));
+                    prop_assert!(comment.unwrap_err().contains("[script-attr]"));
+                    let after = run_with(&format!("[group({quoted})] x{text}"));
+                    prop_assert!(after.unwrap_err().contains("[just-syntax]"));
+                    Ok(())
+                })
                 .unwrap();
         }
 
