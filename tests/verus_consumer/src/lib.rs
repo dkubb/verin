@@ -4596,3 +4596,48 @@ mod s16_e4_runtime_and_spelling_checks {
         }
     }
 }
+
+/// Proof expansion must respect consumer-level forbidden lint policies.
+#[forbid(missing_docs, unreachable_pub, unused_imports)]
+pub mod strict_proof {
+    /// A string bounded by character count.
+    #[verin::domain(chars(2..=8))]
+    #[derive(Debug, Clone)]
+    pub struct Label(alloc::string::String);
+
+    /// A bounded byte.
+    #[verin::domain(1..=3)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Byte(u8);
+
+    /// A fixed set of choices.
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Choice {
+        /// The first choice.
+        First,
+        /// The second choice.
+        Second,
+    }
+
+    /// A model whose field is checked.
+    #[verin::model]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Checked {
+        #[verin(1..=3)]
+        value: u8,
+    }
+
+    /// A model of checked parts.
+    #[verin::model]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Composite {
+        byte: Byte,
+        choice: Choice,
+    }
+
+    verin::verus! {
+        /// A function with no specification operators.
+        pub fn one() -> u8 { 1 }
+    }
+}

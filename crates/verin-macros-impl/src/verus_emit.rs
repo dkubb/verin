@@ -60,7 +60,6 @@ pub(crate) fn trait_open_spec_vis(vis: &Visibility) -> TokenStream {
 /// proof block without binding any type, trait, or value names in scope.
 pub(crate) fn verus_anon_trait_imports() -> TokenStream {
     quote! {
-        #[allow(unused_imports)]
         use ::verin::__private::vstd::prelude::{
             ArrayAdditionalSpecFns as _, SliceAdditionalSpecFns as _, SpecAdd as _,
             SpecBitAnd as _, SpecBitOr as _, SpecBitXor as _, SpecEuclideanMod as _,
@@ -420,7 +419,7 @@ fn emit_ex_type_spec(target: &Ident) -> TokenStream {
         const _: () = {
             ::verin::__private::verus! {
                 #[verifier::external_type_specification]
-                #[allow(missing_docs, unreachable_pub)]
+                #[doc(hidden)]
                 pub struct #ex_name(#target);
             }
         };
@@ -1652,8 +1651,11 @@ pub fn emit_model_verus(
                 #clone_witness
 
                 ::verin::__private::verus! {
+                    // Local to this anonymous const; mark pub closed + doc(hidden) so
+                    // Verus does not emit an erased private stub with allow(unused_imports).
                     #[verifier::opaque]
-                    spec fn #matches_fn(
+                    #[doc(hidden)]
+                    pub closed spec fn #matches_fn(
                         #c_ident: ::verin::__private::vstd::seq::Seq<#err_name>,
                         #trunc_ident: ::core::primitive::bool,
                         #limit_ident: ::verin::__private::vstd::prelude::int,
@@ -2387,7 +2389,6 @@ pub fn emit_str_verus(
             #allow_dep
             const _: () = {
                 #anon_traits
-                #[allow(unused_imports)]
                 use ::verin::__private::vstd::string::StringSliceAdditionalSpecFns as _;
                 #verus_masks
                 #clone_witness
@@ -3830,6 +3831,8 @@ mod tests {
                 "__verin_out matches :: core :: result :: Result :: Ok (__verin_res) ==> ("
             ));
             assert!(within_out.contains("const_value_gate :: u8 < N , 1i128 , 100i128 >"));
+            assert!(!within_out.contains("allow (unused_imports"));
+            assert!(!within_out.contains("allow (missing_docs"));
             assert!(within_out.contains("pub struct __VerinExErr (RateError)"));
             assert!(within_out.contains("fn __verin_raw () { }"));
 
@@ -4250,6 +4253,7 @@ mod tests {
             assert!(single_out.contains("SpanError :: Empty"));
             assert!(single_out.contains("# [doc (hidden)]"));
             assert!(single_out.contains("pub struct __VerinExErr (SpanError)"));
+            assert!(single_out.contains("pub closed spec fn __verin_matches"));
             assert!(!single_out.contains("pub enum SpanError"));
             assert!(!single_out.contains("mod __verin_verus_"));
 
@@ -5679,6 +5683,8 @@ mod proptests {
                 .to_string();
                 let expected_clone = format!("impl :: core :: clone :: Clone for {name}");
                 let expected_ex = format!("pub struct __VerinExErr ({err_name})");
+                prop_assert!(!w.contains("allow (unused_imports"));
+                prop_assert!(!w.contains("allow (missing_docs"));
                 prop_assert!(w.contains("pub fn widen"));
                 prop_assert!(!w.contains("pub fn widen < __VerinElem"));
                 prop_assert!(w.contains(&expected_clone));
@@ -6025,6 +6031,7 @@ mod proptests {
                 prop_assert!(s_out.contains(&expected_clone));
                 prop_assert!(s_out.contains(&expected_cloned_field));
                 prop_assert!(s_out.contains(&expected_ex));
+                prop_assert!(s_out.contains("pub closed spec fn __verin_matches"));
                 prop_assert!(s_out.contains("doc = \"doc\""));
                 prop_assert!(!s_out.contains("derive (Clone)"));
                 prop_assert!(s_out.contains(&expected_single_parts));
