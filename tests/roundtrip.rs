@@ -1773,3 +1773,185 @@ mod buffered_models {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod model_wire {
+    #![allow(clippy::option_option)] // Nested Option states are the subject under test.
+    use serde::{Serialize, de::DeserializeOwned};
+    use std::fmt::Debug;
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Present, "must be present", |m: &Self| m.item().is_some())]
+    #[derive(Debug, PartialEq, Eq)]
+    struct ByModel {
+        item: Option<Option<u8>>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Present, "must be present", exec = Option::is_some)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct ByField {
+        item: Option<Option<u8>>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Present, "must be present", exec = Option::is_some)]
+    #[derive(Debug)]
+    struct UnitByField {
+        item: Option<()>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Present, "must be present", |m: &Self| m.item().is_some())]
+    #[derive(Debug)]
+    struct UnitByModel {
+        item: Option<()>,
+    }
+
+    #[verin::domain(1..=255)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Port(u8);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Composite {
+        item: Option<Option<Port>>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(NoRoom, "need spare capacity", |m: &Self| m.items().len() < m.items().capacity())]
+    #[derive(Debug)]
+    struct Spare {
+        #[verin(len(0..=4))]
+        items: Vec<u8>,
+    }
+
+    #[verin::model(no_proptest)]
+    struct Buffer {
+        items: Vec<u8>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(Exact, "capacity must match length", |m: &Self| m.items().len() == m.items().capacity())]
+    #[derive(Debug)]
+    struct Exact {
+        items: Vec<u8>,
+    }
+
+    fn rejects<T: Debug + DeserializeOwned>(wire: &str, reason: &str) {
+        let error = serde_json::from_str::<T>(wire).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+
+    fn loses_presence<T: Debug + Serialize + DeserializeOwned>(value: &T) {
+        let wire = serde_json::to_string(value).unwrap();
+        assert_eq!(wire, r#"{"item":null}"#);
+        rejects::<T>(&wire, "must be present");
+        rejects::<T>("{}", "missing field `item`");
+    }
+
+    fn present(n: u8) {
+        let raw = Some(Some(n));
+        let wire = format!(r#"{{"item":{n}}}"#);
+        let by_model = ByModel::try_new(raw).unwrap();
+        let by_field = ByField::try_new(raw).unwrap();
+        let composite = Composite::new(Some(Some(Port::try_new(n).unwrap())));
+        assert_eq!(serde_json::from_str::<ByModel>(&wire).unwrap(), by_model);
+        assert_eq!(serde_json::from_str::<ByField>(&wire).unwrap(), by_field);
+        assert_eq!(serde_json::from_str::<Composite>(&wire).unwrap(), composite);
+        assert_eq!(serde_json::to_string(&by_model).unwrap(), wire);
+        assert_eq!(serde_json::to_string(&by_field).unwrap(), wire);
+        assert_eq!(serde_json::to_string(&composite).unwrap(), wire);
+    }
+
+    fn exact_capacity(items: &[u8]) {
+        let original = Exact::try_new(Box::<[u8]>::from(items).into_vec()).unwrap();
+        let wire = serde_json::to_value(&original).unwrap();
+        let plain: Vec<u8> = serde_json::from_value(wire["items"].clone()).unwrap();
+        assert_eq!(plain, items);
+        let buffer: Buffer = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(buffer.items(), &plain);
+        let decoded = serde_json::from_value::<Exact>(wire);
+        if buffer.items().capacity() == items.len() {
+            assert_eq!(decoded.unwrap().items(), &plain);
+        } else {
+            assert!(decoded.unwrap_err().to_string().contains("capacity must match length"));
+        }
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::*;
+
+            #[test]
+            fn checks_run_on_decoded_fields() {
+                assert!(ByModel::try_new(None).is_err());
+                assert!(ByField::try_new(None).is_err());
+                loses_presence(&ByModel::try_new(Some(None)).unwrap());
+                loses_presence(&ByField::try_new(Some(None)).unwrap());
+                loses_presence(&UnitByField::try_new(Some(())).unwrap());
+                loses_presence(&UnitByModel::try_new(Some(())).unwrap());
+                present(7);
+            }
+
+            #[test]
+            fn composite_preserves_typed_presence_only_until_json() {
+                let nested = Composite::new(Some(None));
+                assert_eq!(*nested.item(), Some(None));
+                let wire = serde_json::to_string(&nested).unwrap();
+                assert_eq!(wire, r#"{"item":null}"#);
+                let decoded: Composite = serde_json::from_str(&wire).unwrap();
+                assert_ne!(decoded, nested);
+                assert_eq!(decoded, Composite::new(None));
+                assert_eq!(serde_json::to_string(&decoded).unwrap(), wire);
+                rejects::<Composite>("{}", "missing field `item`");
+            }
+
+            #[test]
+            fn empty_sequence_does_not_encode_spare_capacity() {
+                let spare = Spare::try_new(Vec::with_capacity(1)).unwrap();
+                let wire = serde_json::to_string(&spare).unwrap();
+                assert_eq!(wire, r#"{"items":[]}"#);
+                rejects::<Spare>(&wire, "need spare capacity");
+                assert_eq!(serde_json::from_str::<Buffer>(&wire).unwrap().items(), spare.items());
+            }
+
+            #[test]
+            fn size_hint_boundary_preserves_elements() {
+                for n in [64, 65, 128] {
+                    exact_capacity(&vec![7; n]);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod deserialize {
+            use super::super::*;
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn payloads_survive_independently_of_allocation() {
+                let config = Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(config)
+                    .run(
+                        &(1..=u8::MAX, prop::collection::vec(any::<u8>(), 0..=130)),
+                        |(n, items)| {
+                            present(n);
+                            exact_capacity(&items);
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+    }
+}
