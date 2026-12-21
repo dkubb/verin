@@ -1,0 +1,17 @@
+error: float bound numerator exceeds `i64`
+ --> tests/ui/reject_float_bound_overflow.rs:1:23
+  |
+1 | #[verin::domain(0.0..=9223372036854775808.0)]
+  |                       ^^^^^^^^^^^^^^^^^^^^^
+
+error: float bound denominator exceeds `u64`
+ --> tests/ui/reject_float_bound_overflow.rs:4:17
+  |
+4 | #[verin::domain(0.0000000000000000000001..=1.0)]
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: decimal bound mantissa exceeds 96-bit `Decimal` range
+ --> tests/ui/reject_float_bound_overflow.rs:7:23
+  |
+7 | #[verin::domain(0.0..=79228162514264337593543950336.0)]
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

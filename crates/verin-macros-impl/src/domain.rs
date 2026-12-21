@@ -464,11 +464,10 @@ fn decimal_range(
             "decimal range bounds require numeric literals",
         ));
     };
-    Ok(BoundaryDomainArgs::DecimalRange {
-        min: DecimalLit { mantissa: lo, scale: DECIMAL_SCALE_ZERO },
-        max: DecimalLit { mantissa: hi, scale: DECIMAL_SCALE_ZERO },
-        max_scale,
-    })
+    // Integer bounds do not carry a per-literal span here.
+    let bound =
+        |mantissa| DecimalLit { mantissa, scale: DECIMAL_SCALE_ZERO, span: Span::call_site() };
+    Ok(BoundaryDomainArgs::DecimalRange { min: bound(lo), max: bound(hi), max_scale })
 }
 
 /// Reinterpret integer-literal ranges on a `Decimal` field as a decimal range.

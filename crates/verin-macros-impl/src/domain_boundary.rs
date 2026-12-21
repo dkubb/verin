@@ -82,6 +82,7 @@ pub const DECIMAL_SCALE_ZERO: DecimalScale = match DecimalScale::const_try_new(0
 pub struct DecimalLit {
     pub mantissa: i128,
     pub scale: DecimalScale,
+    pub span: proc_macro2::Span,
 }
 
 /// Float/decimal range, `http_url`, or RFC 9562 `uuid_v*` specification parsed
@@ -147,7 +148,7 @@ fn parse_decimal_lit_str(
         let mantissa = combined.parse::<i128>().map_err(|err| {
             syn::Error::new(span, format!("invalid decimal literal bound: {err}"))
         })?;
-        Ok(DecimalLit { mantissa, scale })
+        Ok(DecimalLit { mantissa, scale, span })
     };
     match build(raw_frac) {
         Ok(lit) if lit.mantissa.unsigned_abs() <= verin_core::DECIMAL_MAX_MANTISSA => Ok(lit),
@@ -223,13 +224,13 @@ pub fn is_decimal_type(ty: &Type) -> bool {
         && (names.len() == 1 || names[0] == "rust_decimal")
 }
 
-fn decimal_to_rational(lit: DecimalLit, span: proc_macro2::Span) -> syn::Result<(i64, u64)> {
+fn decimal_to_rational(lit: DecimalLit) -> syn::Result<(i64, u64)> {
     verin_core::reduce_decimal_to_rational(lit.mantissa, lit.scale).map_err(|err| match err {
         verin_core::DecimalRationalError::NumeratorOverflow => {
-            syn::Error::new(span, "float bound numerator exceeds `i64`")
+            syn::Error::new(lit.span, "float bound numerator exceeds `i64`")
         }
         verin_core::DecimalRationalError::DenominatorOverflow => {
-            syn::Error::new(span, "float bound denominator exceeds `u64`")
+            syn::Error::new(lit.span, "float bound denominator exceeds `u64`")
         }
     })
 }
@@ -308,8 +309,8 @@ pub fn expand_boundary_domain_with_emit(
                         "`max_scale` is only valid for `Decimal` domain types, not binary floats",
                     ));
                 }
-                let (min_num, min_den) = decimal_to_rational(*min, name.span())?;
-                let (max_num, max_den) = decimal_to_rational(*max, name.span())?;
+                let (min_num, min_den) = decimal_to_rational(*min)?;
+                let (max_num, max_den) = decimal_to_rational(*max)?;
                 if i128::from(min_num) * i128::from(max_den)
                     > i128::from(max_num) * i128::from(min_den)
                 {
@@ -326,11 +327,12 @@ pub fn expand_boundary_domain_with_emit(
                     emit_float_range_arbitrary(name, min_num, min_den, max_num, max_den),
                 )
             } else {
-                if min.mantissa.unsigned_abs() > verin_core::DECIMAL_MAX_MANTISSA
-                    || max.mantissa.unsigned_abs() > verin_core::DECIMAL_MAX_MANTISSA
+                if let Some(bound) = [min, max]
+                    .into_iter()
+                    .find(|bound| bound.mantissa.unsigned_abs() > verin_core::DECIMAL_MAX_MANTISSA)
                 {
                     return Err(syn::Error::new(
-                        name.span(),
+                        bound.span,
                         "decimal bound mantissa exceeds 96-bit `Decimal` range",
                     ));
                 }
@@ -1491,7 +1493,7 @@ mod tests {
         }
 
         fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
-            DecimalLit { mantissa, scale: dscale(scale) }
+            DecimalLit { mantissa, scale: dscale(scale), span: proc_macro2::Span::call_site() }
         }
 
         #[test]
@@ -2144,7 +2146,7 @@ mod proptests {
         }
 
         fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
-            DecimalLit { mantissa, scale: dscale(scale) }
+            DecimalLit { mantissa, scale: dscale(scale), span: proc_macro2::Span::call_site() }
         }
 
         proptest! {
