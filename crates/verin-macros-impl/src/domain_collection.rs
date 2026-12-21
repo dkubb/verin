@@ -159,7 +159,7 @@ pub fn expand_collection_domain_with_emit(
                 Vec::new()
             };
             let struct_where = crate::extend_where_clause(base_where, &struct_extra);
-            let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
+            let wire_impls = emit_delegated_wire_injective(name, generics, &struct_extra);
             let refined_serde = emit_refined_serde_with_generics(
                 name,
                 generics,
@@ -783,7 +783,7 @@ fn expand_vec_domain(
     let require_elem_wire_injective =
         (collapsed_distinct && matches!(raw_distinct, Some(VecDistinct::Ord))).then_some(elem_ty);
     let serde_impls = if emit_serde {
-        let wire_impls = emit_delegated_wire_injective(name, generics, inner_ty, &struct_extra);
+        let wire_impls = emit_delegated_wire_injective(name, generics, &struct_extra);
         let refined_serde = emit_refined_serde_with_generics(
             name,
             generics,

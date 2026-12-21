@@ -44,28 +44,24 @@ fn clean_impl_generics(generics: &syn::Generics) -> syn::Generics {
 }
 
 /// Emit `WireInjective` and `NonNullWire` delegating conditionally to
-/// `<Self as ::verin::DomainType>::Raw` (or `#inner_ty` for generic collection
-/// wrappers) so wrapping `Vec<u8>` preserves `WireInjective` while wrapping
-/// `Vec<Option<()>>` fails closed even if a caller names a local type alias
-/// `__VerinWireMarker`.
+/// `<Self as ::verin::DomainType>::Raw` so wrapping `Vec<u8>` preserves
+/// `WireInjective` while wrapping `Vec<Option<()>>` fails closed.
+///
+/// Non-generic wrappers keep the marker parameter because a trivially false
+/// bound without any type parameter is a compile error, and no caller type
+/// appears in scope there. Generic wrappers repeat caller types in `where`
+/// bounds (which may hide names behind macros), so they declare no generated
+/// parameter and bind `<Self as DomainType>::Raw` directly.
 #[cfg(feature = "serde")]
 pub(crate) fn emit_delegated_wire_injective(
     name: &Ident,
     generics: &syn::Generics,
-    inner_ty: &Type,
     struct_extra_where: &[TokenStream],
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
-    crate::collect_generics_idents(generics, &mut reserved);
-    crate::verus_emit::collect_token_idents(
-        quote!(#inner_ty #(#struct_extra_where)*),
-        &mut reserved,
-    );
-    let marker_ty = crate::fresh_hygienic_ident("__VerinWireMarker", &reserved);
-    let (self_alias_def, self_ref) = crate::emit_generic_self_alias(name, generics, &reserved);
-    let (_, ty_generics, base_where) = generics.split_for_impl();
     if generics.params.is_empty() {
+        let marker_ty = crate::fresh_hygienic_ident("__VerinWireMarker", &reserved);
         return quote! {
             impl<#marker_ty> ::verin::WireInjective<#marker_ty> for #name
             where
@@ -77,23 +73,24 @@ pub(crate) fn emit_delegated_wire_injective(
             {}
         };
     }
-    let mut wire_generics = clean_impl_generics(generics);
-    wire_generics.params.push(syn::parse_quote!(#marker_ty));
-    let (wire_impl_generics, _, _) = wire_generics.split_for_impl();
+    crate::collect_generics_idents(generics, &mut reserved);
+    crate::verus_emit::collect_token_idents(quote!(#(#struct_extra_where)*), &mut reserved);
+    let (self_alias_def, self_ref) = crate::emit_generic_self_alias(name, generics, &reserved);
+    let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let mut wire_extra = struct_extra_where.to_vec();
-    wire_extra.push(quote! { #inner_ty: ::verin::WireInjective<#marker_ty> });
+    wire_extra.push(quote! { <Self as ::verin::DomainType>::Raw: ::verin::WireInjective });
     let wire_where = crate::extend_where_clause(base_where, &wire_extra);
     let mut non_null_extra = struct_extra_where.to_vec();
-    non_null_extra.push(quote! { #inner_ty: ::verin::NonNullWire<#marker_ty> });
+    non_null_extra.push(quote! { <Self as ::verin::DomainType>::Raw: ::verin::NonNullWire });
     let non_null_where = crate::extend_where_clause(base_where, &non_null_extra);
     quote! {
         const _: () = {
             #self_alias_def
 
-            impl #wire_impl_generics ::verin::WireInjective<#marker_ty> for #self_ref #ty_generics
+            impl #impl_generics ::verin::WireInjective for #self_ref #ty_generics
             #wire_where
             {}
-            impl #wire_impl_generics ::verin::NonNullWire<#marker_ty> for #self_ref #ty_generics
+            impl #impl_generics ::verin::NonNullWire for #self_ref #ty_generics
             #non_null_where
             {}
         };
@@ -104,7 +101,6 @@ pub(crate) fn emit_delegated_wire_injective(
 pub(crate) fn emit_delegated_wire_injective(
     _name: &Ident,
     _generics: &syn::Generics,
-    _inner_ty: &Type,
     _struct_extra_where: &[TokenStream],
 ) -> TokenStream {
     TokenStream::new()
@@ -1479,37 +1475,44 @@ mod tests {
             let name = format_ident!("Bytes");
             let no_gen = syn::Generics::default();
             let gen_t: syn::Generics = syn::parse_quote!(<T>);
-            let raw_ty: syn::Type = syn::parse_quote!(Vec<u8>);
-            let gen_raw: syn::Type = syn::parse_quote!(Vec<T>);
-            let rendered = emit_delegated_wire_injective(&name, &no_gen, &raw_ty, &[]).to_string();
+            let rendered = emit_delegated_wire_injective(&name, &no_gen, &[]).to_string();
             let colliding = format_ident!("__VerinWireMarker");
             let colliding_rendered =
-                emit_delegated_wire_injective(&colliding, &no_gen, &raw_ty, &[]).to_string();
-            let generic = emit_delegated_wire_injective(&name, &gen_t, &gen_raw, &[]).to_string();
-            let mut where_colliding: syn::Generics = syn::parse_quote!(<T>);
-            where_colliding.where_clause =
-                Some(syn::parse_quote!(where T: Trait<__VerinWireMarker>));
-            let where_colliding_rendered =
-                emit_delegated_wire_injective(&name, &where_colliding, &gen_raw, &[]).to_string();
+                emit_delegated_wire_injective(&colliding, &no_gen, &[]).to_string();
+            let generic = emit_delegated_wire_injective(&name, &gen_t, &[]).to_string();
             #[cfg(feature = "serde")]
             {
                 assert!(rendered.contains("WireInjective < __VerinWireMarker > for Bytes where < Self as :: verin :: DomainType > :: Raw : :: verin :: WireInjective < __VerinWireMarker >"));
                 assert!(rendered.contains("NonNullWire < __VerinWireMarker > for Bytes where < Self as :: verin :: DomainType > :: Raw : :: verin :: NonNullWire < __VerinWireMarker >"));
                 assert!(colliding_rendered.contains("impl < __VerinWireMarker_ > :: verin :: WireInjective < __VerinWireMarker_ > for __VerinWireMarker"));
                 assert!(generic.contains("type __VerinSelf < __VerinP0 > = Bytes < __VerinP0 > ;"));
-                assert!(generic.contains("impl < T , __VerinWireMarker > :: verin :: WireInjective < __VerinWireMarker > for __VerinSelf < T >"));
-                assert!(
-                    generic.contains("Vec < T > : :: verin :: NonNullWire < __VerinWireMarker >")
-                );
-                assert!(where_colliding_rendered.contains("impl < T , __VerinWireMarker_ > :: verin :: WireInjective < __VerinWireMarker_ >"));
             }
             #[cfg(not(feature = "serde"))]
             {
                 assert_eq!(rendered, "");
                 assert_eq!(colliding_rendered, "");
                 assert_eq!(generic, "");
-                assert_eq!(where_colliding_rendered, "");
             }
+        }
+
+        #[test]
+        fn generic_impl_declares_only_caller_parameters() {
+            let name = format_ident!("Table");
+            let mut generics: syn::Generics = syn::parse_quote!(<K: Ord, V = u8>);
+            generics.where_clause = Some(syn::parse_quote!(where K: Tagged<hidden!()>));
+            let value = quote::quote!(hidden!(): ::verin::Value);
+            let rendered = emit_delegated_wire_injective(&name, &generics, &[value]).to_string();
+            #[cfg(feature = "serde")]
+            for marker in ["WireInjective", "NonNullWire"] {
+                let expected = format!(
+                    "impl < K : Ord , V > :: verin :: {marker} for __VerinSelf < K , V > \
+                     where K : Tagged < hidden ! () > , hidden ! () : :: verin :: Value , \
+                     < Self as :: verin :: DomainType > :: Raw : :: verin :: {marker} {{ }}"
+                );
+                assert!(rendered.contains(&expected), "{rendered}");
+            }
+            #[cfg(not(feature = "serde"))]
+            assert_eq!(rendered, "");
         }
     }
 
@@ -1923,15 +1926,11 @@ mod proptests {
                 let name = format_ident!("Wrap{suffix}");
                 let no_gen = syn::Generics::default();
                 let gen_t: syn::Generics = syn::parse_quote!(<T>);
-                let raw_ty: syn::Type = syn::parse_quote!(Vec<u8>);
-                let gen_raw: syn::Type = syn::parse_quote!(Vec<T>);
-                let rendered =
-                    emit_delegated_wire_injective(&name, &no_gen, &raw_ty, &[]).to_string();
+                let rendered = emit_delegated_wire_injective(&name, &no_gen, &[]).to_string();
                 let colliding = format_ident!("__VerinWireMarker");
                 let colliding_rendered =
-                    emit_delegated_wire_injective(&colliding, &no_gen, &raw_ty, &[]).to_string();
-                let generic =
-                    emit_delegated_wire_injective(&name, &gen_t, &gen_raw, &[]).to_string();
+                    emit_delegated_wire_injective(&colliding, &no_gen, &[]).to_string();
+                let generic = emit_delegated_wire_injective(&name, &gen_t, &[]).to_string();
                 #[cfg(feature = "serde")]
                 {
                     let expected_wi = format!("WireInjective < __VerinWireMarker > for {name} where < Self as :: verin :: DomainType > :: Raw : :: verin :: WireInjective < __VerinWireMarker >");
@@ -1950,6 +1949,73 @@ mod proptests {
                     prop_assert!(generic.is_empty());
                 }
             }
+        }
+
+        #[test]
+        fn names_no_generated_parameter_beside_any_caller_type() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let config = Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let shape = (0_usize..=4, 0_usize..=3, proptest::bool::ANY);
+
+            TestRunner::new(config)
+                .run(&shape, |(arity, bounds, bounded)| {
+                    let name = format_ident!("Table");
+                    let params: Vec<syn::Ident> =
+                        (0..arity).map(|idx| format_ident!("Caller{idx}")).collect();
+                    let clause: Vec<_> = params
+                        .iter()
+                        .take(usize::from(bounded))
+                        .map(|param| quote::quote!(#param: Tagged<hidden!()>))
+                        .collect();
+                    let extra: Vec<_> = (0..bounds.min(arity))
+                        .map(|idx| {
+                            let caller = format_ident!("hidden_{idx}");
+                            quote::quote!(#caller!(): ::verin::Value)
+                        })
+                        .collect();
+                    let mut generics: syn::Generics = syn::parse_quote!(<#(#params),*>);
+                    generics.where_clause = Some(syn::parse_quote!(where #(#clause),*));
+                    let rendered =
+                        emit_delegated_wire_injective(&name, &generics, &extra).to_string();
+
+                    #[cfg(feature = "serde")]
+                    {
+                        for marker in [format_ident!("WireInjective"), format_ident!("NonNullWire")]
+                        {
+                            let raw = quote::quote!(<Self as ::verin::DomainType>::Raw);
+                            let expected = if arity == 0 {
+                                quote::quote! {
+                                    impl<__VerinWireMarker> ::verin::#marker<__VerinWireMarker> for Table
+                                    where
+                                        #raw: ::verin::#marker<__VerinWireMarker>,
+                                    {}
+                                }
+                            } else {
+                                quote::quote! {
+                                    impl<#(#params),*> ::verin::#marker for __VerinSelf<#(#params),*>
+                                    where
+                                        #(#clause,)*
+                                        #(#extra,)*
+                                        #raw: ::verin::#marker
+                                    {}
+                                }
+                            };
+                            prop_assert!(rendered.contains(&expected.to_string()));
+                        }
+                        prop_assert_eq!(rendered.matches("impl <").count(), 2);
+                    }
+                    #[cfg(not(feature = "serde"))]
+                    prop_assert!(rendered.is_empty());
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 
