@@ -813,3 +813,159 @@ fn capped_map_rejects_duplicate_keys_before_decoding_second_value() {
         .is_err()
     );
 }
+
+mod map_keys {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Serialize, de::DeserializeOwned};
+    use serde_json::{from_str, from_value, to_string, to_value};
+    use verin::{LenEntries, Refined};
+
+    #[derive(
+        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value, Serialize, Deserialize,
+    )]
+    #[serde(transparent)]
+    struct Key {
+        id: u8,
+        #[serde(skip)]
+        tag: u8,
+    }
+
+    #[derive(
+        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value, Serialize, Deserialize,
+    )]
+    #[serde(transparent)]
+    struct Packed(u16);
+
+    type Raw = BTreeMap<Key, u8>;
+    type Checked = Refined<Raw, LenEntries<1, 2>>;
+
+    #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Map<K>(BTreeMap<K, u8>);
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Record {
+        #[verin(len_entries(1..=2))]
+        entries: BTreeMap<Key, u8>,
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Envelope {
+        #[verin(1..=2)]
+        row: u8,
+        entries: BTreeMap<Key, u8>,
+    }
+
+    fn duplicate<T: DeserializeOwned + std::fmt::Debug>(text: &str, message: &str) {
+        let error = from_str::<T>(text).unwrap_err().to_string();
+        assert!(error.starts_with(message), "{error}");
+    }
+
+    fn check_pair(id: u8, first: u8, last: u8) {
+        let key = Key { id, tag: 0 };
+        let raw = Raw::from([(key, first), (Key { id, tag: 1 }, last)]);
+        let merged = Raw::from([(key, last)]);
+        let text = format!(r#"{{"{id}":{first},"{id}":{last}}}"#);
+        let single = format!(r#"{{"{id}":{last}}}"#);
+        let map = Map::try_new(raw.clone()).unwrap();
+        assert_eq!(to_string(&Checked::try_new(raw.clone()).unwrap()).unwrap(), text);
+        duplicate::<Checked>(&text, "duplicate map key");
+
+        let record = format!(r#"{{"entries":{text}}}"#);
+        assert_eq!(to_string(&Record::try_new(raw.clone()).unwrap()).unwrap(), record);
+        duplicate::<Record>(&record, "field `entries`: duplicate map key");
+
+        let envelope = format!(r#"{{"row":1,"entries":{text}}}"#);
+        assert_eq!(to_string(&Envelope::try_new(1, raw).unwrap()).unwrap(), envelope);
+        assert_eq!(
+            from_str::<Envelope>(&envelope).unwrap(),
+            Envelope::try_new(1, merged.clone()).unwrap()
+        );
+
+        assert_eq!(to_string(&map).unwrap(), text);
+        duplicate::<Map<Key>>(&text, "duplicate map key");
+        assert_eq!(from_str::<Raw>(&text).unwrap(), merged);
+
+        let value = to_value(&map).unwrap();
+        assert_eq!(value, from_str::<serde_json::Value>(&text).unwrap());
+        assert_eq!(value.to_string(), single);
+        assert_eq!(from_value::<Map<Key>>(value).unwrap(), Map::try_new(merged).unwrap());
+
+        let low = u16::from_be_bytes([id, 0]);
+        let high = u16::from_be_bytes([id, 1]);
+        let packed =
+            Map::try_new(BTreeMap::from([(Packed(low), first), (Packed(high), last)])).unwrap();
+        let lossless = format!(r#"{{"{low}":{first},"{high}":{last}}}"#);
+        assert_eq!(to_string(&packed).unwrap(), lossless);
+        assert_eq!(from_str::<Map<Packed>>(&lossless).unwrap(), packed);
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::{
+                Checked, Key, Map, Raw, Record, check_pair, duplicate, from_str, to_string,
+            };
+
+            #[test]
+            fn skipped_tag_merges_names_in_either_value_order() {
+                for (first, last) in [(2, 3), (3, 2)] {
+                    check_pair(1, first, last);
+                }
+            }
+
+            #[test]
+            fn duplicate_precedes_bad_value() {
+                let text = r#"{"1":2,"1":"bad"}"#;
+                duplicate::<Checked>(text, "duplicate map key");
+                duplicate::<Map<Key>>(text, "duplicate map key");
+                duplicate::<Record>(
+                    r#"{"entries":{"1":2,"1":"bad"}}"#,
+                    "field `entries`: duplicate map key",
+                );
+            }
+
+            #[test]
+            fn distinct_names_round_trip_without_marker() {
+                let raw = Raw::from([(Key { id: 1, tag: 0 }, 2), (Key { id: 2, tag: 0 }, 3)]);
+                let text = r#"{"1":2,"2":3}"#;
+                let checked = Checked::try_new(raw.clone()).unwrap();
+                assert_eq!(to_string(&checked).unwrap(), text);
+                assert_eq!(from_str::<Checked>(text).unwrap(), checked);
+                let map = Map::try_new(raw.clone()).unwrap();
+                assert_eq!(to_string(&map).unwrap(), text);
+                assert_eq!(from_str::<Map<Key>>(text).unwrap(), map);
+                let record = Record::try_new(raw).unwrap();
+                let nested = r#"{"entries":{"1":2,"2":3}}"#;
+                assert_eq!(to_string(&record).unwrap(), nested);
+                assert_eq!(from_str::<Record>(nested).unwrap(), record);
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod deserialize {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn only_packed_key_preserves_both_tags() {
+                let config = Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(config)
+                    .run(&(0..=u8::MAX, 0..=u8::MAX, 1..=u8::MAX), |(id, first, delta)| {
+                        super::super::check_pair(id, first, first.wrapping_add(delta));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
