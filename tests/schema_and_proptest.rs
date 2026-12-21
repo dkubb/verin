@@ -4906,3 +4906,117 @@ fn s15_11_to_14_shrinking_monotonicity_and_child_setup_reuse() {
         assert_eq!(BUILDS.load(Ordering::SeqCst), 4);
     }
 }
+
+/// Nested `BTreeSet` values whose elements collide on the JSON wire can break
+/// their own `uniqueItems` schema or collapse on round trip.
+#[cfg(feature = "serde")]
+mod nested_set_json {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use schemars::JsonSchema;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+
+    type Cells = BTreeSet<Option<Option<u8>>>;
+
+    #[verin::domain(len(1..=3), no_proptest)]
+    struct Groups(Vec<BTreeSet<Option<()>>>);
+
+    #[verin::model(no_proptest)]
+    struct Sample {
+        #[verin(1..=2)]
+        id: u8,
+        tags: BTreeSet<Option<()>>,
+    }
+
+    #[verin::domain(len_entries(1..=1), no_proptest)]
+    struct Entries(BTreeMap<String, Cells>);
+
+    fn reread<T>(source: &T, first: &str, valid: bool, second: &str) -> T
+    where
+        T: Serialize + DeserializeOwned + JsonSchema,
+    {
+        let wire = serde_json::to_string(source).unwrap();
+        assert_eq!(wire, first);
+        let schema = json!(schemars::schema_for!(T));
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert_eq!(validator.is_valid(&serde_json::from_str(&wire).unwrap()), valid);
+        let decoded: T = serde_json::from_str(&wire).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), second);
+        decoded
+    }
+
+    fn check_maps(cells: Cells, first: &str, valid: bool, second: &str, expected: &Cells) {
+        let raw = BTreeMap::from([(String::from("k"), cells)]);
+        let decoded = reread(&raw, first, valid, second);
+        let bounded = reread(&Entries::try_new(raw).unwrap(), first, valid, second);
+
+        assert_eq!(&decoded["k"], expected);
+        assert_eq!(&bounded.as_inner()["k"], expected);
+    }
+
+    #[test]
+    fn two_members_writing_null_break_schema_and_merge() {
+        let expected = BTreeSet::from([None]);
+        for (tags, first, valid) in [
+            (BTreeSet::from([None]), "[null]", true),
+            (BTreeSet::from([Some(())]), "[null]", true),
+            (BTreeSet::from([None, Some(())]), "[null,null]", false),
+        ] {
+            let raw = reread(&tags, first, valid, "[null]");
+            let groups = Groups::try_new(vec![tags.clone()]).unwrap();
+            let groups = reread(&groups, &format!("[{first}]"), valid, "[[null]]");
+            let sample = Sample::try_new(1, tags).unwrap();
+            let wire = format!(r#"{{"id":1,"tags":{first}}}"#);
+            let sample = reread(&sample, &wire, valid, r#"{"id":1,"tags":[null]}"#);
+
+            assert_eq!(raw, expected);
+            assert_eq!(groups.as_inner()[0], expected);
+            assert_eq!(sample.tags(), &expected);
+        }
+    }
+
+    #[test]
+    fn only_some_none_changes_among_all_258_single_members() {
+        let null = r#"{"k":[null]}"#;
+        for cell in [None, Some(None)] {
+            check_maps(BTreeSet::from([cell]), null, true, null, &BTreeSet::from([None]));
+        }
+        for byte in 0..=u8::MAX {
+            let wire = format!(r#"{{"k":[{byte}]}}"#);
+            let cells = BTreeSet::from([Some(Some(byte))]);
+            check_maps(cells.clone(), &wire, true, &wire, &cells);
+        }
+    }
+
+    #[test]
+    fn two_nulls_merge_and_every_number_beside_them_survives() {
+        use proptest::test_runner::{Config, TestRunner};
+
+        let config = Config {
+            cases: 128,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+
+        TestRunner::new(config)
+            .run(&proptest::array::uniform4(proptest::num::u8::ANY), |mut bytes| {
+                bytes.sort_unstable();
+                let mut numbers = bytes.to_vec();
+                numbers.dedup();
+                let list = numbers.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+                let mut expected = Cells::from([None]);
+                expected.extend(numbers.into_iter().map(|number| Some(Some(number))));
+                let mut cells = expected.clone();
+                cells.insert(Some(None));
+
+                let first = format!(r#"{{"k":[null,null,{list}]}}"#);
+                check_maps(cells, &first, false, &format!(r#"{{"k":[null,{list}]}}"#), &expected);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
