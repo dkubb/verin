@@ -5243,6 +5243,49 @@ fn referenced_map_key_with_tighter_sibling_max_length_rejects_wider_keys() {
 }
 
 #[test]
+fn inline_map_key_preserves_target_of_absolute_definition_ref() {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    enum Key {
+        A,
+        B,
+    }
+    impl schemars::JsonSchema for Key {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "Key".into()
+        }
+        fn inline_schema() -> bool {
+            true
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "$id": "https://example.org/key",
+                "$defs": {"Letters": {"enum": ["A", "B"]}},
+                "type": "string",
+                "allOf": [{"$ref": "https://example.org/key#/$defs/Letters"}],
+            })
+        }
+    }
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Table(BTreeMap<Key, u8>);
+    let built = Table::try_new(BTreeMap::from([(Key::A, 1), (Key::B, 2)])).unwrap();
+    assert_eq!(built.len(), 2);
+    let wire = json!({"A": 1, "B": 2});
+    let schema = serde_json::to_value(schemars::schema_for!(Table)).unwrap();
+
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    #[cfg(feature = "serde")]
+    {
+        let table: Table = serde_json::from_value(wire.clone()).unwrap();
+        assert!(validator.is_valid(&serde_json::to_value(table).unwrap()));
+    }
+    assert!(validator.is_valid(&wire));
+    assert!(!validator.is_valid(&json!({"C": 1})));
+}
+
+#[test]
 fn inline_map_key_with_tighter_max_length_rejects_wider_keys() {
     #[verin::domain(chars(1..=3), each_char(ascii_uppercase))]
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

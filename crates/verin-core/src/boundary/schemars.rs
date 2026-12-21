@@ -569,6 +569,44 @@ fn value_contains_key(val: &Value, keys: &[&str]) -> bool {
     }
 }
 
+// Rewrite absolute `$ref` targets pointing into the copied `$defs`/`definitions`
+// to match the scoped `$id`, skipping data-bearing keywords while recursing into
+// named schema maps (`$defs`, `definitions`, `properties`, `patternProperties`,
+// `dependentSchemas`) whose keys may collide with data keywords.
+fn move_definition_refs(schema: &mut Map<String, Value>, old_id: &str, new_id: &str) {
+    for (key, v) in schema.iter_mut() {
+        match (key.as_str(), v) {
+            ("$ref", Value::String(target)) => {
+                let moved = target
+                    .strip_prefix(old_id)
+                    .filter(|f| f.starts_with("#/$defs/") || f.starts_with("#/definitions/"))
+                    .map(|f| alloc::format!("{new_id}{f}"));
+                if let Some(moved) = moved {
+                    *target = moved;
+                }
+            }
+            // Data-bearing keywords can hold literal objects that resemble `$ref`.
+            ("const" | "enum" | "default" | "examples", _) => {}
+            // Keys of these maps are user names, so every object value is a subschema.
+            (
+                "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas",
+                Value::Object(named),
+            ) => {
+                for sub in named.values_mut().filter_map(Value::as_object_mut) {
+                    move_definition_refs(sub, old_id, new_id);
+                }
+            }
+            (_, Value::Object(sub)) => move_definition_refs(sub, old_id, new_id),
+            (_, Value::Array(items)) => {
+                for sub in items.iter_mut().filter_map(Value::as_object_mut) {
+                    move_definition_refs(sub, old_id, new_id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn attach_resource_scope(
     dst: &mut Map<String, Value>,
     src: &Map<String, Value>,
@@ -577,15 +615,17 @@ fn attach_resource_scope(
 ) {
     let base = id_str.split_once('#').map_or(id_str, |(b, _)| b);
     let sep = if base.contains('?') { '&' } else { '?' };
-    dst.insert(
-        String::from("$id"),
-        Value::String(alloc::format!("{base}{sep}verin_res={res_idx}")),
-    );
+    let new_id = alloc::format!("{base}{sep}verin_res={res_idx}");
     for key in ["$defs", "definitions"] {
         if let Some(v) = src.get(key) {
             dst.insert(String::from(key), v.clone());
         }
     }
+    // Only rewrite absolute URIs; relative `$id` values can resolve differently in nested scopes.
+    if base.contains("://") {
+        move_definition_refs(dst, base, &new_id);
+    }
+    dst.insert(String::from("$id"), Value::String(new_id));
 }
 
 fn push_all_of_object(base: &mut Map<String, Value>, entry: Map<String, Value>) {
@@ -2838,6 +2878,104 @@ mod tests {
             }
             assert_eq!(names(serde_json::json!({"$ref": "#/$defs/Any"})), None);
             assert_eq!(names(Value::Bool(true)), None);
+        }
+
+        /// Returns the scoped constraint copy placed under `propertyNames.allOf[0]`.
+        fn copied_constraints(key: Value) -> Value {
+            let map = Value::from(model_map_schemars(
+                0,
+                2,
+                &JsonSchemaVal::try_from(key).unwrap(),
+                &Map::new(),
+                JsonSchemaVal::from(true),
+            ));
+            map["propertyNames"]["allOf"][0].clone()
+        }
+
+        #[test]
+        fn data_that_looks_like_a_definition_ref_stays() {
+            let data = serde_json::json!({"$ref": "https://example.org/key#/$defs/Letters"});
+
+            let copy = copied_constraints(serde_json::json!({
+                "$id": "https://example.org/key",
+                "type": "string",
+                "$defs": {"Letters": {"enum": ["A", "B"]}, "Data": {"const": data}},
+                "examples": [data],
+            }));
+
+            assert_eq!(copy["$id"], "https://example.org/key?verin_res=0");
+            assert_eq!(copy["examples"][0], data);
+            assert_eq!(copy["$defs"]["Data"]["const"], data);
+        }
+
+        #[test]
+        fn refs_in_schemas_named_like_keywords_follow_the_new_identifier() {
+            let letters = |id: &str| {
+                let target = alloc::format!("{id}#/$defs/Letters");
+                serde_json::json!({"$ref": target})
+            };
+            let old = letters("https://example.org/key");
+
+            let copy = copied_constraints(serde_json::json!({
+                "$id": "https://example.org/key",
+                "type": "string",
+                "$defs": {
+                    "Letters": {"enum": ["A", "B"]},
+                    "default": old,
+                    "Fields": {
+                        "properties": {"enum": old},
+                        "patternProperties": {"const": old},
+                        "dependentSchemas": {"examples": old},
+                    },
+                },
+                "definitions": {"enum": old},
+                "allOf": [{"$ref": "#/$defs/default"}],
+            }));
+
+            let (defs, moved) = (&copy["$defs"], letters("https://example.org/key?verin_res=0"));
+            assert_eq!(defs["default"], moved);
+            assert_eq!(copy["definitions"]["enum"], moved);
+            assert_eq!(defs["Fields"]["properties"]["enum"], moved);
+            assert_eq!(defs["Fields"]["patternProperties"]["const"], moved);
+            assert_eq!(defs["Fields"]["dependentSchemas"]["examples"], moved);
+        }
+
+        #[test]
+        fn definition_refs_follow_the_new_identifier() {
+            // Key schema using identifier `id` and reference prefix `x`.
+            let key = |id: &str, x: &str| {
+                serde_json::json!({
+                    "$defs": {
+                        "Text": {"minLength": 1},
+                        "Nested": {
+                            "$id": "https://example.test/nested",
+                            "allOf": [{"$ref": alloc::format!("{x}#/$defs/Text")}],
+                        },
+                    },
+                    "definitions": {"Old": {"maxLength": 3}},
+                    "$id": id,
+                    "type": "string",
+                    "allOf": [
+                        {"$ref": alloc::format!("{x}#/$defs/Nested")},
+                        {"$ref": alloc::format!("{x}#/definitions/Old")},
+                        {"$ref": "#/$defs/Text"},
+                        {"$ref": alloc::format!("{id}2#/$defs/Text")},
+                        {"$ref": alloc::format!("{id}#/not")},
+                    ],
+                })
+            };
+            let (id, relative) = ("https://example.test/key", "key");
+            let moved_id = "https://example.test/key?verin_res=0";
+            let expected = |id: &str, x: &str| {
+                let mut scope = key(id, x);
+                scope["$id"] = Value::from(alloc::format!("{id}?verin_res=0"));
+                scope.as_object_mut().unwrap().remove("type");
+                scope
+            };
+
+            for (id, moved) in [(id, moved_id), (relative, relative)] {
+                assert_eq!(copied_constraints(key(id, id)), expected(id, moved));
+            }
         }
 
         #[cfg(feature = "regex")]
