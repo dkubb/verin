@@ -4127,6 +4127,16 @@ mod tests {
         use super::super::type_schema_id;
 
         #[test]
+        fn distinguishes_integer_widths() {
+            let narrow = type_schema_id::<u8>();
+            let wide = type_schema_id::<u16>();
+            assert_ne!(narrow, wide);
+            assert!(narrow.contains("u8#TypeId"));
+            assert!(wide.contains("u16#TypeId"));
+            assert!(type_schema_id::<Option<u8>>().starts_with("core::option::Option<u8>#TypeId"));
+        }
+
+        #[test]
         fn distinguishes_block_local_types_with_identical_type_names() {
             let first = {
                 struct Entry;
@@ -4653,32 +4663,28 @@ mod proptests {
         use serde_json::Value;
 
         use super::super::uuid_version_schemars;
-        use crate::kernel::Refined;
-        use crate::primitive::IndexBelow;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn emits_uuid_format_and_exact_version_pattern() {
+            const BUILDERS: [(u8, fn() -> JsonSchemaVal); 7] = [
+                (1, uuid_version_schemars::<1>),
+                (3, uuid_version_schemars::<3>),
+                (4, uuid_version_schemars::<4>),
+                (5, uuid_version_schemars::<5>),
+                (6, uuid_version_schemars::<6>),
+                (7, uuid_version_schemars::<7>),
+                (8, uuid_version_schemars::<8>),
+            ];
+            proptest::test_runner::TestRunner::new(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn emits_uuid_format_and_exact_version_pattern(
-                idx in any::<Refined<usize, IndexBelow<7>>>(),
-            ) {
-                const BUILDERS: [(u8, fn() -> JsonSchemaVal); 7] = [
-                    (1, uuid_version_schemars::<1>),
-                    (3, uuid_version_schemars::<3>),
-                    (4, uuid_version_schemars::<4>),
-                    (5, uuid_version_schemars::<5>),
-                    (6, uuid_version_schemars::<6>),
-                    (7, uuid_version_schemars::<7>),
-                    (8, uuid_version_schemars::<8>),
-                ];
-                let start = *idx.as_inner();
-                for offset in 0..BUILDERS.len() {
-                    let (v, build) = BUILDERS[(start + offset) % BUILDERS.len()];
+            })
+            .run(&proptest::collection::vec(0..BUILDERS.len(), 1..=7), |indices| {
+                for index in indices {
+                    let (v, build) = BUILDERS[index];
                     let val = Value::from(build());
                     let obj = val.as_object().unwrap();
                     prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
@@ -4689,7 +4695,9 @@ mod proptests {
                     let expected_frag = alloc::format!("-{v}[0-9a-fA-F]{{3}}-[89abAB]");
                     prop_assert!(pat.contains(&expected_frag));
                 }
-            }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
@@ -4781,17 +4789,18 @@ mod proptests {
             }
         }
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn always_terminates_and_removes_sentinel() {
+            proptest::test_runner::TestRunner::new(proptest::test_runner::Config {
                 cases: 8,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_terminates_and_removes_sentinel(start_mode in 0_u8..6_u8) {
-                for offset in 0_u8..6_u8 {
-                    let mode = (start_mode + offset) % 6;
+            })
+            .run(&proptest::collection::vec(0_u8..6, 4..=9), |modes| {
+                for mode in modes {
                     let mut generator = SchemarsGenerator::default();
                     match mode {
                         0 => {
@@ -4829,10 +4838,9 @@ mod proptests {
                             );
                         }
                         3 => {
-                            let direct_dummy =
-                                Value::from(<PropNode as schemars::JsonSchema>::json_schema(
-                                    &mut generator,
-                                ));
+                            let direct_dummy = Value::from(
+                                <PropNode as schemars::JsonSchema>::json_schema(&mut generator),
+                            );
                             prop_assert_eq!(
                                 &direct_dummy["self_ref"]["$ref"],
                                 &Value::from("#/$defs/PropNode")
@@ -4893,7 +4901,9 @@ mod proptests {
                         }
                     }
                 }
-            }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
@@ -6248,25 +6258,39 @@ mod proptests {
     }
 
     mod type_schema_id {
+        use alloc::borrow::Cow;
+
         use proptest::prelude::*;
 
         use super::super::type_schema_id;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn distinct_types_always_yield_distinct_ids() {
+            type Build = fn() -> Cow<'static, str>;
+
+            let types: [(&str, Build); 5] = [
+                ("u8", type_schema_id::<u8>),
+                ("u16", type_schema_id::<u16>),
+                ("[u8; 2]", type_schema_id::<[u8; 2]>),
+                ("core::option::Option<u8>", type_schema_id::<Option<u8>>),
+                ("core::option::Option<u16>", type_schema_id::<Option<u16>>),
+            ];
+            proptest::test_runner::TestRunner::new(proptest::test_runner::Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
                 ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn distinct_types_always_yield_distinct_ids(_pick in 0u8..2u8) {
-                let id_u8 = type_schema_id::<u8>();
-                let id_u16 = type_schema_id::<u16>();
-                prop_assert_ne!(id_u8.as_ref(), id_u16.as_ref());
-                prop_assert!(id_u8.contains("u8#TypeId"));
-                prop_assert!(id_u16.contains("u16#TypeId"));
-            }
+            })
+            .run(&(0..types.len(), 1..types.len()), |(first, offset)| {
+                let second = (first + offset) % types.len();
+                let (name, build) = types[first];
+                let id = build();
+                prop_assert_ne!(&id, &types[second].1());
+                prop_assert_eq!(id.split_once('#').unwrap().0, name);
+                Ok(())
+            })
+            .unwrap();
         }
     }
 }
