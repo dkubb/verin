@@ -20,18 +20,17 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let input: DeriveInput = syn::parse2(input)?;
     let name = &input.ident;
 
-    let mut is_deprecated = crate::has_deprecated_attr(&input.attrs);
+    let mut allow_dep = crate::parse_util::member_allow(&input.attrs);
+    allow_dep.extend(crate::parse_util::type_allow(&input.attrs));
     let mut field_tys = Vec::new();
     match &input.data {
         Data::Struct(data) => {
-            collect_field_tys(&data.fields, &mut field_tys, &mut is_deprecated);
+            collect_field_tys(&data.fields, &mut field_tys, &mut allow_dep);
         }
         Data::Enum(data) => {
             for variant in &data.variants {
-                if crate::has_deprecated_attr(&variant.attrs) {
-                    is_deprecated = true;
-                }
-                collect_field_tys(&variant.fields, &mut field_tys, &mut is_deprecated);
+                allow_dep.extend(crate::parse_util::type_allow(&variant.attrs));
+                collect_field_tys(&variant.fields, &mut field_tys, &mut allow_dep);
             }
         }
         Data::Union(data) => {
@@ -84,7 +83,6 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     }
 
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let field_checks = if field_tys.is_empty() {
         TokenStream::new()
@@ -106,11 +104,9 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     })
 }
 
-fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>, is_deprecated: &mut bool) {
+fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>, allow_dep: &mut TokenStream) {
     for field in fields {
-        if crate::has_deprecated_attr(&field.attrs) {
-            *is_deprecated = true;
-        }
+        allow_dep.extend(crate::parse_util::type_allow(&field.attrs));
         out.push(&field.ty);
     }
 }
@@ -270,9 +266,7 @@ mod tests {
             ))
             .unwrap()
             .to_string();
-            assert!(
-                dep_field.contains("# [allow (deprecated)] impl :: verin :: Value for OldField")
-            );
+            assert!(!dep_field.contains("allow (deprecated)"));
 
             let tuple = expand(quote!(
                 struct Pair(u8, u16);
@@ -292,6 +286,28 @@ mod tests {
         }
 
         #[test]
+        fn preserves_caller_lints_on_field_types_and_bounds() {
+            let out = expand(quote! {
+                #[allow(warnings, deprecated, dead_code)]
+                enum E<T> {
+                    #[cfg_attr(feature = "first", expect(deprecated))]
+                    A(#[cfg_attr(second, allow(deprecated))] Old<T>),
+                    B(#[allow(dead_code, warnings)] u8),
+                }
+            })
+            .unwrap()
+            .to_string();
+            assert_eq!(out.matches("# [allow (deprecated)]").count(), 2);
+            for gate in [r#"feature = "first""#, "second"] {
+                let attr = format!("# [cfg_attr ({gate} , allow (deprecated))]");
+                assert_eq!(out.matches(&attr).count(), 2);
+            }
+            assert_eq!(out.matches("# [allow (warnings)]").count(), 2);
+            assert!(!out.contains("dead_code"));
+            assert!(!out.contains("expect"));
+        }
+
+        #[test]
         fn expands_enum_with_unit_tuple_and_struct_variants() {
             let rendered = expand(quote!(
                 enum E<T> {
@@ -305,8 +321,9 @@ mod tests {
             ))
             .unwrap()
             .to_string();
+            assert!(!rendered.contains("allow (deprecated)"));
             assert!(rendered.contains(
-                "# [allow (deprecated)] impl < T > :: verin :: Value for E < T > where T : :: verin :: Value { }"
+                "impl < T > :: verin :: Value for E < T > where T : :: verin :: Value { }"
             ));
             assert!(rendered.contains("< u8 as :: verin :: __private :: AssertValue > :: CHECK"));
             assert!(rendered.contains("< T as :: verin :: __private :: AssertValue > :: CHECK"));
@@ -333,6 +350,37 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn prefers_explicit_lints() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(0_u16..1000), |suffix| {
+                let lint = format_ident!("lint_{suffix}");
+                for (lints, expected) in [
+                    (quote!(warnings, #lint, deprecated), "deprecated"),
+                    (quote!(deprecated, warnings), "deprecated"),
+                    (quote!(warnings), "warnings"),
+                    (quote!(#lint), ""),
+                ] {
+                    let out = expand(quote!(
+                        struct Row(#[allow(#lints)] Old);
+                    ))
+                    .unwrap()
+                    .to_string();
+                    prop_assert_eq!(out.contains("allow (deprecated)"), expected == "deprecated");
+                    prop_assert_eq!(out.contains("allow (warnings)"), expected == "warnings");
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -430,7 +478,8 @@ mod proptests {
                 ))
                 .unwrap()
                 .to_string();
-                let expected_e = format!("# [allow (deprecated)] impl :: verin :: Value for {e_name} {{ }}");
+                let expected_e = format!("impl :: verin :: Value for {e_name} {{ }}");
+                prop_assert!(!e_out.contains("allow (deprecated)"));
                 prop_assert!(e_out.contains(&expected_e));
                 prop_assert_eq!(
                     e_out.matches("< u8 as :: verin :: __private :: AssertValue > :: CHECK").count(),

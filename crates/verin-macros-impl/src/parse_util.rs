@@ -706,6 +706,72 @@ pub(crate) fn has_deprecated_attr(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| meta_is_deprecated(&attr.meta))
 }
 
+/// Project selected attribute leaves through nested `cfg_attr(...)` wrappers
+/// without copying unrelated sibling attributes.
+fn project_attrs(
+    attrs: &[syn::Attribute],
+    leaf: fn(&syn::Meta) -> Option<TokenStream>,
+) -> Vec<syn::Attribute> {
+    fn project(meta: &syn::Meta, leaf: fn(&syn::Meta) -> Option<TokenStream>) -> Vec<TokenStream> {
+        if let syn::Meta::List(list) = meta
+            && matches!(classify_builtin_attr(&list.path), BuiltinAttr::CfgAttr)
+        {
+            let condition: TokenStream = list
+                .tokens
+                .clone()
+                .into_iter()
+                .take_while(|tt| !matches!(tt, TokenTree::Punct(p) if p.as_char() == ','))
+                .collect();
+            return parse_cfg_attr_metas(list.tokens.clone())
+                .iter()
+                .flat_map(|nested| project(nested, leaf))
+                .map(|attr| quote::quote!(cfg_attr(#condition, #attr)))
+                .collect();
+        }
+        leaf(meta).into_iter().collect()
+    }
+
+    attrs
+        .iter()
+        .flat_map(|attr| project(&attr.meta, leaf))
+        .map(|meta| syn::parse_quote!(#[#meta]))
+        .collect()
+}
+
+/// Forward caller `allow`/`expect` policies for `deprecated` or `warnings`
+/// onto generated code that repeats field types, preserving `cfg_attr` gates
+/// and turning `expect` into `allow` so expectations are checked only once.
+pub(crate) fn type_allow(attrs: &[syn::Attribute]) -> TokenStream {
+    let attrs = project_attrs(attrs, |meta| {
+        let syn::Meta::List(list) = meta else { return None };
+        if !["allow", "expect"].iter().any(|name| crate::path_is_unraw_ident(&list.path, name)) {
+            return None;
+        }
+        let lints = list
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .unwrap_or_default();
+        ["deprecated", "warnings"]
+            .iter()
+            .find_map(|name| {
+                lints.iter().find(|lint| crate::path_is_unraw_ident(lint.path(), name))
+            })
+            .map(|lint| quote::quote!(allow(#lint)))
+    });
+    quote::quote!(#(#attrs)*)
+}
+
+/// Emit `#[allow(deprecated)]` guarded by the same `cfg_attr` conditions as
+/// any `#[deprecated]` attributes on the member or item.
+pub(crate) fn member_allow(attrs: &[syn::Attribute]) -> TokenStream {
+    let attrs = project_attrs(attrs, |meta| {
+        crate::path_is_unraw_ident(meta.path(), "deprecated")
+            .then(|| quote::quote!(allow(deprecated)))
+    });
+    quote::quote!(#(#attrs)*)
+}
+
 /// Extract direct `#[deprecated...]` attributes from `attrs` (for forwarding onto
 /// generated field getters on `#[verin::model]`).
 pub(crate) fn extract_deprecated_attrs(attrs: &[syn::Attribute]) -> Vec<&syn::Attribute> {
