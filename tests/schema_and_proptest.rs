@@ -1427,6 +1427,154 @@ fn borrowed_string_view_implements_value_borrow_and_try_from() {
     assert!(FlightCodeRef::try_from("x").is_err());
 }
 
+#[cfg(feature = "serde")]
+mod delegated_maps {
+    use schemars::JsonSchema;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    #[verin::domain(chars(1), each_char(ascii_uppercase), no_proptest)]
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Letter(String);
+
+    type Table = BTreeMap<Letter, u8>;
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Raw {
+        map: Table,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Checked {
+        #[verin(1..=3)]
+        index: u8,
+        map: Table,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Bounded {
+        #[verin(len_entries(0..=2))]
+        map: Table,
+    }
+
+    #[verin::domain(1..=3, no_proptest)]
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Index(i8);
+
+    type Numbers = BTreeMap<Index, u8>;
+
+    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Letters(Table);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Wrapped {
+        raw: Option<Box<Table>>,
+        projected: Option<Box<Letters>>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct IntegerMap {
+        raw: Numbers,
+        #[verin(len_entries(0..=2))]
+        projected: Numbers,
+    }
+
+    fn decisions<T: JsonSchema + serde::de::DeserializeOwned>(
+        inline: bool,
+        wire: &Value,
+    ) -> (bool, bool) {
+        let schema: Value = schemars::generate::SchemaSettings::default()
+            .with(|s| s.inline_subschemas = inline)
+            .into_generator()
+            .into_root_schema_for::<T>()
+            .into();
+        (
+            serde_json::from_str::<T>(&wire.to_string()).is_ok(),
+            jsonschema::validator_for(&schema).unwrap().is_valid(wire),
+        )
+    }
+
+    fn check(inline: bool, map: &Value, valid: bool, plain: bool) {
+        let expected = decisions::<Table>(inline, map);
+        assert_eq!(expected, (valid, plain));
+        let wire = json!({"map": map});
+        assert_eq!(decisions::<Raw>(inline, &wire), expected);
+        assert_eq!(decisions::<Checked>(inline, &json!({"index": 1, "map": map})), expected);
+        assert_eq!(decisions::<Bounded>(inline, &wire), (valid, valid));
+        assert_eq!(decisions::<Option<Box<Table>>>(inline, map), expected);
+        assert_eq!(decisions::<Wrapped>(inline, &json!({"raw": map, "projected": {}})), expected);
+        assert_eq!(
+            decisions::<Wrapped>(inline, &json!({"raw": {}, "projected": map})),
+            (valid, valid)
+        );
+    }
+
+    fn integer(inline: bool, n: i8) {
+        let valid = (1..=3).contains(&n);
+        let map = json!({(n.to_string()): 1});
+        let expected = decisions::<Numbers>(inline, &map);
+        assert_eq!(expected, (valid, true));
+        assert_eq!(
+            decisions::<IntegerMap>(inline, &json!({"raw": map, "projected": {}})),
+            expected
+        );
+        assert_eq!(
+            decisions::<IntegerMap>(inline, &json!({"raw": {}, "projected": map})),
+            (valid, valid)
+        );
+    }
+
+    mod tests {
+        mod field_schemars {
+            use super::super::*;
+
+            #[test]
+            fn fixed_cases() {
+                for inline in [true, false] {
+                    for n in -1..=4 {
+                        integer(inline, n);
+                    }
+                    check(inline, &json!({}), true, true);
+                    for name in ["", "A", "AB", "a"] {
+                        check(inline, &json!({(name): 1}), name == "A", name != "a");
+                    }
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod field_schemars {
+            use super::super::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn generated_cases() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(proptest::bool::ANY, "[A-Z]{0,5}", -10i8..=10), |case| {
+                        integer(case.0, case.2);
+                        check(case.0, &json!({(case.1.clone()): 1}), case.1.len() == 1, true);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[cfg(feature = "schemars")]
 #[test]
 fn model_emits_strict_closed_object_json_schema() {

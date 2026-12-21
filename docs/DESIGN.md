@@ -155,12 +155,16 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
       envelopes, `Url`, `Decimal`, `Duration`, non-singleton date ranges, wide
       `i128` outward bounds, rounded rational float endpoints, and
       `distinct_by`), the exported JSON Schema is a sound superset of all
-      valid canonical outputs; callers still validate via `try_new` or
-      `Deserialize`. For normalized domains, check ingress against an
-      independent normalizer, canonical values against the carried predicate,
-      and serialized outputs against the exported schema; verify both wire
-      round trips separately (decoding a serialized value recovers it, and
-      re-encoding accepted ingress yields its canonical form).
+      valid canonical outputs. Unannotated map fields delegate to Schemars,
+      which can drop key length and integer bounds even inside wrappers. Apply
+      `len_entries` to the map itself for Verin key projection; for unknown key
+      alternatives or wide integer ranges this projection can still admit extra
+      names. Callers still validate via `try_new` or `Deserialize`. For
+      normalized domains, check ingress against an independent normalizer,
+      canonical values against the carried predicate, and serialized outputs
+      against the exported schema; verify both wire round trips separately
+      (decoding a serialized value recovers it, and re-encoding accepted ingress
+      yields its canonical form).
     - Adversarial counting-deserializer matrix asserting `<= MAX + 1` reads
       across every bounded rule and combinator, plus retaining at most
       `max_errors.max(1)` errors on `try_new_all_capped` (and up to 64 by
