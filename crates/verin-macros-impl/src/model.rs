@@ -996,7 +996,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let f_var = crate::fresh_hygienic_ident("__verin_fmt", &plain_reserved);
     let inner_var = crate::fresh_hygienic_ident("__verin_inner", &plain_reserved);
 
-    let mut any_deprecated_field = false;
+    let mut type_allow = crate::parse_util::type_allow(&struct_attrs);
+    let mut field_allow = TokenStream::new();
     for (idx, (ident, field)) in
         named.named.iter().filter_map(|f| f.ident.as_ref().map(|id| (id, f))).enumerate()
     {
@@ -1014,6 +1015,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 ),
             ));
         }
+
+        type_allow.extend(crate::parse_util::type_allow(&field.attrs));
 
         let ty = crate::peel_type_group(&field.ty);
         let preserved_ty = crate::preserve_expr_none_groups(ty.to_token_stream());
@@ -1068,20 +1071,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 kept_attrs.push(attr.clone());
             }
         }
-        if crate::has_deprecated_attr(&kept_attrs) {
-            any_deprecated_field = true;
-        }
-
         let clean = quote! {
             #(#kept_attrs)*
             #ident: #resolved_ty
         };
 
         let field_dep_attrs = crate::extract_deprecated_attrs(&kept_attrs);
+        let getter_allow = crate::parse_util::member_allow(&kept_attrs);
+        field_allow.extend(getter_allow.clone());
         let getter_doc = format!("Borrow the validated `{ident}` field.");
         getters.push(quote! {
             #[doc = #getter_doc]
             #(#field_dep_attrs)*
+            #getter_allow
             #[inline]
             #[must_use]
             #vis const fn #ident(&self) -> &#resolved_ty {
@@ -1384,32 +1386,30 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }),
         })
         .collect();
-    let is_deprecated = crate::has_deprecated_attr(&struct_attrs) || any_deprecated_field;
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
-    let serde_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
-        emit.serde.apply(emit_model_serde(name, &serde_fields, has_date_fields, is_composite)),
-    );
+    let item_allow = crate::parse_util::member_allow(&struct_attrs);
+    let allow_dep = quote!(#item_allow #type_allow);
+    let wrap_impls = |tokens| crate::parse_util::wrap_with_attrs(&allow_dep, tokens);
+    let serde_impls = wrap_impls(emit.serde.apply(emit_model_serde(
+        name,
+        &serde_fields,
+        has_date_fields,
+        is_composite,
+        &field_allow,
+    )));
     #[cfg(feature = "schemars")]
     let schema_impls = {
         let raw_schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
-        crate::wrap_deprecated_allow(
-            is_deprecated,
-            emit.schemars.apply(quote! {
-                const _: () = {
-                    #(#outer_schema_defs)*
-                    #raw_schema_impls
-                };
-            }),
-        )
+        wrap_impls(emit.schemars.apply(quote! {
+            const _: () = {
+                #(#outer_schema_defs)*
+                #raw_schema_impls
+            };
+        }))
     };
     #[cfg(not(feature = "schemars"))]
     let schema_impls = {
         let _ = (&outer_schema_defs, &schema_fields, &gen_param);
-        crate::wrap_deprecated_allow(
-            is_deprecated,
-            emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields)),
-        )
+        wrap_impls(emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields)))
     };
     let arb_impls = if no_proptest {
         TokenStream::new()
@@ -1419,10 +1419,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             .iter()
             .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
             .collect();
-        crate::wrap_deprecated_allow(
-            is_deprecated,
-            emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite),
-        )
+        wrap_impls(emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite))
     };
 
     let assert_val_fn = crate::fresh_hygienic_ident("__verin_assert_value", &plain_reserved);
@@ -1475,6 +1472,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
+                        #field_allow
                         #vis fn into_parts(self) -> #into_parts_ret {
                             #into_parts_body
                         }
@@ -1489,6 +1487,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             #[inline]
                             #[must_use]
                             #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+                            #field_allow
                             #vis const fn new(#(#arg_idents: #field_ty_aliases),*) -> Self {
                                 Self {
                                     #(#field_idents: #arg_idents,)*
@@ -1564,6 +1563,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #(#clean_fields,)*
                     /// Private construction seal preventing derive bypasses.
                     #[doc(hidden)]
+                    #type_allow
                     #seal_ident: #plain_seal_ty,
                 }
 
@@ -1578,6 +1578,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
+                        #field_allow
                         #vis fn into_parts(self) -> #into_parts_ret {
                             #into_parts_body
                         }
@@ -1595,6 +1596,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             /// Returns the first field or invariant error encountered.
                             #[inline]
                             #[allow(clippy::too_many_arguments)]
+                            #field_allow
                             #vis fn try_new(#(#arg_idents: #field_ty_aliases),*) -> ::core::result::Result<Self, #err_name> {
                                 #(#fast_checks)*
                                 #(#inv_fast_checks)*
@@ -1672,6 +1674,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #(#clean_fields,)*
                 /// Private construction seal preventing derive bypasses.
                 #[doc(hidden)]
+                #type_allow
                 #seal_ident: #seal_ty,
             }
 
@@ -1686,6 +1689,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     /// Consume the model and return its validated fields in declaration order.
                     #[inline]
                     #[must_use]
+                    #field_allow
                     #vis fn into_parts(self) -> #into_parts_ret {
                         #into_parts_body
                     }
@@ -1703,6 +1707,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         /// Returns the first field or invariant error encountered.
                         #[inline]
                         #[allow(clippy::too_many_arguments)]
+                        #field_allow
                         #vis fn try_new(#(#arg_idents: #field_ty_aliases),*) -> ::core::result::Result<Self, #err_name> {
                             #try_new_body
                         }
@@ -1802,6 +1807,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     /// Returns a [`verin::ValidationReport`] capped at `max_errors.max(1)`.
                     #[inline]
                     #[allow(clippy::too_many_arguments)]
+                    #field_allow
                     #vis fn try_new_all_capped(
                         #max_errors_ident: ::core::primitive::usize,
                         #(#arg_idents: #field_ty_aliases),*
@@ -1829,9 +1835,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     };
 
     Ok(quote! {
-        #(#gates)*
+        #(#type_allow #gates)*
 
-        #allow_dep
+        #type_allow
         const _: () = {
             fn #assert_val_fn<#assert_t_param: ::verin::Value>() {}
             fn #assert_fields_fn() {
@@ -1840,6 +1846,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             let _ = #assert_fields_fn;
         };
 
+        #type_allow
         #err_enum_def
 
         #allow_dep
@@ -2161,6 +2168,57 @@ mod tests {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn preserves_caller_lints_on_model_field_types() {
+            let out = expand(
+                &quote!(no_proptest),
+                quote! {
+                    #[cfg_attr(item, allow(deprecated))]
+                    pub struct Record {
+                        #[cfg_attr(field, cfg_attr(inner, expect(deprecated, dead_code)))]
+                        old: Old,
+                        #[verin(1..=3)]
+                        live: u8,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            let item = "# [cfg_attr (item , allow (deprecated))]";
+            let field = "# [cfg_attr (field , cfg_attr (inner , allow (deprecated)))]";
+            assert!(
+                out.contains(&format!("{item} {field} const _ : () = {{ fn __verin_assert_value"))
+            );
+            assert!(!out.contains("# [allow (deprecated)]"));
+        }
+
+        #[test]
+        fn preserves_nested_deprecation_only() {
+            let out = expand(
+                &quote!(no_proptest),
+                quote! {
+                    pub struct Record {
+                        #[cfg_attr(any(), allow(dead_code), cfg_attr(feature = "legacy", deprecated(note = "old")))]
+                        #[verin(1..=3)]
+                        old: u8,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(out.contains(
+                "# [cfg_attr (any () , cfg_attr (feature = \"legacy\" , allow (deprecated)))]"
+            ));
+            assert!(!out.contains("# [allow (deprecated)]"));
+            assert_eq!(
+                out.matches(
+                    "# [cfg_attr (any () , cfg_attr (feature = \"legacy\" , deprecated (note = \"old\")))]"
+                )
+                .count(),
+                2
+            );
+        }
 
         #[test]
         #[allow(clippy::too_many_lines)]
@@ -3487,6 +3545,48 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn preserves_deprecation_conditions() {
+            use proptest::test_runner::{Config, TestRunner};
+            let mut runner = TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0_u16..1000, any::<bool>()), |(id, checked)| {
+                    let gate = format_ident!("gate{id}");
+                    let constraint = checked.then(|| quote!(#[verin(1..=3)]));
+                    let out = expand(
+                        &quote!(no_proptest),
+                        quote! {
+                            pub struct Record {
+                                #[cfg_attr(#gate, allow(dead_code), cfg_attr(feature = "legacy", deprecated))]
+                                #[cfg_attr(policy, expect(deprecated))]
+                                #constraint
+                                old: u8,
+                                live: u8,
+                            }
+                        },
+                    )
+                    .unwrap()
+                    .to_string();
+                    let getter =
+                        format!("# [cfg_attr ({gate} , cfg_attr (feature = \"legacy\" , deprecated))]");
+                    let allow = format!(
+                        "# [cfg_attr ({gate} , cfg_attr (feature = \"legacy\" , allow (deprecated)))]"
+                    );
+                    prop_assert_eq!(out.matches(&getter).count(), 2);
+                    prop_assert!(out.contains(&allow));
+                    prop_assert!(out.contains("# [cfg_attr (policy , allow (deprecated))]"));
+                    prop_assert!(!out.contains("# [allow (deprecated)]"));
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {

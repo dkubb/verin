@@ -810,6 +810,7 @@ pub fn emit_model_serde(
     fields: &[ModelSerdeField<'_>],
     has_date_fields: bool,
     is_infallible: bool,
+    field_allow: &TokenStream,
 ) -> TokenStream {
     #[cfg(not(feature = "chrono-serde"))]
     if has_date_fields {
@@ -1225,6 +1226,7 @@ pub fn emit_model_serde(
                 #masks
 
                 impl ::verin::__private::serde::Serialize for #name {
+                    #field_allow
                     fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
                         &self,
                         #serializer: #ser_ty,
@@ -1380,6 +1382,7 @@ pub fn emit_model_serde(
     _fields: &[ModelSerdeField<'_>],
     _has_date_fields: bool,
     _is_infallible: bool,
+    _field_allow: &TokenStream,
 ) -> TokenStream {
     TokenStream::new()
 }
@@ -1433,8 +1436,8 @@ mod test_support {
             .zip(kinds)
             .map(|(ident, (ty, reader))| ModelSerdeField { ident, ty, reader })
             .collect();
-        let models =
-            [false, true].map(|infallible| emit_model_serde(&name, &fields, false, infallible));
+        let models = [false, true]
+            .map(|infallible| emit_model_serde(&name, &fields, false, infallible, &quote!()));
         let concrete = syn::Generics::default();
         let generic: syn::Generics = syn::parse_quote!(<T>);
         let domains = [
@@ -1478,10 +1481,11 @@ mod test_support {
                 ModelSerdeField { ident, ty, reader: None }
             })
             .collect();
-        let out: String = emit_model_serde(&format_ident!("Picks"), &fields, false, false)
-            .to_string()
-            .split_whitespace()
-            .collect();
+        let out: String =
+            emit_model_serde(&format_ident!("Picks"), &fields, false, false, &quote!())
+                .to_string()
+                .split_whitespace()
+                .collect();
         let found = [
             ("type__VerinFieldElem", ";"),
             ("struct__VerinElemSeed", "}}"),
@@ -1921,10 +1925,11 @@ mod tests {
                     reader: Some(RefinedReader::Map(&entries)),
                 },
             ];
-            let plain_out = emit_model_serde(&name, &fields, false, false).to_string();
-            let infallible_out = emit_model_serde(&name, &fields, false, true).to_string();
-            let date_out = emit_model_serde(&name, &fields, true, false).to_string();
-            let empty_out = emit_model_serde(&name, &[], false, false).to_string();
+            let plain_out = emit_model_serde(&name, &fields, false, false, &quote!()).to_string();
+            let infallible_out =
+                emit_model_serde(&name, &fields, false, true, &quote!()).to_string();
+            let date_out = emit_model_serde(&name, &fields, true, false, &quote!()).to_string();
+            let empty_out = emit_model_serde(&name, &[], false, false, &quote!()).to_string();
 
             #[cfg(feature = "serde")]
             {
@@ -2455,10 +2460,12 @@ mod proptests {
                         reader: Some(RefinedReader::Map(&entries)),
                     },
                 ];
-                let rendered = emit_model_serde(&name, &fields, has_dates, false).to_string();
+                let rendered =
+                    emit_model_serde(&name, &fields, has_dates, false, &quote!()).to_string();
                 let infallible_rendered =
-                    emit_model_serde(&name, &fields, has_dates, true).to_string();
-                let empty_rendered = emit_model_serde(&name, &[], has_dates, false).to_string();
+                    emit_model_serde(&name, &fields, has_dates, true, &quote!()).to_string();
+                let empty_rendered =
+                    emit_model_serde(&name, &[], has_dates, false, &quote!()).to_string();
                 #[cfg(feature = "serde")]
                 {
                     #[cfg(not(feature = "chrono-serde"))]
