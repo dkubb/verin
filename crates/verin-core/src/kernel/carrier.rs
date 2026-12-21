@@ -234,9 +234,10 @@ impl<U: Predicate<str>, Post: Predicate<str>> Refined<String, StrRule<And<U, Pos
         Ok(Self::from_proven(canonical))
     }
 
-    /// Validate a borrowed `&str` against `U` without allocating when `raw`
+    /// Validate a borrowed `&str` against `U` before copying it when `raw`
     /// already satisfies postcondition `Post`; otherwise normalize once into an
-    /// owned `String` and validate `U`.
+    /// owned `String` and validate `U`. The predicates themselves may still
+    /// allocate (for example, to construct an error value).
     ///
     /// # Errors
     ///
@@ -356,7 +357,9 @@ impl<P: Predicate<str>> Refined<String, StrRule<P>> {
     ///
     /// # Errors
     ///
-    /// Returns `P::Error` without heap allocation when `raw` violates `P`.
+    /// Returns `P::Error` when `raw` violates `P`. The owned `String` is not
+    /// allocated on failure, though `P` itself may allocate (for example, to
+    /// build its error).
     #[inline]
     pub fn try_from_str(raw: &str) -> Result<Self, P::Error> {
         P::check(raw)?;

@@ -52,7 +52,8 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     (`fn normalize(raw: T) -> T`) once at ingress, then check the carried
     predicate, which includes the normalizer's postconditions (such as
     `IsTrimmed`, `IsAsciiTrimmed`, and `IsAsciiUppercase`). Borrowed views
-    (`FooRef`) check the carried predicate directly without allocating.
+    (`FooRef`) check the carried predicate directly without copying the text;
+    the predicate itself may still allocate (for example, for its error).
 
     For strings, `Schema::denotes_str` and the exported JSON Schema accept
     every valid canonical output, while only exact schemas guarantee rejection

@@ -1613,7 +1613,7 @@ pub fn expand_string_domain_with_emit(
             if let Some(witness) = &implied_post_witness {
                 (
                     quote! {
-                        /// Borrowed view validation error returned when constructing this view without allocation.
+                        /// Borrowed view validation error returned when constructing this view.
                         #err_derives
                         #[allow(clippy::exhaustive_enums)]
                         #vis enum #ref_err {
@@ -1639,7 +1639,7 @@ pub fn expand_string_domain_with_emit(
                 let x_var = crate::hygienic_ident("__verin_x");
                 (
                     quote! {
-                        /// Borrowed view validation error returned when constructing this view without allocation.
+                        /// Borrowed view validation error returned when constructing this view.
                         #err_derives
                         #[allow(clippy::exhaustive_enums)]
                         #vis enum #ref_err {
@@ -1698,7 +1698,9 @@ pub fn expand_string_domain_with_emit(
                     #local_masks
 
                     impl<'a> #ref_name<'a> {
-                        /// Validate a borrowed `&str` directly with zero heap allocation.
+                        /// Validate a borrowed `&str` without copying the text.
+                        ///
+                        /// Predicates themselves may still allocate (for example, for an error).
                         ///
                         /// # Errors
                         ///
