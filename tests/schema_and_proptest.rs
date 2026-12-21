@@ -4069,8 +4069,7 @@ fn schemars_vs_serde_json_differential_oracle_for_s12_carriers_and_models() {
 /// - zero-step `Just` tree for singleton strings inside tuples,
 /// - zero child-strategy setups on `max_len == 0` maps and vectors,
 /// - one-sided model date sampling across distant years (1800 / 2200) and endpoint error pruning,
-/// - map key sibling constraints beside `$ref`, chained `$ref`s, nested RFC 6901 pointers, and
-///   referenced uninhabited `false` keys emitting `propertyNames: false`.
+/// - a referenced uninhabited `enum NeverKey {}` map key emitting `propertyNames: false`.
 #[cfg(all(feature = "proptest", feature = "schemars", feature = "serde", feature = "chrono"))]
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -4288,7 +4287,7 @@ fn s14_3_proptest_shrink_and_schema_ref_refinements() {
         );
     }
 
-    // 5. Map key sibling constraints beside `$ref`, chained `$ref`s, and uninhabited `enum NeverKey {}`.
+    // 5. Uninhabited `enum NeverKey {}` map keys project to `propertyNames: false`.
     {
         #[derive(
             Debug,
@@ -4320,38 +4319,97 @@ fn s14_3_proptest_shrink_and_schema_ref_refinements() {
         let never_validator = jsonschema::validator_for(&never_schema).unwrap();
         assert!(never_validator.is_valid(&json!({})));
         assert!(!never_validator.is_valid(&json!({"anything": 1})));
+    }
+}
 
-        // Referenced key with tighter sibling `maxLength: 1` rejects `"AB"` and accepts `"A"`.
-        {
-            #[verin::domain(chars(1..=3), each_char(ascii_uppercase))]
-            #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-            struct UpperWord(String);
+#[test]
+fn referenced_map_key_with_tighter_sibling_max_length_rejects_wider_keys() {
+    #[verin::domain(chars(1..=3), each_char(ascii_uppercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct UpperWord(String);
 
-            #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
-            struct SingleCharRefKey(UpperWord);
-            impl schemars::JsonSchema for SingleCharRefKey {
-                fn schema_name() -> std::borrow::Cow<'static, str> {
-                    std::borrow::Cow::Borrowed("SingleCharRefKey")
-                }
-                fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-                    let mut sub = g.subschema_for::<UpperWord>();
-                    sub.ensure_object().insert(String::from("maxLength"), json!(1));
-                    sub
-                }
-            }
-
-            #[verin::domain(len_entries(0..=2), no_serde, no_proptest)]
-            #[derive(Debug, Clone, PartialEq, Eq)]
-            struct SiblingRefMap(BTreeMap<SingleCharRefKey, u8>);
-
-            let sib_schema = serde_json::to_value(schemars::schema_for!(SiblingRefMap)).unwrap();
-            let sib_validator = jsonschema::validator_for(&sib_schema).unwrap();
-            assert!(sib_validator.is_valid(&json!({})));
-            assert!(sib_validator.is_valid(&json!({"A": 1})));
-            assert!(!sib_validator.is_valid(&json!({"AB": 1})));
-            assert!(!sib_validator.is_valid(&json!({"a": 1})));
+    // `UpperWord` inlines its schema; this named delegate forces a `$defs` entry and `$ref`.
+    enum UpperWordDef {}
+    impl schemars::JsonSchema for UpperWordDef {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("UpperWordDef")
+        }
+        fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            <UpperWord as schemars::JsonSchema>::json_schema(g)
         }
     }
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+    struct SingleCharRefKey(UpperWord);
+    impl schemars::JsonSchema for SingleCharRefKey {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("SingleCharRefKey")
+        }
+        fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let mut sub = g.subschema_for::<UpperWordDef>();
+            sub.ensure_object().insert(String::from("maxLength"), json!(1));
+            sub
+        }
+    }
+
+    #[verin::domain(len_entries(0..=2), no_serde, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SiblingRefMap(BTreeMap<SingleCharRefKey, u8>);
+
+    let sib_schema = serde_json::to_value(schemars::schema_for!(SiblingRefMap)).unwrap();
+    let key_def = &sib_schema["$defs"]["SingleCharRefKey"];
+    assert_eq!(key_def["$ref"], json!("#/$defs/UpperWordDef"), "key must nest a `$ref`");
+    assert_eq!(key_def["maxLength"], json!(1), "key must tighten beside its `$ref`");
+    assert_eq!(
+        sib_schema["$defs"]["UpperWordDef"]["maxLength"],
+        json!(3),
+        "referenced definition must stay wider",
+    );
+    let sib_validator = jsonschema::validator_for(&sib_schema).unwrap();
+    let instances = [json!({}), json!({"A": 1}), json!({"AB": 1}), json!({"a": 1}), json!({"": 1})];
+
+    let verdicts = instances.map(|instance| sib_validator.is_valid(&instance));
+
+    assert_eq!(verdicts, [true, true, false, false, false]);
+}
+
+#[test]
+fn inline_map_key_with_tighter_max_length_rejects_wider_keys() {
+    #[verin::domain(chars(1..=3), each_char(ascii_uppercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct UpperWord(String);
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
+    struct SingleCharInlineKey(UpperWord);
+    impl schemars::JsonSchema for SingleCharInlineKey {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("SingleCharInlineKey")
+        }
+        fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let mut sub = g.subschema_for::<UpperWord>();
+            sub.ensure_object().insert(String::from("maxLength"), json!(1));
+            sub
+        }
+    }
+
+    #[verin::domain(len_entries(0..=2), no_serde, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InlineKeyMap(BTreeMap<SingleCharInlineKey, u8>);
+
+    let inline_schema = serde_json::to_value(schemars::schema_for!(InlineKeyMap)).unwrap();
+    let key_def = &inline_schema["$defs"]["SingleCharInlineKey"];
+    assert_eq!(
+        key_def.as_object().map(|def| def.contains_key("$ref")),
+        Some(false),
+        "control key definition must have no nested `$ref`",
+    );
+    assert_eq!(key_def["maxLength"], json!(1), "inline key must tighten");
+    let inline_validator = jsonschema::validator_for(&inline_schema).unwrap();
+    let instances = [json!({}), json!({"A": 1}), json!({"AB": 1}), json!({"a": 1}), json!({"": 1})];
+
+    let verdicts = instances.map(|instance| inline_validator.is_valid(&instance));
+
+    assert_eq!(verdicts, [true, true, false, false, false]);
 }
 
 #[test]
