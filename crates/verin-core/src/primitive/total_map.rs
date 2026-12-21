@@ -872,9 +872,13 @@ mod tests {
                 fn compares_entries_for_equality() {
                     let a = TotalMap::from_fn(|k: Axis| k as u8);
                     let b = TotalMap::from_fn(|k: Axis| k as u8);
-                    let c = TotalMap::from_fn(|k: Axis| (k as u8) + 1);
                     assert_eq!(a, b);
-                    assert_ne!(a, c);
+                    let changed = TotalMap::from_fn(|k: Axis| a[k] + 1);
+                    assert_ne!(a, changed);
+                    for slot in [Axis::X, Axis::Y, Axis::Z] {
+                        let c = TotalMap::from_fn(|k: Axis| a[k] + u8::from(k == slot));
+                        assert_ne!(a, c);
+                    }
                 }
             }
         }
@@ -1196,22 +1200,35 @@ mod proptests {
 
                 use super::super::super::{Axis, TotalMap};
 
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
+                #[test]
+                fn eq_matches_value_tuple() {
+                    use proptest::test_runner::{Config, TestRunner};
 
-                    #[test]
-                    fn eq_matches_value_tuple(a in any::<TotalMap<Axis, i32>>()) {
-                        let b = a.clone();
-                        let c = TotalMap::from_fn(|k: Axis| {
-                            if k == Axis::X { a[k].wrapping_add(1) } else { a[k] }
-                        });
-                        prop_assert_eq!(&a, &b);
-                        prop_assert_ne!(&a, &c);
-                    }
+                    TestRunner::new(Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    })
+                    .run(
+                        &(
+                            any::<TotalMap<Axis, i32>>(),
+                            proptest::sample::select(alloc::vec![Axis::X, Axis::Y, Axis::Z]),
+                        ),
+                        |(a, slot)| {
+                            let b = a.clone();
+                            let c = TotalMap::from_fn(|k: Axis| {
+                                if k == slot { a[k].wrapping_add(1) } else { a[k] }
+                            });
+                            prop_assert_eq!(&a, &b);
+                            prop_assert_ne!(&a, &c);
+                            let changed = TotalMap::from_fn(|k: Axis| a[k].wrapping_add(1));
+                            prop_assert_ne!(&a, &changed);
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
                 }
             }
         }
