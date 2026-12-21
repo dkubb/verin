@@ -2375,7 +2375,7 @@ mod emit_controls_integration {
         Two,
     }
 
-    #[verin::model(serde_cfg(all()), schemars_cfg(all()))]
+    #[verin::model(serde_cfg(feature = "serde"), schemars_cfg(all()))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct GatedModel {
         kind: ExportedKind,
@@ -2388,6 +2388,71 @@ mod emit_controls_integration {
     #[verin::domain(len(0..=4), serde_cfg(all()), schemars_cfg(all()))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct GatedList<Item>(Vec<Item>);
+
+    #[verin::domain(1..=9, serde_cfg(true), schemars_cfg(true))]
+    #[derive(Debug)]
+    struct AlwaysOn(u8);
+
+    #[verin::closed_set(no_proptest, serde_cfg(false), schemars_cfg(false))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum AlwaysOff {
+        Alpha,
+    }
+
+    #[verin::model(no_proptest, serde_cfg(false), schemars_cfg(false))]
+    #[derive(Debug)]
+    struct OffModel {
+        count: AlwaysOff,
+    }
+
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for AlwaysOff {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "own".into()
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({"const": "own"})
+        }
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for OffModel {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "own model".into()
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            AlwaysOff::json_schema(generator)
+        }
+    }
+    // Custom impls compile only because `serde_cfg(false)` suppresses generated ones.
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for AlwaysOff {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str("own")
+        }
+    }
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for OffModel {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            self.count().serialize(s)
+        }
+    }
+
+    #[test]
+    fn boolean_gates_turn_codecs_on_and_off() {
+        let on = AlwaysOn::try_new(5).unwrap();
+        let off = OffModel::new(AlwaysOff::Alpha);
+        assert_eq!(on.as_inner(), &5);
+        assert_eq!(off.count().as_str(), "Alpha");
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(serde_json::to_string(&on).unwrap(), "5");
+            assert_eq!(serde_json::to_string(&off).unwrap(), "\"own\"");
+        }
+        #[cfg(feature = "schemars")]
+        assert_eq!(schemars::schema_for!(OffModel).get("const").unwrap(), "own");
+        #[cfg(feature = "schemars")]
+        assert_eq!(serde_json::to_value(schemars::schema_for!(AlwaysOn)).unwrap()["maximum"], 9);
+    }
 
     #[test]
     fn per_type_serde_and_schemars_controls_honor_opt_out_and_cfg_gates() {

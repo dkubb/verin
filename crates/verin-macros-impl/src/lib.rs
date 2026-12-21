@@ -105,17 +105,24 @@ pub(crate) struct EmitControls {
     pub(crate) schemars: EmitControl,
 }
 
-fn parse_cfg_meta_arg(
+fn parse_cfg_predicate(
     input: syn::parse::ParseStream<'_>,
     clause: &str,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let content;
     syn::parenthesized!(content in input);
-    let meta: syn::Meta = content.parse()?;
+    // Normalize boolean cfg literals (`true`/`false`, stabilized in Rust 1.88)
+    // to `all()`/`any()` for MSRV compatibility.
+    let predicate = if content.peek(syn::LitBool) {
+        let always = content.parse::<syn::LitBool>();
+        always.map(|flag| if flag.value { quote::quote!(all()) } else { quote::quote!(any()) })
+    } else {
+        content.parse::<syn::Meta>().map(quote::ToTokens::into_token_stream)
+    }?;
     if !content.is_empty() {
         return Err(content.error(format!("unexpected extra tokens inside `{clause}(...)`")));
     }
-    Ok(quote::quote!(#meta))
+    Ok(predicate)
 }
 
 impl EmitControls {
@@ -147,7 +154,7 @@ impl EmitControls {
                         ),
                     ));
                 }
-                self.serde = EmitControl::Cfg(parse_cfg_meta_arg(input, "serde_cfg")?);
+                self.serde = EmitControl::Cfg(parse_cfg_predicate(input, "serde_cfg")?);
                 Ok(true)
             }
             "no_schemars" => {
@@ -171,7 +178,7 @@ impl EmitControls {
                         ),
                     ));
                 }
-                self.schemars = EmitControl::Cfg(parse_cfg_meta_arg(input, "schemars_cfg")?);
+                self.schemars = EmitControl::Cfg(parse_cfg_predicate(input, "schemars_cfg")?);
                 Ok(true)
             }
             _ => Ok(false),
@@ -307,8 +314,27 @@ mod tests {
             assert!(matches!(ec.serde, EmitControl::Cfg(_)));
             assert!(matches!(ec.schemars, EmitControl::Never));
 
+            let (_, ec) = EmitControls::parse_attr_options(
+                &quote!(serde_cfg(true), schemars_cfg(false)),
+                "#[m]",
+            )
+            .unwrap();
+            let item = quote!(
+                struct X;
+            );
+            assert_eq!(
+                ec.serde.apply(item.clone()).to_string(),
+                quote!(#[cfg(all())] const _: () = { #item };).to_string()
+            );
+            assert_eq!(
+                ec.schemars.apply(item.clone()).to_string(),
+                quote!(#[cfg(any())] const _: () = { #item };).to_string()
+            );
+
             for bad in [
                 quote!(123),
+                quote!(serde_cfg(1)),
+                quote!(serde_cfg(true, false)),
                 quote!(unknown),
                 quote!(no_proptest, no_proptest),
                 quote!(no_serde, no_serde),
