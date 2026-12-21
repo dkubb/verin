@@ -4304,6 +4304,85 @@ mod serde_imported_reader_isolation {
     }
 }
 
+#[derive(verin::Value)]
+struct Qualified<T>(T, Vec<self::Qualified<T>>, Vec<Qualified<T>>);
+
+mod recursive_value_bounds {
+    use core::{cell::Cell, marker::PhantomData as Tag, num::NonZeroU8};
+
+    trait Family {
+        type Key;
+    }
+    impl Family for Cell<u8> {
+        type Key = NonZeroU8;
+    }
+
+    #[derive(verin::Value)]
+    struct Split<F: Family>(F::Key, Option<Box<Self>>);
+
+    #[derive(verin::Value)]
+    struct Keys<F: Family>(Vec<(F::Key, Self)>);
+
+    #[derive(verin::Value)]
+    struct Projected<F: Family>(Vec<(<F as Family>::Key, Self)>);
+
+    #[derive(verin::Value)]
+    struct PhantomData<T>(T);
+
+    #[derive(verin::Value)]
+    struct Node<T>(::core::marker::PhantomData<(T, Self)>);
+
+    #[derive(verin::Value)]
+    struct StdNode<T>(::std::marker::PhantomData<(T, Self)>);
+
+    #[derive(verin::Value)]
+    struct Chain<T, P>(
+        Vec<(PhantomData<T>, Self)>,
+        Vec<(Tag<P>, core::marker::PhantomData<P>, Self)>,
+    );
+
+    #[derive(verin::Value)]
+    struct Checked<P>(Option<Box<(verin::Refined<u8, P>, Self)>>);
+
+    /// `crate::Qualified` refers to the outer struct, not this inner one.
+    mod inner {
+        #[derive(verin::Value)]
+        pub struct Qualified<T>(pub crate::Qualified<T>, pub Vec<Self>);
+    }
+
+    #[test]
+    fn accepts_immutable_recursive_clients() {
+        fn needs_value<T: verin::Value>() {}
+        needs_value::<super::Qualified<u8>>();
+        needs_value::<inner::Qualified<u8>>();
+        needs_value::<Split<Cell<u8>>>();
+        needs_value::<Keys<Cell<u8>>>();
+        needs_value::<Projected<Cell<u8>>>();
+        needs_value::<Node<Cell<u8>>>();
+        needs_value::<StdNode<Cell<u8>>>();
+        needs_value::<Chain<u8, Cell<u8>>>();
+        needs_value::<Checked<verin::AtLeast<1>>>();
+    }
+}
+
+mod relative_storage {
+    mod core {
+        pub mod marker {
+            #[derive(verin::Value)]
+            pub struct PhantomData<T>(pub Vec<T>);
+        }
+    }
+
+    #[derive(verin::Value)]
+    struct Node<T>(core::marker::PhantomData<(T, Self)>);
+
+    #[test]
+    fn stored() {
+        fn needs_value<T: verin::Value>() {}
+        needs_value::<Node<u8>>();
+    }
+}
+
 mod adjacent_distinct_vectors {
     fn key<T>(pair: &(u8, T)) -> &u8 {
         &pair.0

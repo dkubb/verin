@@ -67,6 +67,11 @@ pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Derive `verin::Value` for an immutable struct or enum, verifying at compile
 /// time that every field implements `verin::Value` (no interior mutability).
+///
+/// For self-referential types, the derive bounds each largest stored sub-type
+/// off the recursive path (`Self`, `Name`, or `self::Name`) that mentions a
+/// type parameter. Cycles hidden behind `crate::Name`, type aliases, or mutual
+/// recursion are not automatically detected.
 #[proc_macro_derive(Value)]
 pub fn derive_value(input: TokenStream) -> TokenStream {
     verin_macros_impl::value::expand(input.into())

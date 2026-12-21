@@ -5,10 +5,7 @@ use std::collections::BTreeSet;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
-use syn::{
-    Data, DeriveInput, Fields, GenericArgument, GenericParam, Ident, PathArguments, Type,
-    parse_quote,
-};
+use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type, parse_quote};
 
 /// Expand `#[derive(verin::Value)]` for a struct or enum.
 ///
@@ -42,44 +39,10 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     }
 
     let mut generics = input.generics.clone();
-    let type_param_names: BTreeSet<String> = generics
-        .params
-        .iter()
-        .filter_map(|p| match p {
-            GenericParam::Type(tp) => Some(crate::unraw_ident(&tp.ident)),
-            _ => None,
-        })
-        .collect();
-    if !type_param_names.is_empty() {
-        let self_name = crate::unraw_ident(name);
-        let mut seen_preds = BTreeSet::new();
-        let mut required_tys: Vec<Type> = Vec::new();
-        for &field_ty in &field_tys {
-            let mut non_self_tps = Vec::new();
-            let mentions_self =
-                analyze_field_ty(field_ty, &self_name, &type_param_names, &mut non_self_tps);
-            if mentions_self {
-                for tp in non_self_tps {
-                    let tp_ty: Type = parse_quote!(#tp);
-                    if seen_preds.insert(crate::canonical_type_key(&tp_ty)) {
-                        required_tys.push(tp_ty);
-                    }
-                }
-            } else {
-                let mut idents = BTreeSet::new();
-                crate::verus_emit::collect_token_idents(quote!(#field_ty), &mut idents);
-                if idents.iter().any(|id| type_param_names.contains(id))
-                    && seen_preds.insert(crate::canonical_type_key(field_ty))
-                {
-                    required_tys.push(field_ty.clone());
-                }
-            }
-        }
-        if !required_tys.is_empty() {
-            let where_clause = generics.make_where_clause();
-            for field_ty in &required_tys {
-                where_clause.predicates.push(parse_quote!(#field_ty: ::verin::Value));
-            }
+    let mut seen = BTreeSet::new();
+    for ty in inferred_bounds(&input, &field_tys) {
+        if seen.insert(crate::canonical_type_key(&ty)) {
+            generics.make_where_clause().predicates.push(parse_quote!(#ty: ::verin::Value));
         }
     }
 
@@ -111,59 +74,111 @@ fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>, allow_dep:
     }
 }
 
-fn analyze_field_ty(
-    ty: &Type,
-    self_name: &str,
-    type_param_names: &BTreeSet<String>,
-    out_tps: &mut Vec<Ident>,
-) -> bool {
+fn inferred_bounds(input: &DeriveInput, fields: &[&Type]) -> Vec<Type> {
+    let params: BTreeSet<_> =
+        input.generics.type_params().map(|p| crate::unraw_ident(&p.ident)).collect();
+    let mut components = Vec::new();
+    if !params.is_empty() {
+        let name = crate::unraw_ident(&input.ident);
+        for ty in fields {
+            collect_components(ty, &name, &mut components);
+        }
+    }
+    components
+        .into_iter()
+        .filter(|ty| {
+            let mut idents = BTreeSet::new();
+            crate::verus_emit::collect_token_idents(quote!(#ty), &mut idents);
+            !idents.is_disjoint(&params)
+        })
+        .cloned()
+        .collect()
+}
+
+// Keep the largest intact sub-types off the recursive path. A wrapper can
+// implement `Value` without requiring every type argument to implement `Value`,
+// and a crate-rooted path may refer to a different type sharing the same name.
+fn collect_components<'a>(ty: &'a Type, name: &str, out: &mut Vec<&'a Type>) -> bool {
+    let start = out.len();
+    let mut recursive = false;
     match crate::peel_type_wrappers(ty) {
         Type::Path(tp) => {
-            if tp.qself.is_none() && tp.path.leading_colon.is_none() && tp.path.segments.len() == 1
-            {
-                let seg = &tp.path.segments[0];
-                let seg_name = crate::unraw_ident(&seg.ident);
-                if seg_name == "Self" || seg_name == self_name {
-                    return true;
-                }
-                if seg.arguments.is_empty() && type_param_names.contains(&seg_name) {
-                    out_tps.push(seg.ident.clone());
+            let path = &tp.path;
+            // Absolute `::core::marker::PhantomData` / `::std::marker::PhantomData`
+            // stores neither `T` nor `Self`; keep the obligation on the marker
+            // itself. Relative paths could name a user module whose wrapper stores `T`.
+            if path.leading_colon.is_some() {
+                let mut segments = path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident));
+                if matches!(segments.next().as_deref(), Some("core" | "std"))
+                    && segments.eq(["marker", "PhantomData"])
+                {
+                    out.push(ty);
                     return false;
                 }
             }
-            if tp.path.segments.iter().any(|s| crate::unraw_ident(&s.ident) == "PhantomData") {
-                return false;
+            if tp.qself.is_none() && path.leading_colon.is_none() {
+                let segments = &path.segments;
+                let local =
+                    segments.len() == 1 || (segments.len() == 2 && segments[0].ident == "self");
+                if local
+                    && segments.last().is_some_and(|s| {
+                        let id = crate::unraw_ident(&s.ident);
+                        id == "Self" || id == name
+                    })
+                {
+                    return true;
+                }
             }
-            let mut mentions_self = tp
-                .qself
-                .as_ref()
-                .is_some_and(|q| analyze_field_ty(&q.ty, self_name, type_param_names, out_tps));
-            for seg in &tp.path.segments {
+            if let Some(q) = &tp.qself {
+                recursive |= collect_components(&q.ty, name, out);
+            }
+            for seg in &path.segments {
                 if let PathArguments::AngleBracketed(args) = &seg.arguments {
                     for arg in &args.args {
-                        if let GenericArgument::Type(arg_ty) = arg
-                            && analyze_field_ty(arg_ty, self_name, type_param_names, out_tps)
-                        {
-                            mentions_self = true;
+                        if let GenericArgument::Type(child) = arg {
+                            recursive |= collect_components(child, name, out);
                         }
                     }
                 }
             }
-            mentions_self
         }
         Type::Tuple(t) => {
-            let mut mentions_self = false;
             for elem in &t.elems {
-                if analyze_field_ty(elem, self_name, type_param_names, out_tps) {
-                    mentions_self = true;
-                }
+                recursive |= collect_components(elem, name, out);
             }
-            mentions_self
         }
-        Type::Array(a) => analyze_field_ty(&a.elem, self_name, type_param_names, out_tps),
-        Type::Slice(s) => analyze_field_ty(&s.elem, self_name, type_param_names, out_tps),
-        Type::Reference(r) => analyze_field_ty(&r.elem, self_name, type_param_names, out_tps),
-        _ => false,
+        Type::Array(a) => recursive = collect_components(&a.elem, name, out),
+        Type::Slice(s) => recursive = collect_components(&s.elem, name, out),
+        Type::Reference(r) => recursive = collect_components(&r.elem, name, out),
+        _ => {}
+    }
+    if !recursive {
+        out.truncate(start);
+        out.push(ty);
+    }
+    recursive
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod test_support {
+    use quote::ToTokens as _;
+
+    /// Extract the bounded type spellings from the generated `impl Value` where-clause.
+    pub(super) fn bounded_types(
+        expansion: proc_macro2::TokenStream,
+    ) -> std::collections::BTreeSet<String> {
+        let first = |input: syn::parse::ParseStream<'_>| {
+            let value = input.parse::<syn::ItemImpl>();
+            value.and_then(|value| input.parse::<proc_macro2::TokenStream>().map(|_| value))
+        };
+        let value = syn::parse::Parser::parse2(first, expansion).unwrap();
+        let predicates = value.generics.where_clause.iter().flat_map(|clause| &clause.predicates);
+        predicates
+            .map(|bound| {
+                bound.to_token_stream().to_string().split(" : ").next().unwrap().to_owned()
+            })
+            .collect()
     }
 }
 
@@ -174,6 +189,35 @@ mod tests {
         use quote::quote;
 
         use super::super::expand;
+        use crate::value::test_support::bounded_types;
+
+        #[test]
+        fn bounds_only_intact_components_beside_recursion() {
+            let output = expand(quote! {
+                struct Tree<F: Family, P>(
+                    Vec<Tree<F, P>>,
+                    Box<(self::Tree<F, P>, F::Key, PhantomData<P>, Tag<P>)>,
+                    Result<Refined<u8, P>, Box<(Self, <F as Family>::Key)>>,
+                    ::other::Wrapper<F>,
+                    ::core::Wrapper<F>,
+                    ::core::marker::PhantomData<(P, Self)>,
+                    crate::Tree<F, P>,
+                );
+            })
+            .unwrap();
+            let expected = [
+                quote!(F::Key),
+                quote!(PhantomData<P>),
+                quote!(Tag<P>),
+                quote!(Refined<u8, P>),
+                quote!(<F as Family>::Key),
+                quote!(::other::Wrapper<F>),
+                quote!(::core::Wrapper<F>),
+                quote!(::core::marker::PhantomData<(P, Self)>),
+                quote!(crate::Tree<F, P>),
+            ];
+            assert_eq!(bounded_types(output), expected.map(|ty| ty.to_string()).into());
+        }
 
         #[test]
         fn expands_named_tuple_and_unit_structs() {
@@ -231,6 +275,7 @@ mod tests {
                         Box<(
                             PhantomData<U>,
                             ::core::marker::PhantomData<U>,
+                            core::marker::PhantomData<U>,
                             Ref<'a, U>,
                             &'a [U],
                             <T as Tr>::Out,
@@ -244,7 +289,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(combo.contains("T : :: verin :: Value"));
-            assert!(combo.contains("U : :: verin :: Value"));
+            assert!(combo.contains("PhantomData < U > : :: verin :: Value"));
             assert!(combo.contains("inner :: Item < T > : :: verin :: Value"));
             assert!(!combo.contains("Option < Box < (T , T , Self) > > : :: verin :: Value"));
 
@@ -350,6 +395,54 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+        use crate::value::test_support::bounded_types;
+
+        #[test]
+        fn recursive_wrapping_preserves_stored_bounds() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let config = Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let picks = proptest::collection::vec(0usize..7, 0..5);
+            TestRunner::new(config)
+                .run(&(1u16..1000, picks), |(suffix, picks)| {
+                    let name = format_ident!("Tree{suffix}");
+                    let wrapper = format_ident!("Wrapper{suffix}");
+                    let all = [
+                        quote!(F::Key),
+                        quote!(<F as Family>::Key),
+                        quote!(PhantomData<F>),
+                        quote!(::core::marker::PhantomData<F>),
+                        quote!(#wrapper<F>),
+                        quote!(Refined<u8, F>),
+                        quote!(crate::#name<F>),
+                    ];
+                    let stored: Vec<_> = picks.iter().map(|&pick| &all[pick]).collect();
+                    let output = expand(quote! {
+                        struct #name<F: Family>(
+                            Result<Box<#name<F>>, (#(#stored,)* Self)>,
+                            Vec<self::#name<F>>,
+                            ::other::Wrapper<F>,
+                            ::core::Wrapper<F>,
+                            ::core::marker::PhantomData<(F, Self)>,
+                        );
+                    })
+                    .unwrap();
+                    let mut expected: std::collections::BTreeSet<_> =
+                        stored.iter().map(ToString::to_string).collect();
+                    expected.insert(quote!(::other::Wrapper<F>).to_string());
+                    expected.insert(quote!(::core::Wrapper<F>).to_string());
+                    expected.insert(quote!(::core::marker::PhantomData<(F, Self)>).to_string());
+                    prop_assert_eq!(bounded_types(output), expected);
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         #[test]
         fn prefers_explicit_lints() {
@@ -443,7 +536,7 @@ mod proptests {
                 let combo_out = expand(quote!(
                     struct #combo_name<'a, T, U>(
                         Option<Box<(T, T, Self)>>,
-                        Option<Box<(PhantomData<U>, core::marker::PhantomData<U>, &'a [U], <T as Tr>::Out, fn(), Self)>>,
+                        Option<Box<(PhantomData<U>, core::marker::PhantomData<U>, Ref<'a, U>, &'a [U], <T as Tr>::Out, fn(), Self)>>,
                         inner::#combo_name<T>,
                     );
                 ))
@@ -451,7 +544,7 @@ mod proptests {
                 .to_string();
                 let expected_qual = format!("inner :: {combo_name} < T > : :: verin :: Value");
                 prop_assert!(combo_out.contains("T : :: verin :: Value"));
-                prop_assert!(combo_out.contains("U : :: verin :: Value"));
+                prop_assert!(combo_out.contains("PhantomData < U > : :: verin :: Value"));
                 prop_assert!(combo_out.contains(&expected_qual));
 
                 let t_name = format_ident!("Tuple{suffix}");
