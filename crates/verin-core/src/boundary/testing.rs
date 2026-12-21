@@ -52,6 +52,39 @@ enum DistinctLenPlan {
     Len(BoxedStrategy<usize>),
 }
 
+/// Strategy whose every draw yields a clone of the single shrink tree it holds.
+///
+/// Weighted unions govern where a draw starts, but shrinking across union arms
+/// can replace a smaller failure already seen. Pairing `prop_ind_flat_map` from
+/// the union into `FromTree` keeps the starting draw and drops the union so
+/// shrinking proceeds along one ordered tree.
+#[derive(Clone, Debug)]
+struct FromTree<T>(T);
+
+impl<T> Strategy for FromTree<T>
+where
+    T: ValueTree + Clone + core::fmt::Debug,
+{
+    type Tree = T;
+    type Value = T::Value;
+
+    fn new_tree(&self, _runner: &mut TestRunner) -> NewTree<Self> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Lengths or ranks drawn from `starts` that shrink monotonically toward `least`.
+fn ranks_in_order(
+    least: usize,
+    starts: impl Strategy<Value = usize> + 'static,
+) -> BoxedStrategy<usize> {
+    starts
+        .prop_ind_flat_map(move |start| {
+            FromTree(proptest::num::usize::BinarySearch::new_above(least, start))
+        })
+        .boxed()
+}
+
 fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
     if min_len > max_len {
         return CollectionLenPlan::Reject;
@@ -129,6 +162,7 @@ fn rejecting_strategy<T: core::fmt::Debug + 'static>(reason: &'static str) -> Bo
     EmptyPlanStrategy { reason, _marker: core::marker::PhantomData }.boxed()
 }
 
+#[derive(Debug)]
 struct Utf8Pools {
     mid_pools: [Vec<char>; 4],
     edge_pools: [Vec<char>; 4],
@@ -485,46 +519,55 @@ impl Strategy for DpStringStrategy {
     }
 }
 
+fn render_string(
+    mut out: String,
+    plan: &Utf8Pools,
+    nc: usize,
+    nb: usize,
+    ranks: impl Fn(usize) -> (usize, usize),
+) -> String {
+    out.clear();
+    let mut rem_c = nc;
+    let mut rem_b = nb;
+    let mut prev_was_slash = false;
+    let edge_w1_only_dot = !plan.edge_pools[0].iter().any(|&c| c != '.');
+    for idx in 0..nc {
+        let (transition, character) = ranks(idx);
+        rem_c -= 1;
+        let is_edge = idx == 0 || idx + 1 == nc;
+        let (all, all_len) =
+            collect_dp_transitions(plan, is_edge, (rem_c, rem_b), prev_was_slash, &out);
+        let (is_slash, w) = all[transition.min(all_len - 1)];
+        if is_slash {
+            out.push('/');
+            prev_was_slash = true;
+        } else {
+            let pool = if is_edge { &plan.edge_pools[w - 1] } else { &plan.mid_pools[w - 1] };
+            let next_forced_dot = rem_c == 1 && rem_b == w + 1 && edge_w1_only_dot;
+            let (ch, _) = pick_pool_char_clamped(
+                pool,
+                character,
+                plan.is_path,
+                nc,
+                idx,
+                &out,
+                next_forced_dot,
+            );
+            out.push(ch);
+            prev_was_slash = false;
+        }
+        rem_b -= w;
+    }
+    out
+}
+
 impl ValueTree for DpStringTree {
     type Value = String;
 
     fn current(&self) -> Self::Value {
-        let mut out = String::with_capacity(self.nb);
-        let mut rem_c = self.nc;
-        let mut rem_b = self.nb;
-        let mut prev_was_slash = false;
-        let edge_w1_only_dot = !self.plan.edge_pools[0].iter().any(|&c| c != '.');
-        for idx in 0..self.nc {
-            rem_c -= 1;
-            let is_edge = idx == 0 || idx + 1 == self.nc;
-            let (all, all_len) =
-                collect_dp_transitions(&self.plan, is_edge, (rem_c, rem_b), prev_was_slash, &out);
-            let (is_slash, w) = all[self.t_trees[idx].current().min(all_len - 1)];
-            if is_slash {
-                out.push('/');
-                prev_was_slash = true;
-            } else {
-                let pool = if is_edge {
-                    &self.plan.edge_pools[w - 1]
-                } else {
-                    &self.plan.mid_pools[w - 1]
-                };
-                let next_forced_dot = rem_c == 1 && rem_b == w + 1 && edge_w1_only_dot;
-                let (ch, _) = pick_pool_char_clamped(
-                    pool,
-                    self.c_trees[idx].current(),
-                    self.plan.is_path,
-                    self.nc,
-                    idx,
-                    &out,
-                    next_forced_dot,
-                );
-                out.push(ch);
-                prev_was_slash = false;
-            }
-            rem_b -= w;
-        }
-        out
+        render_string(String::with_capacity(self.nb), &self.plan, self.nc, self.nb, |idx| {
+            (self.t_trees[idx].current(), self.c_trees[idx].current())
+        })
     }
 
     fn simplify(&mut self) -> bool {
@@ -559,25 +602,6 @@ impl ValueTree for DpStringTree {
             self.last_step = None;
         }
         changed
-    }
-}
-
-/// Draws a length from `starts` and shrinks it monotonically toward `least` on
-/// a single binary-search tree so a shorter failure is never lost.
-#[derive(Debug)]
-struct LenStrategy {
-    least: usize,
-    starts: BoxedStrategy<usize>,
-}
-
-impl Strategy for LenStrategy {
-    type Tree = proptest::num::usize::BinarySearch;
-    type Value = usize;
-
-    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
-        self.starts
-            .new_tree(runner)
-            .map(|start| proptest::num::usize::BinarySearch::new_above(self.least, start.current()))
     }
 }
 
@@ -619,6 +643,7 @@ fn len_starts(window: BoxedStrategy<usize>, span_hi: usize, hi: usize) -> BoxedS
 }
 
 /// Feasible character counts for byte lengths in `min_b..=max_b`.
+#[derive(Debug)]
 struct CountPlan {
     plan: Arc<Utf8Pools>,
     min_b: usize,
@@ -658,8 +683,9 @@ impl CountPlan {
         (least..=nc).rev().find(|&count| self.byte_lens(count).next().is_some()).unwrap_or(least)
     }
 
+    /// Resolves each starting draw to a feasible count; `WordTree` handles shrinking.
     fn counts_from(self: Arc<Self>, starts: BoxedStrategy<usize>) -> BoxedStrategy<usize> {
-        LenStrategy { least: self.window[0], starts }.prop_map(move |nc| self.resolve(nc)).boxed()
+        starts.prop_map(move |nc| self.resolve(nc)).boxed()
     }
 
     fn counts(self: Arc<Self>) -> BoxedStrategy<usize> {
@@ -668,11 +694,17 @@ impl CountPlan {
         self.counts_from(starts)
     }
 
+    /// Shrinks the word contents first, then steps down through shorter feasible byte lengths.
     fn strings(&self, nc: usize) -> BoxedStrategy<String> {
-        let nbs: Vec<usize> = self.byte_lens(nc).collect();
+        let lengths: Arc<[usize]> = self.byte_lens(nc).collect();
         let plan = self.plan.clone();
-        select_with_edges(nbs)
-            .prop_flat_map(move |nb| dp_fixed_len_strategy(nc, nb, plan.clone()))
+        select_with_edges((0..lengths.len()).collect())
+            .no_shrink()
+            .prop_flat_map(move |index| ShorterWords {
+                words: dp_fixed_len_strategy(nc, lengths[index], plan.clone()),
+                plan: plan.clone(),
+                choices: Sizes::Bytes { nc, lengths: lengths.clone(), index },
+            })
             .boxed()
     }
 
@@ -680,7 +712,123 @@ impl CountPlan {
         if self.hi == self.span_hi && self.window.len() == 1 {
             return self.strings(self.window[0]);
         }
-        self.clone().counts().prop_flat_map(move |nc| self.strings(nc)).boxed()
+        self.clone()
+            .counts()
+            .no_shrink()
+            .prop_flat_map(move |nc| ShorterWords {
+                words: self.strings(nc),
+                plan: self.plan.clone(),
+                choices: Sizes::Counts(self.clone()),
+            })
+            .boxed()
+    }
+}
+
+/// Candidate `(chars, bytes)` sizes strictly smaller than the last content-shrunk
+/// failure, monotonic in both character count and byte length.
+#[derive(Clone, Debug)]
+enum Sizes {
+    Bytes { nc: usize, lengths: Arc<[usize]>, index: usize },
+    Counts(Arc<CountPlan>),
+    Groups { groups: Arc<Vec<Arc<CountPlan>>>, index: usize },
+}
+
+impl Sizes {
+    fn candidates(&self, word: &str) -> Vec<(usize, usize)> {
+        let mut sizes = Vec::new();
+        match self {
+            Self::Bytes { nc, lengths, index } => {
+                sizes.extend(lengths[..*index].iter().map(|&nb| (*nc, nb)));
+            }
+            Self::Counts(counts) => {
+                let mut bytes = word.len();
+                for nc in (counts.window[0]..word.chars().count()).rev() {
+                    if let Some(nb) = counts.byte_lens(nc).next().filter(|&nb| nb <= bytes) {
+                        sizes.push((nc, nb));
+                        bytes = nb;
+                    }
+                }
+                sizes.reverse();
+            }
+            Self::Groups { groups, index } => {
+                let mut chars = word.chars().count();
+                for group in groups[..*index].iter().rev() {
+                    if group.window[0] <= chars {
+                        chars = group.window[0];
+                        sizes.push((chars, group.min_b));
+                    }
+                }
+                sizes.reverse();
+            }
+        }
+        sizes
+    }
+}
+
+#[derive(Debug)]
+struct ShorterWords {
+    words: BoxedStrategy<String>,
+    plan: Arc<Utf8Pools>,
+    choices: Sizes,
+}
+
+impl Strategy for ShorterWords {
+    type Tree = WordTree;
+    type Value = String;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.words
+            .new_tree(runner)
+            .map(|tree| WordTree::Contents(tree, self.plan.clone(), self.choices.clone()))
+    }
+}
+
+enum WordTree {
+    Contents(<BoxedStrategy<String> as Strategy>::Tree, Arc<Utf8Pools>, Sizes),
+    Lengths {
+        plan: Arc<Utf8Pools>,
+        original: String,
+        sizes: Vec<(usize, usize)>,
+        rank: proptest::num::usize::BinarySearch,
+    },
+}
+
+impl ValueTree for WordTree {
+    type Value = String;
+
+    fn current(&self) -> String {
+        match self {
+            Self::Contents(tree, _, _) => tree.current(),
+            Self::Lengths { plan, original, sizes, rank } => match sizes.get(rank.current()) {
+                Some(&(nc, nb)) => {
+                    render_string(String::with_capacity(nb), plan, nc, nb, |_| (0, 0))
+                }
+                None => original.clone(),
+            },
+        }
+    }
+
+    fn simplify(&mut self) -> bool {
+        match self {
+            Self::Contents(tree, plan, choices) => {
+                if tree.simplify() {
+                    return true;
+                }
+                let original = tree.current();
+                let sizes = choices.candidates(&original);
+                let rank = proptest::num::usize::BinarySearch::new(sizes.len());
+                *self = Self::Lengths { plan: plan.clone(), original, sizes, rank };
+                self.simplify()
+            }
+            Self::Lengths { rank, .. } => rank.simplify(),
+        }
+    }
+
+    fn complicate(&mut self) -> bool {
+        match self {
+            Self::Contents(tree, _, _) => tree.complicate(),
+            Self::Lengths { rank, .. } => rank.complicate(),
+        }
     }
 }
 
@@ -770,7 +918,17 @@ fn dp_str_strategy(
         return match groups.len() {
             0 => rejecting_strategy("empty string length plan"),
             1 => groups[0].clone().strategy(),
-            count => (0..count).prop_flat_map(move |idx| groups[idx].clone().strategy()).boxed(),
+            count => {
+                let groups = Arc::new(groups);
+                (0..count)
+                    .no_shrink()
+                    .prop_flat_map(move |idx| ShorterWords {
+                        words: groups[idx].clone().strategy(),
+                        plan: groups[idx].plan.clone(),
+                        choices: Sizes::Groups { groups: groups.clone(), index: idx },
+                    })
+                    .boxed()
+            }
         };
     }
 
@@ -942,12 +1100,12 @@ pub fn bounded_str_strategy(
         2 => proptest::sample::select(edges),
         6 => lo..=span_hi,
     ];
-    LenStrategy { least: lo, starts: len_starts(window.boxed(), span_hi, hi) }
-        .prop_flat_map(move |len| {
-            proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
-        })
-        .prop_map(|chars| chars.into_iter().collect::<String>())
-        .boxed()
+    let lens = ranks_in_order(lo, len_starts(window.boxed(), span_hi, hi));
+    lens.prop_flat_map(move |len| {
+        proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
+    })
+    .prop_map(|chars| chars.into_iter().collect::<String>())
+    .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for any string
@@ -2581,12 +2739,14 @@ mod test_support {
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
-    use core::cell::Cell;
+    use core::cell::RefCell;
     use core::marker::PhantomData;
     use core::time::Duration;
 
-    use proptest::strategy::Strategy;
-    use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{
+        Config, RngAlgorithm, RngSeed, TestCaseError, TestError, TestRunner,
+    };
 
     use crate::algebra::{CharSet, PredicateSchema, Schema};
     use crate::boundary::float::{Finite, FloatInRange};
@@ -2605,40 +2765,128 @@ mod test_support {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct EmptyCharsetSchema;
 
-    /// Returns `(seed, seen, returned)` for each of 256 fixed seeds whose
-    /// shrinking returned a larger failure than the smallest failure it saw.
+    /// Extracts the failing value returned by a run; panics on pass or abort.
+    pub fn returned_failure<V: core::fmt::Debug>(ended: Result<(), TestError<V>>) -> V {
+        match ended.unwrap_err() {
+            TestError::Fail(_, value) => Ok(value),
+            aborted @ TestError::Abort(_) => Err(aborted),
+        }
+        .unwrap()
+    }
+
+    fn shrink_runner(seed: u64, max_shrink_iters: u32) -> TestRunner {
+        TestRunner::new(Config {
+            cases: 256,
+            max_shrink_iters,
+            max_shrink_time: 0,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            rng_algorithm: RngAlgorithm::ChaCha,
+            rng_seed: RngSeed::Fixed(seed),
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    pub fn start<S: Strategy>(seed: u64, strategy: &S) -> S::Value {
+        returned_failure(
+            shrink_runner(seed, 0).run(strategy, |_| Err(TestCaseError::fail("start"))),
+        )
+    }
+
+    /// Records the measure of every failing value tried at `seed` in order,
+    /// together with the measure of the final returned failure.
+    pub fn failures<S: Strategy, T>(
+        seed: u64,
+        strategy: &S,
+        measure: impl Fn(&S::Value) -> T,
+        passes: impl Fn(&T) -> bool,
+    ) -> (Vec<T>, T) {
+        let tried = RefCell::new(Vec::new());
+        let ended = shrink_runner(seed, 1024).run(strategy, |value| {
+            let found = measure(&value);
+            if passes(&found) {
+                return Ok(());
+            }
+            tried.borrow_mut().push(found);
+            Err(TestCaseError::fail("measure"))
+        });
+        (tried.into_inner(), measure(&returned_failure(ended)))
+    }
+
+    /// Returns deduplicated final failure measures across 64 fixed seeds.
+    pub fn returned_failures<S: Strategy, T: PartialEq>(
+        strategy: &S,
+        measure: impl Fn(&S::Value) -> T,
+        passes: impl Fn(&T) -> bool,
+    ) -> Vec<T> {
+        let mut returned: Vec<T> =
+            (0..64).map(|seed| failures(seed, strategy, &measure, &passes).1).collect();
+        returned.dedup();
+        returned
+    }
+
+    /// Reports the first upward step between tried failures or a return above the minimum.
+    fn lost_minimum<S: Strategy>(
+        seed: u64,
+        strategy: &S,
+        size: impl Fn(&S::Value) -> usize,
+        passes: impl Fn(usize) -> bool,
+    ) -> Option<(u64, usize, usize)> {
+        let (tried, returned) = failures(seed, strategy, size, |&found| passes(found));
+        let least = *tried.iter().min().unwrap();
+        if let Some(pair) = tried.windows(2).find(|pair| pair[0] < pair[1]) {
+            return Some((seed, pair[0], pair[1]));
+        }
+        (returned != least).then_some((seed, least, returned))
+    }
+
+    /// Forces the initial draw to fail so shrink monotonicity is always exercised.
+    pub fn witnessed_minimum<S: Strategy>(
+        seed: u64,
+        strategy: &S,
+        size: impl Fn(&S::Value) -> usize,
+        passes: impl Fn(usize) -> bool,
+    ) -> Option<(u64, usize, usize)> {
+        let first = size(&start(seed, strategy));
+        lost_minimum(seed, strategy, size, |n| n != first && passes(n))
+    }
+
+    /// Returns every [`lost_minimum`] across 256 fixed seeds.
     pub fn lost_minima<S: Strategy>(
         strategy: &S,
-        size: fn(&S::Value) -> usize,
-        passes: fn(usize) -> bool,
+        size: impl Fn(&S::Value) -> usize,
+        passes: impl Fn(usize) -> bool,
     ) -> Vec<(u64, usize, usize)> {
-        (0..256)
-            .map(|seed| {
-                let seen = Cell::new(usize::MAX);
-                let returned = Cell::new(0);
-                let _failure = TestRunner::new(Config {
-                    cases: 1024,
-                    max_shrink_iters: 4096,
-                    rng_algorithm: RngAlgorithm::ChaCha,
-                    rng_seed: RngSeed::Fixed(seed),
-                    failure_persistence: None,
-                    ..Config::default()
-                })
-                .run(strategy, |value| {
-                    let found = size(&value);
-                    if passes(found) {
-                        return Ok(());
-                    }
-                    seen.set(seen.get().min(found));
-                    returned.set(found);
-                    Err(TestCaseError::fail("size"))
-                })
-                .unwrap_err();
-                assert_ne!(seen.get(), usize::MAX);
-                (seed, seen.get(), returned.get())
-            })
-            .filter(|&(_, seen, returned)| returned > seen)
-            .collect()
+        (0..256).filter_map(|seed| lost_minimum(seed, strategy, &size, &passes)).collect()
+    }
+
+    /// Finds the first of 256 fixed seeds where `strategy` differs from `weighted` on its initial draw.
+    pub fn first_moved_start<T: PartialEq>(
+        strategy: &impl Strategy<Value = T>,
+        weighted: &impl Strategy<Value = T>,
+    ) -> Option<u64> {
+        let runner = |seed| shrink_runner(seed, 0);
+        (0..256).find(|&seed| {
+            let start = strategy.new_tree(&mut runner(seed)).unwrap().current();
+            start != weighted.new_tree(&mut runner(seed)).unwrap().current()
+        })
+    }
+
+    /// Runs `property` on 32 drawn inputs regardless of `PROPTEST_CASES`.
+    pub fn check<S: Strategy>(
+        inputs: &S,
+        property: impl Fn(S::Value) -> Result<(), TestCaseError>,
+    ) {
+        TestRunner::new(Config {
+            cases: 32,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+        .run(inputs, property)
+        .unwrap();
     }
 
     pub struct TestDom<Raw: Value, Pred, S>(Refined<Raw, Pred>, PhantomData<S>);
@@ -3394,7 +3642,7 @@ mod tests {
             Config, RngAlgorithm, RngSeed, TestCaseError, TestError, TestRunner,
         };
 
-        use super::super::test_support::{PredSchema, TestDom, lost_minima};
+        use super::super::test_support::{PredSchema, TestDom, first_moved_start, lost_minima};
         use super::super::{
             StrSampleHint, StrTrimMode, Utf8Pools, collect_dp_transitions, discrete_count_plans,
             dp_str_strategy, is_path_bad_char, raw_str_strategy_with_hint, str_count_plan,
@@ -3624,23 +3872,37 @@ mod tests {
             assert_eq!(changed, None);
         }
 
+        // Starts after content shrinking with 4,096 characters in 6,000 bytes.
+        fn distant_counts(counts: Arc<super::super::CountPlan>) -> impl Strategy<Value = usize> {
+            let word = "a".repeat(2192) + &"é".repeat(1904);
+            super::super::ShorterWords {
+                words: Just(word).boxed(),
+                plan: counts.plan.clone(),
+                choices: super::super::Sizes::Counts(counts),
+            }
+            .prop_map(|word| word.chars().count())
+        }
+
         #[test]
         fn distant_start_keeps_shortest_failure_seen() {
             let plan = Arc::new(letter_and(&['é', '中', '🦀']));
             let counts = discrete_count_plans(0, None, 0, None, &[6000], &plan).remove(0);
-            let shrunk = counts.counts_from(Just(4096).boxed());
+            let shrunk = distant_counts(counts);
 
-            let lost =
-                lost_minima(&shrunk, |&count| count, |count| !matches!(count, 1564 | 2200..));
-
-            assert_eq!(lost, []);
+            let (tried, returned) = super::super::test_support::failures(
+                0,
+                &shrunk,
+                |&count| count,
+                |&count| !matches!(count, 1564 | 2200..),
+            );
+            assert_eq!(tried.into_iter().min(), Some(returned));
         }
 
         #[test]
         fn distant_start_reaches_least_failing_count() {
             let plan = Arc::new(letter_and(&['é', '中', '🦀']));
             let counts = discrete_count_plans(0, None, 0, None, &[6000], &plan).remove(0);
-            let shrunk = counts.counts_from(Just(4096).boxed());
+            let shrunk = distant_counts(counts);
             let tried = RefCell::new(Vec::new());
 
             let outcome = hint_sample_runner().run(&shrunk, |count| {
@@ -3728,8 +3990,11 @@ mod tests {
             let plan = Arc::new(utf8_pools(charset, Some(&['é']), true, StrTrimMode::None));
             let counts = discrete_count_plans(1, None, 1, None, &[600], &plan).remove(0);
 
-            let lost =
-                lost_minima(&counts.counts(), |&count| count, |count| count < 380 && count != 364);
+            let lost = lost_minima(
+                &counts.strategy(),
+                |word| word.chars().count(),
+                |count| count < 380 && count != 364,
+            );
 
             assert_eq!(lost, []);
         }
@@ -3776,7 +4041,11 @@ mod tests {
             let plan = Arc::new(letter_and(&['中']));
             let counts = discrete_count_plans(0, None, 0, None, &[200], &plan).remove(0);
 
-            let lost = lost_minima(&counts.counts(), |&count| count, |count| count % 3 == 0);
+            let lost = lost_minima(
+                &counts.strategy(),
+                |word| word.chars().count(),
+                |count| count % 3 == 0,
+            );
 
             assert_eq!(lost, []);
         }
@@ -4455,6 +4724,152 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+        }
+
+        #[test]
+        fn explicit_lengths_cannot_trade_crab_for_aa() {
+            use super::super::test_support::{failures, start};
+            for path in [false, true] {
+                let charset = CharSet { allow_non_ascii: true, ..CharSet::literal('a') };
+                let plan = utf8_pools(charset, Some(&['🦀']), path, StrTrimMode::None);
+                let strategy = dp_str_strategy(1, Some(2), 2, Some(4), Some(&[2, 4]), plan);
+                let seed = (0..64).find(|&s| start(s, &strategy) == "🦀").unwrap();
+                let (tried, end) = failures(seed, &strategy, String::clone, |s| {
+                    !["aa", "🦀"].contains(&s.as_str())
+                });
+                assert_eq!(tried, ["🦀"]);
+                assert_eq!(end, "🦀");
+            }
+        }
+
+        #[test]
+        fn only_distinct_feasible_lengths_are_tried() {
+            use super::super::test_support::{failures, start};
+            let charset = CharSet { allow_non_ascii: true, ..CharSet::literal('/') };
+            let plan = utf8_pools(charset, Some(&['é']), true, StrTrimMode::None);
+            for (strategy, first, last) in [
+                (dp_str_strategy(1, Some(1), 1, None, None, letter_and(&['🦀'])), "🦀", "a"),
+                (dp_str_strategy(3, Some(3), 5, Some(6), Some(&[5, 6]), plan), "ééé", "é/é"),
+                (dp_str_strategy(1, Some(4), 4, Some(4), None, letter_and(&['🦀'])), "aaaa", "🦀"),
+            ] {
+                let seed = (0..128).find(|&s| start(s, &strategy) == first).unwrap();
+                let (tried, end) = failures(seed, &strategy, String::clone, |_| false);
+                assert_eq!(tried, [first, last]);
+                assert_eq!(end, last);
+            }
+        }
+
+        #[test]
+        fn shorter_count_cannot_trade_aa_for_crab() {
+            use super::super::test_support::{failures, start};
+            let strategy = dp_str_strategy(1, Some(2), 0, None, None, letter_and(&['🦀']));
+
+            let starts: Vec<_> = (0..256).filter(|&seed| start(seed, &strategy) == "aa").collect();
+            assert_ne!(starts, [] as [u64; 0]);
+            for seed in starts {
+                let (tried, end) =
+                    failures(seed, &strategy, String::clone, |s| s != "aa" && s != "🦀");
+                assert!(tried.iter().all(|s| s == "aa"));
+                assert_eq!(end, "aa");
+            }
+        }
+
+        #[test]
+        fn count_and_byte_draws_preserve_next_sample() {
+            use proptest::arbitrary::any;
+            use proptest::sample::select;
+
+            let plan = Arc::new(letter_and(&['é', '中', '🦀']));
+            let counts = proptest::prop_oneof![
+                2 => select(alloc::vec![1_usize, 4, 3]),
+                6 => select(alloc::vec![1, 2, 3, 4]),
+            ];
+            let nested = counts.prop_flat_map(move |nc| {
+                let plan = plan.clone();
+                let sizes = proptest::prop_oneof![
+                    2 => select(alloc::vec![nc, 4 * nc, nc + (3 * nc).div_ceil(2)]),
+                    6 => select((nc..=4 * nc).collect::<Vec<_>>()),
+                ];
+                sizes.prop_flat_map(move |nb| {
+                    super::super::dp_fixed_len_strategy(nc, nb, plan.clone())
+                })
+            });
+            let strategy =
+                dp_str_strategy(1, Some(4), 0, None, None, letter_and(&['é', '中', '🦀']));
+            let moved = first_moved_start(&(strategy, any::<u64>()), &(nested, any::<u64>()));
+            assert_eq!(moved, None);
+        }
+
+        #[test]
+        fn detects_failure_that_grows_then_recovers() {
+            use super::super::test_support::witnessed_minimum;
+            for (middle, expected) in [(1, None), (3, Some((0, 1, 3)))] {
+                let tree = super::super::FromTree(proptest::num::usize::BinarySearch::new(2));
+                let trace = tree.prop_map(move |n| [1, middle, 1][n]);
+                let lost = witnessed_minimum(0, &trace, |&n| n, |_| false);
+                assert_eq!(lost, expected);
+            }
+        }
+
+        #[test]
+        fn byte_length_shrink_keeps_shortest_failure_seen() {
+            let plan = letter_and(&['é', '中', '🦀']);
+            let strategy = dp_str_strategy(1, Some(1), 0, None, None, plan);
+
+            let returned =
+                super::super::test_support::returned_failures(&strategy, String::len, |_| false);
+            assert_eq!(returned, [1]);
+            let lost: Vec<_> = (2..=4)
+                .flat_map(|passing| lost_minima(&strategy, String::len, |len| len == passing))
+                .collect();
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn path_byte_length_shrink_keeps_shortest_failure_seen() {
+            let charset = CharSet { allow_non_ascii: true, ..CharSet::literal('a') };
+            let plan = utf8_pools(charset, Some(&['é', '中', '🦀']), true, StrTrimMode::None);
+            let strategy = dp_str_strategy(1, Some(1), 0, None, None, plan);
+
+            let lost = lost_minima(&strategy, String::len, |len| len == 4);
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn letter_shrink_keeps_first_failure_seen() {
+            let charset = CharSet { ascii_mask: 0b111 << b'a', allow_non_ascii: false };
+            let plan = utf8_pools(charset, None, false, StrTrimMode::None);
+            let strategy = dp_str_strategy(1, Some(1), 0, None, None, plan);
+
+            let lost = lost_minima(
+                &strategy,
+                |word| usize::from(word.as_bytes()[0] - b'a'),
+                |letter| letter == 1,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn path_arrangement_shrink_keeps_first_failure_seen() {
+            // Every path of three characters in four bytes, in draw order.
+            let order = ["aaé", "aéa", "a/é", "éaa", "é/a"];
+            let charset = CharSet {
+                allow_non_ascii: true,
+                ..CharSet::literal('a').union(CharSet::literal('/'))
+            };
+            let plan = utf8_pools(charset, Some(&['é']), true, StrTrimMode::None);
+            let strategy = dp_str_strategy(3, Some(3), 0, None, Some(&[4]), plan);
+
+            let lost = lost_minima(
+                &strategy,
+                |word| order.iter().position(|path| path == word).unwrap(),
+                |rank| !matches!(rank, 0 | 2),
+            );
+
+            assert_eq!(lost, []);
         }
     }
 
@@ -5334,6 +5749,19 @@ mod tests {
                     })
                     .unwrap();
                 }
+
+                #[test]
+                fn byte_length_shrink_keeps_shortest_failure_seen() {
+                    let strategy = String::refined_strategy::<StrRule<LenChars<1, 1>>>();
+
+                    let lost = super::super::super::super::test_support::lost_minima(
+                        &strategy,
+                        |word| word.as_inner().len(),
+                        |len| len == 4,
+                    );
+
+                    assert_eq!(lost, []);
+                }
             }
         }
     }
@@ -5535,6 +5963,55 @@ mod tests {
                 count.set(count.get() + 1);
             });
             assert_eq!(count.get(), 64);
+        }
+    }
+
+    mod failures {
+        use super::super::test_support::failures;
+        use super::super::{FromTree, rejecting_strategy};
+        use proptest::strategy::{Just, ValueTree};
+
+        /// Steps down on every simplification and cannot step back.
+        #[derive(Debug, Clone)]
+        struct OneWayTree(u8);
+
+        impl ValueTree for OneWayTree {
+            type Value = u8;
+
+            fn current(&self) -> u8 {
+                self.0
+            }
+
+            fn simplify(&mut self) -> bool {
+                self.0 -= 1;
+                true
+            }
+
+            fn complicate(&mut self) -> bool {
+                false
+            }
+        }
+
+        #[test]
+        fn measures_returned_value_of_run() {
+            let strategy = FromTree(OneWayTree(5));
+
+            // Three passes, and the tree stays there.
+            let found = failures(0, &strategy, |&n| n, |&n| n == 3);
+
+            assert_eq!(found, (alloc::vec![5, 4], 3));
+        }
+
+        #[test]
+        #[should_panic(expected = "on an `Err` value: Abort(")]
+        fn refuses_aborting_run() {
+            failures(0, &rejecting_strategy::<u8>("no values"), |&n| n, |_| false);
+        }
+
+        #[test]
+        #[should_panic(expected = "on an `Ok` value: ()")]
+        fn refuses_passing_run() {
+            failures(0, &Just(5_u8), |&n| n, |_| true);
         }
     }
 
@@ -8217,11 +8694,11 @@ mod proptests {
         use proptest::strategy::ValueTree;
         use proptest::test_runner::{Config, RngSeed, TestError, TestRunner};
 
-        use super::super::test_support::{PredSchema, TestDom};
+        use super::super::test_support::{PredSchema, TestDom, check, witnessed_minimum};
         use super::super::{
             CountPlan, StrSampleHint, StrTrimMode, Utf8Pools, discrete_count_plans,
-            raw_str_strategy_with_hint, str_count_plan, str_domain_strategy_from_pred,
-            tail_choices, utf8_pools,
+            dp_str_strategy, raw_str_strategy_with_hint, str_count_plan,
+            str_domain_strategy_from_pred, tail_choices, utf8_pools,
         };
         use crate::algebra::{CharSet, Schema};
         use crate::composition::And;
@@ -8543,21 +9020,6 @@ mod proptests {
             pairs
         }
 
-        fn check<S: Strategy>(
-            inputs: &S,
-            property: impl Fn(S::Value) -> Result<(), TestCaseError>,
-        ) {
-            TestRunner::new(Config {
-                cases: 32,
-                max_local_rejects: 0,
-                max_global_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            })
-            .run(inputs, property)
-            .unwrap();
-        }
-
         #[test]
         fn plan_spans_match_every_short_width_sequence() {
             for widths in 1_u8..=15 {
@@ -8708,6 +9170,72 @@ mod proptests {
                 let nc = counts.resolve(proposal);
 
                 prop_assert_eq!(Some(&nc), feasible.range(..=proposal).next_back());
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn detects_growth_even_when_final_value_recovers() {
+            check(&(any::<u64>(), 0_usize..100), |(seed, first)| {
+                for middle in [first, first + 1] {
+                    let tree = super::super::FromTree(proptest::num::usize::BinarySearch::new(2));
+                    let trace = tree.prop_map(move |n| [first, middle, first][n]);
+                    let lost = witnessed_minimum(seed, &trace, |&n| n, |_| false);
+                    prop_assert_eq!(lost, (middle > first).then_some((seed, first, middle)));
+                }
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn byte_length_shrink_never_loses_shortest_failure_seen() {
+            use super::super::test_support::{failures, start};
+
+            let inputs = (any::<u64>(), 1_u8..=15, 1_usize..=4, any::<u32>());
+            check(&inputs, |(seed, widths, floor, passing)| {
+                let mut alphabet = ['a', 'é', '中', '🦀']
+                    .into_iter()
+                    .filter(|ch| widths & (1 << (ch.len_utf8() - 1)) != 0)
+                    .collect::<Vec<_>>();
+                for path in [false, true] {
+                    if path {
+                        alphabet.extend(['/', '.']);
+                    }
+                    let charset = alphabet
+                        .iter()
+                        .fold(CharSet::EMPTY, |set, &ch| set.union(CharSet::literal(ch)));
+                    let wide =
+                        alphabet.iter().copied().filter(|ch| !ch.is_ascii()).collect::<Vec<_>>();
+                    // Four copies of any selected letter fit both plans.
+                    let lens = [2, 4, 5, 6, 8, 12, 16];
+                    for discrete in [None, Some(lens.as_slice())] {
+                        let plan = utf8_pools(charset, Some(&wide), path, StrTrimMode::None);
+                        let strategy = dp_str_strategy(1, Some(4), floor, Some(16), discrete, plan);
+                        let first = start(seed, &strategy);
+                        let measure = |word: &String| {
+                            let nc = word.chars().count();
+                            assert!((1..=4).contains(&nc));
+                            assert!((floor..=16).contains(&word.len()));
+                            assert!(discrete.is_none_or(|allowed| allowed.contains(&word.len())));
+                            assert!(word.chars().all(|ch| alphabet.contains(&ch)));
+                            if path {
+                                assert!(
+                                    word.split('/').all(|part| !["", ".", ".."].contains(&part))
+                                );
+                            }
+                            (nc, word.len())
+                        };
+                        let initial = measure(&first);
+                        let (mut tried, end) = failures(seed, &strategy, measure, |&size| {
+                            size != initial && passing >> size.1 & 1 == 1
+                        });
+                        tried.push(end);
+                        for pair in tried.windows(2) {
+                            prop_assert!(pair[1].0 <= pair[0].0);
+                            prop_assert!(pair[1].1 <= pair[0].1);
+                        }
+                    }
+                }
                 Ok(())
             });
         }
