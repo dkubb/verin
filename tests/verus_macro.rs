@@ -51,6 +51,17 @@ verin::verus! {
         next
     }
 
+    spec(checked) fn is_positive(x: u8) -> bool {
+        x > 0
+    }
+
+    fn clamp_positive(x: u8) -> (out: u8)
+        ensures
+            is_positive(out),
+    {
+        if x == 0 { 1 } else { x }
+    }
+
     fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
         ensures
             out <= price_cents,
@@ -2341,6 +2352,11 @@ mod empty_proof_positions {
 #[test]
 fn erases_ghost_statements_in_body() {
     assert_eq!([0, 7, 254].map(ghost_statements), [1, 8, 255]);
+}
+
+#[test]
+fn erases_checked_spec_function() {
+    assert_eq!([0, 1, 9].map(clamp_positive), [1, 1, 9]);
 }
 
 #[test]

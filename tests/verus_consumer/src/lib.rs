@@ -460,6 +460,19 @@ verin::verus! {
         if pair.0 < pair.1 { pair.1 } else { pair.0 }
     }
 
+    /// A checked specification function verified for recommends/overflow.
+    pub open spec(checked) fn is_positive(x: u8) -> bool {
+        x > 0
+    }
+
+    /// Uses [`is_positive`] (`tests/verus_macro.rs` runs the same body).
+    pub fn clamp_positive(x: u8) -> (out: u8)
+        ensures
+            is_positive(out),
+    {
+        if x == 0 { 1 } else { x }
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires

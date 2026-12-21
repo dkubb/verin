@@ -498,10 +498,23 @@ fn consume_verus_spec_type(input: ParseStream<'_>) -> syn::Result<()> {
     Ok(())
 }
 
+/// Consume the optional `(checked)` qualifier after `spec`.
+fn consume_checked(input: ParseStream<'_>) {
+    let fork = input.fork();
+    if fork.parse::<Group>().is_ok_and(|group| {
+        group.delimiter() == Delimiter::Parenthesis && group.stream().to_string() == "checked"
+    }) {
+        input.advance_to(&fork);
+    }
+}
+
 fn is_verus_item_starter_after_modifier(modifier: &str, input: ParseStream<'_>) -> bool {
     let fork = input.fork();
     if modifier == "open" && fork.peek(syn::token::Paren) {
         drop(fork.parse::<Group>());
+    }
+    if modifier == "spec" {
+        consume_checked(&fork);
     }
     let Ok(next) = fork.call(syn::Ident::parse_any) else {
         return false;
@@ -2115,7 +2128,13 @@ fn consume_verus_modifier(
         )
     })?;
     match ident.to_string().as_str() {
-        "spec" | "proof" | "ghost" | "tracked" => {
+        "spec" => {
+            drop(input.parse::<syn::Ident>());
+            consume_checked(input);
+            *is_ghost = true;
+            Ok(VerusModifier::Continue)
+        }
+        "proof" | "ghost" | "tracked" => {
             drop(input.parse::<syn::Ident>());
             *is_ghost = true;
             Ok(VerusModifier::Continue)
@@ -3120,6 +3139,24 @@ mod tests {
                 quote!(assert(x) by (nonlinear_arith) requires y),
             ] {
                 assert_eq!(plain_body(&quote!(g(); #last)), kept(&quote!(g();)));
+            }
+        }
+
+        #[test]
+        fn erases_checked_spec_functions() {
+            let expected = quote!(::verin::__verin_if_not_verus! { fn f() {} }).to_string();
+            for checked in [
+                quote!(spec(checked) fn p(x: u8) -> bool { x > 0 }),
+                quote!(pub open spec(checked) fn p(x: u8) -> bool { x > 0 }),
+            ] {
+                let expanded = expand(&quote!(#checked fn f() {})).unwrap().to_string();
+                let (plain, verus) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+                assert_eq!(plain.trim(), expected);
+                assert!(verus.contains("spec (checked) fn"));
+                assert!(expand(&quote!(fn g() ensures true #checked)).is_err());
+            }
+            for unknown in [quote!(spec(other) fn p() {}), quote!(spec[checked] fn p() {})] {
+                assert!(expand(&unknown).is_err());
             }
         }
 
