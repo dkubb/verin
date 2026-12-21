@@ -542,10 +542,9 @@ fn dispatch(
     };
 
     match req {
-        CliRequest::Help => {
-            drop(write!(out, "{}", usage_text()));
-            Ok(())
-        }
+        CliRequest::Help => write!(out, "{}", usage_text())
+            .and_then(|()| out.flush())
+            .map_err(|e| format!("failed to write usage text: {e}")),
         CliRequest::Check => tasks::check(root, runner),
         CliRequest::FmtCheck => tasks::fmt_check(root, runner),
         CliRequest::Lint => tasks::lint(root, runner),
@@ -682,10 +681,11 @@ mod tests {
     }
 
     mod run_main {
+        use std::io;
         use std::path::Path;
         use std::process::ExitCode;
 
-        use super::super::{XtaskCommand, command_docs, run_main};
+        use super::super::{XtaskCommand, command_docs, run_main, usage_text};
         use crate::cmd::CommandOutput;
         use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
 
@@ -918,6 +918,81 @@ mod tests {
             }));
             assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
             assert_eq!(cir.status_calls.len(), 20);
+        }
+
+        #[derive(Default)]
+        struct ScriptedWriter {
+            written: Vec<u8>,
+            write_error: Option<io::ErrorKind>,
+            flush_error: Option<io::ErrorKind>,
+        }
+
+        impl io::Write for ScriptedWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if let Some(kind) = self.write_error {
+                    Err(kind.into())
+                } else {
+                    self.written.extend_from_slice(buf);
+                    Ok(buf.len())
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.flush_error.map_or(Ok(()), |kind| Err(kind.into()))
+            }
+        }
+
+        fn call_with_writer(cli: &[&str], out: &mut ScriptedWriter) -> (ExitCode, String) {
+            let mut err = Vec::new();
+            let mut r = FakeRunner::default();
+            let code = run_main(Path::new("/repo/xtask"), &args(cli), &mut r, out, &mut err);
+            assert_eq!(r.status_calls.len(), 0);
+            assert_eq!(r.output_calls.len(), 0);
+            (code, String::from_utf8(err).unwrap())
+        }
+
+        #[test]
+        fn help_fails_with_diagnostic_when_stdout_write_or_flush_fails() {
+            let usage = usage_text();
+            let cases = [
+                (Some(io::ErrorKind::BrokenPipe), None, io::ErrorKind::BrokenPipe, &b""[..]),
+                (Some(io::ErrorKind::PermissionDenied), None, io::ErrorKind::PermissionDenied, b""),
+                (
+                    None,
+                    Some(io::ErrorKind::StorageFull),
+                    io::ErrorKind::StorageFull,
+                    usage.as_bytes(),
+                ),
+            ];
+            for (write_error, flush_error, kind, written) in cases {
+                let mut out =
+                    ScriptedWriter { write_error, flush_error, ..ScriptedWriter::default() };
+                let (code, err) = call_with_writer(&["--help"], &mut out);
+                assert_eq!(code, ExitCode::FAILURE, "kind={kind:?}");
+                assert_eq!(out.written, written, "kind={kind:?}");
+                assert_eq!(
+                    err,
+                    format!("xtask error: failed to write usage text: {}\n", io::Error::from(kind))
+                );
+            }
+        }
+
+        #[test]
+        fn help_writes_exact_usage_and_unknown_command_still_fails_on_failing_writer() {
+            let mut ok = ScriptedWriter::default();
+            let (ok_code, ok_err) = call_with_writer(&["--help"], &mut ok);
+            assert_eq!(ok_code, ExitCode::SUCCESS);
+            assert_eq!(ok_err, "");
+            assert_eq!(ok.written, usage_text().into_bytes());
+
+            let mut broken = ScriptedWriter {
+                write_error: Some(io::ErrorKind::BrokenPipe),
+                ..ScriptedWriter::default()
+            };
+            let (code, err) = call_with_writer(&["not-a-cmd"], &mut broken);
+            assert_eq!(code, ExitCode::FAILURE);
+            assert_eq!(err, "xtask error: unknown xtask command `not-a-cmd`\n");
+            assert_eq!(broken.written, b"");
         }
     }
 }
