@@ -25,7 +25,7 @@ Every example is self-contained and follows the same four-part flow:
 | Safe relative file upload path | [06_upload_path.rs](06_upload_path.rs) | `normal_relative_path` blocking `..`, roots, NUL |
 | SSRF-hardened webhook URL | [07_webhook_url.rs](07_webhook_url.rs) | `http_url` (`<= 2048` bytes, no userinfo/fragment) |
 | Finite wire enum + exhaustive pricing table | [08_cabin_class_fares.rs](08_cabin_class_fares.rs) | `#[verin::closed_set]` + `TotalMap<K, V>` |
-| Non-empty unique order line items | [09_order_line_items.rs](09_order_line_items.rs) | `len(1..=64)`, `distinct_by`, `.first()`, `try_push`, `#[derive(verin::Value)]` |
+| Non-empty unique order line items | [09_order_line_items.rs](09_order_line_items.rs) | `len(1..=64)`, `distinct_by`, `.first()`, `try_push`, `#[verin::model]` |
 | Cross-field date window + form errors | [10_booking_window.rs](10_booking_window.rs) | `#[verin::model]`, `#[verin::check]`, `try_new` vs `try_new_all` |
 | Proof-preserving widening & array indexing | [11_rate_limit_widening.rs](11_rate_limit_widening.rs) | `widens_to(...)`, `index_below(N)`, `get_from` |
 | DoS-capped HTTP JSON ingress | [12_api_payload_dos_caps.rs](12_api_payload_dos_caps.rs) | Pre-alloc / streaming `serde` caps, strict fields |
