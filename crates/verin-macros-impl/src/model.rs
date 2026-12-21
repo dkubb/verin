@@ -402,6 +402,26 @@ pub(crate) fn fresh_local(base: &str, reserved: &std::collections::BTreeSet<Stri
     format_ident!("{name}")
 }
 
+/// Return `true` when `tokens` contains a macro invocation (`path!(...)` at any
+/// nesting depth) whose expanded tokens are invisible to this proc macro.
+/// Unary/binary `!` operators (`!0 & 2`, `a != b`, `if !(a)`, `{} !(a)`) do not
+/// match because keywords and braced blocks cannot end a macro path.
+fn has_macro_call(tokens: TokenStream) -> bool {
+    use proc_macro2::TokenTree::{Group, Ident, Punct};
+
+    let trees: Vec<_> = tokens.into_iter().collect();
+    trees.windows(3).any(|window| match window {
+        [path, Punct(bang), Group(_)] if bang.as_char() == '!' => match path {
+            Ident(last) => syn::parse2::<syn::Ident>(last.to_token_stream()).is_ok(),
+            Group(group) => group.delimiter() == proc_macro2::Delimiter::None,
+            _ => false,
+        },
+        _ => false,
+    }) || trees
+        .into_iter()
+        .any(|tree| matches!(tree, Group(group) if has_macro_call(group.stream())))
+}
+
 fn constraint_tokens(
     constraint: &FieldConstraint,
     field_ty: &TokenStream,
@@ -582,7 +602,7 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
 
 fn field_schema_spec(
     ident: Ident,
-    field_ty: &TokenStream,
+    getter: &TokenStream,
     gen_param: &Ident,
     constrained: Option<(&FieldConstraint, &TokenStream)>,
 ) -> ModelSchemaField {
@@ -590,7 +610,7 @@ fn field_schema_spec(
         return ModelSchemaField {
             ident,
             schema_expr: quote! {
-                ::verin::__private::schemars::SchemaGenerator::subschema_for::<#field_ty>(#gen_param)
+                ::verin::__private::field_schemars(#getter, #gen_param)
             },
             uses_generator: true,
         };
@@ -630,13 +650,7 @@ fn field_schema_spec(
             ModelSchemaField {
                 ident,
                 schema_expr: quote! {
-                    ::verin::__private::model_seq_schemars(
-                        #min,
-                        #max,
-                        ::verin::__private::schemars::SchemaGenerator::subschema_for::<
-                            <#field_ty as ::verin::__private::SeqCarrier>::Elem,
-                        >(#gen_param),
-                    )
+                    ::verin::__private::field_seq_schemars(#getter, #min, #max, #gen_param)
                 },
                 uses_generator: true,
             }
@@ -646,10 +660,7 @@ fn field_schema_spec(
             ModelSchemaField {
                 ident,
                 schema_expr: quote! {
-                    ::verin::__private::model_map_schemars_for::<
-                        <#field_ty as ::verin::__private::MapCarrier>::Key,
-                        <#field_ty as ::verin::__private::MapCarrier>::Value,
-                    >(#min, #max, #gen_param)
+                    ::verin::__private::field_map_schemars(#getter, #min, #max, #gen_param)
                 },
                 uses_generator: true,
             }
@@ -662,9 +673,7 @@ fn field_schema_spec(
         | FieldConstraint::NumAtMost(_) => ModelSchemaField {
             ident,
             schema_expr: quote! {
-                ::verin::__private::schema_to_schemars(
-                    &<#pred as ::verin::PredicateSchema<#field_ty>>::schema(),
-                )
+                ::verin::__private::field_rule_schemars::<#pred, _, _>(#getter)
             },
             uses_generator: false,
         },
@@ -869,7 +878,6 @@ struct ModelField {
     clean: TokenStream,
     ident: Ident,
     arg_ident: Ident,
-    ty_alias: Ident,
     ty: Type,
     resolved_ty: TokenStream,
     pred_ty: Option<TokenStream>,
@@ -931,8 +939,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let mut fast_checks = Vec::new();
     let mut all_checks = Vec::new();
     let mut getters = Vec::new();
-    let mut outer_field_defs = Vec::new();
-    let mut outer_schema_defs = Vec::new();
 
     let all_field_idents: Vec<Ident> = named.named.iter().filter_map(|f| f.ident.clone()).collect();
     let all_field_tys: Vec<Type> =
@@ -989,14 +995,27 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let verus_actual_ident = crate::fresh_hygienic_ident("__verin_actual", &verus_reserved);
     let collector_ident = crate::fresh_hygienic_ident("__verin_collector", &plain_reserved);
     let candidate_ident = crate::fresh_hygienic_ident("__verin_candidate", &plain_reserved);
-    let max_errors_ident = crate::fresh_hygienic_ident("__verin_max_errors", &plain_reserved);
+    // Constructor signatures share scope with written field types. When no field
+    // type contains a macro call, every caller identifier is visible so we can
+    // emit local masks safely. When a macro call is present, its expansion could
+    // refer to a name shadowed by a mask, so we omit parameter masks and use
+    // dedicated reserved argument names instead.
+    let has_hidden_names = named.named.iter().any(|f| has_macro_call(f.ty.to_token_stream()));
+    let (arg_base, max_errors_base) = if has_hidden_names {
+        ("__verin_field", "__verin_error_limit")
+    } else {
+        ("__verin_arg", "__verin_max_errors")
+    };
+    let max_errors_ident = crate::fresh_hygienic_ident(max_errors_base, &plain_reserved);
     let err_local = crate::fresh_hygienic_ident("__verin_err", &plain_reserved);
     let report_local = crate::fresh_hygienic_ident("__verin_report", &plain_reserved);
     let gen_param = crate::fresh_hygienic_ident("__verin_generator", &plain_reserved);
     let f_var = crate::fresh_hygienic_ident("__verin_fmt", &plain_reserved);
     let inner_var = crate::fresh_hygienic_ident("__verin_inner", &plain_reserved);
+    let model_var = crate::fresh_hygienic_ident("__verin_model", &plain_reserved);
 
-    let mut type_allow = crate::parse_util::type_allow(&struct_attrs);
+    let check_allow = crate::parse_util::type_allow(&struct_attrs);
+    let mut field_type_allow = TokenStream::new();
     let mut field_allow = TokenStream::new();
     for (idx, (ident, field)) in
         named.named.iter().filter_map(|f| f.ident.as_ref().map(|id| (id, f))).enumerate()
@@ -1016,15 +1035,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             ));
         }
 
-        type_allow.extend(crate::parse_util::type_allow(&field.attrs));
+        field_type_allow.extend(crate::parse_util::type_allow(&field.attrs));
 
         let ty = crate::peel_type_group(&field.ty);
         let preserved_ty = crate::preserve_expr_none_groups(ty.to_token_stream());
         let resolved_ty = crate::replace_self_tokens(preserved_ty, name);
-        let arg_ident = crate::fresh_hygienic_ident(&format!("__verin_arg_{idx}"), &plain_reserved);
-        let ty_alias =
-            crate::fresh_hygienic_ident(&format!("__VerinFieldTy{idx}"), &plain_reserved);
-        outer_field_defs.push(quote! { type #ty_alias = #resolved_ty; });
+        let arg_ident = crate::fresh_hygienic_ident(&format!("{arg_base}_{idx}"), &plain_reserved);
+        let getter = quote! { |#model_var: &Self| &#model_var.#ident };
         let mut kept_attrs = Vec::new();
         let mut field_constraint: Option<FieldConstraint> = None;
 
@@ -1101,31 +1118,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 has_date_fields = true;
             }
             let (pred_ty, field_err_ty, gate_stmt) = constraint_tokens(constraint, &resolved_ty);
-            let pred_alias =
-                crate::fresh_hygienic_ident(&format!("__VerinFieldPred{idx}"), &plain_reserved);
-            outer_field_defs.push(quote! { type #pred_alias = #pred_ty; });
-            match constraint {
-                FieldConstraint::DateRange(..)
-                | FieldConstraint::DateAtLeast(_)
-                | FieldConstraint::DateAtMost(_) => {}
-                FieldConstraint::LenItems(_) | FieldConstraint::LenEntries(_) => {
-                    outer_schema_defs.push(quote! { type #ty_alias = #resolved_ty; });
-                }
-                FieldConstraint::Bytes(..)
-                | FieldConstraint::Chars(..)
-                | FieldConstraint::NonEmpty
-                | FieldConstraint::NumWithin(..)
-                | FieldConstraint::NumAtLeast(_)
-                | FieldConstraint::NumAtMost(_) => {
-                    outer_schema_defs.push(quote! { type #ty_alias = #resolved_ty; });
-                    outer_schema_defs.push(quote! { type #pred_alias = #pred_ty; });
-                }
-            }
             schema_fields.push(field_schema_spec(
                 ident.clone(),
-                &quote!(#ty_alias),
+                &getter,
                 &gen_param,
-                Some((constraint, &quote!(#pred_alias))),
+                Some((constraint, &pred_ty)),
             ));
             if !gate_stmt.is_empty() {
                 gates.push(quote! { const _: () = { #gate_stmt }; });
@@ -1169,12 +1166,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 Self::#variant(#inner_var) => ::core::write!(#f_var, "field `{}`: {}", #field_label, #inner_var),
             });
             fast_checks.push(quote! {
-                if let ::core::result::Result::Err(#err_local) = <#pred_alias as ::verin::Predicate<#ty_alias>>::check(&#arg_ident) {
+                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<_>>::check(&#arg_ident) {
                     return ::core::result::Result::Err(#err_name::#variant(#err_local));
                 }
             });
             all_checks.push(quote! {
-                if let ::core::result::Result::Err(#err_local) = <#pred_alias as ::verin::Predicate<#ty_alias>>::check(&#arg_ident) {
+                if let ::core::result::Result::Err(#err_local) = <#pred_ty as ::verin::Predicate<_>>::check(&#arg_ident) {
                     ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant(#err_local));
                 }
             });
@@ -1183,20 +1180,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             if !is_verus_builtin_type(ty) {
                 all_unconstrained_builtin = false;
             }
-            outer_schema_defs.push(quote! { type #ty_alias = #resolved_ty; });
-            schema_fields.push(field_schema_spec(
-                ident.clone(),
-                &quote!(#ty_alias),
-                &gen_param,
-                None,
-            ));
+            schema_fields.push(field_schema_spec(ident.clone(), &getter, &gen_param, None));
             None
         };
         fields.push(ModelField {
             clean,
             ident: ident.clone(),
             arg_ident,
-            ty_alias,
             ty: ty.clone(),
             resolved_ty,
             pred_ty,
@@ -1210,7 +1200,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
     let field_idents: Vec<Ident> = fields.iter().map(|f| f.ident.clone()).collect();
     let arg_idents: Vec<Ident> = fields.iter().map(|f| f.arg_ident.clone()).collect();
-    let field_ty_aliases: Vec<Ident> = fields.iter().map(|f| f.ty_alias.clone()).collect();
     let raw_field_tys: Vec<Type> = fields.iter().map(|f| f.ty.clone()).collect();
     let field_tys: Vec<TokenStream> = fields.iter().map(|f| f.resolved_ty.clone()).collect();
     let clean_fields: Vec<TokenStream> = fields.iter().map(|f| f.clean.clone()).collect();
@@ -1229,9 +1218,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         && all_fields_verus_eligible
         && (any_verus_spec || all_unconstrained_builtin);
 
-    let needs_drop_expr = quote! { #(::core::mem::needs_drop::<#field_ty_aliases>())||* };
+    let needs_drop_expr = quote! {
+        #(::verin::__private::field_needs_drop(|#model_var: &Self| &#model_var.#field_idents))||*
+    };
 
-    let mut outer_check_defs = Vec::new();
+    let mut check_defs = Vec::new();
     let mut inv_fast_checks = Vec::new();
     let mut inv_all_checks = Vec::new();
     let mut verus_checks = Vec::new();
@@ -1253,87 +1244,88 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         display_arms.push(quote! {
             Self::#variant => ::core::fmt::Formatter::write_str(#f_var, #msg),
         });
-        let call_trait =
-            crate::fresh_hygienic_ident(&format!("__VerinCheckCall{c_idx}"), &plain_reserved);
+        // Emit distinct `ModelCheck` impls for `try_new` and `try_new_all` so a
+        // helper method written exclusively for a check has two call sites and
+        // does not trip `clippy::single_call_fn`.
+        let all_idx = checks.len() + c_idx;
+        let mut emit_check_impls =
+            |subject: TokenStream, test: TokenStream, exec: Option<&TokenStream>| {
+                let allow = exec.map(|_| &field_type_allow);
+                for idx in [c_idx, all_idx] {
+                    check_defs.push(quote! {
+                        #allow
+                        impl ::verin::__private::ModelCheck<#name, #idx> for #subject {
+                            #[inline]
+                            fn holds(&self) -> ::core::primitive::bool {
+                                #test
+                            }
+                        }
+                    });
+                }
+                // Tuple-based impls carry field type allowances, so also emit an
+                // uncalled model-level impl where only field reads carry allowances
+                // to ensure deprecated check functions are still diagnosed.
+                if let Some(expr) = exec.filter(|_| !field_type_allow.is_empty()) {
+                    check_defs.push(quote! {
+                        impl ::verin::__private::ModelCheck<#name, #c_idx> for #name {
+                            fn holds(&self) -> ::core::primitive::bool {
+                                (#expr)(#(#field_allow &self.#field_idents),*)
+                            }
+                        }
+                    });
+                }
+            };
         match &check.mode {
             CheckMode::SelfRef(expr) => {
-                outer_check_defs.push(quote! {
-                    trait #call_trait {
-                        fn call(&self) -> ::core::primitive::bool;
-                    }
-                    impl #call_trait for #name {
-                        #[inline]
-                        fn call(&self) -> ::core::primitive::bool {
-                            (#expr)(self)
-                        }
-                    }
-                });
+                emit_check_impls(quote! { #name }, quote! { (#expr)(self) }, None);
                 inv_fast_checks.push(quote! {
-                    if !<Self as #call_trait>::call(#candidate_ident) {
+                    if !<Self as ::verin::__private::ModelCheck<Self, #c_idx>>::holds(#candidate_ident) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !<Self as #call_trait>::call(#candidate_ident) {
+                    if !<Self as ::verin::__private::ModelCheck<Self, #all_idx>>::holds(#candidate_ident) {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
             }
             CheckMode::FieldsExecOnly(exec_expr) => {
                 let resolved_exec = crate::replace_self_tokens(exec_expr.clone(), name);
-                let mut check_lts = std::collections::BTreeSet::new();
-                crate::collect_lifetime_idents(resolved_exec.clone(), &mut check_lts);
-                let check_lt = crate::fresh_lifetime("__verin_check", &check_lts);
-                outer_check_defs.push(quote! {
-                    trait #call_trait {
-                        fn call(self) -> ::core::primitive::bool;
-                    }
-                    impl<#check_lt> #call_trait for (#(&#check_lt #field_ty_aliases,)*) {
-                        #[inline]
-                        fn call(self) -> ::core::primitive::bool {
-                            (#resolved_exec)(#(self.#field_indices),*)
-                        }
-                    }
-                });
-                let call = if any_self_ref {
-                    quote! { #call_trait::call((#(&#candidate_ident.#field_idents,)*)) }
+                emit_check_impls(
+                    quote! { (#(&#field_tys,)*) },
+                    quote! { (#resolved_exec)(#(self.#field_indices),*) },
+                    Some(&resolved_exec),
+                );
+                let subject = if any_self_ref {
+                    quote! { &(#(&#candidate_ident.#field_idents,)*) }
                 } else {
-                    quote! { #call_trait::call((#(&#arg_idents,)*)) }
+                    quote! { &(#(&#arg_idents,)*) }
                 };
                 inv_fast_checks.push(quote! {
-                    if !#call {
+                    if !::verin::__private::ModelCheck::<Self, #c_idx>::holds(#subject) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !#call {
+                    if !::verin::__private::ModelCheck::<Self, #all_idx>::holds(#subject) {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
             }
             CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
                 let resolved_exec = crate::replace_self_tokens(exec_expr.clone(), name);
-                let mut check_lts = std::collections::BTreeSet::new();
-                crate::collect_lifetime_idents(resolved_exec.clone(), &mut check_lts);
-                let check_lt = crate::fresh_lifetime("__verin_check", &check_lts);
-                outer_check_defs.push(quote! {
-                    trait #call_trait {
-                        fn call(self) -> ::core::primitive::bool;
-                    }
-                    impl<#check_lt> #call_trait for (#(&#check_lt #field_ty_aliases,)*) {
-                        #[inline]
-                        fn call(self) -> ::core::primitive::bool {
-                            (#resolved_exec)(#(self.#field_indices),*)
-                        }
-                    }
-                });
+                emit_check_impls(
+                    quote! { (#(&#field_tys,)*) },
+                    quote! { (#resolved_exec)(#(self.#field_indices),*) },
+                    Some(&resolved_exec),
+                );
                 inv_fast_checks.push(quote! {
-                    if !#call_trait::call((#(&#arg_idents,)*)) {
+                    if !::verin::__private::ModelCheck::<Self, #c_idx>::holds(&(#(&#arg_idents,)*)) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !#call_trait::call((#(&#arg_idents,)*)) {
+                    if !::verin::__private::ModelCheck::<Self, #all_idx>::holds(&(#(&#arg_idents,)*)) {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
@@ -1386,8 +1378,17 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }),
         })
         .collect();
+    let type_allow = quote!(#check_allow #field_type_allow);
     let item_allow = crate::parse_util::member_allow(&struct_attrs);
     let allow_dep = quote!(#item_allow #type_allow);
+    let checks_impl = (!check_defs.is_empty()).then(|| {
+        quote! {
+            #item_allow #check_allow
+            const _: () = {
+                #(#check_defs)*
+            };
+        }
+    });
     let wrap_impls = |tokens| crate::parse_util::wrap_with_attrs(&allow_dep, tokens);
     let serde_impls = wrap_impls(emit.serde.apply(emit_model_serde(
         name,
@@ -1399,16 +1400,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     #[cfg(feature = "schemars")]
     let schema_impls = {
         let raw_schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
+        let model_mask = crate::emit_local_masks(&[&model_var]);
         wrap_impls(emit.schemars.apply(quote! {
+            #field_allow
             const _: () = {
-                #(#outer_schema_defs)*
+                #model_mask
                 #raw_schema_impls
             };
         }))
     };
     #[cfg(not(feature = "schemars"))]
     let schema_impls = {
-        let _ = (&outer_schema_defs, &schema_fields, &gen_param);
+        let _ = (&schema_fields, &gen_param);
         wrap_impls(emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields)))
     };
     let arb_impls = if no_proptest {
@@ -1422,14 +1425,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         wrap_impls(emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite))
     };
 
-    let assert_val_fn = crate::fresh_hygienic_ident("__verin_assert_value", &plain_reserved);
-    let assert_fields_fn =
-        crate::fresh_hygienic_ident("__verin_assert_model_fields", &plain_reserved);
-    let assert_t_param = crate::fresh_hygienic_ident("__VerinValueT", &plain_reserved);
+    let mut arg_names: Vec<&Ident> = arg_idents.iter().collect();
+    if !is_composite {
+        arg_names.push(&max_errors_ident);
+    }
+    let arg_masks =
+        if has_hidden_names { TokenStream::new() } else { crate::emit_local_masks(&arg_names) };
 
     if is_composite {
-        let mask_idents: Vec<&Ident> = arg_idents.iter().collect();
-        let composite_masks = crate::emit_local_masks(&mask_idents);
         let verus_impl = emit_composite_model_verus(
             vis,
             name,
@@ -1444,11 +1447,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         return Ok(quote! {
             #allow_dep
             const _: () = {
-                fn #assert_val_fn<#assert_t_param: ::verin::Value>() {}
-                fn #assert_fields_fn() {
-                    #( #assert_val_fn::<#field_tys>(); )*
-                }
-                let _ = #assert_fields_fn;
+                #( let () = <#field_tys as ::verin::__private::AssertValue>::CHECK; )*
 
                 impl ::verin::Value for #name {}
             };
@@ -1464,8 +1463,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
                 #allow_dep
                 const _: () = {
-                    #(#outer_field_defs)*
-
                     impl #name {
                         #(#getters)*
 
@@ -1479,7 +1476,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
 
                     const _: () = {
-                        #composite_masks
+                        #arg_masks
 
                         impl #name {
                             /// Infallible constructor for composite models whose fields
@@ -1488,7 +1485,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             #[must_use]
                             #[allow(clippy::new_without_default, clippy::too_many_arguments)]
                             #field_allow
-                            #vis const fn new(#(#arg_idents: #field_ty_aliases),*) -> Self {
+                            #vis const fn new(#(#arg_idents: #field_tys),*) -> Self {
                                 Self {
                                     #(#field_idents: #arg_idents,)*
                                     #seal_ident: ::verin::__private::ModelSeal::new(),
@@ -1518,17 +1515,14 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
     };
 
-    let mut mask_idents: Vec<&Ident> = vec![
+    let body_masks = crate::emit_local_masks(&[
         &collector_ident,
         &candidate_ident,
-        &max_errors_ident,
         &err_local,
         &report_local,
-        &f_var,
-        &inner_var,
-    ];
-    mask_idents.extend(arg_idents.iter());
-    let model_masks = crate::emit_local_masks(&mask_idents);
+        &model_var,
+    ]);
+    let display_masks = crate::emit_local_masks(&[&f_var, &inner_var]);
 
     let (struct_and_core_impl, try_new_all_body) = if verus_eligible {
         let verus_impl = emit_model_verus(
@@ -1567,11 +1561,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #seal_ident: #plain_seal_ty,
                 }
 
+                #checks_impl
+
                 #allow_dep
                 const _: () = {
-                    #(#outer_field_defs)*
-                    #(#outer_check_defs)*
-
                     impl #name {
                         #(#getters)*
 
@@ -1585,7 +1578,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
 
                     const _: () = {
-                        #model_masks
+                        #arg_masks
 
                         impl #name {
                             /// Fail-fast constructor enforcing every field constraint and
@@ -1597,7 +1590,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             #[inline]
                             #[allow(clippy::too_many_arguments)]
                             #field_allow
-                            #vis fn try_new(#(#arg_idents: #field_ty_aliases),*) -> ::core::result::Result<Self, #err_name> {
+                            #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                                #body_masks
                                 #(#fast_checks)*
                                 #(#inv_fast_checks)*
                                 ::core::result::Result::Ok(Self {
@@ -1678,11 +1672,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #seal_ident: #seal_ty,
             }
 
+            #checks_impl
+
             #allow_dep
             const _: () = {
-                #(#outer_field_defs)*
-                #(#outer_check_defs)*
-
                 impl #name {
                     #(#getters)*
 
@@ -1696,7 +1689,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 }
 
                 const _: () = {
-                    #model_masks
+                    #arg_masks
 
                     impl #name {
                         /// Fail-fast constructor enforcing every field constraint and
@@ -1708,7 +1701,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         #[inline]
                         #[allow(clippy::too_many_arguments)]
                         #field_allow
-                        #vis fn try_new(#(#arg_idents: #field_ty_aliases),*) -> ::core::result::Result<Self, #err_name> {
+                        #vis fn try_new(#(#arg_idents: #field_tys),*) -> ::core::result::Result<Self, #err_name> {
+                            #body_masks
                             #try_new_body
                         }
                     }
@@ -1777,11 +1771,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let try_new_all_block = quote! {
         #allow_dep
         const _: () = {
-            #(#outer_field_defs)*
-            #(#outer_check_defs)*
-
             const _: () = {
-                #model_masks
+                #arg_masks
 
                 impl #name {
                     /// Bounded multi-error constructor collecting up to
@@ -1795,7 +1786,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #[inline]
                     #[allow(clippy::too_many_arguments)]
                     #vis fn try_new_all(
-                        #(#arg_idents: #field_ty_aliases),*
+                        #(#arg_idents: #field_tys),*
                     ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
                         Self::try_new_all_capped(::verin::DEFAULT_MAX_REPORT_ERRORS, #(#arg_idents),*)
                     }
@@ -1810,8 +1801,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     #field_allow
                     #vis fn try_new_all_capped(
                         #max_errors_ident: ::core::primitive::usize,
-                        #(#arg_idents: #field_ty_aliases),*
+                        #(#arg_idents: #field_tys),*
                     ) -> ::core::result::Result<Self, ::verin::ValidationReport<#err_name>> {
+                        #body_masks
                         let mut #collector_ident = ::verin::ValidationCollector::with_limit(#max_errors_ident);
                         #try_new_all_body
                     }
@@ -1839,11 +1831,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         #type_allow
         const _: () = {
-            fn #assert_val_fn<#assert_t_param: ::verin::Value>() {}
-            fn #assert_fields_fn() {
-                #( #assert_val_fn::<#field_tys>(); )*
-            }
-            let _ = #assert_fields_fn;
+            #( let () = <#field_tys as ::verin::__private::AssertValue>::CHECK; )*
         };
 
         #type_allow
@@ -1851,7 +1839,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         #allow_dep
         const _: () = {
-            #model_masks
+            #display_masks
 
             impl ::core::fmt::Display for #err_name {
                 fn fmt(&self, #f_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
@@ -1874,6 +1862,82 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         #schema_impls
         #arb_impls
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod scope_support {
+    use std::collections::BTreeSet;
+
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    use quote::{ToTokens, format_ident, quote};
+
+    /// Collect the set of generated item/type-param names visible at every
+    /// `hidden` occurrence in `tokens` (skipping Verus-only groups and impl
+    /// members, which require an explicit path).
+    pub(super) fn captures(
+        tokens: TokenStream,
+        outer: &BTreeSet<String>,
+        members: bool,
+        out: &mut Vec<BTreeSet<String>>,
+    ) {
+        let items: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut scope = outer.clone();
+        for pair in items.windows(2) {
+            let name = pair[1].to_string();
+            let declares = match pair[0].to_string().as_str() {
+                "type" | "trait" | "struct" | "enum" | "fn" | "const" | "mod" | "use" => {
+                    !members && !matches!(name.as_str(), "Row" | "RowError" | "_" | "fn")
+                }
+                "<" => name.starts_with("__Verin"),
+                _ => false,
+            };
+            if declares {
+                scope.insert(name);
+            }
+        }
+        let (mut verus, mut in_impl_header) = (false, false);
+        for item in items {
+            match item {
+                TokenTree::Ident(ident) if ident == "hidden" => out.push(scope.clone()),
+                TokenTree::Ident(ident) if ident == "__verin_if_verus" => verus = true,
+                TokenTree::Ident(ident) if ident == "impl" => in_impl_header = true,
+                TokenTree::Group(group) if !std::mem::take(&mut verus) => {
+                    let is_brace = group.delimiter() == Delimiter::Brace;
+                    captures(group.stream(), &scope, is_brace && in_impl_header, out);
+                    in_impl_header &= !is_brace;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Expand a model whose fields use macro-expanded types across the given
+    /// `shapes` and check mode, returning the generated-name capture set for
+    /// every occurrence of `hidden`.
+    pub(super) fn scopes(shapes: &[u8], check: u8) -> Vec<BTreeSet<String>> {
+        let fields = shapes.iter().enumerate().map(|(idx, shape)| {
+            let field = format_ident!("f{idx}");
+            match shape {
+                0 => quote!(#[allow(deprecated)] #field: hidden!()),
+                1 => quote!(#[verin(1..=5)] #field: hidden!()),
+                2 => quote!(#[verin(len(1..=3))] #field: Vec<hidden!()>),
+                3 => quote!(#[verin(len_entries(1..=3))] #field: BTreeMap<u8, hidden!()>),
+                4 => quote!(#[verin(non_empty)] #field: hidden!()),
+                _ => quote!(#field: (hidden!(), [u8; hidden!()])),
+            }
+        });
+        let check = match check {
+            0 => TokenStream::new(),
+            1 => quote!(#[verin::check(Bad, "bad", Self::ok)]),
+            _ => quote!(#[verin::check(Bad, "bad", exec = Self::ok)]),
+        };
+        let item = quote!(#check pub struct Row { #(#fields,)* });
+        let expanded = super::expand(&TokenStream::new(), item).unwrap();
+        let mut out = Vec::new();
+        captures(expanded.into_token_stream(), &BTreeSet::new(), false, &mut out);
+        out
+    }
 }
 
 #[cfg(test)]
@@ -2164,6 +2228,45 @@ mod tests {
         }
     }
 
+    mod has_macro_call {
+        use quote::quote;
+
+        use super::super::has_macro_call;
+
+        #[test]
+        fn detects_calls_at_any_depth_and_ignores_operators() {
+            let forwarded_path =
+                proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(a::b));
+            for call in [
+                quote!(hidden!()),
+                quote!(a::b![u8]),
+                quote!(#forwarded_path!(u8)),
+                quote!(Vec<(u8, hidden!())>),
+                quote!([u8; { 1 + hidden! {} }]),
+            ] {
+                assert!(has_macro_call(call.clone()), "{call}");
+            }
+            for non_call in [
+                quote!(u8),
+                quote!(Vec<(u8, [u8; 2])>),
+                quote!(fn(u8) -> !),
+                quote!([u8; !0usize & 2]),
+                quote!([u8; !(0usize) & 2]),
+                quote!([u8; if A != (B) { 2 } else { 3 }]),
+                quote!([u8; if !(A) { 2 } else { 3 }]),
+                quote!([u8; 4 - !(A)]),
+                quote!(
+                    [u8; {
+                        {}
+                        !(0usize) & 2
+                    }]
+                ),
+            ] {
+                assert!(!has_macro_call(non_call.clone()), "{non_call}");
+            }
+        }
+    }
+
     mod expand {
         use quote::quote;
 
@@ -2187,9 +2290,7 @@ mod tests {
             .to_string();
             let item = "# [cfg_attr (item , allow (deprecated))]";
             let field = "# [cfg_attr (field , cfg_attr (inner , allow (deprecated)))]";
-            assert!(
-                out.contains(&format!("{item} {field} const _ : () = {{ fn __verin_assert_value"))
-            );
+            assert!(out.contains(&format!("{item} {field} const _ : () = {{ let () = < Old as")));
             assert!(!out.contains("# [allow (deprecated)]"));
         }
 
@@ -2218,6 +2319,66 @@ mod tests {
                 .count(),
                 2
             );
+        }
+
+        #[test]
+        fn scope_scanner_detects_imported_aliases() {
+            let code = quote!({
+                use Other as Alias;
+                const _: () = { hidden!() };
+            });
+            let mut scopes = Vec::new();
+
+            super::super::scope_support::captures(code, &[].into(), false, &mut scopes);
+
+            assert_eq!(scopes, [["Other".to_owned()].into()]);
+        }
+
+        #[test]
+        fn no_generated_name_is_in_scope_of_macro_field_type() {
+            for check in 0..3 {
+                let scopes = super::super::scope_support::scopes(&[0, 1, 2, 3, 4, 5], check);
+
+                assert!(scopes.len() > 12);
+                assert!(scopes.iter().all(std::collections::BTreeSet::is_empty), "{scopes:?}");
+            }
+        }
+
+        /// Keep two call sites per check so crates denying `clippy::single_call_fn`
+        /// do not reject check-only helper methods.
+        #[test]
+        fn invokes_check_callback_twice_and_isolates_field_allowances() {
+            let allowed = expand(
+                &quote!(),
+                quote! {
+                    #[verin::check(Bad, "bad", exec = Self::ok)]
+                    pub struct Row { #[allow(deprecated)] a: Old, b: u8 }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert_eq!(
+                allowed
+                    .matches("# [allow (deprecated)] impl :: verin :: __private :: ModelCheck")
+                    .count(),
+                2
+            );
+            assert!(
+                allowed.contains(
+                    "} impl :: verin :: __private :: ModelCheck < Row , 0usize > for Row"
+                )
+            );
+            let fields = quote!(
+                pub struct Row {
+                    a: hidden!(),
+                }
+            );
+            let whole = expand(&quote!(), quote!(#[verin::check(Bad, "bad", Self::ok)] #fields));
+            let parts =
+                expand(&quote!(), quote!(#[verin::check(Bad, "bad", exec = Self::ok)] #fields));
+
+            assert_eq!(whole.unwrap().to_string().matches("(Self :: ok) (self)").count(), 2);
+            assert_eq!(parts.unwrap().to_string().matches("(Row :: ok) (self . 0)").count(), 2);
         }
 
         #[test]
@@ -2311,7 +2472,7 @@ mod tests {
                 "pub const fn start_date (& self) -> & NaiveDate { & self . start_date }",
                 "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . pct , self . ch , self . plain) }",
                 "(Self :: valid) (self)",
-                "if ! < Self as __VerinCheckCall0 > :: call (__verin_candidate)",
+                "if ! < Self as :: verin :: __private :: ModelCheck < Self , 0usize >> :: holds (__verin_candidate)",
                 "if let :: core :: option :: Option :: Some (__verin_report) = :: verin :: ValidationCollector :: into_report (__verin_collector)",
                 "impl :: verin :: Value for Multi",
             ] {
@@ -2365,7 +2526,7 @@ mod tests {
             assert!(exec_only.contains("CheckedModelSeal"));
             assert!(exec_only.contains("(ExecOnly :: ordered) (self . 0 , self . 1)"));
             assert!(exec_only.contains(
-                "if ! __VerinCheckCall0 :: call ((& __verin_arg_0 , & __verin_arg_1 ,))"
+                "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))"
             ));
             assert!(!exec_only.contains("validate_candidate"));
             assert!(!exec_only.contains("__verin_if_not_verus"));
@@ -2387,12 +2548,12 @@ mod tests {
             assert!(mixed_checks.contains("validate_candidate"));
             assert!(mixed_checks.contains("(MixedChecks :: ordered) (self . 0 , self . 1)"));
             assert!(mixed_checks.contains(
-                "if ! __VerinCheckCall0 :: call ((& __verin_candidate . lo , & __verin_candidate . hi ,))"
+                "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_candidate . lo , & __verin_candidate . hi ,))"
             ));
             assert!(mixed_checks.contains("(Self :: ok) (self)"));
             assert!(
                 mixed_checks
-                    .contains("if ! < Self as __VerinCheckCall1 > :: call (__verin_candidate)")
+                    .contains("if ! < Self as :: verin :: __private :: ModelCheck < Self , 1usize >> :: holds (__verin_candidate)")
             );
             assert!(ext_date.contains("ModelSeal"));
             assert!(!multi.contains("const _ : () = { } ;"));
@@ -2522,7 +2683,7 @@ mod tests {
             assert!(verus_one.contains("__verin_if_not_verus !"));
             assert!(verus_one.contains("CheckedModelSeal"));
             assert!(verus_one.contains("(VerifiedOne :: check_ok) (self . 0)"));
-            assert!(verus_one.contains("__VerinCheckCall0 :: call ((& __verin_arg_0 ,))"));
+            assert!(verus_one.contains(":: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 ,))"));
             assert!(verus_one.contains("VerifiedOne :: spec_ok"));
             assert!(verus_one.contains("pub fn into_parts (self) -> usize { self . value }"));
 
@@ -2545,7 +2706,7 @@ mod tests {
             assert!(verus_two.contains("(VerifiedTwo :: check_span) (self . 0 , self . 1)"));
             assert!(
                 verus_two
-                    .contains("__VerinCheckCall0 :: call ((& __verin_arg_0 , & __verin_arg_1 ,))")
+                    .contains(":: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))")
             );
             assert!(verus_two.contains("VerifiedTwo :: spec_span"));
             assert!(verus_two.contains("const_try_new"));
@@ -3540,11 +3701,115 @@ mod proptests {
         }
     }
 
+    mod has_macro_call {
+        use proptest::prelude::*;
+        use quote::quote;
+
+        use super::super::has_macro_call;
+
+        #[test]
+        fn depends_only_on_innermost_type() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let config = Config {
+                cases: 128,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let wrappers = proptest::collection::vec(0_u8..4, 0..=5);
+
+            TestRunner::new(config)
+                .run(&(0_u8..6, wrappers), |(core, wrappers)| {
+                    let mut ty = match core {
+                        0 => quote!(hidden!()),
+                        1 => quote!([u8; a::len![2]]),
+                        2 => quote!([u8; !0usize & 2]),
+                        3 => quote!([u8; !(A != (B)) as usize]),
+                        4 => quote!(fn(u8) -> !),
+                        _ => quote!(u8),
+                    };
+                    for wrapper in wrappers {
+                        ty = match wrapper {
+                            0 => quote!((#ty, u8)),
+                            1 => quote!([#ty; 2]),
+                            2 => quote!(Vec<#ty>),
+                            _ => quote!([u8; { size::<#ty>() }]),
+                        };
+                    }
+
+                    prop_assert_eq!(has_macro_call(ty), core < 2);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
     mod expand {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn isolates_callback_lints() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(0_u16..1000), |id| {
+                let gate = format_ident!("gate{id}");
+                for mode in [quote!(exec = Self::ok), quote!(exec = Self::ok, spec = Self::valid)] {
+                    let out = expand(
+                        &quote!(),
+                        quote! {
+                            #[verin::check(Bad, "bad", #mode)]
+                            pub struct Row { a: u8, #[cfg_attr(#gate, allow(deprecated))] b: Old }
+                        },
+                    )
+                    .unwrap()
+                    .to_string();
+                    let scoped = format!(
+                        "# [cfg_attr ({gate} , allow (deprecated))] impl :: verin :: __private :: ModelCheck"
+                    );
+                    prop_assert_eq!(out.matches(&scoped).count(), 2);
+                    let unscoped =
+                        "} impl :: verin :: __private :: ModelCheck < Row , 0usize > for Row";
+                    prop_assert!(out.contains(unscoped));
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn no_generated_name_is_in_scope_of_any_macro_field_type() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let config = Config {
+                cases: 128,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let shapes = proptest::collection::vec(0_u8..=5, 1..=6);
+
+            TestRunner::new(config)
+                .run(&(shapes, 0_u8..=2), |(shapes, check)| {
+                    let scopes = super::super::scope_support::scopes(&shapes, check);
+
+                    prop_assert!(scopes.len() > shapes.len());
+                    prop_assert!(scopes.iter().all(std::collections::BTreeSet::is_empty));
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         #[test]
         fn preserves_deprecation_conditions() {
@@ -3742,7 +4007,7 @@ mod proptests {
                     "pub fn try_new_all",
                     "pub fn try_new_all_capped",
                     "(Self :: valid) (self)",
-                    "if ! < Self as __VerinCheckCall0 > :: call (__verin_candidate)",
+                    "if ! < Self as :: verin :: __private :: ModelCheck < Self , 0usize >> :: holds (__verin_candidate)",
                     "if let :: core :: option :: Option :: Some (__verin_report) = :: verin :: ValidationCollector :: into_report (__verin_collector)",
                 ] {
                     prop_assert!(multi.contains(expected));
@@ -3798,7 +4063,7 @@ mod proptests {
                 prop_assert!(exec_only.contains("CheckedModelSeal"));
                 prop_assert!(exec_only.contains(&expected_ordered));
                 prop_assert!(exec_only.contains(
-                    "if ! __VerinCheckCall0 :: call ((& __verin_arg_0 , & __verin_arg_1 ,))"
+                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))"
                 ));
                 prop_assert!(!exec_only.contains("validate_candidate"));
                 prop_assert!(!exec_only.contains("__verin_if_not_verus"));
@@ -3820,11 +4085,11 @@ mod proptests {
                 prop_assert!(mixed_checks.contains("validate_candidate"));
                 prop_assert!(mixed_checks.contains(&expected_ordered));
                 prop_assert!(mixed_checks.contains(
-                    "if ! __VerinCheckCall0 :: call ((& __verin_candidate . lo , & __verin_candidate . hi ,))"
+                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_candidate . lo , & __verin_candidate . hi ,))"
                 ));
                 prop_assert!(mixed_checks.contains("(Self :: ok) (self)"));
                 prop_assert!(mixed_checks.contains(
-                    "if ! < Self as __VerinCheckCall1 > :: call (__verin_candidate)"
+                    "if ! < Self as :: verin :: __private :: ModelCheck < Self , 1usize >> :: holds (__verin_candidate)"
                 ));
 
                 let ok_single = expand(
@@ -3937,7 +4202,7 @@ mod proptests {
                 let expected_check_one = format!("({name} :: check_ok) (self . 0)");
                 prop_assert!(ok_verus_one.contains(&expected_check_one));
                 prop_assert!(ok_verus_one.contains(
-                    "if ! __VerinCheckCall0 :: call ((& __verin_arg_0 ,))"
+                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 ,))"
                 ));
                 prop_assert!(ok_verus_one.contains(&expected_spec_ok));
                 prop_assert!(ok_verus_one.contains(verus_one_into_parts));
@@ -3963,7 +4228,7 @@ mod proptests {
                 prop_assert!(ok_verus_two.contains("__verin_if_not_verus !"));
                 prop_assert!(ok_verus_two.contains(&expected_check_two));
                 prop_assert!(ok_verus_two.contains(
-                    "if ! __VerinCheckCall0 :: call ((& __verin_arg_0 , & __verin_arg_1 ,))"
+                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))"
                 ));
                 prop_assert!(ok_verus_two.contains(&expected_spec_ok));
                 prop_assert!(ok_verus_two.contains("const_try_new"));

@@ -34,7 +34,7 @@ use crate::primitive::{
     AtLeast, AtMost, CharPredicate, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
     DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed,
     IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries, LenItems,
-    NonEmpty, NormalRelativePath, Numeric, StrCarrier, StrRule, Within,
+    MapCarrier, NonEmpty, NormalRelativePath, Numeric, SeqCarrier, StrCarrier, StrRule, Within,
 };
 
 #[cfg(feature = "chrono-serde")]
@@ -2997,6 +2997,15 @@ impl<T> SpecDispatch<'_, T> {
     pub const fn new() -> Self {
         Self(MixedMap::NEW)
     }
+
+    /// Construct a dispatch carrier for the field borrowed by `_field`,
+    /// inferring its type so generated readers avoid repeating written field
+    /// types in scopes that introduce generated names.
+    #[must_use]
+    #[inline]
+    pub const fn of_field<M>(_field: fn(&M) -> &T) -> Self {
+        Self::new()
+    }
 }
 
 impl<'de, T: DeserializeLabeled<'de>> core::ops::Index<()> for SpecDispatch<'de, T> {
@@ -3005,6 +3014,48 @@ impl<'de, T: DeserializeLabeled<'de>> core::ops::Index<()> for SpecDispatch<'de,
     #[inline]
     fn index(&self, (): ()) -> &Self::Output {
         &(new_seed::<T, Labeled> as NewSeed<T, Labeled>)
+    }
+}
+
+impl<'de, T> SpecDispatch<'de, T> {
+    /// Dispatch carrier for the element type of a sequence carrier.
+    #[must_use]
+    #[inline]
+    pub const fn elem(&self) -> SpecDispatch<'de, T::Elem>
+    where
+        T: SeqCarrier,
+    {
+        SpecDispatch::new()
+    }
+
+    /// Dispatch carrier for the key type of a map carrier.
+    #[must_use]
+    #[inline]
+    pub const fn key(&self) -> SpecDispatch<'de, T::Key>
+    where
+        T: MapCarrier,
+    {
+        SpecDispatch::new()
+    }
+
+    /// Dispatch carrier for the value type of a map carrier.
+    #[must_use]
+    #[inline]
+    pub const fn value(&self) -> SpecDispatch<'de, T::Value>
+    where
+        T: MapCarrier,
+    {
+        SpecDispatch::new()
+    }
+
+    /// Dispatch carrier for position `POS` of a tuple field.
+    #[must_use]
+    #[inline]
+    pub const fn tuple_elem<const POS: usize>(&self) -> SpecDispatch<'de, T::Elem>
+    where
+        T: TupleElem<POS>,
+    {
+        SpecDispatch::new()
     }
 }
 
@@ -3087,6 +3138,100 @@ where
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         Refined::<T, P>::deserialize_labeled(deserializer, self.label).map(Refined::into_inner)
     }
+}
+
+/// [`DeserializeSeed`] for a constrained sequence model field: decodes elements
+/// via `item`, enforces `P::CAP_POLICY` during ingress, and validates `P`.
+#[doc(hidden)]
+pub struct RefinedSeqSeed<'a, P, S> {
+    label: FieldLabel<'a>,
+    item: S,
+    _marker: PhantomData<fn() -> P>,
+}
+
+impl<'a, P, S> RefinedSeqSeed<'a, P, S> {
+    /// Construct a sequence field seed from its field label and element seed.
+    #[must_use]
+    #[inline]
+    pub const fn new(label: FieldLabel<'a>, item: S) -> Self {
+        Self { label, item, _marker: PhantomData }
+    }
+}
+
+impl<'de, P, S> DeserializeSeed<'de> for RefinedSeqSeed<'_, P, S>
+where
+    S: Copy + DeserializeSeed<'de>,
+    Vec<S::Value>: Value,
+    P: DeserializeRule<'de, Vec<S::Value>>,
+    P::Error: fmt::Debug,
+{
+    type Value = Vec<S::Value>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_vec_with_policy_and_seed(
+            deserializer,
+            P::CAP_POLICY,
+            self.label,
+            self.item,
+        )?;
+        check_field::<_, P, _>(raw, self.label)
+    }
+}
+
+/// [`DeserializeSeed`] for a constrained map model field: decodes entries via
+/// `key` and `value`, enforces `P::CAP_POLICY` during ingress, and validates `P`.
+#[doc(hidden)]
+pub struct RefinedMapSeed<'a, P, K, V> {
+    label: FieldLabel<'a>,
+    key: K,
+    value: V,
+    _marker: PhantomData<fn() -> P>,
+}
+
+impl<'a, P, K, V> RefinedMapSeed<'a, P, K, V> {
+    /// Construct a map field seed from its field label, key seed, and value seed.
+    #[must_use]
+    #[inline]
+    pub const fn new(label: FieldLabel<'a>, key: K, value: V) -> Self {
+        Self { label, key, value, _marker: PhantomData }
+    }
+}
+
+impl<'de, P, K, V> DeserializeSeed<'de> for RefinedMapSeed<'_, P, K, V>
+where
+    K: Copy + DeserializeSeed<'de>,
+    K::Value: Ord,
+    V: Copy + DeserializeSeed<'de>,
+    BTreeMap<K::Value, V::Value>: Value,
+    P: DeserializeRule<'de, BTreeMap<K::Value, V::Value>>,
+    P::Error: fmt::Debug,
+{
+    type Value = BTreeMap<K::Value, V::Value>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_map_with_policy_and_seeds(
+            deserializer,
+            P::CAP_POLICY,
+            self.label,
+            self.key,
+            self.value,
+        )?;
+        check_field::<_, P, _>(raw, self.label)
+    }
+}
+
+fn check_field<T, P, E>(raw: T, label: FieldLabel<'_>) -> Result<T, E>
+where
+    T: Value,
+    P: Predicate<T>,
+    P::Error: fmt::Debug,
+    E: de::Error,
+{
+    Refined::<T, P>::try_new(raw)
+        .map(Refined::into_inner)
+        .map_err(|err| label.format_err(format_args!("{err:?}")))
 }
 
 #[cfg(test)]
@@ -3685,6 +3830,19 @@ mod test_support {
     }
 
     pub struct U8SeqDe(pub Vec<u8>);
+
+    /// Identity borrow function used to feed `SpecDispatch::of_field` in tests.
+    pub(super) fn own<T>() -> fn(&T) -> &T {
+        <T as core::borrow::Borrow<T>>::borrow
+    }
+
+    /// Deserialize a JSON value through `seed`, returning its error text on failure.
+    pub(super) fn read_json<S: DeserializeSeed<'static>>(
+        seed: S,
+        json: serde_json::Value,
+    ) -> Result<S::Value, String> {
+        seed.deserialize(json).map_err(|err| err.to_string())
+    }
 
     struct U8SeqAccess {
         iter: alloc::vec::IntoIter<u8>,
@@ -6184,6 +6342,119 @@ mod tests {
                     assert_eq!(format!("{first}"), "field `outer`: ");
                     assert_eq!(format!("{second}"), "field `outer`: field `inner`: ");
                 }
+            }
+        }
+    }
+
+    mod spec_dispatch {
+        mod of_field {
+            use alloc::collections::BTreeMap;
+            use alloc::vec::Vec;
+            use core::num::Wrapping;
+
+            use serde_json::json;
+
+            use super::super::super::test_support::{own, read_json};
+            use super::super::super::{FieldLabel, SpecDispatch};
+            use crate::kernel::Refined;
+            use crate::primitive::AtLeast;
+
+            type Port = Refined<u8, AtLeast<1>>;
+
+            const LABEL: FieldLabel<'static> = FieldLabel::Single("ports");
+            const BELOW: Option<&str> = Some("field `ports`: BelowMin { value: 0 }");
+
+            #[test]
+            fn selects_reader_for_borrowed_field_type() {
+                let labeled = SpecDispatch::of_field(own::<Port>())[()](LABEL);
+                let plain = SpecDispatch::of_field(own::<Wrapping<u8>>())[()](LABEL);
+                let map = SpecDispatch::of_field(own::<BTreeMap<Wrapping<u8>, Port>>())[()](LABEL);
+
+                assert_eq!(read_json(labeled, json!(0)).err().as_deref(), BELOW);
+                assert_eq!(read_json(plain, json!(0)), Ok(Wrapping(0)));
+                assert_eq!(read_json(map, json!({"1": 0})).err().as_deref(), BELOW);
+            }
+
+            #[test]
+            fn projects_sequence_map_and_tuple_components() {
+                let item = SpecDispatch::of_field(own::<Vec<Port>>()).elem();
+                let key = SpecDispatch::of_field(own::<BTreeMap<Port, u8>>()).key();
+                let value = SpecDispatch::of_field(own::<BTreeMap<u8, Port>>()).value();
+                let second = SpecDispatch::of_field(own::<(u8, Port)>()).tuple_elem::<1>();
+
+                for seed in [item, key, value, second].map(|part| part[()](LABEL)) {
+                    assert_eq!(read_json(seed, json!(0)).err().as_deref(), BELOW);
+                }
+            }
+        }
+    }
+
+    mod refined_seq_seed {
+        mod new {
+            use serde_json::json;
+
+            use super::super::super::test_support::{own, read_json};
+            use super::super::super::{FieldLabel, RefinedSeqSeed, SpecDispatch};
+            use crate::kernel::Refined;
+            use crate::primitive::{AtLeast, LenItems};
+
+            #[test]
+            fn checks_items_cap_and_length_rule() {
+                let label = FieldLabel::Single("ports");
+                let item = SpecDispatch::of_field(own::<Refined<u8, AtLeast<1>>>());
+                let item = item[()](label);
+                let seed = || RefinedSeqSeed::<LenItems<2, 3>, _>::new(label, item);
+
+                let error = |json| read_json(seed(), json).err();
+
+                assert_eq!(error(json!([1, 2])), None);
+                assert_eq!(
+                    error(json!([1, 0])).as_deref(),
+                    Some("field `ports`: BelowMin { value: 0 }")
+                );
+                assert_eq!(
+                    error(json!([1])).as_deref(),
+                    Some("field `ports`: LenError { actual: 1 }")
+                );
+                let over_cap = error(json!([1, 2, 3, 4]));
+                assert!(over_cap.is_some());
+                assert_eq!(error(json!([1, 2, 3, 4, "rest"])), over_cap);
+                assert!(error(json!(1)).is_some());
+            }
+        }
+    }
+
+    mod refined_map_seed {
+        mod new {
+            use serde_json::json;
+
+            use super::super::super::test_support::{own, read_json};
+            use super::super::super::{FieldLabel, RefinedMapSeed, SpecDispatch};
+            use crate::kernel::Refined;
+            use crate::primitive::{AtLeast, LenEntries};
+
+            #[test]
+            fn checks_entries_cap_and_length_rule() {
+                let label = FieldLabel::Single("ports");
+                let part = SpecDispatch::of_field(own::<Refined<u8, AtLeast<1>>>());
+                let part = part[()](label);
+                let seed = || RefinedMapSeed::<LenEntries<2, 3>, _, _>::new(label, part, part);
+
+                let error = |json| read_json(seed(), json).err();
+
+                assert_eq!(error(json!({"1": 1, "2": 2})), None);
+                for bad in [json!({"0": 1, "2": 2}), json!({"1": 0, "2": 2})] {
+                    assert_eq!(error(bad).as_deref(), Some("field `ports`: BelowMin { value: 0 }"));
+                }
+                assert_eq!(
+                    error(json!({"1": 1})).as_deref(),
+                    Some("field `ports`: LenError { actual: 1 }")
+                );
+                let over_cap = error(json!({"1": 1, "2": 2, "3": 3, "4": 4}));
+                assert!(over_cap.is_some());
+                let rest = json!({"1": 1, "2": 2, "3": 3, "4": 4, "5": "rest"});
+                assert_eq!(error(rest), over_cap);
+                assert!(error(json!(1)).is_some());
             }
         }
     }
@@ -10114,6 +10385,161 @@ mod proptests {
                     seed.deserialize(IntoDeserializer::<TestErr>::into_deserializer(v)).is_ok(),
                     v >= 1
                 );
+            }
+        }
+    }
+
+    mod spec_dispatch {
+        mod of_field {
+            use alloc::collections::BTreeMap;
+            use alloc::string::String;
+            use alloc::vec::Vec;
+            use core::num::Wrapping;
+
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+            use serde_json::json;
+
+            use super::super::super::test_support::{own, read_json};
+            use super::super::super::{FieldLabel, SpecDispatch};
+            use crate::kernel::Refined;
+            use crate::primitive::AtLeast;
+
+            type Port = Refined<u8, AtLeast<1>>;
+
+            #[test]
+            fn dispatches_every_part_using_its_own_type_rule() {
+                let config = Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                let label = FieldLabel::Single("ports");
+
+                TestRunner::new(config)
+                    .run(&(0_u8..=2), |raw| {
+                        let error = (raw == 0)
+                            .then(|| String::from("field `ports`: BelowMin { value: 0 }"));
+                        let whole = SpecDispatch::of_field(own::<Port>());
+                        let item = SpecDispatch::of_field(own::<Vec<Port>>()).elem();
+                        let key = SpecDispatch::of_field(own::<BTreeMap<Port, u8>>()).key();
+                        let value = SpecDispatch::of_field(own::<BTreeMap<u8, Port>>()).value();
+                        let first = SpecDispatch::of_field(own::<(Port, u8)>()).tuple_elem::<0>();
+                        for part in [whole, item, key, value, first] {
+                            let read = read_json(part[()](label), json!(raw));
+                            prop_assert_eq!(read.err(), error.clone());
+                        }
+
+                        let map = SpecDispatch::of_field(own::<BTreeMap<Wrapping<u8>, Port>>());
+                        let read = read_json(map[()](label), json!({ "1": raw }));
+                        prop_assert_eq!(read.err(), error.clone());
+
+                        let plain = SpecDispatch::of_field(own::<Wrapping<u8>>());
+                        let read = read_json(plain[()](label), json!(raw));
+                        prop_assert_eq!(read, Ok(Wrapping(raw)));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod refined_seq_seed {
+        mod new {
+            use alloc::vec::Vec;
+
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+            use serde_json::json;
+
+            use super::super::super::test_support::{own, read_json};
+            use super::super::super::{FieldLabel, RefinedSeqSeed, SpecDispatch};
+            use crate::kernel::Refined;
+            use crate::primitive::{AtLeast, LenItems};
+
+            #[test]
+            fn accepts_exactly_sequences_satisfying_all_bounds() {
+                let config = Config {
+                    cases: 128,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                let label = FieldLabel::Single("ports");
+
+                TestRunner::new(config)
+                    .run(&proptest::collection::vec(0_u8..=9, 0..=4), |raw| {
+                        let item = SpecDispatch::of_field(own::<Refined<u8, AtLeast<1>>>());
+                        let seed = RefinedSeqSeed::<LenItems<1, 3>, _>::new(label, item[()](label));
+                        let valid = (1..=3).contains(&raw.len()) && !raw.contains(&0);
+
+                        let read = read_json(seed, json!(raw));
+
+                        let labeled =
+                            read.as_ref().is_err_and(|err| err.starts_with("field `ports`: "));
+                        prop_assert_eq!(labeled, !valid);
+                        let read = read.ok().map(|ports| {
+                            ports.into_iter().map(Refined::into_inner).collect::<Vec<u8>>()
+                        });
+                        prop_assert_eq!(read, valid.then_some(raw));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    mod refined_map_seed {
+        mod new {
+            use alloc::collections::BTreeMap;
+
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            use super::super::super::test_support::{own, read_json};
+            use super::super::super::{FieldLabel, RefinedMapSeed, SpecDispatch};
+            use crate::kernel::Refined;
+            use crate::primitive::{AtLeast, LenEntries};
+
+            #[test]
+            fn accepts_exactly_maps_satisfying_all_bounds() {
+                let config = Config {
+                    cases: 128,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                let label = FieldLabel::Single("ports");
+                let entries = proptest::collection::vec((0_u8..=9, 0_u8..=9), 0..=4);
+
+                TestRunner::new(config)
+                    .run(&entries, |entries| {
+                        let raw: BTreeMap<u8, u8> = entries.into_iter().collect();
+                        let part = SpecDispatch::of_field(own::<Refined<u8, AtLeast<1>>>());
+                        let part = part[()](label);
+                        let seed = RefinedMapSeed::<LenEntries<1, 3>, _, _>::new(label, part, part);
+                        let valid = (1..=3).contains(&raw.len())
+                            && raw.iter().all(|(key, value)| *key > 0 && *value > 0);
+
+                        let read = read_json(seed, serde_json::to_value(&raw).unwrap());
+
+                        let labeled =
+                            read.as_ref().is_err_and(|err| err.starts_with("field `ports`: "));
+                        prop_assert_eq!(labeled, !valid);
+                        let read = read.ok().map(|ports| {
+                            ports
+                                .into_iter()
+                                .map(|(key, value)| (key.into_inner(), value.into_inner()))
+                                .collect::<BTreeMap<u8, u8>>()
+                        });
+                        prop_assert_eq!(read, valid.then_some(raw));
+                        Ok(())
+                    })
+                    .unwrap();
             }
         }
     }

@@ -284,6 +284,26 @@ impl<F> Debug for CheckedModelSeal<F> {
     }
 }
 
+/// Cross-field invariant check for model `M`, indexed by position `CHECK`.
+///
+/// `#[verin::model]` implements this trait for the model itself or for a tuple
+/// of borrowed fields so generated check impls can refer to caller types and
+/// expressions without introducing generated type/trait names into scope.
+#[doc(hidden)]
+pub trait ModelCheck<M, const CHECK: usize> {
+    /// Returns `true` when the invariant holds.
+    fn holds(&self) -> bool;
+}
+
+/// Return whether the field borrowed by `_field` needs drop, inferring its type
+/// without repeating the written field type in macro-generated code.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn field_needs_drop<M, T>(_field: fn(&M) -> &T) -> bool {
+    core::mem::needs_drop::<T>()
+}
+
 /// Validate a constructed `#[verin::model]` candidate without exposing rejected
 /// values to `Self::drop`, while still dropping owned fields on error or unwind.
 ///
@@ -520,6 +540,22 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    mod field_needs_drop {
+        use alloc::string::String;
+        use core::borrow::Borrow;
+
+        use super::super::field_needs_drop;
+
+        #[test]
+        fn reports_drop_need_of_borrowed_field_type() {
+            let plain: fn(&u8) -> &u8 = <u8 as Borrow<u8>>::borrow;
+            let owned: fn(&String) -> &String = <String as Borrow<String>>::borrow;
+
+            assert!(!field_needs_drop(plain));
+            assert!(field_needs_drop(owned));
         }
     }
 
@@ -889,6 +925,37 @@ mod proptests {
                     }
                 }
             }
+        }
+    }
+
+    mod field_needs_drop {
+        use alloc::string::String;
+        use core::borrow::Borrow;
+
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::field_needs_drop;
+
+        #[test]
+        fn matches_drop_need_of_borrowed_type() {
+            let config = Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let plain = field_needs_drop(<u64 as Borrow<u64>>::borrow as fn(&u64) -> &u64);
+            let owned =
+                field_needs_drop(<String as Borrow<String>>::borrow as fn(&String) -> &String);
+
+            TestRunner::new(config)
+                .run(&any::<bool>(), |owns| {
+                    prop_assert_eq!(if owns { owned } else { plain }, owns);
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 

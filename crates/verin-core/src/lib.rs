@@ -91,16 +91,18 @@ pub use boundary::schemars::uuid_version_schemars;
 #[cfg(feature = "schemars")]
 pub use boundary::schemars::{
     date_field_schemars, decimal_domain_schemars, domain_seq_schemars, duration_domain_schemars,
-    extended_date_field_schemars, float_domain_schemars, http_url_schemars, model_map_schemars,
+    extended_date_field_schemars, field_map_schemars, field_rule_schemars, field_schemars,
+    field_seq_schemars, float_domain_schemars, http_url_schemars, model_map_schemars,
     model_map_schemars_for, model_object_schemars, model_schema_guarded, model_seq_schemars,
     schema_to_schemars, singleton_date_field_schemars, str_discrete_lens_schemars, type_schema_id,
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
     CapPolicy, DeserializeLabeled, DeserializeRule, FieldLabel, Labeled, LabeledRefinedFieldSeed,
-    MapValuePath, NonNullWire, Plain, PlainDispatch, RefinedFieldSeed, SerializeRule, SpecDispatch,
-    StrCap, StrCapPolicy, StrLenCap, TupleElem, TupleSeeds, WireInjective, WireKeyPreserving,
-    deserialize_capped_map, deserialize_capped_map_with_seeds, deserialize_capped_string,
+    MapValuePath, NonNullWire, Plain, PlainDispatch, RefinedFieldSeed, RefinedMapSeed,
+    RefinedSeqSeed, SerializeRule, SpecDispatch, StrCap, StrCapPolicy, StrLenCap, TupleElem,
+    TupleSeeds, WireInjective, WireKeyPreserving, deserialize_capped_map,
+    deserialize_capped_map_with_seeds, deserialize_capped_string,
     deserialize_capped_string_with_label, deserialize_capped_vec, deserialize_capped_vec_with_seed,
     deserialize_map_with_policy_and_seeds, deserialize_normalized_str,
     deserialize_vec_with_policy_and_seed, deserialize_vec_with_seed,
