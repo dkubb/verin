@@ -194,11 +194,12 @@ pub fn peel_type_wrappers(mut ty: &syn::Type) -> &syn::Type {
 
 /// Canonical structural key for a type after peeling outer
 /// transparent/parenthesized wrappers and normalizing non-macro `r#`
-/// raw-identifier prefixes so equivalent spellings (`Wide`, `(Wide)`, `r#Wide`,
-/// forwarded `Wide`) compare equal, while preserving token boundaries,
-/// punctuation spacing (`=>` vs `= >`), literal vs identifier distinctions
-/// (`1u8` vs `1 u8`), and raw/none-group tokens inside macro arguments
-/// (`pick!(r#ab)` vs `pick!(ab)`).
+/// raw-identifier prefixes (except on keywords, where `r#true` names an
+/// identifier distinct from `true`) so equivalent spellings (`Wide`, `(Wide)`,
+/// `r#Wide`, forwarded `Wide`) compare equal, while preserving token
+/// boundaries, punctuation spacing (`=>` vs `= >`), literal vs identifier
+/// distinctions (`1u8` vs `1 u8`), and raw/none-group tokens inside macro
+/// arguments (`pick!(r#ab)` vs `pick!(ab)`).
 pub fn canonical_type_key(ty: &syn::Type) -> String {
     fn write_group(g: &Group, in_macro_args: bool, out: &mut String) {
         match g.delimiter() {
@@ -266,11 +267,12 @@ pub fn canonical_type_key(ty: &syn::Type) -> String {
                 TokenTree::Group(g) => write_group(g, in_macro_args, out),
                 TokenTree::Ident(id) => {
                     out.push_str("I:");
-                    if in_macro_args {
-                        out.push_str(&id.to_string());
-                    } else {
-                        out.push_str(&crate::unraw_ident(id));
-                    }
+                    let written = id.to_string();
+                    // Keep `r#` on keywords so e.g. `r#true` stays distinct from `true`.
+                    let plain = written.strip_prefix("r#").filter(|plain| {
+                        !in_macro_args && syn::parse_str::<syn::Ident>(plain).is_ok()
+                    });
+                    out.push_str(plain.unwrap_or(&written));
                     out.push('|');
                 }
                 TokenTree::Punct(p) => {
@@ -1189,13 +1191,18 @@ mod tests {
             let arr_ty: syn::Type = syn::parse2(quote!(([#inner_g; { 1 + 1 }], u8))).unwrap();
             assert_eq!(
                 canonical_type_key(&arr_ty),
-                "G:(G:[I:type|P:;:a|G:{L:1|P:+:a|L:1|}|]|P:,:a|I:u8|)|"
+                "G:(G:[I:r#type|P:;:a|G:{L:1|P:+:a|L:1|}|]|P:,:a|I:u8|)|"
             );
 
             // Distinct widening targets that previously collapsed must stay distinct.
             let const_cast: syn::Type = syn::parse_quote!(<Tag<{ true as usize }> as Choose>::Wide);
             let const_ident: syn::Type = syn::parse_quote!(<Tag<{ trueasusize }> as Choose>::Wide);
             assert_ne!(canonical_type_key(&const_cast), canonical_type_key(&const_ident));
+
+            // Raw keywords (`r#true`) name ordinary identifiers rather than keywords (`true`).
+            let literal: syn::Type = syn::parse_quote!(Tag<{ true }>);
+            let constant: syn::Type = syn::parse_quote!(Tag<{ r#true }>);
+            assert_ne!(canonical_type_key(&literal), canonical_type_key(&constant));
 
             let mac_two: syn::Type = syn::parse_quote!(pick!(a b));
             let mac_one: syn::Type = syn::parse_quote!(pick!(ab));
@@ -1891,6 +1898,12 @@ mod proptests {
                         .unwrap();
                 let expected_comp = format!("G:[I:{id}|P:;:a|");
                 prop_assert!(canonical_type_key(&composite).contains(&expected_comp));
+
+                let value = n % 2 == 0;
+                let name = format_ident!("r#{value}");
+                let literal: syn::Type = syn::parse_quote!(#id<{ #value }>);
+                let constant: syn::Type = syn::parse_quote!(#id<{ #name }>);
+                prop_assert_ne!(canonical_type_key(&literal), canonical_type_key(&constant));
 
                 // Macro args preserve token boundaries, punct spacing, rawness, literals, and None groups.
                 let mac_raw: syn::Type = syn::parse_quote!(pick!(#raw_id));

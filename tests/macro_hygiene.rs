@@ -4304,6 +4304,53 @@ mod serde_imported_reader_isolation {
     }
 }
 
+#[allow(non_upper_case_globals)]
+mod constants_named_like_booleans {
+    const r#true: bool = false;
+    const r#false: bool = true;
+
+    #[verin::domain(0..=10)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Ten(u8);
+
+    #[verin::domain(0..=20)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Twenty(u8);
+
+    struct Tag<const N: usize>;
+    trait Choose {
+        type Wide;
+    }
+    impl Choose for Tag<1> {
+        type Wide = Ten;
+    }
+    impl Choose for Tag<0> {
+        type Wide = Twenty;
+    }
+
+    #[verin::domain(1..=5, widens_to(
+        <Tag<{ true as usize }> as Choose>::Wide,
+        <Tag<{ r#true as usize }> as Choose>::Wide
+    ))]
+    #[derive(Debug)]
+    struct FromTrue(u8);
+
+    #[verin::domain(1..=5, widens_to(
+        <Tag<{ false as usize }> as Choose>::Wide,
+        <Tag<{ r#false as usize }> as Choose>::Wide
+    ))]
+    #[derive(Debug)]
+    struct FromFalse(u8);
+
+    #[test]
+    fn widen_to_both_targets() {
+        assert_eq!(Ten::from(FromTrue::try_new(3).unwrap()).into_inner(), 3);
+        assert_eq!(Twenty::from(FromTrue::try_new(4).unwrap()).into_inner(), 4);
+        assert_eq!(Ten::from(FromFalse::try_new(3).unwrap()).into_inner(), 3);
+        assert_eq!(Twenty::from(FromFalse::try_new(4).unwrap()).into_inner(), 4);
+    }
+}
+
 #[derive(verin::Value)]
 struct Qualified<T>(T, Vec<self::Qualified<T>>, Vec<Qualified<T>>);
 
