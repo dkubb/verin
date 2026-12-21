@@ -2761,6 +2761,99 @@ mod test_support {
             &[Self::Free, Self::Pro]
         }
     }
+
+    /// Scripted child draws and an independent first-occurrence oracle pinning
+    /// encounter-order starts across all distinct `Vec` strategies.
+    pub mod scripted {
+        use alloc::collections::BTreeSet;
+        use alloc::vec::Vec;
+        use core::cell::Cell;
+
+        use proptest::arbitrary::any;
+        use proptest::sample::Index;
+        use proptest::strategy::{BoxedStrategy, Just, NewTree, Strategy};
+        use proptest::test_runner::TestRunner;
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct Probe {
+            pub axis: usize,
+            pub cells: [u8; 3],
+        }
+
+        pub fn probe_key(probe: &Probe) -> &u8 {
+            &probe.cells[probe.axis]
+        }
+
+        #[allow(clippy::ptr_arg)]
+        pub fn probe_keys_distinct(items: &Vec<Probe>) -> bool {
+            let mut seen = BTreeSet::new();
+            items.iter().all(|probe| seen.insert(probe_key(probe)))
+        }
+
+        #[derive(Debug)]
+        struct ScriptedChild {
+            draws: Vec<Probe>,
+            next: Cell<usize>,
+        }
+
+        impl Strategy for ScriptedChild {
+            type Tree = Just<Probe>;
+            type Value = Probe;
+
+            fn new_tree(&self, _runner: &mut TestRunner) -> NewTree<Self> {
+                let index = self.next.get();
+                self.next.set(index + 1);
+                Ok(Just(
+                    *self
+                        .draws
+                        .get(index)
+                        .expect("distinct strategy exhausted scripted child draws"),
+                ))
+            }
+        }
+
+        pub fn scripted_child(draws: Vec<Probe>) -> BoxedStrategy<Probe> {
+            ScriptedChild { draws, next: Cell::new(0) }.boxed()
+        }
+
+        /// Axis-0 `[key, payload]` draws with both a repeated value and a repeated key
+        /// carrying a new payload.
+        pub fn regression_draws() -> Vec<Probe> {
+            [[3, 0], [1, 1], [2, 0], [1, 1], [1, 2], [0, 0]]
+                .into_iter()
+                .map(|[key, payload]| Probe { axis: 0, cells: [key, payload, 0] })
+                .collect()
+        }
+
+        pub fn scripted_draws() -> impl Strategy<Value = (Vec<Probe>, Index)> {
+            (
+                0_usize..3,
+                proptest::collection::vec(proptest::array::uniform3(0_u8..3), 1..=8),
+                (any::<Index>(), any::<Index>()),
+                any::<Index>(),
+            )
+                .prop_map(|(axis, fresh, (from, to), pick)| {
+                    let mut draws: Vec<Probe> =
+                        fresh.into_iter().map(|cells| Probe { axis, cells }).collect();
+                    let copy = draws[from.index(draws.len())];
+                    draws.insert(to.index(draws.len() + 1), copy);
+                    (draws, pick)
+                })
+        }
+
+        pub fn expected_start<K: Ord>(
+            draws: &[Probe],
+            pick: Index,
+            key: fn(&Probe) -> K,
+        ) -> (usize, Vec<Probe>) {
+            let mut seen = BTreeSet::new();
+            let mut expected: Vec<Probe> =
+                draws.iter().copied().filter(|probe| seen.insert(key(probe))).collect();
+            let target = 1 + pick.index(expected.len());
+            expected.truncate(target);
+            (target, expected)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -6348,6 +6441,120 @@ mod tests {
         }
     }
 
+    mod distinct_vec_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                use proptest::strategy::{Just, Strategy, ValueTree};
+                use proptest::test_runner::TestRunner;
+
+                use super::super::super::super::DistinctVecStrategy;
+                use super::super::super::super::test_support::scripted::{
+                    regression_draws, scripted_child,
+                };
+
+                #[test]
+                fn starts_with_first_occurrence_of_each_value_in_encounter_order() {
+                    let draws = regression_draws();
+                    let strat = DistinctVecStrategy {
+                        len_strat: Just(5_usize).boxed(),
+                        elem_strat: scripted_child(draws.clone()),
+                        min_len: 5,
+                    };
+
+                    let start = strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                    assert_eq!(
+                        start,
+                        alloc::vec![draws[0], draws[1], draws[2], draws[4], draws[5]]
+                    );
+                }
+            }
+        }
+    }
+
+    mod distinct_by_vec_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                use proptest::strategy::{Just, Strategy, ValueTree};
+                use proptest::test_runner::TestRunner;
+
+                use super::super::super::super::DistinctByVecStrategy;
+                use super::super::super::super::test_support::scripted::{
+                    probe_key, regression_draws, scripted_child,
+                };
+
+                #[test]
+                fn starts_with_first_payload_of_each_key_in_encounter_order() {
+                    let draws = regression_draws();
+                    let strat = DistinctByVecStrategy {
+                        len_strat: Just(4_usize).boxed(),
+                        elem_strat: scripted_child(draws.clone()),
+                        min_len: 4,
+                        key_fn: probe_key,
+                        _key: core::marker::PhantomData,
+                    };
+
+                    let start = strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                    assert_eq!(start, alloc::vec![draws[0], draws[1], draws[2], draws[5]]);
+                }
+            }
+        }
+    }
+
+    mod distinct_pred_vec_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                use alloc::vec::Vec;
+
+                use proptest::strategy::{Just, Strategy, ValueTree};
+                use proptest::test_runner::TestRunner;
+
+                use super::super::super::super::test_support::scripted::{
+                    Probe, probe_keys_distinct, regression_draws, scripted_child,
+                };
+                use super::super::super::super::{DistinctPredVecStrategy, all_distinct_ord};
+                use crate::algebra::PredicateSchema;
+                use crate::primitive::Distinct;
+
+                #[test]
+                fn distinct_starts_with_first_occurrence_of_each_value_in_encounter_order() {
+                    let draws = regression_draws();
+                    let strat = DistinctPredVecStrategy::<Probe> {
+                        len_strat: Just(5_usize).boxed(),
+                        elem_strat: scripted_child(draws.clone()),
+                        min_len: 5,
+                        is_fresh: <Distinct as PredicateSchema<Vec<Probe>>>::__vec_last_is_fresh,
+                        is_valid: all_distinct_ord,
+                    };
+
+                    let start = strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                    assert_eq!(
+                        start,
+                        alloc::vec![draws[0], draws[1], draws[2], draws[4], draws[5]]
+                    );
+                }
+
+                #[test]
+                fn distinct_by_starts_with_first_payload_of_each_key_in_encounter_order() {
+                    let draws = regression_draws();
+                    let strat = DistinctPredVecStrategy::<Probe> {
+                        len_strat: Just(4_usize).boxed(),
+                        elem_strat: scripted_child(draws.clone()),
+                        min_len: 4,
+                        is_fresh: probe_keys_distinct,
+                        is_valid: probe_keys_distinct,
+                    };
+
+                    let start = strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                    assert_eq!(start, alloc::vec![draws[0], draws[1], draws[2], draws[5]]);
+                }
+            }
+        }
+    }
+
     mod bounded_map_strategy {
         use alloc::collections::BTreeSet;
 
@@ -9217,6 +9424,161 @@ mod proptests {
                     prop_assert_eq!(unique.len(), slice.len());
                     Ok(())
                 })?;
+            }
+        }
+    }
+
+    mod distinct_vec_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                use proptest::prelude::*;
+                use proptest::strategy::ValueTree;
+                use proptest::test_runner::TestRunner;
+
+                use super::super::super::super::DistinctVecStrategy;
+                use super::super::super::super::test_support::scripted::{
+                    expected_start, scripted_child, scripted_draws,
+                };
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn starts_with_first_occurrence_of_each_scripted_value(
+                        (draws, pick) in scripted_draws(),
+                    ) {
+                        let (target, expected) = expected_start(&draws, pick, |probe| *probe);
+                        let strat = DistinctVecStrategy {
+                            len_strat: Just(target).boxed(),
+                            elem_strat: scripted_child(draws),
+                            min_len: target,
+                        };
+
+                        let start =
+                            strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                        prop_assert_eq!(start, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_by_vec_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                use proptest::prelude::*;
+                use proptest::strategy::ValueTree;
+                use proptest::test_runner::TestRunner;
+
+                use super::super::super::super::DistinctByVecStrategy;
+                use super::super::super::super::test_support::scripted::{
+                    expected_start, probe_key, scripted_child, scripted_draws,
+                };
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn starts_with_first_payload_of_each_scripted_key(
+                        (draws, pick) in scripted_draws(),
+                    ) {
+                        let (target, expected) =
+                            expected_start(&draws, pick, |probe| probe.cells[probe.axis]);
+                        let strat = DistinctByVecStrategy {
+                            len_strat: Just(target).boxed(),
+                            elem_strat: scripted_child(draws),
+                            min_len: target,
+                            key_fn: probe_key,
+                            _key: core::marker::PhantomData,
+                        };
+
+                        let start =
+                            strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                        prop_assert_eq!(start, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    mod distinct_pred_vec_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                use alloc::vec::Vec;
+
+                use proptest::prelude::*;
+                use proptest::strategy::ValueTree;
+                use proptest::test_runner::TestRunner;
+
+                use super::super::super::super::test_support::scripted::{
+                    Probe, expected_start, probe_keys_distinct, scripted_child, scripted_draws,
+                };
+                use super::super::super::super::{DistinctPredVecStrategy, all_distinct_ord};
+                use crate::algebra::PredicateSchema;
+                use crate::primitive::Distinct;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 16,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn distinct_starts_with_first_occurrence_of_each_scripted_value(
+                        (draws, pick) in scripted_draws(),
+                    ) {
+                        let (target, expected) = expected_start(&draws, pick, |probe| *probe);
+                        let strat = DistinctPredVecStrategy::<Probe> {
+                            len_strat: Just(target).boxed(),
+                            elem_strat: scripted_child(draws),
+                            min_len: target,
+                            is_fresh: <Distinct as PredicateSchema<Vec<Probe>>>::__vec_last_is_fresh,
+                            is_valid: all_distinct_ord,
+                        };
+
+                        let start =
+                            strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                        prop_assert_eq!(start, expected);
+                    }
+
+                    #[test]
+                    fn distinct_by_starts_with_first_payload_of_each_scripted_key(
+                        (draws, pick) in scripted_draws(),
+                    ) {
+                        let (target, expected) =
+                            expected_start(&draws, pick, |probe| probe.cells[probe.axis]);
+                        let strat = DistinctPredVecStrategy::<Probe> {
+                            len_strat: Just(target).boxed(),
+                            elem_strat: scripted_child(draws),
+                            min_len: target,
+                            is_fresh: probe_keys_distinct,
+                            is_valid: probe_keys_distinct,
+                        };
+
+                        let start =
+                            strat.new_tree(&mut TestRunner::deterministic()).unwrap().current();
+
+                        prop_assert_eq!(start, expected);
+                    }
+                }
             }
         }
     }
