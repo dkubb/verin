@@ -484,6 +484,31 @@ mod proptests {
         use crate::value::test_support::bounded_types;
 
         #[test]
+        fn checks_mutable_payload_at_every_variant_position() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(1..=6usize, 0..=255usize), |(count, width)| {
+                let variants: Vec<_> = (0..count).map(|i| format_ident!("V{i}")).collect();
+                let payload = quote!(core::cell::Cell<[u8; #width]>);
+                let check = quote!(<#payload as ::verin::__private::AssertValue>::CHECK);
+                for position in 0..count {
+                    let mut fields = vec![quote!(u8); count];
+                    fields[position] = payload.clone();
+                    let output = expand(quote!(enum E { #(#variants(#fields)),* })).unwrap();
+                    prop_assert_eq!(output.to_string().matches(&check.to_string()).count(), 1);
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        #[test]
         fn recursive_wrapping_preserves_stored_bounds() {
             use proptest::test_runner::{Config, TestRunner};
 

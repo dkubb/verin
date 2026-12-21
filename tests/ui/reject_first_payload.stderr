@@ -1,0 +1,26 @@
+error[E0277]: `Cell<u8>` is not a `verin::Value` (immutable carrier)
+ --> tests/ui/reject_first_payload.rs:5:11
+  |
+5 |     First(Cell<u8>),
+  |           ^^^^^^^^ carriers inside `Refined` must have no interior mutability
+  |
+  = help: the trait `Value` is not implemented for `Cell<u8>`
+  = note: add `#[derive(verin::Value)]` to immutable structs; never wrap `Cell`, `RefCell`, `Mutex`, or `Atomic*`
+  = help: the following other types implement trait `Value`:
+            &T
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | pub trait AssertValue: Value {
+  |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+  |     /// Zero-cost compile-time assertion anchor.
+  |     const CHECK: () = ();
+  |
