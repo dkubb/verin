@@ -2761,100 +2761,94 @@ impl_int_boundary_probe!(
     NonZeroUsize,
 );
 
-fn synthesize_utf8_str(char_count: usize, min_bytes: usize, filler: char) -> String {
-    let mut extra = min_bytes.saturating_sub(char_count);
-    let mut out = String::with_capacity(min_bytes.max(char_count));
-    for _ in 0..char_count {
-        if extra >= 3 {
-            out.push('🦀');
-            extra -= 3;
-        } else if extra == 2 {
-            out.push('中');
-            extra -= 2;
-        } else if extra == 1 {
-            out.push('é');
-            extra -= 1;
-        } else {
-            out.push(filler);
-        }
+fn synthesize_utf8_str(chars: usize, bytes: usize, filler: char, suffix: &str) -> Option<String> {
+    let mut out = String::new();
+    out.try_reserve_exact(bytes.checked_add(suffix.len())?).ok()?;
+    let width = filler.len_utf8();
+    let mut extra = bytes - chars * width;
+
+    for _ in 0..chars {
+        let added = extra.min(4 - width);
+        extra -= added;
+        out.push(if added == 0 { filler } else { ['é', '中', '🦀'][width + added - 2] });
     }
-    out
+    out.push_str(suffix);
+    Some(out)
+}
+
+fn boundary_lengths(lo: usize, hi: Option<usize>) -> impl Iterator<Item = (usize, &'static str)> {
+    [
+        Some((lo, "minimum must be accepted")),
+        lo.checked_sub(1).map(|n| (n, "min - 1 must be rejected")),
+        hi.map(|n| (lo.midpoint(n), "midpoint must be accepted")),
+        hi.map(|n| (n, "maximum must be accepted")),
+        hi.and_then(|n| n.checked_add(1)).map(|n| (n, "max + 1 must be rejected")),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) -> bool) -> bool {
-    if let Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque } = *schema {
-        if opaque {
-            return false;
-        }
-        let alphabet = charset.ascii_chars();
-        let probe = alphabet
-            .iter()
-            .copied()
-            .find(|c| !c.is_whitespace())
-            .or_else(|| alphabet.first().copied());
-        if let Some(good) = probe {
-            let multibyte_max =
-                if charset.allow_non_ascii { max_chars.filter(|&mc| min_bytes > mc) } else { None };
-            if let Some(mc) = multibyte_max {
-                let lo_chars = min_chars.max(min_bytes.div_ceil(4));
-                let min_str = synthesize_utf8_str(lo_chars, min_bytes, good);
-                assert!(try_ok(min_str.clone()), "schema min string must be accepted");
-                assert!(schema.denotes_str(&min_str));
-
-                let too_short = synthesize_utf8_str(lo_chars, min_bytes - 1, good);
-                assert!(!try_ok(too_short.clone()), "min - 1 must be rejected");
-                assert!(!schema.denotes_str(&too_short));
-
-                let max_str = synthesize_utf8_str(mc, min_bytes, good);
-                assert!(try_ok(max_str.clone()), "schema max string must be accepted");
-                assert!(schema.denotes_str(&max_str));
-
-                let too_long = synthesize_utf8_str(mc + 1, min_bytes, good);
-                assert!(!try_ok(too_long.clone()), "max + 1 must be rejected");
-                assert!(!schema.denotes_str(&too_long));
-            } else {
-                let lo = min_chars.max(min_bytes);
-                let min_str: String = core::iter::repeat_n(good, lo).collect();
-                assert!(try_ok(min_str.clone()), "schema min string must be accepted");
-                assert!(schema.denotes_str(&min_str));
-
-                if lo > 0 {
-                    let too_short: String = core::iter::repeat_n(good, lo - 1).collect();
-                    assert!(!try_ok(too_short.clone()), "min - 1 must be rejected");
-                    assert!(!schema.denotes_str(&too_short));
-                }
-
-                if let Some(hi) = crate::algebra::schema::min_opt(max_chars, max_bytes) {
-                    let max_str: String = core::iter::repeat_n(good, hi).collect();
-                    assert!(try_ok(max_str.clone()), "schema max string must be accepted");
-                    assert!(schema.denotes_str(&max_str));
-
-                    let too_long: String = core::iter::repeat_n(good, hi + 1).collect();
-                    assert!(!try_ok(too_long.clone()), "max + 1 must be rejected");
-                    assert!(!schema.denotes_str(&too_long));
-                }
-            }
-
-            if let Some(bad) =
-                ['\0', '\x01', '!', '@', '#'].into_iter().find(|&ch| !charset.contains(ch))
-            {
-                let bad_str: String =
-                    core::iter::repeat_n(bad, min_chars.max(min_bytes).max(1)).collect();
-                assert!(!try_ok(bad_str.clone()), "excluded char must be rejected");
-                assert!(!schema.denotes_str(&bad_str));
-            }
-        } else if charset.is_empty() {
-            assert_eq!(
-                try_ok(String::new()),
-                schema.denotes_str(""),
-                "schema empty string must be accepted"
-            );
-        } else {
-            return false;
-        }
+    let Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque: false } =
+        *schema
+    else {
+        return false;
+    };
+    if charset.is_empty() {
+        assert_eq!(
+            try_ok(String::new()),
+            schema.denotes_str(""),
+            "schema empty string must be accepted"
+        );
         return true;
     }
-    false
+    let alphabet = charset.ascii_chars();
+    let good = alphabet
+        .iter()
+        .copied()
+        .find(|c| !c.is_whitespace())
+        .or_else(|| alphabet.first().copied())
+        .unwrap_or('é');
+    let narrow = good.len_utf8();
+    let wide = if charset.allow_non_ascii { 4 } else { 1 };
+    let lo = min_chars.max(min_bytes.div_ceil(wide));
+    let hi = crate::algebra::schema::min_opt(max_chars, max_bytes.map(|n| n / narrow));
+
+    let mut ran = false;
+    let mut seen = Vec::new();
+    let mut check = |chars: usize, bytes: usize, reason: &str| {
+        if !seen.contains(&(chars, bytes)) {
+            let Some(value) = synthesize_utf8_str(chars, bytes, good, "") else { return };
+            seen.push((chars, bytes));
+            ran = true;
+            let expected = schema.denotes_str(&value);
+            assert_eq!(try_ok(value), expected, "{reason} ({chars} chars, {bytes} bytes)");
+        }
+    };
+    for (chars, reason) in boundary_lengths(lo, hi) {
+        let bytes = min_bytes.clamp(chars.saturating_mul(narrow), chars.saturating_mul(wide));
+        check(chars, bytes, reason);
+    }
+    // Keep the ASCII minimum and its neighbor when they fit; otherwise shorten
+    // the narrowest feasible scalar count by one byte.
+    if narrow == 1 && min_bytes > 0 && min_bytes >= min_chars {
+        if max_chars.is_some_and(|max| min_bytes > max) {
+            check(lo, min_bytes - 1, "min - 1 must be rejected");
+        } else {
+            check(min_bytes, min_bytes, "minimum must be accepted");
+            check(min_bytes - 1, min_bytes - 1, "min - 1 must be rejected");
+        }
+    }
+
+    if let Some(bad) = ['\0', '\x01', '!', '@', '#'].into_iter().find(|&ch| !charset.contains(ch)) {
+        let count = min_chars.max(min_bytes).max(1);
+        let bytes = count.saturating_mul(bad.len_utf8());
+        if let Some(repeated) = synthesize_utf8_str(count, bytes, bad, "") {
+            ran = true;
+            assert!(!try_ok(repeated), "excluded char must be rejected");
+        }
+    }
+    ran
 }
 
 impl BoundaryProbe for String {
@@ -2879,7 +2873,8 @@ where
 
 /// Assert the boundary test matrix (`min`, `min - 1`, `max`, `max + 1`,
 /// midpoint, and excluded character classes) derived directly from
-/// [`DomainType::schema`]. Use [`try_assert_boundaries`] to detect skipped checks.
+/// [`DomainType::schema`]. String probes that cannot reserve their bytes are skipped.
+/// Use [`try_assert_boundaries`] to detect skipped checks.
 pub fn assert_boundaries<D>()
 where
     D: DomainType,
@@ -3550,6 +3545,35 @@ mod test_support {
             });
             (seen.into_inner(), result)
         }
+    }
+
+    pub fn huge_bounds(min: usize) {
+        let schema = Schema::Str {
+            min_chars: min,
+            max_chars: Some(usize::MAX),
+            min_bytes: 0,
+            max_bytes: None,
+            charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
+            opaque: false,
+        };
+        let mut probes = Vec::new();
+        let mut probe = |s: String| {
+            let accepted = s.chars().count() >= min && s.chars().all(|c| !c.is_ascii());
+            probes.push(s);
+            accepted
+        };
+        assert!(super::assert_str_boundaries_impl(&schema, &mut probe));
+        let impossible = Schema::Str {
+            min_chars: usize::MAX,
+            max_chars: Some(usize::MAX),
+            min_bytes: 1,
+            max_bytes: None,
+            charset: CharSet { ascii_mask: 0, allow_non_ascii: true },
+            opaque: false,
+        };
+        assert!(!super::assert_str_boundaries_impl(&impossible, &mut probe));
+        assert_eq!(probes[0], "é".repeat(min));
+        assert_eq!(probes.last().unwrap().as_bytes().last(), Some(&0));
     }
 }
 
@@ -6022,6 +6046,12 @@ mod tests {
         };
         use crate::algebra::Schema;
         use crate::kernel::{DomainType, Predicate, Refined, Value};
+
+        #[test]
+        fn huge_bounds() {
+            super::super::test_support::huge_bounds(0);
+            super::super::test_support::huge_bounds(2);
+        }
 
         static UNIT_SEEN: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
         static UNIT_LEN: AtomicUsize = AtomicUsize::new(0);
@@ -10699,6 +10729,14 @@ mod proptests {
         };
         use crate::algebra::Schema;
         use crate::kernel::{DomainType, Predicate, Refined, Value};
+
+        #[test]
+        fn huge_bounds() {
+            super::super::test_support::check(&(0_usize..=4), |n| {
+                super::super::test_support::huge_bounds(n);
+                Ok(())
+            });
+        }
 
         static PROP_MIN: AtomicI32 = AtomicI32::new(0);
         static PROP_MAX: AtomicI32 = AtomicI32::new(0);

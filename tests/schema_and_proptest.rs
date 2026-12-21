@@ -6211,6 +6211,30 @@ mod boundary_matrix {
         }
     }
 
+    fn compare_neighbors(max: usize) {
+        let seen = strings(text(1, max, 7, None, CharSet::ANY));
+        assert!(seen.iter().any(|s| s.chars().count() == 2 && s.len() == 6));
+        for bytes in [2, 3] {
+            let seen = strings(text(3, max, bytes, None, CharSet::ANY));
+            assert!(seen.iter().any(|s| s.is_ascii() && s.len() == 2));
+        }
+        let ascii = strings(text(1, max, 3, None, CharSet::ANY));
+        assert!(ascii.iter().any(|s| s.is_ascii() && s.len() == 2));
+        assert!(ascii.iter().any(|s| s.is_ascii() && s.len() == 3));
+    }
+
+    fn compare_lengths(lo: usize, hi: usize) {
+        let expected: Vec<_> = (0..=hi + 1)
+            .filter(|&n| [lo, hi, lo + (hi - lo) / 2, hi + 1].contains(&n) || n + 1 == lo)
+            .collect();
+        let mut actual: Vec<_> = strings(text(lo, hi, 0, None, CharSet::ANY))
+            .iter()
+            .map(|s| s.chars().count())
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+
     mod tests {
         mod assert_boundaries {
             use super::super::*;
@@ -6250,7 +6274,7 @@ mod boundary_matrix {
                 assert!(!try_assert_boundaries::<OpaqueInt>());
                 assert_eq!(strings(Schema::Opaque), Vec::<String>::new());
                 assert_eq!(strings(text(0, 5, 0, None, CharSet::EMPTY)), [""]);
-                assert_eq!(strings(text(0, 6, 0, None, CharSet::literal('é'))), [] as [String; 0]);
+                assert!(strings(text(1, 5, 0, None, CharSet::literal('é'))).contains(&"é".into()));
                 for (raw, canonical) in [(" ab1 ", "AB1"), ("ab123456", "AB123456")] {
                     assert_eq!(FlightCode::try_new(raw.to_owned()).unwrap().as_inner(), canonical);
                     assert!(<FlightCode as DomainType>::Predicate::check(&raw.to_owned()).is_err());
@@ -6275,6 +6299,50 @@ mod boundary_matrix {
                 }
                 SCHEMA.set(text(0, 5, 0, None, CharSet::EMPTY));
                 assert_boundaries::<Probe<String, Reject>>();
+            }
+
+            #[test]
+            #[should_panic(expected = "midpoint must be accepted")]
+            fn accepts_only_endpoints() {
+                struct Endpoints;
+                impl Predicate<String> for Endpoints {
+                    type Error = ();
+                    fn check(s: &String) -> Result<(), ()> {
+                        matches!(s.chars().count(), 1 | 3).then_some(()).ok_or(())
+                    }
+                }
+                SCHEMA.set(text(1, 3, 0, None, CharSet::ANY));
+                assert_boundaries::<Probe<String, Endpoints>>();
+            }
+
+            #[test]
+            fn short_scalar_intervals() {
+                for lo in 0..=8 {
+                    for hi in lo..=8 {
+                        compare_lengths(lo, hi);
+                    }
+                }
+            }
+
+            #[test]
+            #[should_panic(expected = "min - 1 must be rejected (2 chars, 6 bytes)")]
+            fn accepts_six_bytes_below_seven() {
+                struct TooLoose;
+                impl Predicate<String> for TooLoose {
+                    type Error = ();
+                    fn check(s: &String) -> Result<(), ()> {
+                        ((1..=3).contains(&s.chars().count()) && s.len() >= 6)
+                            .then_some(())
+                            .ok_or(())
+                    }
+                }
+                SCHEMA.set(text(1, 3, 7, None, CharSet::ANY));
+                assert_boundaries::<Probe<String, TooLoose>>();
+            }
+
+            #[test]
+            fn byte_minimum_neighbors() {
+                compare_neighbors(3);
             }
         }
     }
@@ -6304,9 +6372,9 @@ mod boundary_matrix {
                 runner()
                     .run(&(0usize..=8, "[a-z0-9]{3,8}"), |(max, code)| {
                         assert_eq!(strings(text(0, max, 0, None, CharSet::EMPTY)), [""]);
-                        assert_eq!(
-                            strings(text(0, max + 1, 0, None, CharSet::literal('é'))),
-                            [] as [String; 0]
+                        assert!(
+                            strings(text(1, max + 1, 0, None, CharSet::literal('é')))
+                                .contains(&"é".into())
                         );
                         assert_eq!(strings(Schema::Opaque), Vec::<String>::new());
                         assert!(!try_assert_boundaries::<FlightCode>());
@@ -6317,6 +6385,17 @@ mod boundary_matrix {
                             &expected
                         );
                         assert!(<FlightCode as DomainType>::Predicate::check(&expected).is_ok());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+
+            #[test]
+            fn scalar_midpoints_and_neighbors() {
+                runner()
+                    .run(&(0usize..=16, 0usize..=16), |(a, b)| {
+                        compare_lengths(a.min(b), a.max(b));
+                        compare_neighbors(3 + a % 4);
                         Ok(())
                     })
                     .unwrap();
