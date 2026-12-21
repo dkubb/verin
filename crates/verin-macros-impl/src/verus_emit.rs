@@ -3277,8 +3277,16 @@ pub fn emit_map_verus(
     let res_var = binding("res");
     let refined_var = binding("refined");
     let actual_var = binding("actual");
-    let verus_masks =
-        crate::emit_local_masks(&[&m_var, &raw_var, &out_var, &res_var, &refined_var, &actual_var]);
+    let key_var = binding("key");
+    let verus_masks = crate::emit_local_masks(&[
+        &m_var,
+        &raw_var,
+        &out_var,
+        &res_var,
+        &refined_var,
+        &actual_var,
+        &key_var,
+    ]);
     let struct_where = if is_generic {
         crate::extend_where_clause(
             base_where,
@@ -3325,6 +3333,13 @@ pub fn emit_map_verus(
                     ensures
                         #out_var@.dom() == self@.dom(),
                         #out_var@.len() == self@.len(),
+                        forall|#key_var: #key_ty| self@.dom().contains(#key_var) #imp
+                            ::verin::__private::vstd::pervasive::cloned(
+                                self@[#key_var],
+                                #[trigger] #out_var@[#key_var],
+                            ),
+                        ::verin::__private::vstd::pervasive::obeys_clone_eq::<#val_ty>() #imp
+                            #out_var@ == self@,
                 {
                     proof {
                         #key_law

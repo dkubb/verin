@@ -1059,6 +1059,14 @@ verin::verus! {
         cloned.len()
     }
 
+    /// Proves that cloning a bounded numeric map preserves exact map equality.
+    pub fn same_map(map: &SmallMap) -> (out: SmallMap)
+        ensures
+            out@ == map@,
+    {
+        map.clone()
+    }
+
     /// Downstream proof exercising real verified `TotalMap<CabinClass, u32>` O(1) lookup.
     pub fn lookup_cabin_price(prices: &verin::TotalMap<CabinClass, u32>, cabin: CabinClass) -> (out: u32)
         ensures
@@ -1819,6 +1827,18 @@ verin::verus! {
             out <= 16,
     {
         table.len()
+    }
+
+    /// Proves that cloning a generic bounded map preserves the per-key value `cloned` relation.
+    pub fn generic_int_table_clone<V: verin::Value + Clone>(
+        table: &GenericIntTable<V>,
+    ) -> (out: GenericIntTable<V>)
+        ensures
+            out@.dom() == table@.dom(),
+            forall|key: u32| table@.dom().contains(key) ==>
+                vstd::pervasive::cloned(table@[key], #[trigger] out@[key]),
+    {
+        table.clone()
     }
 }
 

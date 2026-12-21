@@ -1359,8 +1359,9 @@ vstd::prelude::verus! {
     impl<K: Value + Clone, V: Value + Clone, const MIN: usize, const MAX: usize>
         Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>
     {
-        /// Verified clone of a `LenEntries` `BTreeMap` carrier preserving
-        /// domain equality and entry-count cardinality.
+        /// Verified clone of a `LenEntries` `BTreeMap` carrier preserving keys,
+        /// per-key value `cloned` relation, and full map equality when
+        /// `obeys_clone_eq::<V>()` holds.
         #[inline]
         pub fn verus_clone_map(&self) -> (out: Self)
             requires
@@ -1368,11 +1369,28 @@ vstd::prelude::verus! {
             ensures
                 out.spec_inner()@.dom() == self.spec_inner()@.dom(),
                 out.spec_inner()@.len() == self.spec_inner()@.len(),
+                forall|key: K| self.spec_inner()@.dom().contains(key) ==>
+                    vstd::pervasive::cloned(
+                        self.spec_inner()@[key],
+                        #[trigger] out.spec_inner()@[key],
+                    ),
+                vstd::pervasive::obeys_clone_eq::<V>() ==>
+                    out.spec_inner()@ == self.spec_inner()@,
         {
             proof {
                 broadcast use vstd::std_specs::btree::group_btree_axioms;
             }
-            Self::from_proven(self.as_inner().clone())
+            let cloned = self.as_inner().clone();
+            proof {
+                assert forall|key: K| self.spec_inner()@.dom().contains(key) implies
+                    vstd::pervasive::cloned(self.spec_inner()@[key], #[trigger] cloned@[key]) by {
+                    assert(cloned@.dom().contains(key));
+                }
+                if vstd::pervasive::obeys_clone_eq::<V>() {
+                    assert(cloned@ =~= self.spec_inner()@);
+                }
+            }
+            Self::from_proven(cloned)
         }
     }
 }
