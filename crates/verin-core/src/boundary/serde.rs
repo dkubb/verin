@@ -831,6 +831,13 @@ where
 ///
 /// `CAP_POLICY` has **no default**: every rule author must make an explicit
 /// boundedness decision.
+///
+/// # Preserving identity
+///
+/// [`Refined<T, P>`] inherits [`WireInjective`] from `T`. When `T` carries
+/// that marker, decoding the serialization of any value accepted by `P` must
+/// either fail or return an equal value (for example, a trimming reader must
+/// reject padded strings in its predicate).
 pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
     /// Wire-ingress `DoS` cap enforced prior to/during deserialization.
     const CAP_POLICY: CapPolicy;
@@ -1686,29 +1693,36 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
     }
 }
 
-/// Marker trait for types whose canonical `serde` wire representation is
-/// injective with respect to `Eq`/`Ord`: distinct Rust values (`a != b`)
-/// serialize to distinct wire values so deserializing a serialized
-/// [`Distinct`] collection never collapses distinct elements into duplicates.
+/// Marker trait for types whose `serde` round-trip preserves identity: when a
+/// value is serialized and decoded back successfully, the decoded value equals
+/// the original. Distinct Rust values (`a != b`) therefore stay distinct, so
+/// deserializing a serialized [`Distinct`] collection never collapses elements
+/// into duplicates. Writing distinct text is not sufficient if decoding
+/// normalizes it.
+///
+/// For [`Refined<T, P>`], this relies on the rule preserving identity as
+/// documented on [`DeserializeRule`].
 ///
 /// Implemented automatically for proved-injective built-in scalars, strings,
 /// `NonZero*`, `Duration`, `IpAddr`/`Ipv4Addr`/`Ipv6Addr`/`SocketAddrV4`,
-/// `Uuid`, `NaiveDate`, `Url`, homogeneous arrays/tuples/collections of
-/// wire-injective types, `Option<T>` when `T: NonNullWire`,
-/// `#[verin::closed_set]` enums, scalar/string/url/uuid/duration
-/// `#[verin::domain]` wrappers, and collection `#[verin::domain]` wrappers
-/// whose carrier is wire-injective.
+/// `Uuid`, `NaiveDate`, `Refined<Url, HttpUrl>`, homogeneous
+/// arrays/tuples/collections of wire-injective types, `Option<T>` when
+/// `T: NonNullWire`, `#[verin::closed_set]` enums, scalar/string/url/uuid/
+/// duration `#[verin::domain]` wrappers, and collection `#[verin::domain]`
+/// wrappers whose carrier is wire-injective.
 ///
 /// Intentionally **not** implemented for:
 /// - `Option<Option<T>>` and `Option<()>` (multiple values collapse to `null`),
 /// - `SocketAddrV6` / `SocketAddr` (human-readable serialization drops `flowinfo`),
+/// - `Url` outside `Refined<Url, HttpUrl>` (it can hold text that re-parsing
+///   changes, such as a `localhost` file host or `..` path segments),
 /// - `rust_decimal::Decimal` (downstream `rust_decimal/serde-float` feature
 ///   unification can switch serialization to lossy `f64`),
 /// - arbitrary user structs (for example structs with `#[serde(skip)]` fields).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not guarantee wire-injective `serde` serialization (`verin::WireInjective`)",
     label = "distinct collection `serde` requires wire-injective elements so serialized values round-trip without collapsing into duplicates",
-    note = "`Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly"
+    note = "`Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, `Url` without `HttpUrl`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when a value that is written and read back is always equal to the original"
 )]
 pub trait WireInjective<Marker = ()> {}
 
@@ -1783,7 +1797,7 @@ impl_non_null_wire!(
 impl_non_null_wire!(chrono::NaiveDate);
 
 #[cfg(feature = "url")]
-impl_non_null_wire!(url::Url);
+impl_non_null_wire!(Refined<url::Url, crate::boundary::url::HttpUrl>);
 
 #[cfg(feature = "uuid")]
 impl_non_null_wire!(uuid::Uuid);
@@ -2938,6 +2952,188 @@ mod test_support {
     };
 
     use crate::primitive::{DistinctChecker, DuplicateError, check_distinct_by};
+
+    #[cfg(feature = "url-serde")]
+    pub mod url_wire {
+        use alloc::collections::{BTreeMap, BTreeSet};
+        use alloc::vec;
+        use alloc::vec::Vec;
+        use core::any::type_name;
+        use core::fmt::Debug;
+        use core::marker::PhantomData;
+
+        use serde::Serialize;
+        use serde::de::DeserializeOwned;
+        use url::Url;
+
+        use crate::boundary::serde::WireInjective;
+        use crate::boundary::url::{HttpUrl, HttpUrlError};
+        use crate::composition::And;
+        use crate::kernel::Refined;
+        use crate::primitive::{Distinct, DuplicateError, LenItems};
+
+        pub type Web = Refined<Url, HttpUrl>;
+
+        struct Probe<T>(PhantomData<T>);
+
+        impl<T: WireInjective> Probe<T> {
+            fn marked() -> bool {
+                true
+            }
+        }
+
+        trait Unmarked {
+            fn marked() -> bool {
+                false
+            }
+        }
+
+        impl<T> Unmarked for Probe<T> {}
+
+        macro_rules! marks {
+            ($($ty:ty),+ $(,)?) => {
+                [$((type_name::<$ty>(), Probe::<$ty>::marked())),+]
+            };
+        }
+
+        fn paired_with<'a>(
+            marks: &'a [(&'static str, bool)],
+            marked: bool,
+        ) -> Vec<&'a (&'static str, bool)> {
+            marks.iter().filter(|mark| mark.1 == marked).collect()
+        }
+
+        pub fn web_without_host(path: &str) -> Url {
+            let mut url = Url::parse(&alloc::format!("file://server{path}")).unwrap();
+            url.set_host(None).unwrap();
+            url.set_scheme("http").unwrap();
+            url
+        }
+
+        #[cfg(unix)]
+        pub fn web_from_path(path: &str) -> Url {
+            let mut url = Url::from_file_path(path).unwrap();
+            url.set_host(Some("example.org")).unwrap();
+            url.set_scheme("http").unwrap();
+            url
+        }
+
+        fn check_json<T>(value: &T, text: &str, read: &T, again: &str)
+        where
+            T: Serialize + DeserializeOwned + PartialEq + Debug,
+        {
+            assert_eq!(serde_json::to_string(value).unwrap(), text);
+            let back: T = serde_json::from_str(text).unwrap();
+            assert_eq!(&back, read);
+            assert_eq!(serde_json::to_string(&back).unwrap(), again);
+        }
+
+        pub fn check_raw_pair(url: &Url, other: &Url, read: &Url) {
+            assert_ne!(url, other);
+            let merges = read == url;
+            let list = |urls: [&Url; 2]| alloc::format!("[\"{}\",\"{}\"]", urls[0], urls[1]);
+            for (pair, back) in [([url, other], [url, read]), ([other, url], [read, url])] {
+                let (text, again) = (list(pair), list(back));
+                let (pair, back) = (pair.map(Url::clone), back.map(Url::clone));
+                check_json(&pair, &text, &back, &again);
+                check_json(&Vec::from(pair.clone()), &text, &Vec::from(back.clone()), &again);
+                check_json(&pair.clone().map(Some), &text, &back.clone().map(Some), &again);
+                check_json(&<(Url, Url)>::from(pair.clone()), &text, &back.clone().into(), &again);
+
+                assert!(Refined::<_, Distinct>::try_new(Vec::from(pair)).is_ok());
+                assert_eq!(
+                    Refined::<_, Distinct>::try_new(Vec::from(back)).err(),
+                    merges.then_some(DuplicateError { index: 1 })
+                );
+            }
+
+            let (low, high) = if url < other { (url, other) } else { (other, url) };
+            let kept = if merges { vec![url] } else { vec![low, high] };
+            let set = |urls: &[&Url]| urls.iter().copied().cloned().collect::<BTreeSet<Url>>();
+            let set_text = |urls: &[&Url]| {
+                let quoted: Vec<_> = urls.iter().map(|url| alloc::format!("\"{url}\"")).collect();
+                alloc::format!("[{}]", quoted.join(","))
+            };
+            assert_eq!(set(&kept).len(), if merges { 1 } else { 2 });
+            check_json(&set(&[low, high]), &list([low, high]), &set(&kept), &set_text(&kept));
+
+            for (first, last) in [(1_u8, 2_u8), (2, 1)] {
+                let map = BTreeMap::from([(low.clone(), first), (high.clone(), last)]);
+                assert_eq!(map.len(), 2);
+                let text = alloc::format!("{{\"{low}\":{first},\"{high}\":{last}}}");
+                let (left, again) = if merges {
+                    let left = BTreeMap::from([(url.clone(), last)]);
+                    (left, alloc::format!("{{\"{url}\":{last}}}"))
+                } else {
+                    (map.clone(), text.clone())
+                };
+                check_json(&map, &text, &left, &again);
+                check_json(
+                    &vec![map, BTreeMap::new()],
+                    &alloc::format!("[{text},{{}}]"),
+                    &vec![left, BTreeMap::new()],
+                    &alloc::format!("[{again},{{}}]"),
+                );
+            }
+        }
+
+        pub fn check_raw_unmarked() {
+            let marks = marks!(
+                Option<()>,
+                Url,
+                &Url,
+                Option<Url>,
+                Vec<Url>,
+                Vec<Option<Url>>,
+                [Url; 2],
+                (Url, Url),
+                BTreeSet<Url>,
+                BTreeMap<Url, u8>,
+                BTreeMap<u8, Url>,
+                Vec<BTreeMap<Url, u8>>,
+                Refined<Url, ()>,
+                Refined<Vec<Url>, LenItems<0, 2>>,
+            );
+            assert_eq!(paired_with(&marks, true), Vec::<&(&str, bool)>::new());
+        }
+
+        fn check_kept<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: &T) {
+            let text = serde_json::to_string(value).unwrap();
+            check_json(value, &text, value, &text);
+        }
+
+        pub fn check_web_values(urls: &[Url]) {
+            let mut webs: Vec<Web> =
+                urls.iter().map(|url| Web::try_new(url.clone()).unwrap()).collect();
+            for _ in 0..2 {
+                webs.reverse();
+                let maps = vec![webs.iter().cloned().zip(0_u8..).collect(), BTreeMap::new()];
+                assert_eq!(maps[0].len(), urls.len());
+                let options: Vec<_> = webs.iter().cloned().map(Some).chain([None]).collect();
+                check_kept(&Refined::<_, Distinct>::try_new(webs.clone()).unwrap());
+                check_kept(
+                    &Refined::<_, And<LenItems<0, 8>, Distinct>>::try_new(webs.clone()).unwrap(),
+                );
+                check_kept(&Refined::<_, Distinct>::try_new(options).unwrap());
+                check_kept(&Refined::<_, Distinct>::try_new(maps).unwrap());
+            }
+            let marks = marks!(
+                Web,
+                Option<Web>,
+                Vec<Web>,
+                BTreeSet<Web>,
+                BTreeMap<Web, u8>,
+                Vec<BTreeMap<Web, u8>>,
+            );
+            assert_eq!(paired_with(&marks, false), Vec::<&(&str, bool)>::new());
+        }
+
+        pub fn check_changing(url: &Url, read: &Url) {
+            check_raw_pair(read, url, read);
+            assert_eq!(Web::try_new(url.clone()), Err(HttpUrlError::NotCanonical));
+            check_web_values(core::slice::from_ref(read));
+        }
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TestErr(pub String);
@@ -5085,6 +5281,51 @@ mod tests {
                 assert_eq!(serialize_to_string(&borrowed), "\"hi\"");
                 assert_eq!(serialize_to_string(&boxed), "\"hi\"");
                 assert_eq!(serialize_to_string(&cow), "\"hi\"");
+            }
+
+            #[cfg(feature = "url-serde")]
+            #[test]
+            fn distinct_urls_stay_distinct_after_json() {
+                use alloc::vec;
+
+                use url::Url;
+
+                #[cfg(unix)]
+                use super::super::super::test_support::url_wire::web_from_path;
+                use super::super::super::test_support::url_wire::{
+                    check_changing, check_raw_pair, check_raw_unmarked, check_web_values,
+                    web_without_host,
+                };
+
+                let file = Url::parse("file:///a").unwrap();
+                let urn = Url::parse("urn:a").unwrap();
+                let (mut local, mut server) = (file.clone(), file.clone());
+                local.set_host(Some("localhost")).unwrap();
+                server.set_host(Some("server")).unwrap();
+                check_raw_pair(&file, &local, &file);
+                check_raw_pair(&file, &server, &server);
+
+                let (mut spaced, mut escaped) = (urn.clone(), urn.clone());
+                spaced.set_path("a ");
+                escaped.set_path("a%20");
+                check_raw_pair(&urn, &spaced, &urn);
+                check_raw_pair(&urn, &escaped, &escaped);
+                check_raw_unmarked();
+
+                let read = Url::parse("http://example.org/b").unwrap();
+                check_changing(&web_without_host("/example.org/b"), &read);
+                #[cfg(unix)]
+                check_changing(&web_from_path("/a/../b"), &read);
+
+                let mut webs = vec![Url::parse("http://localhost/a").unwrap()];
+                for (host, path) in [("localhost", "a "), ("localhost", "a%20%20"), ("server", "a")]
+                {
+                    let mut web = webs[0].clone();
+                    web.set_host(Some(host)).unwrap();
+                    web.set_path(path);
+                    webs.push(web);
+                }
+                check_web_values(&webs);
             }
         }
 
@@ -8323,6 +8564,74 @@ mod proptests {
                     prop_assert_eq!(serialize_to_string(&boxed), expected.as_str());
                     prop_assert_eq!(serialize_to_string(&cow), expected.as_str());
                 }
+            }
+
+            #[cfg(feature = "url-serde")]
+            #[test]
+            fn distinct_urls_stay_distinct_after_json() {
+                use alloc::collections::BTreeSet;
+                use alloc::vec::Vec;
+
+                use proptest::test_runner::{Config, TestRunner};
+                use url::Url;
+
+                #[cfg(unix)]
+                use super::super::super::test_support::url_wire::web_from_path;
+                use super::super::super::test_support::url_wire::{
+                    check_changing, check_raw_pair, check_raw_unmarked, check_web_values,
+                    web_without_host,
+                };
+
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                let edits = prop::collection::vec((0_u8..5, "[ -~\té]{0,6}"), 1..=6);
+                runner
+                    .run(&("[a-z0-9]{1,8}", 1_usize..=3, edits), |(id, count, edits)| {
+                        let file = Url::parse(&format!("file:///{id}")).unwrap();
+                        let urn = Url::parse(&format!("urn:{id}")).unwrap();
+                        let (mut local, mut server) = (file.clone(), file.clone());
+                        local.set_host(Some("localhost")).unwrap();
+                        server.set_host(Some("server")).unwrap();
+                        check_raw_pair(&file, &local, &file);
+                        check_raw_pair(&file, &server, &server);
+
+                        let (mut spaced, mut escaped) = (urn.clone(), urn.clone());
+                        spaced.set_path(&format!("{id}{}", " ".repeat(count)));
+                        escaped.set_path(&format!("{id}{}", "%20".repeat(count)));
+                        check_raw_pair(&urn, &spaced, &urn);
+                        check_raw_pair(&urn, &escaped, &escaped);
+                        check_raw_unmarked();
+
+                        let mut web = Url::parse(&format!("http://example.org/{id}")).unwrap();
+                        check_changing(&web_without_host(&format!("/example.org/{id}")), &web);
+                        #[cfg(unix)]
+                        {
+                            let (up, dots) = ("/x".repeat(count), "/..".repeat(count));
+                            check_changing(&web_from_path(&format!("{up}{dots}/{id}")), &web);
+                        }
+
+                        let mut webs = BTreeSet::from([web.clone()]);
+                        for (setter, text) in edits {
+                            match setter {
+                                0 => web.set_path(&text),
+                                1 => web.set_query(Some(&text)),
+                                2 => {
+                                    web.path_segments_mut().unwrap().push(&text);
+                                }
+                                3 => web.set_host(Some("localhost")).unwrap(),
+                                _ => web.set_scheme("https").unwrap(),
+                            }
+                            webs.insert(web.clone());
+                        }
+                        check_web_values(&webs.into_iter().collect::<Vec<_>>());
+                        Ok(())
+                    })
+                    .unwrap();
             }
         }
 

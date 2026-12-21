@@ -1028,6 +1028,8 @@ fn expand_http_url(
             HasUserinfo,
             /// URL contained a `#fragment`.
             HasFragment,
+            /// Parsing the URL's own text fails or produces a different URL.
+            NotCanonical,
         }
 
         #allow_dep
@@ -1044,6 +1046,7 @@ fn expand_http_url(
                         ::verin::HttpUrlError::UnsupportedScheme => Self::UnsupportedScheme,
                         ::verin::HttpUrlError::HasUserinfo => Self::HasUserinfo,
                         ::verin::HttpUrlError::HasFragment => Self::HasFragment,
+                        ::verin::HttpUrlError::NotCanonical => Self::NotCanonical,
                     }
                 }
             }
@@ -1069,6 +1072,10 @@ fn expand_http_url(
                             #fmt_var,
                             "URL must not contain a `#fragment`",
                         ),
+                        Self::NotCanonical => ::core::fmt::Formatter::write_str(
+                            #fmt_var,
+                            "URL must not change when its own text is parsed",
+                        ),
                     }
                 }
             }
@@ -1081,8 +1088,9 @@ fn expand_http_url(
                 ///
                 /// # Errors
                 ///
-                /// Returns an error variant when the URL exceeds 2,048 bytes or violates
-                /// scheme, userinfo, or fragment restrictions.
+                /// Returns an error variant when the URL exceeds 2,048 bytes, violates
+                /// scheme, userinfo, or fragment restrictions, or changes when its own
+                /// text is parsed again.
                 #[inline]
                 #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
                     ::core::result::Result::map_err(
@@ -1513,6 +1521,7 @@ mod tests {
             assert!(url_no_prop.contains(":: verin :: HttpUrl"));
             assert!(url_no_prop.contains("parse_http_url"));
             assert!(url_no_prop.contains("fn host_str"));
+            assert!(url_no_prop.contains("HttpUrlError :: NotCanonical => Self :: NotCanonical"));
             assert!(!url_no_prop.contains("Arbitrary"));
 
             let url_with_prop = expand_boundary_domain(
@@ -2199,6 +2208,9 @@ mod proptests {
                 prop_assert!(url_no_prop.contains(":: verin :: HttpUrl"));
                 prop_assert!(url_no_prop.contains("parse_http_url"));
                 prop_assert!(url_no_prop.contains("fn host_str"));
+                prop_assert!(
+                    url_no_prop.contains("HttpUrlError :: NotCanonical => Self :: NotCanonical")
+                );
                 prop_assert!(!url_no_prop.contains("Arbitrary"));
 
                 let url_with_prop = expand_boundary_domain(

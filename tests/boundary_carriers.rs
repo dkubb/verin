@@ -161,6 +161,17 @@ fn url_domain_macro() {
     assert_eq!("ftp://example.com".parse::<Hook>(), Err(HookError::UnsupportedScheme));
     assert_eq!("https://u:p@example.com".parse::<Hook>(), Err(HookError::HasUserinfo));
     assert_eq!("https://example.com#x".parse::<Hook>(), Err(HookError::HasFragment));
+
+    // A hostless file URL switched to https re-parses with a different host.
+    let mut changing = Url::parse("file://server/example.com/b").unwrap();
+    changing.set_host(None).unwrap();
+    changing.set_scheme("https").unwrap();
+    assert_eq!(changing.as_str(), "https:///example.com/b");
+    let err = Hook::try_new(changing).unwrap_err();
+    assert_eq!(err, HookError::NotCanonical);
+    assert_eq!(err.to_string(), "URL must not change when its own text is parsed");
+    let read: Hook = "https:///example.com/b".parse().unwrap();
+    assert_eq!(read.as_inner().as_str(), "https://example.com/b");
 }
 
 #[cfg(feature = "uuid")]
