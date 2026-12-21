@@ -838,9 +838,30 @@ where
 /// that marker, decoding the serialization of any value accepted by `P` must
 /// either fail or return an equal value (for example, a trimming reader must
 /// reject padded strings in its predicate).
+///
+/// # Joining string readers
+///
+/// [`And`] normally delegates decoding to whichever side declares the tighter
+/// cap. The hidden constant `STR_READER` allows a string rule to expose a plain
+/// capped reader that `And` may join with another rule's reader so the enforced
+/// cap matches the intersected length set. [`StrRule`] sets it; custom rules
+/// may omit it. A rule that sets `STR_READER` guarantees that:
+///
+/// - The reader's length set includes every value accepted by [`Predicate::check`].
+/// - Within the cap, the reader accepts the same inputs and returns the same
+///   values as [`Self::deserialize_raw`], [`Self::deserialize_raw_labeled`],
+///   and [`Self::deserialize_raw_field_label`].
+///
+/// Beside a rule without `STR_READER`, `And` falls back to comparing and
+/// enforcing each side's declared cap.
 pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
     /// Wire-ingress `DoS` cap enforced prior to/during deserialization.
     const CAP_POLICY: CapPolicy;
+
+    /// Optional plain capped string reader that [`And`] may join with another
+    /// rule's reader. See the trait documentation for the soundness contract.
+    #[doc(hidden)]
+    const STR_READER: Option<StrReader<T>> = None;
 
     /// Deserialize the raw carrier `T` while enforcing [`Self::CAP_POLICY`].
     ///
@@ -880,6 +901,40 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
     }
 }
 
+/// Plain capped string reader exposed by [`StrRule`] and joined by [`And`].
+///
+/// Joining two `StrReader`s intersects their length summaries so the wire cap
+/// enforced during deserialization matches the reported `CAP_POLICY`.
+#[doc(hidden)]
+pub struct StrReader<T> {
+    lens: StrLenCap,
+    declared: StrCap,
+    cap: StrCap,
+    finish: fn(String) -> T,
+}
+
+impl<T> StrReader<T> {
+    const fn and(self, other: &Self) -> Self {
+        let lens = self.lens.intersect(other.lens);
+        let declared = self.declared.tightest(other.declared);
+        let cap = declared.tightest(lens.into_str_cap());
+        Self { lens, declared, cap, finish: self.finish }
+    }
+
+    const fn at_declared_cap(self) -> Self {
+        Self { cap: self.declared, ..self }
+    }
+
+    #[inline]
+    fn read<'de, D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<T, D::Error> {
+        deserialize_capped_string_with_label(deserializer, self.cap, label).map(self.finish)
+    }
+}
+
 /// Sound compile-time length-set summary carried by [`StrCapPolicy`] so
 /// conjunctions (`And`) eliminate infeasible byte-length alternatives (such as
 /// `{1, 128} ∩ {130, 1} = {1}` or `([1..=2] ∪ [8..=9]) ∩ {1, 7} = {1}`) before
@@ -888,6 +943,11 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
 /// Up to 4 disjoint byte-length intervals are preserved exactly; unions with
 /// more than 4 disjoint byte intervals or disjoint character intervals
 /// conservatively merge gaps so caps always remain sound upper bounds.
+///
+/// Conjunctions retain both byte and character constraints together so
+/// grouping of single byte intervals, byte pairs, and character intervals does
+/// not affect the resulting cap. Disjunctions reduce to a single unit while
+/// remaining sound upper bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrLenCap {
     /// Explicitly unbounded string predicate.
@@ -916,6 +976,18 @@ pub enum StrLenCap {
         min: usize,
         /// Maximum admitted Unicode scalar count.
         max: usize,
+    },
+    /// Joint byte-length intervals and Unicode scalar count interval that must
+    /// both hold simultaneously.
+    BytesAndChars {
+        /// Number of active intervals in `ranges[..count as usize]`.
+        count: u8,
+        /// Active inclusive `(min, max)` byte-length intervals sorted ascending.
+        ranges: [(usize, usize); 4],
+        /// Minimum admitted Unicode scalar count.
+        min_chars: usize,
+        /// Maximum admitted Unicode scalar count.
+        max_chars: usize,
     },
 }
 
@@ -1028,16 +1100,17 @@ const fn merge_byte_ranges(mut raw: [(usize, usize); 8], raw_len: usize) -> StrL
         }
         merged_len -= 1;
     }
-    if merged_len == 1 {
-        StrLenCap::BytesRange { min: merged[0].0, max: merged[0].1 }
-    } else if merged_len == 2 && merged[0].0 == merged[0].1 && merged[1].0 == merged[1].1 {
-        StrLenCap::BytesPair(merged[0].0, merged[1].0)
+    #[allow(clippy::cast_possible_truncation)]
+    from_byte_ranges([merged[0], merged[1], merged[2], merged[3]], merged_len as u8)
+}
+
+const fn from_byte_ranges(ranges: [(usize, usize); 4], count: u8) -> StrLenCap {
+    if count == 1 {
+        StrLenCap::BytesRange { min: ranges[0].0, max: ranges[0].1 }
+    } else if count == 2 && ranges[0].0 == ranges[0].1 && ranges[1].0 == ranges[1].1 {
+        StrLenCap::BytesPair(ranges[0].0, ranges[1].0)
     } else {
-        #[allow(clippy::cast_possible_truncation)]
-        StrLenCap::BytesIntervals {
-            count: merged_len as u8,
-            ranges: [merged[0], merged[1], merged[2], merged[3]],
-        }
+        StrLenCap::BytesIntervals { count, ranges }
     }
 }
 
@@ -1097,7 +1170,24 @@ impl StrLenCap {
                 Some(BoundedLenCap::BytesIntervals { count, ranges })
             }
             Self::CharsRange { min, max } => Some(BoundedLenCap::CharsRange { min, max }),
+            Self::BytesAndChars { .. } => self.in_one_unit().into_bounded(),
         }
+    }
+
+    const fn units(self) -> (Self, Self) {
+        match self {
+            Self::CharsRange { .. } => (Self::Uncapped, self),
+            Self::BytesAndChars { count, ranges, min_chars, max_chars } => (
+                from_byte_ranges(ranges, count),
+                Self::CharsRange { min: min_chars, max: max_chars },
+            ),
+            bytes => (bytes, Self::Uncapped),
+        }
+    }
+
+    const fn in_one_unit(self) -> Self {
+        let (bytes, chars) = self.units();
+        chars.intersect_in_one_unit(bytes)
     }
     /// Construct a normalized two-element byte-length set `{a, b}`.
     #[must_use]
@@ -1153,12 +1243,34 @@ impl StrLenCap {
                     StrCap::Chars(max)
                 }
             }
+            Self::BytesAndChars { .. } => self.in_one_unit().into_str_cap(),
         }
     }
 
     /// Intersect two length-set summaries under logical conjunction (`And`).
     #[must_use]
     pub const fn intersect(self, other: Self) -> Self {
+        let (left_bytes, left_chars) = self.units();
+        let (right_bytes, right_chars) = other.units();
+        let bytes = left_bytes.intersect_in_one_unit(right_bytes);
+        let chars = left_chars.intersect_in_one_unit(right_chars);
+        let joined = bytes.intersect_in_one_unit(chars);
+        let Self::CharsRange { min: min_chars, max: max_chars } = chars else {
+            return joined;
+        };
+        let kept = if matches!(joined, Self::CharsRange { .. }) { bytes } else { joined };
+        let Some(kept) = kept.into_bounded() else {
+            return joined;
+        };
+        let (ranges, len) = to_byte_ranges(kept);
+        if len == 0 {
+            return EMPTY_STR_LEN_CAP;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        Self::BytesAndChars { count: len as u8, ranges, min_chars, max_chars }
+    }
+
+    const fn intersect_in_one_unit(self, other: Self) -> Self {
         let Some(l) = self.into_bounded() else {
             return other;
         };
@@ -1248,10 +1360,10 @@ impl StrLenCap {
             return Self::Uncapped;
         };
         match (left, right) {
-            (BoundedLenCap::BytesRange { min, max }, _) if min > max => other,
-            (_, BoundedLenCap::BytesRange { min, max }) if min > max => self,
-            (BoundedLenCap::CharsRange { min, max }, _) if min > max => other,
-            (_, BoundedLenCap::CharsRange { min, max }) if min > max => self,
+            (BoundedLenCap::BytesRange { min, max }, _) if min > max => other.in_one_unit(),
+            (_, BoundedLenCap::BytesRange { min, max }) if min > max => self.in_one_unit(),
+            (BoundedLenCap::CharsRange { min, max }, _) if min > max => other.in_one_unit(),
+            (_, BoundedLenCap::CharsRange { min, max }) if min > max => self.in_one_unit(),
             (
                 BoundedLenCap::CharsRange { min: a1, max: b1 },
                 BoundedLenCap::CharsRange { min: a2, max: b2 },
@@ -1346,6 +1458,12 @@ impl<L: StrCapPolicy, R: StrCapPolicy> StrCapPolicy for Or<L, R> {
 
 impl<'de, P: StrCapPolicy> DeserializeRule<'de, String> for StrRule<P> {
     const CAP_POLICY: CapPolicy = P::CAP_POLICY.into_cap_policy();
+    const STR_READER: Option<StrReader<String>> = Some(StrReader {
+        lens: P::LEN_CAP,
+        declared: P::CAP_POLICY,
+        cap: P::CAP_POLICY,
+        finish: core::convert::identity,
+    });
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -1973,22 +2091,71 @@ fn choose_rule_fn<F>(use_left: bool, left: F, right: F) -> F {
     if use_left { left } else { right }
 }
 
+const fn declared_policy<'de, T: Value, P: DeserializeRule<'de, T>>() -> CapPolicy {
+    declared_or(P::STR_READER.as_ref(), P::CAP_POLICY)
+}
+
+const fn declared_or<T>(reader: Option<&StrReader<T>>, custom: CapPolicy) -> CapPolicy {
+    match reader {
+        Some(reader) => reader.declared.into_cap_policy(),
+        None => custom,
+    }
+}
+
+fn reads_left<'de, T, L, R>() -> bool
+where
+    T: Value,
+    L: DeserializeRule<'de, T>,
+    R: DeserializeRule<'de, T>,
+{
+    let left = declared_policy::<T, L>();
+    left.tightest(declared_policy::<T, R>()) == left
+}
+
+fn and_reader<'de, T, L, R>() -> Option<StrReader<T>>
+where
+    T: Value,
+    L: DeserializeRule<'de, T>,
+    R: DeserializeRule<'de, T>,
+{
+    <And<L, R> as DeserializeRule<'de, T>>::STR_READER.or_else(|| {
+        choose_rule_fn(reads_left::<T, L, R>(), L::STR_READER, R::STR_READER)
+            .map(StrReader::at_declared_cap)
+    })
+}
+
+fn read_or<'de, T, D: Deserializer<'de>>(
+    reader: Option<StrReader<T>>,
+    deserializer: D,
+    label: FieldLabel<'_>,
+    custom: &dyn Fn(D) -> Result<T, D::Error>,
+) -> Result<T, D::Error> {
+    match reader {
+        Some(reader) => reader.read(deserializer, label),
+        None => custom(deserializer),
+    }
+}
+
 impl<'de, T, L, R> DeserializeRule<'de, T> for And<L, R>
 where
     T: Value,
     L: DeserializeRule<'de, T>,
     R: DeserializeRule<'de, T>,
 {
-    const CAP_POLICY: CapPolicy = L::CAP_POLICY.tightest(R::CAP_POLICY);
+    const CAP_POLICY: CapPolicy = match Self::STR_READER {
+        Some(reader) => reader.cap.into_cap_policy(),
+        None => declared_policy::<T, L>().tightest(declared_policy::<T, R>()),
+    };
+    const STR_READER: Option<StrReader<T>> = match (L::STR_READER, R::STR_READER) {
+        (Some(left), Some(right)) => Some(left.and(&right)),
+        _ => None,
+    };
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
-        let decode: fn(D) -> Result<T, D::Error> = choose_rule_fn(
-            L::CAP_POLICY.tightest(R::CAP_POLICY) == L::CAP_POLICY,
-            L::deserialize_raw,
-            R::deserialize_raw,
-        );
-        decode(deserializer)
+        let decode: fn(D) -> Result<T, D::Error> =
+            choose_rule_fn(reads_left::<T, L, R>(), L::deserialize_raw, R::deserialize_raw);
+        read_or(and_reader::<T, L, R>(), deserializer, FieldLabel::None, &decode)
     }
 
     #[inline]
@@ -1997,11 +2164,13 @@ where
         label: Option<&'static str>,
     ) -> Result<T, D::Error> {
         let decode: fn(D, Option<&'static str>) -> Result<T, D::Error> = choose_rule_fn(
-            L::CAP_POLICY.tightest(R::CAP_POLICY) == L::CAP_POLICY,
+            reads_left::<T, L, R>(),
             L::deserialize_raw_labeled,
             R::deserialize_raw_labeled,
         );
-        decode(deserializer, label)
+        read_or(and_reader::<T, L, R>(), deserializer, FieldLabel::from_opt(label), &|de| {
+            decode(de, label)
+        })
     }
 
     #[inline]
@@ -2010,11 +2179,11 @@ where
         label: FieldLabel<'_>,
     ) -> Result<T, D::Error> {
         let decode: fn(D, FieldLabel<'_>) -> Result<T, D::Error> = choose_rule_fn(
-            L::CAP_POLICY.tightest(R::CAP_POLICY) == L::CAP_POLICY,
+            reads_left::<T, L, R>(),
             L::deserialize_raw_field_label,
             R::deserialize_raw_field_label,
         );
-        decode(deserializer, label)
+        read_or(and_reader::<T, L, R>(), deserializer, label, &|de| decode(de, label))
     }
 }
 
@@ -2951,7 +3120,15 @@ mod test_support {
         self, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor,
     };
 
-    use crate::primitive::{DistinctChecker, DuplicateError, check_distinct_by};
+    use super::{
+        CapPolicy, DeserializeRule, FieldLabel, StrCap, StrCapPolicy, StrLenCap, StrReader,
+    };
+    use crate::composition::{And, Or};
+    use crate::kernel::Predicate;
+    use crate::primitive::{
+        DistinctChecker, DuplicateError, LenBytes, LenBytesEither, LenChars, NonEmpty, StrRule,
+        check_distinct_by,
+    };
 
     #[cfg(feature = "url-serde")]
     pub mod url_wire {
@@ -3166,6 +3343,261 @@ mod test_support {
         }
     }
     impl super::WireKeyPreserving<u8> for SelfKey {}
+
+    pub const fn both<const N: usize>(
+        ranges: [(usize, usize); N],
+        min_chars: usize,
+        max_chars: usize,
+    ) -> StrLenCap {
+        let mut all = [(0, 0); 4];
+        let mut count = 0_u8;
+        while (count as usize) < N {
+            all[count as usize] = ranges[count as usize];
+            count += 1;
+        }
+        StrLenCap::BytesAndChars { count, ranges: all, min_chars, max_chars }
+    }
+
+    macro_rules! custom_rule {
+        ($name:ident, $cap:expr, |$text:ident| $valid:expr $(, $map:expr)?) => {
+            pub struct $name;
+
+            impl Predicate<String> for $name {
+                type Error = TestErr;
+
+                fn check($text: &String) -> Result<(), Self::Error> {
+                    $valid.then_some(()).ok_or(TestErr(String::new()))
+                }
+            }
+
+            impl<'de> DeserializeRule<'de, String> for $name {
+                const CAP_POLICY: CapPolicy = $cap.into_cap_policy();
+
+                fn deserialize_raw<D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+                    super::deserialize_capped_string(de, $cap)$(.map($map))?
+                }
+            }
+        };
+    }
+
+    custom_rule!(FourBytes, StrCap::Bytes(4), |text| text.len() <= 4);
+    custom_rule!(
+        TrimFour,
+        StrCap::Bytes(4),
+        |text| text.len() <= 4 && text.trim() == text,
+        |raw| raw.trim().into()
+    );
+    custom_rule!(Open, StrCap::Uncapped, |_text| true);
+
+    type OneOrFour = StrRule<LenBytesEither<1, 4>>;
+
+    pub struct Borrowed;
+
+    impl Predicate<String> for Borrowed {
+        type Error = <OneOrFour as Predicate<String>>::Error;
+
+        fn check(text: &String) -> Result<(), Self::Error> {
+            OneOrFour::check(text)
+        }
+    }
+
+    impl<'de> DeserializeRule<'de, String> for Borrowed {
+        const CAP_POLICY: CapPolicy = <OneOrFour as DeserializeRule<'de, String>>::CAP_POLICY;
+        const STR_READER: Option<StrReader<String>> =
+            <OneOrFour as DeserializeRule<'de, String>>::STR_READER;
+
+        fn deserialize_raw<D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+            OneOrFour::deserialize_raw(de)
+        }
+    }
+
+    fn has_length(text: &str, min: usize, max: usize) -> Result<(), TestErr> {
+        if (min..=max).contains(&text.len()) { Ok(()) } else { Err(TestErr("length".into())) }
+    }
+
+    macro_rules! str_policy {
+        ($name:ident, $longest:literal, $cap:expr, $lens:expr) => {
+            pub struct $name;
+
+            impl Predicate<str> for $name {
+                type Error = TestErr;
+
+                fn check(text: &str) -> Result<(), Self::Error> {
+                    has_length(text, 1, $longest)
+                }
+            }
+
+            impl StrCapPolicy for $name {
+                const CAP_POLICY: StrCap = $cap;
+                const LEN_CAP: StrLenCap = $lens;
+            }
+        };
+    }
+
+    str_policy!(OneByte, 1, StrCap::Uncapped, StrLenCap::BytesRange { min: 1, max: 1 });
+    str_policy!(Short, 4, StrCap::Bytes(4), StrLenCap::BytesRange { min: 1, max: 9 });
+
+    pub trait EntryPoint {
+        fn read<P: for<'de> DeserializeRule<'de, String>>(text: &str) -> Result<String, TestErr>;
+    }
+    pub struct Raw;
+    pub struct Labeled;
+    pub struct FieldLabeled;
+
+    impl EntryPoint for Raw {
+        fn read<P: for<'de> DeserializeRule<'de, String>>(text: &str) -> Result<String, TestErr> {
+            P::deserialize_raw(IntoDeserializer::<TestErr>::into_deserializer(text))
+        }
+    }
+    impl EntryPoint for Labeled {
+        fn read<P: for<'de> DeserializeRule<'de, String>>(text: &str) -> Result<String, TestErr> {
+            P::deserialize_raw_labeled(
+                IntoDeserializer::<TestErr>::into_deserializer(text),
+                Some("s"),
+            )
+        }
+    }
+    impl EntryPoint for FieldLabeled {
+        fn read<P: for<'de> DeserializeRule<'de, String>>(text: &str) -> Result<String, TestErr> {
+            P::deserialize_raw_field_label(
+                IntoDeserializer::<TestErr>::into_deserializer(text),
+                FieldLabel::Single("s"),
+            )
+        }
+    }
+
+    pub type Split = And<StrRule<LenBytesEither<1, 4096>>, StrRule<LenBytesEither<1, 8192>>>;
+    type Low = StrRule<LenBytesEither<6, 20>>;
+    type High = StrRule<LenBytesEither<6, 24>>;
+    type Few = StrRule<LenChars<2, 4>>;
+    type OneChar = StrRule<LenChars<1, 1>>;
+    type Nine = StrRule<LenBytes<1, 9>>;
+
+    pub struct Outcome {
+        pub reported: CapPolicy,
+        pub expected: CapPolicy,
+        pub read: bool,
+        pub accepted: bool,
+        pub holds: bool,
+    }
+
+    pub fn and_combinations<E: EntryPoint>(text: &str) -> Vec<Outcome> {
+        fn holds<P: Predicate<String>>(text: &str) -> bool {
+            P::check(&text.into()).is_ok()
+        }
+        fn one<E: EntryPoint, P: for<'de> DeserializeRule<'de, String>>(
+            text: &str,
+            expected: CapPolicy,
+            holds: bool,
+        ) -> Outcome {
+            let raw = E::read::<P>(text);
+            Outcome {
+                reported: P::CAP_POLICY,
+                expected,
+                read: raw.is_ok(),
+                accepted: raw.is_ok_and(|raw| P::check(&raw).is_ok()),
+                holds,
+            }
+        }
+        fn case<E, L, R>(text: &str, expected: CapPolicy) -> Outcome
+        where
+            E: EntryPoint,
+            L: for<'de> DeserializeRule<'de, String>,
+            R: for<'de> DeserializeRule<'de, String>,
+        {
+            one::<E, And<L, R>>(text, expected, holds::<L>(text) & holds::<R>(text))
+        }
+        type OneOrTwo = StrRule<LenBytesEither<1, 2>>;
+        type OneOrNine = StrRule<LenBytesEither<1, 9>>;
+
+        let bytes = CapPolicy::StrBytes;
+        let free = CapPolicy::Uncapped;
+        alloc::vec![
+            case::<E, Low, High>(text, bytes(6)),
+            case::<E, High, Low>(text, bytes(6)),
+            case::<E, Few, Low>(text, bytes(6)),
+            case::<E, And<Low, Few>, High>(text, bytes(6)),
+            case::<E, High, And<Few, Low>>(text, bytes(6)),
+            case::<E, And<Few, Low>, StrRule<NonEmpty>>(text, bytes(6)),
+            case::<E, StrRule<NonEmpty>, And<Low, Few>>(text, bytes(6)),
+            case::<E, StrRule<OneByte>, StrRule<NonEmpty>>(text, bytes(1)),
+            case::<E, StrRule<Short>, Nine>(text, bytes(4)),
+            case::<E, Nine, StrRule<Short>>(text, bytes(4)),
+            case::<E, OneChar, Nine>(text, CapPolicy::StrChars(1)),
+            case::<E, Nine, OneChar>(text, CapPolicy::StrChars(1)),
+            case::<E, FourBytes, Low>(text, bytes(4)),
+            case::<E, Low, FourBytes>(text, bytes(4)),
+            case::<E, FourBytes, And<Low, High>>(text, bytes(4)),
+            case::<E, And<Low, High>, FourBytes>(text, bytes(4)),
+            case::<E, And<FourBytes, Low>, High>(text, bytes(4)),
+            case::<E, FourBytes, OneOrTwo>(text, bytes(2)),
+            case::<E, OneOrTwo, FourBytes>(text, bytes(2)),
+            case::<E, Open, And<Low, High>>(text, bytes(20)),
+            case::<E, And<Low, High>, Open>(text, bytes(20)),
+            case::<E, Open, StrRule<OneByte>>(text, free),
+            case::<E, StrRule<OneByte>, Open>(text, free),
+            case::<E, And<Open, And<Low, High>>, FourBytes>(text, bytes(4)),
+            one::<E, Borrowed>(text, bytes(4), holds::<Borrowed>(text)),
+            case::<E, Borrowed, OneOrNine>(text, bytes(1)),
+            case::<E, OneOrNine, Borrowed>(text, bytes(1)),
+            case::<E, Borrowed, StrRule<LenBytesEither<2, 9>>>(text, bytes(0)),
+            case::<E, Borrowed, Open>(text, bytes(4)),
+        ]
+    }
+
+    pub fn check_and_reader<E: EntryPoint>(label: &str) {
+        type Four = StrRule<LenBytes<1, 4>>;
+        type One = StrRule<LenBytes<1, 1>>;
+        type Clauses = And<And<LenBytes<1, 4096>, LenChars<1024, 1024>>, LenChars<2048, 2048>>;
+        type OnlyOne = StrRule<Or<Clauses, LenBytes<1, 1>>>;
+
+        let over = alloc::format!("{label}string byte length exceeds ingress cap");
+        assert_eq!(E::read::<Split>("a").unwrap(), "a");
+        assert_eq!(E::read::<Split>("ab").unwrap_err().0, over);
+        let many = alloc::format!("{label}string character count exceeds ingress cap");
+        assert_eq!(E::read::<And<OneChar, Nine>>("🍋").unwrap(), "🍋");
+        assert_eq!(E::read::<And<Nine, OneChar>>("🍋").unwrap(), "🍋");
+        assert_eq!(E::read::<And<OneChar, Nine>>("ab").unwrap_err().0, many);
+        assert_eq!(E::read::<And<Nine, OneChar>>("ab").unwrap_err().0, many);
+        assert_eq!(E::read::<And<TrimFour, Split>>(" q").unwrap(), "q");
+        assert_eq!(E::read::<And<Split, TrimFour>>(" q").unwrap(), "q");
+        assert_eq!(E::read::<And<And<Open, Split>, TrimFour>>(" q").unwrap(), "q");
+        assert_eq!(E::read::<And<TrimFour, One>>(" q").unwrap_err().0, over);
+        assert_eq!(E::read::<And<One, TrimFour>>(" q").unwrap_err().0, over);
+        assert_eq!(E::read::<And<TrimFour, OnlyOne>>(" q").unwrap_err().0, over);
+        assert_eq!(E::read::<And<OnlyOne, TrimFour>>(" q").unwrap_err().0, over);
+        assert_eq!(E::read::<And<TrimFour, Four>>(" abc").unwrap(), "abc");
+        assert_eq!(E::read::<And<Four, TrimFour>>(" abc").unwrap(), " abc");
+        assert!(E::read::<And<TrimFour, Four>>(" abcd").is_err());
+        assert_eq!(E::read::<And<Four, TrimFour>>(" abcd").unwrap_err().0, over);
+        assert!(E::read::<TrimFour>("🍋 ").is_err());
+        assert_eq!(E::read::<TrimFour>("🍋").unwrap(), "🍋");
+        assert!(TrimFour::check(&" q".into()).is_err());
+        assert!(TrimFour::check(&"q".into()).is_ok());
+        assert!(TrimFour::check(&"abcde".into()).is_err());
+        assert_eq!(E::read::<And<Open, Split>>("ab").unwrap(), "ab");
+        assert_eq!(E::read::<And<Split, Open>>(&"a".repeat(4097)).unwrap_err().0, over);
+
+        for text in ["", "a", "ab", "abcd", "abcde", "abcdef", "abcdefg", "🍋", "🍋🍋🍋🍋🍋🍋"]
+        {
+            for outcome in and_combinations::<E>(text) {
+                assert_eq!(outcome.reported, outcome.expected);
+                assert_eq!(outcome.read, outcome.reported.admits(text));
+                assert_eq!(outcome.accepted, outcome.holds);
+            }
+        }
+    }
+
+    impl CapPolicy {
+        #[must_use]
+        pub(super) fn admits(self, text: &str) -> bool {
+            match self {
+                Self::StrBytes(max) => text.len() <= max,
+                Self::StrChars(max) => text.chars().count() <= max,
+                other => other == Self::Uncapped,
+            }
+        }
+    }
 
     pub struct OwnedStringDe(pub String);
 
@@ -3972,6 +4404,7 @@ mod tests {
         }
 
         mod into_str_cap {
+            use super::super::super::test_support::both;
             use super::super::super::{StrCap, StrLenCap};
 
             #[test]
@@ -4024,10 +4457,27 @@ mod tests {
                     StrCap::Bytes(0)
                 );
             }
+
+            #[test]
+            fn projects_tighter_unit_over_reachable_intervals() {
+                assert_eq!(both([(1, 1), (128, 128)], 1, 4).into_str_cap(), StrCap::Bytes(1));
+                assert_eq!(both([(1, 2), (8, 9)], 3, 3).into_str_cap(), StrCap::Bytes(9));
+                assert_eq!(both([(1, 2)], 3, 3).into_str_cap(), StrCap::Bytes(0));
+                assert_eq!(both([(1, 16)], 1, 4).into_str_cap(), StrCap::Bytes(16));
+                assert_eq!(both([(1, 17)], 1, 4).into_str_cap(), StrCap::Chars(4));
+                assert_eq!(both([(16, 17)], 1, 4).into_str_cap(), StrCap::Chars(4));
+            }
         }
 
         mod intersect {
-            use super::super::super::{StrCap, StrLenCap};
+            use alloc::format;
+            use alloc::string::String;
+
+            use super::super::super::test_support::both;
+            use super::super::super::{DeserializeRule, StrCap, StrCapPolicy, StrLenCap};
+            use crate::composition::{And, Or};
+            use crate::kernel::Refined;
+            use crate::primitive::{LenBytes, LenBytesEither, LenChars, StrRule};
 
             #[test]
             #[allow(clippy::too_many_lines)]
@@ -4087,45 +4537,59 @@ mod tests {
                 );
                 assert_eq!(StrLenCap::bytes_pair(11, 20).intersect(br), empty);
                 // Pair vs CharsRange (including singleton and empty CharsRange)
-                assert_eq!(StrLenCap::bytes_pair(2, 16).intersect(cr), StrLenCap::BytesPair(2, 16));
+                assert_eq!(
+                    StrLenCap::bytes_pair(2, 16).intersect(cr),
+                    both([(2, 2), (16, 16)], 1, 4)
+                );
                 assert_eq!(
                     StrLenCap::bytes_pair(2, 6).intersect(StrLenCap::CharsRange { min: 2, max: 2 }),
-                    StrLenCap::BytesPair(2, 6)
+                    both([(2, 2), (6, 6)], 2, 2)
                 );
-                assert_eq!(
-                    cr.intersect(StrLenCap::bytes_pair(1, 128)),
-                    StrLenCap::BytesRange { min: 1, max: 1 }
-                );
+                assert_eq!(cr.intersect(StrLenCap::bytes_pair(1, 128)), both([(1, 1)], 1, 4));
                 assert_eq!(
                     StrLenCap::bytes_pair(1, 128)
                         .intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
                     empty
                 );
                 // BytesRange vs CharsRange (including singletons, exact boundary eff_min==eff_max, and empty inputs)
-                assert_eq!(br.intersect(cr), StrLenCap::BytesRange { min: 2, max: 10 });
-                assert_eq!(cr.intersect(br), StrLenCap::BytesRange { min: 2, max: 10 });
+                assert_eq!(br.intersect(cr), both([(2, 10)], 1, 4));
+                assert_eq!(cr.intersect(br), both([(2, 10)], 1, 4));
                 assert_eq!(
-                    StrLenCap::BytesRange { min: 4, max: 4 }.intersect(cr),
-                    StrLenCap::BytesRange { min: 4, max: 4 }
+                    br.intersect(StrLenCap::CharsRange { min: 0, max: 2 }),
+                    both([(2, 10)], 0, 2)
                 );
                 assert_eq!(
-                    StrLenCap::BytesRange { min: 2, max: 10 }
-                        .intersect(StrLenCap::CharsRange { min: 2, max: 2 }),
-                    StrLenCap::CharsRange { min: 2, max: 2 }
+                    br.intersect(cr).intersect(StrLenCap::CharsRange { min: 3, max: 9 }),
+                    both([(3, 10)], 3, 4)
+                );
+                assert_eq!(
+                    br.intersect(cr).intersect(StrLenCap::CharsRange { min: 5, max: 9 }),
+                    empty
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 1, max: 17 }.intersect(cr).into_str_cap(),
+                    StrCap::Chars(4)
+                );
+                assert_eq!(
+                    StrLenCap::BytesRange { min: 4, max: 4 }.intersect(cr),
+                    both([(4, 4)], 1, 4)
+                );
+                assert_eq!(
+                    br.intersect(StrLenCap::CharsRange { min: 2, max: 2 }),
+                    both([(2, 10)], 2, 2)
                 );
                 assert_eq!(
                     StrLenCap::BytesRange { min: 4, max: 8 }
                         .intersect(StrLenCap::CharsRange { min: 1, max: 1 }),
-                    StrLenCap::CharsRange { min: 1, max: 1 }
+                    both([(4, 8)], 1, 1)
                 );
                 assert_eq!(
                     StrLenCap::BytesRange { min: 9, max: 20 }.intersect(cr),
-                    StrLenCap::CharsRange { min: 3, max: 4 }
+                    both([(9, 20)], 1, 4)
                 );
                 assert_eq!(
-                    StrLenCap::BytesRange { min: 1, max: 20 }
-                        .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
-                    StrLenCap::CharsRange { min: 3, max: 4 }
+                    br.intersect(StrLenCap::CharsRange { min: 0, max: usize::MAX }),
+                    both([(2, 10)], 0, usize::MAX)
                 );
                 assert_eq!(StrLenCap::BytesRange { min: 17, max: 20 }.intersect(cr), empty);
                 assert_eq!(empty.intersect(cr), empty);
@@ -4165,20 +4629,109 @@ mod tests {
                 assert_eq!(disjoint_u.intersect(StrLenCap::CharsRange { min: 5, max: 2 }), empty);
                 assert_eq!(
                     disjoint_u.intersect(StrLenCap::CharsRange { min: 1, max: 2 }),
-                    StrLenCap::BytesIntervals {
-                        count: 2,
-                        ranges: [(1, 2), (8, 8), (0, 0), (0, 0)],
-                    }
+                    both([(1, 2), (8, 8)], 1, 2)
                 );
                 assert_eq!(
                     disjoint_u.intersect(StrLenCap::BytesRange { min: 2, max: 8 }),
                     StrLenCap::BytesPair(2, 8)
                 );
             }
+
+            #[test]
+            fn drops_unreachable_bytes_before_merging_ranges() {
+                let intervals = |count, ranges| StrLenCap::BytesIntervals { count, ranges };
+                let left = intervals(3, [(1, 1), (4, 4), (7, 30), (0, 0)]);
+                let right = intervals(4, [(1, 4), (7, 7), (9, 9), (20, 20)]);
+                let two = StrLenCap::CharsRange { min: 1, max: 2 };
+                for cap in [
+                    left.intersect(two).intersect(right),
+                    right.intersect(two.intersect(left)),
+                    left.intersect(two).intersect(right.intersect(two)),
+                ] {
+                    assert_eq!(cap.into_str_cap(), StrCap::Bytes(7));
+                }
+            }
+
+            #[test]
+            fn merging_fifth_byte_range_remains_sound_upper_bound() {
+                type X = And<LenBytes<9, 29>, LenChars<1, 7>>;
+                type A = Or<LenBytesEither<3, 9>, LenBytes<15, 28>>;
+                type B = Or<LenBytes<3, 15>, Or<LenBytes<19, 19>, LenBytes<25, 28>>>;
+                type C = Or<LenBytes<9, 25>, LenBytes<28, 28>>;
+                type Whole<P> = And<And<And<And<P, A>, B>, C>, LenBytesEither<9, 26>>;
+
+                assert_eq!(<Whole<X> as StrCapPolicy>::CAP_POLICY, StrCap::Bytes(26));
+                let text: Refined<String, StrRule<Whole<X>>> =
+                    serde_json::from_str("\"🍋🍋a\"").unwrap();
+                assert_eq!(text.as_inner(), "🍋🍋a");
+                let long = "a".repeat(26);
+                let raw: String =
+                    <StrRule<Whole<X>> as DeserializeRule<'_, String>>::deserialize_raw(
+                        serde_json::json!(long),
+                    )
+                    .unwrap();
+                assert_eq!(raw, long);
+                let checked: Result<Refined<String, StrRule<Whole<X>>>, _> =
+                    serde_json::from_value(serde_json::json!(long));
+                assert!(checked.is_err());
+            }
+
+            #[test]
+            fn every_grouping_of_three_length_clauses_has_one_cap() {
+                type B = LenBytes<1, 4096>;
+                type X = LenChars<1024, 1024>;
+                type Y = LenChars<2048, 2048>;
+                type OrOne<P> = Or<P, LenBytes<1, 1>>;
+
+                for cap in [
+                    <OrOne<And<And<B, X>, Y>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<And<B, Y>, X>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<And<X, B>, Y>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<And<X, Y>, B>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<And<Y, B>, X>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<And<Y, X>, B>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<B, And<X, Y>>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<B, And<Y, X>>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<X, And<B, Y>>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<X, And<Y, B>>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<Y, And<B, X>>> as StrCapPolicy>::CAP_POLICY,
+                    <OrOne<And<Y, And<X, B>>> as StrCapPolicy>::CAP_POLICY,
+                ] {
+                    assert_eq!(cap, StrCap::Bytes(1));
+                }
+            }
+
+            #[test]
+            fn one_byte_and_four_byte_scalars_still_decode() {
+                type Clauses<Y> = And<And<LenBytes<1, 4096>, LenChars<1024, 1024>>, Y>;
+                type OneByte = StrRule<Or<Clauses<LenChars<2048, 2048>>, LenBytes<1, 1>>>;
+                type Live = StrRule<Or<Clauses<LenChars<1024, 1024>>, LenBytes<1, 1>>>;
+
+                for json in [r#""a""#, r#""\u0061""#] {
+                    let text: Refined<String, OneByte> = serde_json::from_str(json).unwrap();
+                    assert_eq!(text.as_inner(), "a");
+                }
+                for scalar in ["🍋", r"\ud83c\udf4b"] {
+                    let json = format!("\"{}\"", scalar.repeat(1024));
+                    let text: Refined<String, Live> = serde_json::from_str(&json).unwrap();
+                    assert_eq!(text.as_inner(), &"🍋".repeat(1024));
+                }
+            }
         }
 
         mod union {
-            use super::super::super::StrLenCap;
+            use alloc::format;
+            use alloc::string::String;
+
+            use serde::de::IntoDeserializer;
+
+            use super::super::super::test_support::{TestErr, both};
+            use super::super::super::{
+                StrCap, StrCapPolicy, StrLenCap, deserialize_normalized_str,
+            };
+            use crate::composition::{And, Or};
+            use crate::kernel::Refined;
+            use crate::primitive::{LenBytes, LenBytesEither, LenChars, StrRule, Trim};
 
             #[test]
             #[allow(clippy::too_many_lines)]
@@ -4292,6 +4845,66 @@ mod tests {
                     StrLenCap::BytesPair(10, 2).union(StrLenCap::BytesPair(2, 2)),
                     StrLenCap::BytesPair(2, 10)
                 );
+            }
+
+            #[test]
+            fn joins_conjunction_in_tighter_unit() {
+                let b40 = StrLenCap::BytesRange { min: 40, max: 40 };
+                let c6 = StrLenCap::CharsRange { min: 6, max: 6 };
+                let c9 = StrLenCap::CharsRange { min: 9, max: 9 };
+                let bytes = |min, max| StrLenCap::BytesRange { min, max };
+                let chars = |min, max| StrLenCap::CharsRange { min, max };
+                for (conjunction, alone) in [
+                    (both([(1, 16)], 2, 4), bytes(2, 16)),
+                    (both([(1, 17)], 2, 4), chars(2, 4)),
+                    (both([(13, 17)], 2, 4), chars(4, 4)),
+                    (both([(4, 4), (5, 5)], 1, 1), bytes(4, 4)),
+                    (both([(4, 4), (5, 5)], 1, 2), StrLenCap::BytesPair(4, 5)),
+                    (both([(1, 2), (8, 9)], 1, 2), bytes(1, 2).union(bytes(8, 8))),
+                ] {
+                    for other in [c6, c9, b40, StrLenCap::BytesPair(1, 50)] {
+                        assert_eq!(conjunction.union(other), alone.union(other));
+                        assert_eq!(other.union(conjunction), other.union(alone));
+                    }
+                    for never in [bytes(1, 0), chars(2, 1), both([(20, 30)], 1, 2)] {
+                        assert_eq!(never.union(conjunction), alone);
+                        assert_eq!(conjunction.union(never), alone);
+                    }
+                }
+            }
+
+            #[test]
+            fn five_byte_ranges_do_not_admit_longer_text() {
+                type One = Or<And<LenBytes<4, 5>, LenChars<1, 1>>, LenBytes<1, 1>>;
+                type Four = Or<Or<One, LenBytesEither<10, 12>>, LenBytes<20, 20>>;
+                type Whole = And<Four, LenBytesEither<1, 11>>;
+
+                assert_eq!(<Whole as StrCapPolicy>::CAP_POLICY, StrCap::Bytes(1));
+                let text: Refined<String, StrRule<Whole>> = serde_json::from_str("\"q\"").unwrap();
+                assert_eq!(text.as_inner(), "q");
+            }
+
+            #[test]
+            fn later_clause_drops_byte_alternatives() {
+                type FourOrFive = And<LenBytesEither<4, 5>, LenChars<1, 1>>;
+                type Whole = And<Or<FourOrFive, LenChars<10, 10>>, LenBytes<1, 9>>;
+
+                assert_eq!(<FourOrFive as StrCapPolicy>::CAP_POLICY, StrCap::Bytes(4));
+                assert_eq!(<Whole as StrCapPolicy>::CAP_POLICY, StrCap::Bytes(4));
+                let lemon: Refined<String, StrRule<Whole>> =
+                    serde_json::from_str("\"🍋\"").unwrap();
+                assert_eq!(lemon.as_inner(), "🍋");
+
+                for (space, fits) in [(" ", true), ("\u{3000}", false)] {
+                    let text = format!("{}🍋", space.repeat(64));
+                    let read =
+                        deserialize_normalized_str::<Trim, FourOrFive, _>(IntoDeserializer::<
+                            TestErr,
+                        >::into_deserializer(
+                            text.as_str()
+                        ));
+                    assert_eq!(read.is_ok(), fits);
+                }
             }
         }
     }
@@ -5247,6 +5860,84 @@ mod tests {
                             .is_err()
                         );
                         assert_eq!(p_over.load(Ordering::SeqCst), 3);
+                    }
+                }
+
+                pub mod string {
+                    use alloc::string::String;
+
+                    use serde::de::IntoDeserializer;
+
+                    use super::super::super::super::super::test_support::{
+                        Borrowed, FourBytes, OneByte, Open, Raw, TestErr, TrimFour,
+                        check_and_reader,
+                    };
+                    use super::super::super::super::super::{
+                        DeserializeRule, FieldLabel, StrCap, StrReader,
+                    };
+                    use crate::composition::And;
+                    use crate::kernel::Refined;
+                    use crate::primitive::{LenBytesEither, StrRule};
+
+                    #[test]
+                    fn reads_up_to_shared_cap_and_keeps_custom_readers() {
+                        check_and_reader::<Raw>("");
+                    }
+
+                    #[test]
+                    fn readers_joined_at_runtime_share_lengths() {
+                        fn reader<P: DeserializeRule<'static, String>>() -> StrReader<String> {
+                            P::STR_READER.unwrap()
+                        }
+                        let read = |text: &str| {
+                            let joined = reader::<StrRule<LenBytesEither<6, 20>>>()
+                                .and(&reader::<StrRule<LenBytesEither<6, 24>>>());
+                            assert_eq!(joined.cap, StrCap::Bytes(6));
+                            joined.read(
+                                IntoDeserializer::<TestErr>::into_deserializer(text),
+                                FieldLabel::None,
+                            )
+                        };
+                        assert_eq!(read("abcdef").unwrap(), "abcdef");
+                        assert_eq!(
+                            read("abcdefg").unwrap_err().0,
+                            "string byte length exceeds ingress cap"
+                        );
+                    }
+
+                    #[test]
+                    fn nested_custom_rules_decode_checked_value() {
+                        type Custom = And<And<Open, FourBytes>, And<Borrowed, TrimFour>>;
+
+                        let one: Refined<String, And<StrRule<OneByte>, Custom>> =
+                            serde_json::from_str("\"a\"").unwrap();
+                        assert_eq!(one.as_inner(), "a");
+                    }
+                }
+            }
+
+            pub mod deserialize_raw_labeled {
+                pub mod string {
+                    use super::super::super::super::super::test_support::{
+                        Labeled, check_and_reader,
+                    };
+
+                    #[test]
+                    fn reads_up_to_shared_cap_and_keeps_custom_readers() {
+                        check_and_reader::<Labeled>("field `s`: ");
+                    }
+                }
+            }
+
+            pub mod deserialize_raw_field_label {
+                pub mod string {
+                    use super::super::super::super::super::test_support::{
+                        FieldLabeled, check_and_reader,
+                    };
+
+                    #[test]
+                    fn reads_up_to_shared_cap_and_keeps_custom_readers() {
+                        check_and_reader::<FieldLabeled>("field `s`: ");
                     }
                 }
             }
@@ -7268,18 +7959,21 @@ mod proptests {
 
         mod into_str_cap {
             use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
 
+            use super::super::super::test_support::both;
             use super::super::super::{StrCap, StrLenCap};
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
+            #[test]
+            fn projects_every_variant_soundly() {
+                TestRunner::new(Config {
                     cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn projects_every_variant_soundly(a in 1_usize..=100, b in 0_usize..=100) {
+                    ..Config::default()
+                })
+                .run(&(1_usize..=100, 0_usize..=100), |(a, b)| {
                     prop_assert_eq!(StrLenCap::Uncapped.into_str_cap(), StrCap::Uncapped);
                     prop_assert_eq!(
                         StrLenCap::BytesRange { min: a, max: a }.into_str_cap(),
@@ -7321,14 +8015,32 @@ mod proptests {
                         StrLenCap::BytesIntervals { count: 0, ranges: [(0, 0); 4] }.into_str_cap(),
                         StrCap::Bytes(0)
                     );
-                }
+                    prop_assert_eq!(
+                        both([(0, a - 1), (a, a), (4 * a + 1, 4 * a + 9)], a, a).into_str_cap(),
+                        StrCap::Bytes(a)
+                    );
+                    prop_assert_eq!(both([(a, 4 * a)], 1, a).into_str_cap(), StrCap::Bytes(4 * a));
+                    prop_assert_eq!(
+                        both([(a, 4 * a + 1 + b)], 1, a).into_str_cap(),
+                        StrCap::Chars(a)
+                    );
+                    Ok(())
+                })
+                .unwrap();
             }
         }
 
         mod intersect {
-            use proptest::prelude::*;
+            use alloc::format;
+            use alloc::string::String;
+            use alloc::vec::Vec;
+            use core::fmt::Write as _;
 
-            use super::super::super::{StrCap, StrLenCap};
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            use super::super::super::test_support::both;
+            use super::super::super::{StrCap, StrLenCap, deserialize_capped_string};
 
             fn admits(cap: StrLenCap, nc: usize, nb: usize) -> bool {
                 match cap {
@@ -7340,135 +8052,253 @@ mod proptests {
                         ranges[..n].iter().any(|&(lo, hi)| nb >= lo && nb <= hi)
                     }
                     StrLenCap::CharsRange { min, max } => nc >= min && nc <= max,
+                    StrLenCap::BytesAndChars { count, ranges, min_chars, max_chars } => {
+                        ranges[..usize::from(count)].iter().any(|&(lo, hi)| nb >= lo && nb <= hi)
+                            && nc >= min_chars
+                            && nc <= max_chars
+                    }
                 }
             }
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
+            #[test]
+            #[allow(clippy::too_many_lines)]
+            fn sound_over_all_valid_utf8_lengths_and_eliminates_dead_pairs() {
+                TestRunner::new(Config {
                     cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn sound_over_all_valid_utf8_lengths_and_eliminates_dead_pairs(
-                    a1 in 0_usize..=20,
-                    b1 in 0_usize..=20,
-                    a2 in 0_usize..=20,
-                    b2 in 0_usize..=20,
-                ) {
-                    let disjoint_iv = StrLenCap::BytesRange { min: 1, max: 2 }
-                        .union(StrLenCap::BytesRange { min: 8, max: 9 });
-                    let shapes = [
-                        StrLenCap::Uncapped,
-                        StrLenCap::BytesRange { min: a1, max: b1 },
-                        StrLenCap::BytesRange { min: 9, max: 20 },
-                        StrLenCap::bytes_pair(a1, b1),
-                        disjoint_iv,
-                        StrLenCap::CharsRange { min: a1, max: b1 },
-                        StrLenCap::CharsRange { min: 1, max: 4 },
-                    ];
-                    let rhs_shapes = [
-                        StrLenCap::Uncapped,
-                        StrLenCap::BytesRange { min: a2, max: b2 },
-                        StrLenCap::BytesRange { min: 17, max: 20 },
-                        StrLenCap::bytes_pair(a2, b2),
-                        StrLenCap::BytesPair(8, 1),
-                        StrLenCap::BytesPair(1, 1),
-                        StrLenCap::CharsRange { min: a2, max: b2 },
-                        StrLenCap::CharsRange { min: 1, max: 4 },
-                    ];
-                    for &l in &shapes {
-                        for &r in &rhs_shapes {
-                            let inter = l.intersect(r);
-                            let cap = inter.into_str_cap();
-                            for nc in 0_usize..=6 {
-                                for nb in nc..=(nc * 4).min(20) {
-                                    if admits(l, nc, nb) && admits(r, nc, nb) {
-                                        prop_assert!(admits(inter, nc, nb));
-                                        match cap {
-                                            StrCap::Uncapped => {}
-                                            StrCap::Bytes(m) => prop_assert!(nb <= m),
-                                            StrCap::Chars(m) => prop_assert!(nc <= m),
+                    ..Config::default()
+                })
+                .run(
+                    &(0_usize..=20, 0_usize..=20, 0_usize..=20, 0_usize..=20),
+                    |(a1, b1, a2, b2)| {
+                        let disjoint_iv = StrLenCap::BytesRange { min: 1, max: 2 }
+                            .union(StrLenCap::BytesRange { min: 8, max: 9 });
+                        let shapes = [
+                            StrLenCap::Uncapped,
+                            StrLenCap::BytesRange { min: a1, max: b1 },
+                            StrLenCap::BytesRange { min: 9, max: 20 },
+                            StrLenCap::bytes_pair(a1, b1),
+                            disjoint_iv,
+                            StrLenCap::CharsRange { min: a1, max: b1 },
+                            StrLenCap::CharsRange { min: 1, max: 4 },
+                            StrLenCap::CharsRange { min: 0, max: usize::MAX },
+                            both([(1, 2), (8, 9)], a1, b1),
+                        ];
+                        let rhs_shapes = [
+                            StrLenCap::Uncapped,
+                            StrLenCap::BytesRange { min: a2, max: b2 },
+                            StrLenCap::BytesRange { min: 17, max: 20 },
+                            StrLenCap::bytes_pair(a2, b2),
+                            StrLenCap::BytesPair(8, 1),
+                            StrLenCap::BytesPair(1, 1),
+                            StrLenCap::CharsRange { min: a2, max: b2 },
+                            StrLenCap::CharsRange { min: 1, max: 4 },
+                            both([(a2, a2 + b2)], 1, 4),
+                        ];
+                        for &l in &shapes {
+                            for &r in &rhs_shapes {
+                                let inter = l.intersect(r);
+                                let cap = inter.into_str_cap();
+                                for nc in 0_usize..=6 {
+                                    for nb in nc..=(nc * 4).min(20) {
+                                        if admits(l, nc, nb) && admits(r, nc, nb) {
+                                            prop_assert!(admits(inter, nc, nb));
+                                            match cap {
+                                                StrCap::Uncapped => {}
+                                                StrCap::Bytes(m) => prop_assert!(nb <= m),
+                                                StrCap::Chars(m) => prop_assert!(nc <= m),
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                        prop_assert_eq!(
+                            StrLenCap::BytesRange { min: a1, max: b1 }
+                                .intersect(StrLenCap::BytesRange { min: a2, max: b2 }),
+                            StrLenCap::BytesRange { min: a1.max(a2), max: b1.min(b2) }
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::CharsRange { min: a1, max: b1 }
+                                .intersect(StrLenCap::CharsRange { min: a2, max: b2 }),
+                            StrLenCap::CharsRange { min: a1.max(a2), max: b1.min(b2) }
+                        );
+                        let single_c = StrLenCap::CharsRange { min: a1 + 1, max: a1 + 1 };
+                        let single_b = StrLenCap::BytesRange { min: a1 + 1, max: a1 + 1 };
+                        prop_assert_eq!(
+                            single_b.intersect(single_c),
+                            both([(a1 + 1, a1 + 1)], a1 + 1, a1 + 1)
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::BytesRange { min: (a1 + 1) * 4, max: (a1 + 1) * 4 + 4 }
+                                .intersect(single_c),
+                            both([((a1 + 1) * 4, (a1 + 1) * 4 + 4)], a1 + 1, a1 + 1)
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::BytesRange { min: 1, max: 2 }
+                                .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
+                            StrLenCap::BytesRange { min: 1, max: 0 }
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::BytesRange { min: 9, max: 20 }
+                                .intersect(StrLenCap::CharsRange { min: 1, max: 4 }),
+                            both([(9, 20)], 1, 4)
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::BytesRange { min: 1, max: 20 }
+                                .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
+                            both([(1, 20)], 3, 4)
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::BytesRange { min: 5, max: 2 }.intersect(single_c),
+                            StrLenCap::BytesRange { min: 1, max: 0 }
+                        );
+                        prop_assert_eq!(
+                            single_b.intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
+                            StrLenCap::BytesRange { min: 1, max: 0 }
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::bytes_pair(a1 + 1, a1 + 2).intersect(single_c),
+                            both([(a1 + 1, a1 + 1), (a1 + 2, a1 + 2)], a1 + 1, a1 + 1)
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::bytes_pair(a1 + 1, a1 + 2)
+                                .intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
+                            StrLenCap::BytesRange { min: 1, max: 0 }
+                        );
+                        let p1 = StrLenCap::bytes_pair(a1, b1 + 50);
+                        let p2 = StrLenCap::bytes_pair(b1 + 51, a1);
+                        prop_assert_eq!(p1.intersect(p2).into_str_cap(), StrCap::Bytes(a1));
+                        let p3 = StrLenCap::bytes_pair(b1 + 50, b1 + 51);
+                        prop_assert_eq!(p1.intersect(p3).into_str_cap(), StrCap::Bytes(b1 + 50));
+                        prop_assert_eq!(p1.intersect(p1), StrLenCap::BytesPair(a1, b1 + 50));
+                        let dis = StrLenCap::bytes_pair(b1 + 52, b1 + 53);
+                        prop_assert_eq!(p1.intersect(dis).into_str_cap(), StrCap::Bytes(0));
+                        prop_assert_eq!(
+                            disjoint_iv.intersect(StrLenCap::bytes_pair(1, 7)),
+                            StrLenCap::BytesRange { min: 1, max: 1 }
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+
+            #[derive(Debug, Clone, Copy)]
+            pub enum Clause {
+                Bytes(usize, usize),
+                Either(usize, usize),
+                Chars(usize, usize),
+            }
+
+            impl Clause {
+                pub const fn cap(self) -> StrLenCap {
+                    match self {
+                        Self::Bytes(min, max) => StrLenCap::BytesRange { min, max },
+                        Self::Either(a, b) => StrLenCap::bytes_pair(a, b),
+                        Self::Chars(min, max) => StrLenCap::CharsRange { min, max },
                     }
-                    // Exact range and cross-unit intersection tightness assertions:
-                    prop_assert_eq!(
-                        StrLenCap::BytesRange { min: a1, max: b1 }
-                            .intersect(StrLenCap::BytesRange { min: a2, max: b2 }),
-                        StrLenCap::BytesRange { min: a1.max(a2), max: b1.min(b2) }
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::CharsRange { min: a1, max: b1 }
-                            .intersect(StrLenCap::CharsRange { min: a2, max: b2 }),
-                        StrLenCap::CharsRange { min: a1.max(a2), max: b1.min(b2) }
-                    );
-                    // Singleton & empty BytesRange / CharsRange interactions:
-                    let single_c = StrLenCap::CharsRange { min: a1 + 1, max: a1 + 1 };
-                    let single_b = StrLenCap::BytesRange { min: a1 + 1, max: a1 + 1 };
-                    prop_assert_eq!(single_b.intersect(single_c), single_b);
-                    prop_assert_eq!(
-                        StrLenCap::BytesRange { min: (a1 + 1) * 4, max: (a1 + 1) * 4 + 4 }
-                            .intersect(single_c),
-                        single_c
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::BytesRange { min: 1, max: 2 }
-                            .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
-                        StrLenCap::BytesRange { min: 1, max: 0 }
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::BytesRange { min: 9, max: 20 }
-                            .intersect(StrLenCap::CharsRange { min: 1, max: 4 }),
-                        StrLenCap::CharsRange { min: 3, max: 4 }
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::BytesRange { min: 1, max: 20 }
-                            .intersect(StrLenCap::CharsRange { min: 3, max: 4 }),
-                        StrLenCap::CharsRange { min: 3, max: 4 }
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::BytesRange { min: 5, max: 2 }.intersect(single_c),
-                        StrLenCap::BytesRange { min: 1, max: 0 }
-                    );
-                    prop_assert_eq!(
-                        single_b.intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
-                        StrLenCap::BytesRange { min: 1, max: 0 }
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::bytes_pair(a1 + 1, a1 + 2).intersect(single_c),
-                        StrLenCap::bytes_pair(a1 + 1, a1 + 2)
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::bytes_pair(a1 + 1, a1 + 2)
-                            .intersect(StrLenCap::CharsRange { min: 5, max: 2 }),
-                        StrLenCap::BytesRange { min: 1, max: 0 }
-                    );
-                    // Verify exact dead-branch elimination on {a1, b1+50} ∩ {b1+51, a1} and {a1, b1+50} ∩ {b1+50, b1+51}:
-                    let p1 = StrLenCap::bytes_pair(a1, b1 + 50);
-                    let p2 = StrLenCap::bytes_pair(b1 + 51, a1);
-                    prop_assert_eq!(p1.intersect(p2).into_str_cap(), StrCap::Bytes(a1));
-                    let p3 = StrLenCap::bytes_pair(b1 + 50, b1 + 51);
-                    prop_assert_eq!(p1.intersect(p3).into_str_cap(), StrCap::Bytes(b1 + 50));
-                    prop_assert_eq!(p1.intersect(p1), StrLenCap::BytesPair(a1, b1 + 50));
-                    let dis = StrLenCap::bytes_pair(b1 + 52, b1 + 53);
-                    prop_assert_eq!(p1.intersect(dis).into_str_cap(), StrCap::Bytes(0));
-                    prop_assert_eq!(
-                        disjoint_iv.intersect(StrLenCap::bytes_pair(1, 7)),
-                        StrLenCap::BytesRange { min: 1, max: 1 }
-                    );
                 }
+
+                pub fn admits(self, chars: usize, bytes: usize) -> bool {
+                    match self {
+                        Self::Bytes(min, max) => (min..=max).contains(&bytes),
+                        Self::Either(a, b) => bytes == a || bytes == b,
+                        Self::Chars(min, max) => (min..=max).contains(&chars),
+                    }
+                }
+
+                fn holds(self, text: &str) -> bool {
+                    self.admits(text.chars().count(), text.len())
+                }
+            }
+
+            pub fn clause() -> impl Strategy<Value = Clause> {
+                prop_oneof![
+                    (0_usize..=12, 0_usize..=12)
+                        .prop_map(|(min, more)| Clause::Bytes(min, min + more)),
+                    (0_usize..=24, 0_usize..=24).prop_map(|(a, b)| Clause::Either(a, b)),
+                    (0_usize..=6, 0_usize..=3)
+                        .prop_map(|(min, more)| Clause::Chars(min, min + more)),
+                ]
+            }
+
+            fn texts() -> impl Iterator<Item = String> {
+                (0_usize..=24).flat_map(|chars| {
+                    (chars..=(chars * 4).min(24)).map(move |bytes| {
+                        let mut extra = bytes - chars;
+                        (0..chars)
+                            .map(|_| {
+                                let step = extra.min(3);
+                                extra -= step;
+                                ['a', 'é', '€', '🍋'][step]
+                            })
+                            .collect()
+                    })
+                })
+            }
+
+            fn escaped(text: &str) -> String {
+                let mut json = String::from("\"");
+                for unit in text.encode_utf16() {
+                    write!(json, "\\u{unit:04x}").unwrap();
+                }
+                json.push('"');
+                json
+            }
+
+            fn passes(cap: StrCap, json: &str) -> bool {
+                deserialize_capped_string(&mut serde_json::Deserializer::from_str(json), cap)
+                    .is_ok()
+            }
+
+            #[test]
+            fn every_grouping_has_one_cap_and_valid_text_decodes() {
+                TestRunner::new(Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&[clause(), clause(), clause()], |clauses| {
+                    let [x, y, z] = clauses.map(Clause::cap);
+                    let cap = x.intersect(y).intersect(z).into_str_cap();
+                    for (p, q, r) in
+                        [(x, y, z), (x, z, y), (y, x, z), (y, z, x), (z, x, y), (z, y, x)]
+                    {
+                        prop_assert_eq!(p.intersect(q).intersect(r).into_str_cap(), cap);
+                        prop_assert_eq!(p.intersect(q.intersect(r)).into_str_cap(), cap);
+                    }
+
+                    let valid: Vec<String> = texts()
+                        .filter(|text| clauses.iter().all(|clause| clause.holds(text)))
+                        .collect();
+                    for text in &valid {
+                        let json = format!("\"{text}\"");
+                        prop_assert!(passes(cap, &json));
+                        prop_assert!(passes(cap, &escaped(text)));
+                    }
+                    let needed =
+                        |size: fn(&String) -> usize| valid.iter().map(size).max().unwrap_or(0);
+                    let bytes = StrCap::Bytes(needed(String::len));
+                    let chars = StrCap::Chars(needed(|text| text.chars().count()));
+                    prop_assert!([bytes, chars].contains(&cap));
+                    Ok(())
+                })
+                .unwrap();
             }
         }
 
         mod union {
             use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
 
+            use super::super::super::test_support::both;
             use super::super::super::{StrCap, StrLenCap};
+            use super::intersect::clause;
 
             fn admits(cap: StrLenCap, nc: usize, nb: usize) -> bool {
                 match cap {
@@ -7480,111 +8310,167 @@ mod proptests {
                         ranges[..n].iter().any(|&(lo, hi)| nb >= lo && nb <= hi)
                     }
                     StrLenCap::CharsRange { min, max } => nc >= min && nc <= max,
+                    StrLenCap::BytesAndChars { count, ranges, min_chars, max_chars } => {
+                        ranges[..usize::from(count)].iter().any(|&(lo, hi)| nb >= lo && nb <= hi)
+                            && nc >= min_chars
+                            && nc <= max_chars
+                    }
                 }
             }
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
+            #[test]
+            #[allow(clippy::too_many_lines)]
+            fn sound_over_all_valid_utf8_lengths_and_preserves_singleton_pairs() {
+                TestRunner::new(Config {
                     cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
-
-                #[test]
-                fn sound_over_all_valid_utf8_lengths_and_preserves_singleton_pairs(
-                    a1 in 0_usize..=20,
-                    b1 in 0_usize..=20,
-                    a2 in 0_usize..=20,
-                    b2 in 0_usize..=20,
-                ) {
-                    let disjoint_iv = StrLenCap::BytesIntervals {
-                        count: 3,
-                        ranges: [(1, 2), (10, 11), (20, 21), (0, 0)],
-                    };
-                    let shapes = [
-                        StrLenCap::Uncapped,
-                        StrLenCap::BytesRange { min: a1, max: b1 },
-                        StrLenCap::BytesPair(a1, b1),
-                        disjoint_iv,
-                        StrLenCap::CharsRange { min: a1, max: b1 },
-                    ];
-                    let rhs_shapes = [
-                        StrLenCap::Uncapped,
-                        StrLenCap::BytesRange { min: a2, max: b2 },
-                        StrLenCap::BytesPair(a2, b2),
-                        StrLenCap::BytesIntervals {
-                            count: 2,
-                            ranges: [(5, 6), (13, 14), (0, 0), (0, 0)],
-                        },
-                        StrLenCap::CharsRange { min: a2, max: b2 },
-                    ];
-                    for &l in &shapes {
-                        for &r in &rhs_shapes {
-                            let u = l.union(r);
-                            let cap = u.into_str_cap();
-                            for nc in 0_usize..=8 {
-                                for nb in nc..=(nc * 4).min(24) {
-                                    if admits(l, nc, nb) || admits(r, nc, nb) {
-                                        prop_assert!(admits(u, nc, nb));
-                                        match cap {
-                                            StrCap::Uncapped => {}
-                                            StrCap::Bytes(m) => prop_assert!(nb <= m),
-                                            StrCap::Chars(m) => prop_assert!(nc <= m),
+                    ..Config::default()
+                })
+                .run(
+                    &(0_usize..=20, 0_usize..=20, 0_usize..=20, 0_usize..=20),
+                    |(a1, b1, a2, b2)| {
+                        let disjoint_iv = StrLenCap::BytesIntervals {
+                            count: 3,
+                            ranges: [(1, 2), (10, 11), (20, 21), (0, 0)],
+                        };
+                        let shapes = [
+                            StrLenCap::Uncapped,
+                            StrLenCap::BytesRange { min: a1, max: b1 },
+                            StrLenCap::BytesPair(a1, b1),
+                            disjoint_iv,
+                            StrLenCap::CharsRange { min: a1, max: b1 },
+                            both([(1, 2), (10, 11)], a1, b1),
+                        ];
+                        let rhs_shapes = [
+                            StrLenCap::Uncapped,
+                            StrLenCap::BytesRange { min: a2, max: b2 },
+                            StrLenCap::BytesPair(a2, b2),
+                            StrLenCap::BytesIntervals {
+                                count: 2,
+                                ranges: [(5, 6), (13, 14), (0, 0), (0, 0)],
+                            },
+                            StrLenCap::CharsRange { min: a2, max: b2 },
+                            both([(5, 6), (13, 14)], a2, b2),
+                        ];
+                        for &l in &shapes {
+                            for &r in &rhs_shapes {
+                                let u = l.union(r);
+                                let cap = u.into_str_cap();
+                                for nc in 0_usize..=8 {
+                                    for nb in nc..=(nc * 4).min(24) {
+                                        if admits(l, nc, nb) || admits(r, nc, nb) {
+                                            prop_assert!(admits(u, nc, nb));
+                                            match cap {
+                                                StrCap::Uncapped => {}
+                                                StrCap::Bytes(m) => prop_assert!(nb <= m),
+                                                StrCap::Chars(m) => prop_assert!(nc <= m),
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    let s1 = StrLenCap::BytesRange { min: a1, max: a1 };
-                    let s2 = StrLenCap::BytesRange { min: a2, max: a2 };
-                    prop_assert_eq!(
-                        s1.union(s2),
-                        if a1.abs_diff(a2) <= 1 {
-                            StrLenCap::BytesRange { min: a1.min(a2), max: a1.max(a2) }
+                        let s1 = StrLenCap::BytesRange { min: a1, max: a1 };
+                        let s2 = StrLenCap::BytesRange { min: a2, max: a2 };
+                        prop_assert_eq!(
+                            s1.union(s2),
+                            if a1.abs_diff(a2) <= 1 {
+                                StrLenCap::BytesRange { min: a1.min(a2), max: a1.max(a2) }
+                            } else {
+                                StrLenCap::bytes_pair(a1, a2)
+                            }
+                        );
+                        let non_singleton = StrLenCap::BytesRange { min: a2, max: a2 + 2 };
+                        let u_ns = s1.union(non_singleton);
+                        prop_assert!(admits(u_ns, a1, a1));
+                        prop_assert!(admits(u_ns, a2 + 2, a2 + 2));
+                        let c1 = StrLenCap::CharsRange { min: a1, max: a1 + b1 };
+                        let c2 = StrLenCap::CharsRange { min: a2, max: a2 + b2 };
+                        prop_assert_eq!(
+                            c1.union(c2),
+                            StrLenCap::CharsRange { min: a1.min(a2), max: (a1 + b1).max(a2 + b2) }
+                        );
+                        let empty_b = StrLenCap::BytesRange { min: 100, max: 50 };
+                        let empty_c = StrLenCap::CharsRange { min: 100, max: 50 };
+                        prop_assert_eq!(empty_b.union(s1), s1);
+                        prop_assert_eq!(s1.union(empty_b), s1);
+                        prop_assert_eq!(empty_c.union(s1), s1);
+                        prop_assert_eq!(s1.union(empty_c), s1);
+                        prop_assert_eq!(empty_b.union(c1), c1);
+                        prop_assert_eq!(c1.union(empty_b), c1);
+                        prop_assert_eq!(empty_c.union(c1), c1);
+                        prop_assert_eq!(c1.union(empty_c), c1);
+                        let empty_iv = StrLenCap::BytesIntervals {
+                            count: 1,
+                            ranges: [(5, 2), (0, 0), (0, 0), (0, 0)],
+                        };
+                        prop_assert_eq!(
+                            empty_iv.union(empty_iv),
+                            StrLenCap::BytesRange { min: 1, max: 0 }
+                        );
+                        let sc = StrLenCap::CharsRange { min: a1 + 1, max: a1 + 1 };
+                        prop_assert_eq!(
+                            sc.union(StrLenCap::CharsRange { min: a1 + 3, max: a1 + 3 }),
+                            StrLenCap::CharsRange { min: a1 + 1, max: a1 + 3 }
+                        );
+                        prop_assert_eq!(
+                            StrLenCap::CharsRange { min: a1 + 3, max: a1 + 3 }.union(sc),
+                            StrLenCap::CharsRange { min: a1 + 1, max: a1 + 3 }
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+
+            #[test]
+            fn joins_conjunction_in_tighter_unit() {
+                TestRunner::new(Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(
+                    &(0_usize..=24, 0_usize..=24, 0_usize..=6, 0_usize..=3, clause()),
+                    |(a, b, min, more, other)| {
+                        let max = min + more;
+                        let chars = StrLenCap::CharsRange { min, max };
+                        let other = other.cap();
+                        let fits = |len: usize| (min..=4 * max).contains(&len);
+
+                        let (low, high) = (a.min(b), a.max(b));
+                        let range = StrLenCap::BytesRange { min: low, max: high };
+                        let first = low.max(min);
+                        let from_range = if first > high.min(4 * max) {
+                            StrLenCap::BytesRange { min: 1, max: 0 }
+                        } else if high <= 4 * max {
+                            StrLenCap::BytesRange { min: first, max: high }
                         } else {
-                            StrLenCap::bytes_pair(a1, a2)
+                            StrLenCap::CharsRange { min: min.max(low.div_ceil(4)), max }
+                        };
+                        let from_pair = match (fits(a), fits(b)) {
+                            (true, true) => StrLenCap::bytes_pair(a, b),
+                            (true, false) => StrLenCap::BytesRange { min: a, max: a },
+                            (false, true) => StrLenCap::BytesRange { min: b, max: b },
+                            (false, false) => StrLenCap::BytesRange { min: 1, max: 0 },
+                        };
+                        for (bytes, alone) in
+                            [(range, from_range), (StrLenCap::bytes_pair(a, b), from_pair)]
+                        {
+                            for both in [bytes.intersect(chars), chars.intersect(bytes)] {
+                                prop_assert_eq!(both.union(other), alone.union(other));
+                                prop_assert_eq!(other.union(both), other.union(alone));
+                                prop_assert_eq!(both.into_str_cap(), alone.into_str_cap());
+                            }
                         }
-                    );
-                    let non_singleton = StrLenCap::BytesRange { min: a2, max: a2 + 2 };
-                    let u_ns = s1.union(non_singleton);
-                    prop_assert!(admits(u_ns, a1, a1));
-                    prop_assert!(admits(u_ns, a2 + 2, a2 + 2));
-                    let c1 = StrLenCap::CharsRange { min: a1, max: a1 + b1 };
-                    let c2 = StrLenCap::CharsRange { min: a2, max: a2 + b2 };
-                    prop_assert_eq!(
-                        c1.union(c2),
-                        StrLenCap::CharsRange {
-                            min: a1.min(a2),
-                            max: (a1 + b1).max(a2 + b2),
-                        }
-                    );
-                    // Empty identity on both sides, gap-merge overflow, and singleton CharsRange:
-                    let empty_b = StrLenCap::BytesRange { min: 100, max: 50 };
-                    let empty_c = StrLenCap::CharsRange { min: 100, max: 50 };
-                    prop_assert_eq!(empty_b.union(s1), s1);
-                    prop_assert_eq!(s1.union(empty_b), s1);
-                    prop_assert_eq!(empty_c.union(s1), s1);
-                    prop_assert_eq!(s1.union(empty_c), s1);
-                    prop_assert_eq!(empty_b.union(c1), c1);
-                    prop_assert_eq!(c1.union(empty_b), c1);
-                    prop_assert_eq!(empty_c.union(c1), c1);
-                    prop_assert_eq!(c1.union(empty_c), c1);
-                    let empty_iv = StrLenCap::BytesIntervals {
-                        count: 1,
-                        ranges: [(5, 2), (0, 0), (0, 0), (0, 0)],
-                    };
-                    prop_assert_eq!(empty_iv.union(empty_iv), StrLenCap::BytesRange { min: 1, max: 0 });
-                    let sc = StrLenCap::CharsRange { min: a1 + 1, max: a1 + 1 };
-                    prop_assert_eq!(
-                        sc.union(StrLenCap::CharsRange { min: a1 + 3, max: a1 + 3 }),
-                        StrLenCap::CharsRange { min: a1 + 1, max: a1 + 3 }
-                    );
-                    prop_assert_eq!(
-                        StrLenCap::CharsRange { min: a1 + 3, max: a1 + 3 }.union(sc),
-                        StrLenCap::CharsRange { min: a1 + 1, max: a1 + 3 }
-                    );
-                }
+                        Ok(())
+                    },
+                )
+                .unwrap();
             }
         }
     }
@@ -8513,6 +9399,133 @@ mod proptests {
                             prop_assert_eq!(res_l.is_ok(), total <= 2);
                             prop_assert_eq!(res_r.is_ok(), total <= 2);
                         }
+                    }
+                }
+
+                pub mod string {
+                    use alloc::string::String;
+
+                    use proptest::collection::vec;
+                    use proptest::prelude::*;
+                    use proptest::test_runner::{Config, TestRunner};
+
+                    use super::super::super::super::super::test_support::{
+                        EntryPoint, Raw, Split, TrimFour, and_combinations,
+                    };
+                    use crate::kernel::Predicate;
+
+                    #[test]
+                    fn every_reported_cap_matches_enforced_reader() {
+                        let scalars = vec(prop::sample::select(&['a', 'é', '€', '🍋'][..]), 0..=7);
+                        TestRunner::new(Config {
+                            cases: 256,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        })
+                        .run(&scalars, |scalars| {
+                            let text: String = scalars.into_iter().collect();
+                            let padded = alloc::format!(" {text}");
+                            let expected = (padded.len() <= 4).then_some(text.clone());
+                            prop_assert_eq!(Raw::read::<TrimFour>(&padded).ok(), expected);
+                            prop_assert!(TrimFour::check(&padded).is_err());
+                            prop_assert_eq!(TrimFour::check(&text).is_ok(), text.len() <= 4);
+                            for outcome in and_combinations::<Raw>(&text) {
+                                prop_assert_eq!(outcome.reported, outcome.expected);
+                                prop_assert_eq!(outcome.read, outcome.reported.admits(&text));
+                                prop_assert_eq!(outcome.accepted, outcome.holds);
+                            }
+                            let long = text + "ab";
+                            prop_assert_eq!(
+                                Raw::read::<Split>(&long).unwrap_err().0,
+                                "string byte length exceeds ingress cap"
+                            );
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                }
+            }
+
+            pub mod deserialize_raw_labeled {
+                pub mod string {
+                    use alloc::string::String;
+
+                    use proptest::collection::vec;
+                    use proptest::prelude::*;
+                    use proptest::test_runner::{Config, TestRunner};
+
+                    use super::super::super::super::super::test_support::{
+                        EntryPoint, Labeled, Split, and_combinations,
+                    };
+
+                    #[test]
+                    fn every_reported_cap_matches_enforced_reader() {
+                        let scalars = vec(prop::sample::select(&['a', 'é', '€', '🍋'][..]), 0..=7);
+                        TestRunner::new(Config {
+                            cases: 256,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        })
+                        .run(&scalars, |scalars| {
+                            let text: String = scalars.into_iter().collect();
+                            for outcome in and_combinations::<Labeled>(&text) {
+                                prop_assert_eq!(outcome.reported, outcome.expected);
+                                prop_assert_eq!(outcome.read, outcome.reported.admits(&text));
+                                prop_assert_eq!(outcome.accepted, outcome.holds);
+                            }
+                            let long = text + "ab";
+                            prop_assert_eq!(
+                                Labeled::read::<Split>(&long).unwrap_err().0,
+                                "field `s`: string byte length exceeds ingress cap"
+                            );
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                }
+            }
+
+            pub mod deserialize_raw_field_label {
+                pub mod string {
+                    use alloc::string::String;
+
+                    use proptest::collection::vec;
+                    use proptest::prelude::*;
+                    use proptest::test_runner::{Config, TestRunner};
+
+                    use super::super::super::super::super::test_support::{
+                        EntryPoint, FieldLabeled, Split, and_combinations,
+                    };
+
+                    #[test]
+                    fn every_reported_cap_matches_enforced_reader() {
+                        let scalars = vec(prop::sample::select(&['a', 'é', '€', '🍋'][..]), 0..=7);
+                        TestRunner::new(Config {
+                            cases: 256,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        })
+                        .run(&scalars, |scalars| {
+                            let text: String = scalars.into_iter().collect();
+                            for outcome in and_combinations::<FieldLabeled>(&text) {
+                                prop_assert_eq!(outcome.reported, outcome.expected);
+                                prop_assert_eq!(outcome.read, outcome.reported.admits(&text));
+                                prop_assert_eq!(outcome.accepted, outcome.holds);
+                            }
+                            let long = text + "ab";
+                            prop_assert_eq!(
+                                FieldLabeled::read::<Split>(&long).unwrap_err().0,
+                                "field `s`: string byte length exceeds ingress cap"
+                            );
+                            Ok(())
+                        })
+                        .unwrap();
                     }
                 }
             }
