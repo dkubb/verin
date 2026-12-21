@@ -37,7 +37,9 @@ impl Display for PathError {
             Self::ForbiddenByte { byte_offset, byte } => {
                 write!(f, "forbidden path byte 0x{byte:02x} at offset {byte_offset}")
             }
-            Self::AbsoluteRoot => f.write_str("path must be relative, not absolute"),
+            Self::AbsoluteRoot => {
+                f.write_str("path must not start with `/` or a Windows drive prefix")
+            }
             Self::EmptySegment => f.write_str("path must not contain empty segments"),
             Self::CurrentSegment => f.write_str("normalized path must not contain `.` segments"),
             Self::ParentSegment => f.write_str("path must not contain `..` parent segments"),
@@ -528,7 +530,7 @@ mod tests {
                     );
                     assert_eq!(
                         format!("{}", PathError::AbsoluteRoot),
-                        "path must be relative, not absolute"
+                        "path must not start with `/` or a Windows drive prefix"
                     );
                     assert_eq!(
                         format!("{}", PathError::EmptySegment),
@@ -692,7 +694,7 @@ mod proptests {
                         );
                         prop_assert_eq!(
                             format!("{}", PathError::AbsoluteRoot),
-                            "path must be relative, not absolute"
+                            "path must not start with `/` or a Windows drive prefix"
                         );
                         prop_assert_eq!(
                             format!("{}", PathError::EmptySegment),

@@ -1532,7 +1532,10 @@ fn classify_path_serde_data(core: &str) -> Option<SerdeErrorCause> {
     {
         return Some(SerdeErrorCause::PathForbiddenByte { byte_offset, byte });
     }
-    if matches!(core, "path must be relative, not absolute" | "path must be relative") {
+    if matches!(
+        core,
+        "path must not start with `/` or a Windows drive prefix" | "path must be relative"
+    ) {
         return Some(SerdeErrorCause::PathAbsoluteRoot);
     }
     if matches!(core, "path must not contain empty segments" | "path contains an empty segment") {

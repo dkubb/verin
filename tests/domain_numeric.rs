@@ -1313,3 +1313,17 @@ mod nonzero {
         }
     }
 }
+
+#[test]
+fn refused_path_roots_are_described_as_a_slash_or_drive_prefix() {
+    #[verin::domain(normal_relative_path, no_proptest)]
+    #[derive(Debug)]
+    struct UploadPath(String);
+
+    for raw in ["/notes.txt", "C:/notes.txt", "C:notes.txt"] {
+        let error = UploadPath::try_new(raw.to_owned()).unwrap_err();
+
+        assert_eq!(error.to_string(), "path must not start with `/` or a Windows drive prefix");
+        assert_eq!(error.to_string(), verin::PathError::AbsoluteRoot.to_string());
+    }
+}

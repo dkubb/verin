@@ -578,7 +578,7 @@ fn compile_path_pred(
                 key: VariantKey::Builtin(BuiltinVariantKey::AbsoluteRoot),
                 def: quote! { /// Path began with an absolute root or drive prefix.
                 AbsoluteRoot, },
-                display: quote! { Self::AbsoluteRoot => ::core::fmt::Formatter::write_str(#f_var, "path must be relative, not absolute"), },
+                display: quote! { Self::AbsoluteRoot => ::core::fmt::Formatter::write_str(#f_var, "path must not start with `/` or a Windows drive prefix"), },
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::EmptySegment),
