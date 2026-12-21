@@ -6258,3 +6258,31 @@ mod value_const_parameter {
         needs_value::<Packet<'static, N, 4>>();
     }
 }
+
+mod value_parameter_called_like_the_type {
+    use core::cell::Cell;
+    use core::primitive::u8 as __VERIN_C1;
+
+    #[derive(verin::Value)]
+    struct Batch<Batch>(Batch);
+
+    #[derive(verin::Value)]
+    struct Block<Block, const N: usize>(Block, [u8; N]);
+
+    #[derive(verin::Value)]
+    struct Packet<'a, r#Packet, const N: usize>(&'a [Packet; N], Vec<self::Packet<'a, Packet, N>>);
+
+    #[derive(verin::Value)]
+    enum Tagged<Tagged> {
+        Unused(core::marker::PhantomData<Tagged>),
+    }
+
+    #[test]
+    fn derives_value_for_the_type() {
+        fn needs_value<T: verin::Value>() {}
+        needs_value::<Batch<u8>>();
+        needs_value::<Block<__VERIN_C1, 4>>();
+        needs_value::<Packet<'static, u8, 4>>();
+        needs_value::<Tagged<Cell<u8>>>();
+    }
+}

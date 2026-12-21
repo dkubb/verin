@@ -477,7 +477,8 @@ pub(crate) fn emit_generic_self_alias(
                 let cp_id = fresh_hygienic_ident(&format!("__VERIN_C{idx}"), reserved);
                 let cp_ty = &cp.ty;
                 alias_params.push(quote::quote!(const #cp_id: #cp_ty));
-                alias_args.push(quote::quote!(#cp_id));
+                // Wrap in `{ ... }` so a caller-scope type with this name cannot shadow it.
+                alias_args.push(quote::quote!({ #cp_id }));
             }
         }
     }
@@ -1099,7 +1100,7 @@ mod tests {
                     assert_eq!(
                         decl.to_string(),
                         format!(
-                            "type __VerinDomainOwner < '__verin_lt_0 , __VerinP1 , const __VERIN_C2 : usize > = {name} < '__verin_lt_0 , __VerinP1 , __VERIN_C2 > ;"
+                            "type __VerinDomainOwner < '__verin_lt_0 , __VerinP1 , const __VERIN_C2 : usize > = {name} < '__verin_lt_0 , __VerinP1 , {{ __VERIN_C2 }} > ;"
                         )
                     );
                 }

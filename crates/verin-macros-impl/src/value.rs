@@ -55,12 +55,16 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     let ty_generics = generic_arguments(&generics);
+    let mut reserved = BTreeSet::new();
+    crate::collect_generics_idents(&generics, &mut reserved);
+    crate::verus_emit::collect_token_idents(quote!(#name #(#field_tys)*), &mut reserved);
+    let (alias, owner) = crate::emit_generic_self_alias(name, &generics, &reserved);
     let field_checks = if field_tys.is_empty() {
         TokenStream::new()
     } else {
         quote! {
             #allow_dep
-            impl #impl_generics ::verin::__private::CheckValueFields for #name #ty_generics #where_clause {
+            impl #impl_generics ::verin::__private::CheckValueFields for #owner #ty_generics #where_clause {
                 fn __verin_check_fields() {
                     #( let () = <#field_tys as ::verin::__private::AssertValue>::CHECK; )*
                 }
@@ -68,10 +72,21 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     };
 
-    Ok(quote! {
+    let impls = quote! {
         #allow_dep
-        impl #impl_generics ::verin::Value for #name #ty_generics #where_clause {}
+        impl #impl_generics ::verin::Value for #owner #ty_generics #where_clause {}
         #field_checks
+    };
+    Ok(if alias.is_empty() {
+        impls
+    } else {
+        quote! {
+            const _: () = {
+                #allow_dep
+                #alias
+                #impls
+            };
+        }
     })
 }
 
@@ -138,8 +153,9 @@ fn inferred_bounds(input: &DeriveInput, fields: &[&Type]) -> Vec<Type> {
     let mut components = Vec::new();
     if !params.is_empty() {
         let name = crate::unraw_ident(&input.ident);
+        let hidden = params.contains(&name);
         for ty in fields {
-            collect_components(ty, &name, &mut components);
+            collect_components(ty, &name, hidden, &mut components);
         }
     }
     components
@@ -156,7 +172,9 @@ fn inferred_bounds(input: &DeriveInput, fields: &[&Type]) -> Vec<Type> {
 // Keep the largest intact sub-types off the recursive path. A wrapper can
 // implement `Value` without requiring every type argument to implement `Value`,
 // and a crate-rooted path may refer to a different type sharing the same name.
-fn collect_components<'a>(ty: &'a Type, name: &str, out: &mut Vec<&'a Type>) -> bool {
+// When `hidden` is true, a type parameter shares `name`, so a bare `name` refers
+// to the parameter rather than the recursive type itself.
+fn collect_components<'a>(ty: &'a Type, name: &str, hidden: bool, out: &mut Vec<&'a Type>) -> bool {
     let start = out.len();
     let mut recursive = false;
     match crate::peel_type_wrappers(ty) {
@@ -181,20 +199,20 @@ fn collect_components<'a>(ty: &'a Type, name: &str, out: &mut Vec<&'a Type>) -> 
                 if local
                     && segments.last().is_some_and(|s| {
                         let id = crate::unraw_ident(&s.ident);
-                        id == "Self" || id == name
+                        id == "Self" || (id == name && !(hidden && segments.len() == 1))
                     })
                 {
                     return true;
                 }
             }
             if let Some(q) = &tp.qself {
-                recursive |= collect_components(&q.ty, name, out);
+                recursive |= collect_components(&q.ty, name, hidden, out);
             }
             for seg in &path.segments {
                 if let PathArguments::AngleBracketed(args) = &seg.arguments {
                     for arg in &args.args {
                         if let GenericArgument::Type(child) = arg {
-                            recursive |= collect_components(child, name, out);
+                            recursive |= collect_components(child, name, hidden, out);
                         }
                     }
                 }
@@ -202,12 +220,12 @@ fn collect_components<'a>(ty: &'a Type, name: &str, out: &mut Vec<&'a Type>) -> 
         }
         Type::Tuple(t) => {
             for elem in &t.elems {
-                recursive |= collect_components(elem, name, out);
+                recursive |= collect_components(elem, name, hidden, out);
             }
         }
-        Type::Array(a) => recursive = collect_components(&a.elem, name, out),
-        Type::Slice(s) => recursive = collect_components(&s.elem, name, out),
-        Type::Reference(r) => recursive = collect_components(&r.elem, name, out),
+        Type::Array(a) => recursive = collect_components(&a.elem, name, hidden, out),
+        Type::Slice(s) => recursive = collect_components(&s.elem, name, hidden, out),
+        Type::Reference(r) => recursive = collect_components(&r.elem, name, hidden, out),
         _ => {}
     }
     if !recursive {
@@ -275,6 +293,19 @@ mod tests {
                 quote!(crate::Tree<F, P>),
             ];
             assert_eq!(bounded_types(output), expected.map(|ty| ty.to_string()).into());
+        }
+
+        #[test]
+        fn a_parameter_called_like_the_type_is_not_the_type() {
+            let output = expand(quote! {
+                struct Tree<Tree, U>(Tree, Vec<(U, self::Tree<Tree, U>)>);
+            })
+            .unwrap()
+            .to_string();
+            assert!(output.starts_with("const _ : () = { type __VerinDomainOwner <"));
+            let target = "for __VerinDomainOwner < Tree , U > \
+                          where Tree : :: verin :: Value , U : :: verin :: Value {";
+            assert_eq!(output.matches(target).count(), 2);
         }
 
         #[test]
