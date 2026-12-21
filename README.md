@@ -149,6 +149,15 @@ use a `#[verin::domain(finite)]` newtype or a
 [bounded float](examples/05_confidence_score.rs) in each position, including
 inside `Option`.
 
+**Sets:** A `BTreeSet<T>` preserves its members in JSON only when distinct
+values of `T` produce distinct JSON and each reads back unchanged. Verin
+enforces this on `distinct` vector elements, not on sets inside model fields,
+maps, or length-only vectors. `None` and `Some(())` both encode as `null`, so
+a set holding both serializes as `[null,null]`, violating the schema's
+`uniqueItems` rule and decoding back as `None` alone. Even a single element can
+change: in `BTreeSet<Option<Option<u8>>>`, `Some(None)` decodes as `None`
+despite valid JSON. Use a tagged enum to keep such states distinct.
+
 ## Runnable Examples
 
 Every feature in `verin` is backed by a runnable example executed in CI:
