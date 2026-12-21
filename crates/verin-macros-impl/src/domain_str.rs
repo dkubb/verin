@@ -1245,6 +1245,7 @@ pub fn expand_string_domain_with_emit(
     args: &StrDomainArgs,
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    let attrs = &crate::relax_deprecated_expect(attrs);
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let mut binder_reserved = std::collections::BTreeSet::new();
     binder_reserved.insert(crate::unraw_ident(name));
@@ -1641,8 +1642,7 @@ pub fn expand_string_domain_with_emit(
         None
     };
 
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let allow_dep = crate::domain_allow(attrs);
     let borrowed_block = if let Some(ref_name) = &args.borrowed {
         let (ref_err_def, ref_err_ty, ref_fold_helper, ref_try_new_call, ref_map_fn) = if let Some(
             ref_err,
@@ -2002,6 +2002,7 @@ pub fn expand_string_domain_with_emit(
     let v_mask = crate::emit_local_masks(&[&v_mask_ident]);
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_v| __verin_v };
     let carrier_check = quote! {
+        #allow_dep
         #[allow(clippy::implicit_return)]
         const _: fn(::verin::__private::String) -> #inner_ty = {
             #v_mask
@@ -2009,10 +2010,10 @@ pub fn expand_string_domain_with_emit(
         };
     };
 
-    let gate_asserts = crate::wrap_deprecated_allow(is_deprecated, gate_asserts);
-    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
-    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
-    let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);
+    let gate_asserts = crate::wrap_with_attrs(&allow_dep, gate_asserts);
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
+    let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
+    let arb_impls = crate::wrap_with_attrs(&allow_dep, arb_impls);
 
     quote! {
         #carrier_check
@@ -2020,6 +2021,7 @@ pub fn expand_string_domain_with_emit(
 
         /// Domain validation error returned when constructing this type.
         #err_derives
+        #allow_dep
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*

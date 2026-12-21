@@ -29,14 +29,14 @@ mod verus_emit;
 
 pub(crate) use parse_util::{
     ForwardedOperands, canonical_type_key, collect_generics_idents, deprecated_allow_attr,
-    drain_tokens, emit_generic_self_alias, emit_local_masks, extract_deprecated_attrs,
-    fresh_hygienic_ident, has_deprecated_attr, has_type_param, hygienic_ident,
-    is_rust_float_suffix, is_rust_int_suffix, is_transparent_repr, name_owner, owner_binding,
-    parse_cfg_attr_metas, peel_expr_group, peel_outer_none_groups, peel_type_group,
+    domain_allow, drain_tokens, emit_generic_self_alias, emit_local_masks,
+    extract_deprecated_attrs, fresh_hygienic_ident, has_deprecated_attr, has_type_param,
+    hygienic_ident, is_rust_float_suffix, is_rust_int_suffix, is_transparent_repr, name_owner,
+    owner_binding, parse_cfg_attr_metas, peel_expr_group, peel_outer_none_groups, peel_type_group,
     peel_type_wrappers, preserve_expr_none_groups, reject_conditional_member_attr,
     reject_lit_suffix, reject_literal_attrs, reject_non_rust_float_suffix,
-    reject_non_rust_int_suffix, reject_range_attrs, reject_where_clause, replace_self_tokens,
-    wrap_deprecated_allow,
+    reject_non_rust_int_suffix, reject_range_attrs, reject_where_clause, relax_deprecated_expect,
+    replace_self_tokens, wrap_deprecated_allow, wrap_with_attrs,
 };
 
 /// Return the identifier name with any leading `r#` raw-identifier prefix stripped.

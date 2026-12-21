@@ -299,8 +299,7 @@ pub fn expand_collection_domain_with_emit(
                     &max_rt,
                 )
             };
-            let is_deprecated = crate::has_deprecated_attr(attrs);
-            let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+            let allow_dep = crate::domain_allow(attrs);
             let lt = &generics.lt_token;
             let params = &generics.params;
             let gt = &generics.gt_token;
@@ -389,9 +388,9 @@ pub fn expand_collection_domain_with_emit(
                     }
                 }],
             );
-            let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
-            let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
-            let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
+            let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
+            let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
+            let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
             quote! {
                 #allow_dep
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
@@ -702,8 +701,7 @@ fn expand_vec_domain(
     let mut err_variants = Vec::new();
     let mut display_arms = Vec::new();
 
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let allow_dep = crate::domain_allow(attrs);
     if collapsed_distinct && let Some(VecDistinct::By { key_fn, .. }) = raw_distinct {
         helper_items.push(quote! {
             #allow_dep
@@ -1020,10 +1018,10 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
-    let vec_gates = crate::wrap_deprecated_allow(is_deprecated, quote! { #(#gates)* });
-    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
-    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
-    let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
+    let vec_gates = crate::wrap_with_attrs(&allow_dep, quote! { #(#gates)* });
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
+    let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
+    let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
     let trait_impls = quote! {
         #allow_dep
         const _: () = {

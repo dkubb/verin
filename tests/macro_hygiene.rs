@@ -6373,3 +6373,134 @@ mod distinct_limit_called_like_the_checker {
         assert_eq!(Batch::try_new(vec![1, 1]), Err(BatchError::Duplicate { index: 1 }));
     }
 }
+
+#[deny(deprecated, unfulfilled_lint_expectations)]
+mod domain_allows_deprecated_field_type {
+    use std::collections::BTreeMap;
+
+    #[deprecated]
+    type Byte = u8;
+    #[deprecated]
+    type Index = usize;
+    #[deprecated]
+    type Text = String;
+    #[deprecated]
+    type Pause = core::time::Duration;
+    #[deprecated]
+    type Real = f64;
+
+    #[deprecated]
+    type Rule = verin::PrintableLine;
+
+    #[deprecated]
+    #[verin::domain(1..=5)]
+    #[derive(Debug)]
+    struct Wide(u8);
+
+    #[verin::domain(1..=3, const_param(u8))]
+    #[allow(deprecated)]
+    #[derive(Debug)]
+    struct Count(Byte);
+
+    #[verin::domain(1..=3, widens_to(Wide))]
+    #[allow(deprecated)]
+    #[derive(Debug)]
+    struct Narrow(u8);
+
+    #[verin::domain(predicate(Rule))]
+    #[allow(deprecated)]
+    #[derive(Debug)]
+    struct Line(String);
+
+    #[verin::domain(index_below(4))]
+    #[expect(deprecated)]
+    #[derive(Debug)]
+    struct Slot(Index);
+
+    #[verin::domain(normalize(trim), bytes(1..=3), borrowed = LabelRef)]
+    #[expect(deprecated)]
+    #[derive(Debug)]
+    struct Label(Text);
+
+    #[verin::domain(1ms..=3ms)]
+    #[expect(deprecated)]
+    #[derive(Debug)]
+    struct Delay(Pause);
+
+    #[verin::domain(finite)]
+    #[allow(deprecated)]
+    #[derive(Debug)]
+    struct Reading(Real);
+
+    #[verin::domain(len(1..=3), distinct)]
+    #[allow(deprecated)]
+    #[derive(Debug)]
+    struct Items(Vec<Byte>);
+
+    #[verin::domain(len_entries(1..=3))]
+    #[allow(deprecated)]
+    #[derive(Debug)]
+    struct Entries(BTreeMap<Byte, Byte>);
+
+    #[cfg(feature = "decimal")]
+    mod decimal {
+        #[deprecated]
+        type Money = rust_decimal::Decimal;
+
+        #[verin::domain(1.0..=3.0)]
+        #[allow(deprecated)]
+        #[derive(Debug)]
+        struct Price(Money);
+
+        #[test]
+        fn compiles() {
+            assert!(Price::try_new(2.into()).is_ok());
+        }
+    }
+
+    #[cfg(feature = "url")]
+    mod url {
+        #[deprecated]
+        type Link = url::Url;
+
+        #[verin::domain(http_url)]
+        #[allow(deprecated)]
+        #[derive(Debug)]
+        struct Site(Link);
+
+        #[test]
+        fn compiles() {
+            assert!("https://example.com".parse::<Site>().is_ok());
+        }
+    }
+
+    #[cfg(feature = "uuid")]
+    mod uuid {
+        #[deprecated]
+        type Id = uuid::Uuid;
+
+        #[verin::domain(uuid_v4)]
+        #[allow(deprecated)]
+        #[derive(Debug)]
+        struct Key(Id);
+
+        #[test]
+        fn compiles() {
+            assert!(Key::try_new(uuid::Uuid::nil()).is_err());
+        }
+    }
+
+    #[test]
+    fn compiles_for_each_family() {
+        assert!(Count::try_new(2).is_ok());
+        assert!(Slot::try_new(2).is_ok());
+        assert!(Narrow::try_new(2).is_ok());
+        assert!(Line::try_new("a".to_owned()).is_ok());
+        assert!(Label::try_new(" a ".to_owned()).is_ok());
+        assert!(LabelRef::try_new("a").is_ok());
+        assert!(Delay::try_new(core::time::Duration::from_millis(2)).is_ok());
+        assert!(Reading::try_new(1.5).is_ok());
+        assert!(Items::try_new(vec![1, 2]).is_ok());
+        assert!(Entries::try_new(BTreeMap::from([(1, 2)])).is_ok());
+    }
+}

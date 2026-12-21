@@ -1013,6 +1013,54 @@ pub(crate) fn type_allow(attrs: &[syn::Attribute]) -> TokenStream {
     quote::quote!(#(#attrs)*)
 }
 
+/// Returns `#[allow(deprecated)]` for generated code referencing a domain or its
+/// inner type: unconditionally when the domain itself is `#[deprecated]`, or
+/// matching any caller `#[allow/expect(deprecated|warnings)]` on the domain.
+pub(crate) fn domain_allow(attrs: &[syn::Attribute]) -> TokenStream {
+    if has_deprecated_attr(attrs) { deprecated_allow_attr(true) } else { type_allow(attrs) }
+}
+
+/// Converts `#[expect(deprecated, ...)]` on a domain into `#[allow(deprecated)]`
+/// while preserving any other expected lints, for string/duration domains whose
+/// generated struct replaces the alias with `String` or `Duration`.
+pub(crate) fn relax_deprecated_expect(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attrs
+        .iter()
+        .flat_map(|attr| {
+            let attr = core::slice::from_ref(attr);
+            let moved = project_attrs(attr, |meta| split_deprecated_expect(meta, true));
+            if moved.is_empty() {
+                return attr.to_vec();
+            }
+            let mut attrs = project_attrs(attr, |meta| split_deprecated_expect(meta, false));
+            attrs.extend(moved);
+            attrs
+        })
+        .collect()
+}
+
+/// Extracts `allow(deprecated)` from an `expect(...)` attribute (when `allowance`
+/// is `true`) or retains the remaining non-deprecated lints (when `false`).
+fn split_deprecated_expect(meta: &syn::Meta, allowance: bool) -> Option<TokenStream> {
+    let list = match meta {
+        syn::Meta::List(list) if crate::path_is_unraw_ident(&list.path, "expect") => list,
+        _ => return (!allowance).then(|| quote::quote!(#meta)),
+    };
+    let lints = list
+        .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .unwrap_or_default();
+    let (deprecated, others): (Vec<_>, Vec<_>) =
+        lints.iter().partition(|lint| crate::path_is_unraw_ident(lint.path(), "deprecated"));
+    if allowance {
+        return (!deprecated.is_empty()).then(|| quote::quote!(allow(deprecated)));
+    }
+    // A `reason = "..."` argument alone names no lint.
+    others
+        .iter()
+        .any(|lint| matches!(lint, syn::Meta::Path(_)))
+        .then(|| quote::quote!(expect(#(#others),*)))
+}
+
 /// Emit `#[allow(deprecated)]` guarded by the same `cfg_attr` conditions as
 /// any `#[deprecated]` attributes on the member or item.
 pub(crate) fn member_allow(attrs: &[syn::Attribute]) -> TokenStream {
@@ -1578,9 +1626,56 @@ mod tests {
         use quote::quote;
 
         use super::super::{
-            deprecated_allow_attr, extract_deprecated_attrs, has_deprecated_attr,
-            wrap_deprecated_allow,
+            deprecated_allow_attr, domain_allow, extract_deprecated_attrs, has_deprecated_attr,
+            relax_deprecated_expect, wrap_deprecated_allow,
         };
+
+        #[test]
+        fn relaxes_only_expected_deprecation_lints() {
+            let relaxed = |tokens: proc_macro2::TokenStream| {
+                let item: syn::ItemStruct = syn::parse2(quote!(#tokens struct A;)).unwrap();
+                let attrs = relax_deprecated_expect(&item.attrs);
+                quote!(#(#attrs)*).to_string()
+            };
+            for (attrs, expected) in [
+                (quote!(#[expect(deprecated)]), quote!(#[allow(deprecated)])),
+                (quote!(#[expect(deprecated, reason = "r")]), quote!(#[allow(deprecated)])),
+                (
+                    quote!(#[expect(dead_code, deprecated, reason = "r")] #[inline]),
+                    quote!(#[expect(dead_code, reason = "r")] #[allow(deprecated)] #[inline]),
+                ),
+                (
+                    quote!(#[cfg_attr(all(), doc = "x", expect(deprecated), expect(dead_code))]),
+                    quote!(
+                        #[cfg_attr(all(), doc = "x")]
+                        #[cfg_attr(all(), expect(dead_code))]
+                        #[cfg_attr(all(), allow(deprecated))]
+                    ),
+                ),
+            ] {
+                assert_eq!(relaxed(attrs), expected.to_string());
+            }
+            let kept = quote!(
+                #[doc = "x"]
+                #[allow(deprecated)]
+                #[expect(dead_code)]
+                #[cfg_attr(all(), expect(dead_code), inline)]
+            );
+            assert_eq!(relaxed(kept.clone()), kept.to_string());
+        }
+
+        #[test]
+        fn allows_deprecated_field_types_when_caller_allows_or_deprecates() {
+            let plain = domain_allow(&[syn::parse_quote!(#[allow(dead_code)])]);
+            assert_eq!(plain.to_string(), "");
+            for attr in [
+                syn::parse_quote!(#[deprecated]),
+                syn::parse_quote!(#[allow(deprecated)]),
+                syn::parse_quote!(#[expect(deprecated)]),
+            ] {
+                assert_eq!(domain_allow(&[attr]).to_string(), "# [allow (deprecated)]");
+            }
+        }
 
         #[test]
         fn detects_and_wraps_deprecated_attributes() {

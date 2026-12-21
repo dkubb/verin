@@ -859,6 +859,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &str_var,
     ]);
 
+    let allow_dep = crate::domain_allow(attrs);
     let (pred_ty, gate_ty, err_def, try_new_map, extra_methods) = match &constraint {
         NumericConstraint::Within { min, max } => {
             let min_arg = min.const_i128_arg(name);
@@ -869,6 +870,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! {
                     /// Domain validation error returned when constructing this type.
                     #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #allow_dep
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -924,6 +926,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! {
                     /// Domain validation error returned when constructing this type.
                     #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #allow_dep
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -968,6 +971,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! {
                     /// Domain validation error returned when constructing this type.
                     #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #allow_dep
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value exceeded the allowed inclusive maximum.
@@ -1127,8 +1131,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         })
         .collect();
 
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     // Keep the widening seal trait and generic `widen` inside an anonymous const so
     // it occupies no module-level name, needs no `allow(unreachable_pub)`, and cannot
     // be implemented by caller code even in the same module.
@@ -1248,8 +1250,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &widens_to,
     );
 
-    let gate_block = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let gate_block = crate::wrap_with_attrs(
+        &allow_dep,
         quote! {
             #bound_guards
             const _: () = ::verin::__private::force_gate::<#gate_ty>();
@@ -1257,9 +1259,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             #canon_guard
         },
     );
-    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
-    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
-    let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
+    let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
+    let arb_impls = crate::wrap_with_attrs(&allow_dep, arb_impls);
     Ok(quote! {
         #gate_block
 

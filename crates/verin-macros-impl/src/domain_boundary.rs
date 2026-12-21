@@ -353,8 +353,8 @@ pub fn expand_boundary_domain_with_emit(
         }
     };
 
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
+    let allow_dep = crate::domain_allow(attrs);
+    let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
     if no_proptest {
         Ok(body)
     } else {
@@ -509,16 +509,15 @@ fn expand_float_range(
     let gate_ty = quote! {
         ::verin::__private::FloatCarrierRangeGate<#inner_ty, #min_num, #min_den, #max_num, #max_den>
     };
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let serde_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let serde_impls = crate::wrap_with_attrs(
+        &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
     );
-    let schema_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let schema_impls = crate::wrap_with_attrs(
+        &allow_dep,
         emit.apply_schemars(emit_float_json_schema(name, inner_ty)),
     );
     quote! {
@@ -653,16 +652,15 @@ fn expand_float_finite(
     let str_var = crate::fresh_hygienic_ident("__verin_s", &reserved);
     let local_masks = crate::emit_local_masks(&[&raw_var, &refined_var, &fmt_var, &str_var]);
     let pred_ty = quote! { ::verin::Finite };
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let serde_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let serde_impls = crate::wrap_with_attrs(
+        &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
     );
-    let schema_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let schema_impls = crate::wrap_with_attrs(
+        &allow_dep,
         emit.apply_schemars(emit_float_json_schema(name, inner_ty)),
     );
     quote! {
@@ -912,18 +910,15 @@ fn expand_decimal(
         }
     };
 
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let serde_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let serde_impls = crate::wrap_with_attrs(
+        &allow_dep,
         emit.apply_serde(emit_decimal_serde(name, inner_ty, &pred_ty)),
     );
-    let schema_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
-        emit.apply_schemars(emit_decimal_json_schema(name)),
-    );
+    let schema_impls =
+        crate::wrap_with_attrs(&allow_dep, emit.apply_schemars(emit_decimal_json_schema(name)));
 
     quote! {
         #(#gates)*
@@ -934,6 +929,7 @@ fn expand_decimal(
 
         /// Domain validation error returned when constructing this decimal type.
         #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+        #allow_dep
         #[allow(clippy::exhaustive_enums)]
         #vis enum #err_name {
             #(#err_variants)*
@@ -1024,16 +1020,12 @@ fn expand_http_url(
     let local_masks =
         crate::emit_local_masks(&[&raw_var, &actual_var, &err_var, &fmt_var, &str_var]);
     let pred_ty = quote! { ::verin::HttpUrl };
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let serde_impls =
-        crate::wrap_deprecated_allow(is_deprecated, emit.apply_serde(emit_url_serde(name)));
-    let schema_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
-        emit.apply_schemars(emit_http_url_json_schema(name)),
-    );
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(emit_url_serde(name)));
+    let schema_impls =
+        crate::wrap_with_attrs(&allow_dep, emit.apply_schemars(emit_http_url_json_schema(name)));
     quote! {
         #(#attrs)*
         #[repr(transparent)]
@@ -1212,16 +1204,15 @@ fn expand_uuid_version(
     let version_u8 = version.as_u8();
     let pred_ty = quote! { ::verin::UuidVersion<#version_u8> };
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let serde_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let serde_impls = crate::wrap_with_attrs(
+        &allow_dep,
         emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty)),
     );
-    let schema_impls = crate::wrap_deprecated_allow(
-        is_deprecated,
+    let schema_impls = crate::wrap_with_attrs(
+        &allow_dep,
         emit.apply_schemars(emit_uuid_json_schema(name, version)),
     );
     quote! {

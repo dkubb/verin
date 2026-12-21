@@ -145,6 +145,7 @@ pub fn expand_duration_domain_with_emit(
     no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    let attrs = &crate::relax_deprecated_expect(attrs);
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let panic_msg = format!("constant duration violates domain invariant for `{name}`");
     let mut reserved = std::collections::BTreeSet::new();
@@ -334,17 +335,17 @@ pub fn expand_duration_domain_with_emit(
         emit_duration_arbitrary(name, arb_min, arb_max)
     };
 
-    let is_deprecated = crate::has_deprecated_attr(attrs);
-    let allow_dep = crate::deprecated_allow_attr(is_deprecated);
-    let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
-    let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
-    let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
+    let allow_dep = crate::domain_allow(attrs);
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
+    let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
+    let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
 
     let val_mask_ident = syn::Ident::new("__verin_val", proc_macro2::Span::call_site());
     let val_mask = crate::emit_local_masks(&[&val_mask_ident]);
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_val| __verin_val };
     let carrier_check = quote! {
         const _: () = {
+            #allow_dep
             #[allow(clippy::implicit_return)]
             const _: fn(::core::time::Duration) -> #inner_ty = {
                 #val_mask
