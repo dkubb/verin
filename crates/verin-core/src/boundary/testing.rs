@@ -195,6 +195,8 @@ struct Utf8Pools {
     edge_mask: u8,
     allow_slash: bool,
     is_path: bool,
+    #[cfg(feature = "unicode")]
+    runs: Option<(char, char)>,
 }
 
 fn pools_mask(pools: &[Vec<char>; 4]) -> u8 {
@@ -251,7 +253,16 @@ fn utf8_pools(
     });
     let mid_mask = pools_mask(&mid_pools);
     let edge_mask = pools_mask(&edge_pools);
-    Utf8Pools { mid_pools, edge_pools, mid_mask, edge_mask, allow_slash, is_path }
+    Utf8Pools {
+        mid_pools,
+        edge_pools,
+        mid_mask,
+        edge_mask,
+        allow_slash,
+        is_path,
+        #[cfg(feature = "unicode")]
+        runs: None,
+    }
 }
 
 fn has_valid_two_byte_path(edge_w1: &[char]) -> bool {
@@ -927,6 +938,16 @@ fn select_with_edges<T: Clone + core::fmt::Debug + 'static>(items: Vec<T>) -> Bo
 }
 
 fn dp_fixed_len_strategy(nc: usize, nb: usize, plan: Arc<Utf8Pools>) -> BoxedStrategy<String> {
+    #[cfg(feature = "unicode")]
+    if let Some((first, last)) = plan.runs {
+        return (0..=nc)
+            .prop_map(move |split| {
+                core::iter::repeat_n(first, split)
+                    .chain(core::iter::repeat_n(last, nc - split))
+                    .collect()
+            })
+            .boxed();
+    }
     if let Some(unique) = try_unique_dp_string(nc, nb, &plan) {
         return proptest::strategy::Just(unique).boxed();
     }
@@ -1039,6 +1060,29 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
     }
     let plan =
         utf8_pools(charset, filtered_lits.as_deref(), hint.is_normal_relative_path, hint.trim_mode);
+    #[cfg(feature = "unicode")]
+    let mut plan = plan;
+    #[cfg(feature = "unicode")]
+    if hint.require_nfc {
+        use unicode_normalization::char::{canonical_combining_class, compose};
+
+        // For two starters with exactly one forbidden adjacency, every
+        // normalized word is two runs. Both letters must fit every slot.
+        let letters: Vec<_> = plan.mid_pools.iter().flatten().copied().collect();
+        if let [a, b] = letters[..]
+            && !plan.allow_slash
+            && plan.mid_pools == plan.edge_pools
+            && a.len_utf8() == b.len_utf8()
+            && canonical_combining_class(a) == 0
+            && canonical_combining_class(b) == 0
+        {
+            plan.runs = match (compose(a, b), compose(b, a)) {
+                (Some(_), None) => Some((b, a)),
+                (None, Some(_)) => Some((a, b)),
+                _ => None,
+            };
+        }
+    }
     dp_str_strategy(min_c, max_c, min_b, max_b, hint.discrete_byte_lens.as_deref(), plan)
 }
 
@@ -3436,6 +3480,59 @@ mod test_support {
                 keys.keys().map(|k| k.as_inner().as_str()).collect::<BTreeSet<_>>(),
                 BTreeSet::from(["é", "Ω", "ü", "λ", "ñ"])
             );
+        }
+
+        #[cfg(feature = "unicode")]
+        pub fn composition(seed: u64) {
+            type One<P> = Refined<String, StrRule<And<LenChars<1, 1>, And<P, crate::IsNfc>>>>;
+            type Either<const A: char, const B: char> =
+                EachChar<CharOr<CharLiteral<A>, CharLiteral<B>>>;
+            type Path = And<
+                crate::NormalRelativePath,
+                EachChar<CharOr<CharLiteral<'/'>, CharOr<CharLiteral<'a'>, CharLiteral<'b'>>>>,
+            >;
+            type Trim = And<crate::IsTrimmed, Either<' ', 'x'>>;
+            type Mark = Either<'\u{301}', 'Ω'>;
+            type LastMark = Either<'Ω', '\u{301}'>;
+            type Letters = EachChar<CharOr<CharLiteral<'ᄀ'>, CharLiteral<'ᅡ'>>>;
+            type Word<const N: usize> =
+                Refined<String, StrRule<And<LenChars<N, N>, And<Letters, crate::IsNfc>>>>;
+            type Reversed = EachChar<CharOr<CharLiteral<'ᅡ'>, CharLiteral<'ᄀ'>>>;
+            type Reverse =
+                Refined<String, StrRule<And<LenChars<8, 8>, And<Reversed, crate::IsNfc>>>>;
+            let words: BTreeSet<_> = (0..256)
+                .map(|bits| {
+                    (0..8).map(|i| if bits & (1 << i) == 0 { 'ᄀ' } else { 'ᅡ' }).collect::<String>()
+                })
+                .filter(|s| Word::<8>::try_new(s.clone()).is_ok())
+                .collect();
+            assert_eq!(words, (0..=8).map(|i| "ᅡ".repeat(i) + &"ᄀ".repeat(8 - i)).collect());
+            let mut r = runner(seed);
+            let strategy = any::<Word<32>>();
+            let reverse = any::<Reverse>();
+            assert!(matches!(
+                any::<One<Path>>().new_tree(&mut r).unwrap().current().as_inner().as_str(),
+                "a" | "b"
+            ));
+            assert_eq!(any::<One<Trim>>().new_tree(&mut r).unwrap().current().as_inner(), "x");
+            assert!(any::<One<Mark>>().new_tree(&mut r).is_ok());
+            assert!(any::<One<LastMark>>().new_tree(&mut r).is_ok());
+            assert!(any::<One<Either<'é', 'Ω'>>>().new_tree(&mut r).is_ok());
+            assert!(any::<One<Either<'é', 'a'>>>().new_tree(&mut r).is_ok());
+            let forward = any::<Word<8>>();
+            let mut observed = [BTreeSet::new(), BTreeSet::new()];
+            for _ in 0..256 {
+                observed[0].insert(forward.new_tree(&mut r).unwrap().current().into_inner());
+                observed[1].insert(reverse.new_tree(&mut r).unwrap().current().into_inner());
+            }
+            for set in observed {
+                assert_eq!(set, words);
+            }
+            for _ in 0..32 {
+                let s = strategy.new_tree(&mut r).unwrap().current().into_inner();
+                assert_eq!(s.chars().count(), 32);
+                assert!(!s.contains("\u{1100}\u{1161}"));
+            }
         }
     }
 
@@ -6626,6 +6723,14 @@ mod tests {
                     CharLiteral, CharOr, EachChar, LenBytes, LenBytesEither, LenChars, NonEmpty,
                     NormalRelativePath, StrRule,
                 };
+
+                #[cfg(feature = "unicode")]
+                #[test]
+                fn samples_normalized_strings_and_paths() {
+                    use crate::boundary::testing::test_support::sampling;
+
+                    sampling::composition(818_491);
+                }
 
                 #[test]
                 fn generates_admissible_refined_strings() {
@@ -11699,6 +11804,14 @@ mod proptests {
                     CharLiteral, CharOr, EachChar, LenBytes, LenBytesEither, LenChars, NonEmpty,
                     NormalRelativePath, StrRule,
                 };
+
+                #[cfg(feature = "unicode")]
+                #[test]
+                fn samples_normalized_strings_and_paths() {
+                    use crate::boundary::testing::test_support::sampling;
+
+                    sampling::vary(sampling::composition);
+                }
 
                 type TrimPath = StrRule<
                     And<
