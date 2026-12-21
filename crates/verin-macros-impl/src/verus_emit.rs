@@ -3065,7 +3065,7 @@ pub fn emit_map_verus(
                 quote!(#ident: ::core::clone::Clone)
             })
             .collect();
-        extra.push(quote!(#key_ty: ::verin::Value + ::core::clone::Clone));
+        extra.push(quote!(#key_ty: ::verin::Value));
         extra.push(quote!(#val_ty: ::verin::Value + ::core::clone::Clone));
         extra.push(quote!(#inner_ty: ::verin::Value));
         extra.push(key_bound);

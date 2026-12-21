@@ -4078,3 +4078,133 @@ mod collection_keys {
         }
     }
 }
+
+mod collection_carriers {
+    use std::collections::BTreeMap as Map;
+    use std::marker::PhantomData;
+
+    type Vec<T> = std::vec::Vec<Option<T>>;
+    type BTreeMap<K, V> = Map<V, K>;
+
+    #[verin::domain(len(1..=3), distinct)]
+    #[derive(Debug)]
+    struct Optional<T>(Vec<T>);
+
+    #[verin::domain(len(1..=3))]
+    #[derive(Debug)]
+    struct Bounded<T>(Vec<T>);
+
+    #[verin::domain(len_entries(1..=2))]
+    #[derive(Debug)]
+    struct Swapped<K, V>(BTreeMap<K, V>);
+
+    mod projected {
+        pub(super) trait Kind {
+            type Item;
+        }
+
+        pub(super) struct Number;
+        impl Kind for Number {
+            type Item = u8;
+        }
+
+        type BTreeMap<K, V> = super::Map<K, <V as Kind>::Item>;
+
+        #[verin::domain(len_entries(1..=2))]
+        pub(super) struct Table<K, V: Kind>(BTreeMap<K, V>);
+    }
+
+    struct Tagged<T, Owner>(T, PhantomData<fn() -> Owner>);
+    impl<T: verin::Value, Owner> verin::Value for Tagged<T, Owner> {}
+
+    #[verin::domain(len(1..=2), no_proptest)]
+    struct Batch<T: verin::Value>(std::vec::Vec<Tagged<T, Self>>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    struct Table<T: verin::Value>(Map<u8, Tagged<T, Self>>);
+
+    fn check_carriers(a: u8, b: u8) {
+        let mut raw = vec![None, Some(a)];
+        let mut rows = Optional::<u8>::try_new(raw.clone()).unwrap();
+        let mut bounded = Bounded::<u8>::try_new(raw.clone()).unwrap();
+        bounded.try_push(Some(b)).unwrap();
+        assert_eq!(bounded.into_inner(), vec![None, Some(a), Some(b)]);
+        let duplicate = raw.contains(&Some(b));
+        assert_eq!(rows.try_push(Some(b)).is_err(), duplicate);
+        if !duplicate {
+            raw.push(Some(b));
+        }
+        let slice: &[Option<u8>] = rows.as_ref();
+        assert_eq!(slice, raw);
+        assert_eq!(rows.first(), &None);
+        assert_eq!(rows.last(), raw.last().unwrap());
+        let entries = Map::from([(u16::from(a), b)]);
+        let table = projected::Table::<u16, projected::Number>::try_new(entries.clone()).unwrap();
+        assert_eq!(table.as_inner(), &entries);
+        assert_eq!(Swapped::<u8, u16>::try_new(entries.clone()).unwrap().into_inner(), entries);
+        let tag = Tagged::<u8, Batch<u8>>(a, PhantomData);
+        let mut tags = Batch::try_new(vec![tag]).unwrap();
+        tags.try_push(Tagged(b, PhantomData)).unwrap();
+        assert_eq!(tags.last().0, b);
+        let entry = Tagged::<u8, Table<u8>>(b, PhantomData);
+        assert_eq!(Table::try_new(Map::from([(a, entry)])).unwrap().as_inner()[&a].0, b);
+    }
+
+    mod tests {
+        mod try_push {
+            #[test]
+            fn uses_stored_payload() {
+                super::super::check_carriers(1, 1);
+                super::super::check_carriers(1, 2);
+            }
+        }
+    }
+
+    mod proptests {
+        mod try_push {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn agrees_with_plain_collections() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(0u8..4, 0u8..4), |(a, b)| {
+                        super::super::check_carriers(a, b);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+
+        #[cfg(feature = "proptest")]
+        mod arbitrary {
+            use super::super::Swapped;
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn generates_entries_in_storage_order() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&any::<Swapped<u8, u16>>(), |table| {
+                        let raw: std::collections::BTreeMap<u16, u8> = table.into_inner();
+                        prop_assert!((1..=2).contains(&raw.len()));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}

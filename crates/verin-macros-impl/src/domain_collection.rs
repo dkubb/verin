@@ -175,17 +175,10 @@ pub fn expand_collection_domain_with_emit(
             let max_rt = max.runtime_usize_expr(name);
             let pred_ty = quote! { ::verin::LenEntries<#min_const, #max_const> };
             let kv = extract_map_kv_types_opt(inner_ty);
-            let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
-            let (key_ty, val_ty): (Type, Type) = if let Some((k, v)) = kv.filter(|_| is_generic) {
-                let rk = crate::replace_self_tokens(quote!(#k), name);
-                let rv = crate::replace_self_tokens(quote!(#v), name);
-                (syn::parse_quote!(#rk), syn::parse_quote!(#rv))
-            } else {
-                (
-                    syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::MapCarrier>::Key),
-                    syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::MapCarrier>::Value),
-                )
-            };
+            let key_ty: Type =
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key);
+            let val_ty: Type =
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Value);
             let struct_extra = if is_generic {
                 vec![
                     quote! { #key_ty: ::verin::Value },
@@ -297,11 +290,12 @@ pub fn expand_collection_domain_with_emit(
                     };
                 };
             };
-            let (struct_and_impl, verus_block) = if let Some((k, v)) = kv.filter(|(k, v)| {
+            let (struct_and_impl, verus_block) = if kv.is_some_and(|(k, v)| {
                 is_verus_int_key_type(k) && (is_generic || is_verus_builtin_type(v))
             }) {
-                let verus_tokens =
-                    emit_map_verus(vis, name, generics, attrs, inner_ty, k, v, min, max, &err_name);
+                let verus_tokens = emit_map_verus(
+                    vis, name, generics, attrs, inner_ty, &key_ty, &val_ty, min, max, &err_name,
+                );
                 (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
             } else {
                 (plain_struct_and_impl, TokenStream::new())
@@ -593,16 +587,9 @@ fn expand_vec_domain(
     let owner = crate::owner_binding(name, Span::mixed_site());
     let owner_mask = crate::emit_local_masks(&[&owner]);
     let [fmt_var, actual_var, index_var] = display_bindings();
-    let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
     let verus_elem_ty = extract_vec_elem_type_opt(inner_ty);
     let is_generic = !generics.params.is_empty();
-    let resolved_elem_ty: Type = if let Some(elem) = verus_elem_ty.filter(|_| is_generic) {
-        let re = crate::replace_self_tokens(quote!(#elem), name);
-        syn::parse_quote!(#re)
-    } else {
-        syn::parse_quote!(<#resolved_inner_ty as ::verin::__private::SeqCarrier>::Elem)
-    };
-    let elem_ty = &resolved_elem_ty;
+    let elem_ty: &Type = &syn::parse_quote!(<#inner_ty as ::verin::__private::SeqCarrier>::Elem);
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
 
     let raw_distinct = match spec {
@@ -847,15 +834,15 @@ fn expand_vec_domain(
 
     let verus_kind = verus_elem_ty.and_then(|v_elem| match spec {
         VecSpec::Len(min, max, None) if is_generic || is_verus_builtin_type(v_elem) => {
-            Some((v_elem, VecVerusKind::Len(min, max)))
+            Some(VecVerusKind::Len(min, max))
         }
         VecSpec::Len(min, max, Some(VecDistinct::Ord))
             if !is_generic && is_verus_scalar_type(v_elem) =>
         {
-            Some((v_elem, VecVerusKind::LenDistinct(min, max)))
+            Some(VecVerusKind::LenDistinct(min, max))
         }
         VecSpec::DistinctOnly(VecDistinct::Ord) if !is_generic && is_verus_scalar_type(v_elem) => {
-            Some((v_elem, VecVerusKind::Distinct))
+            Some(VecVerusKind::Distinct)
         }
         VecSpec::Len(..) | VecSpec::DistinctOnly(_) => None,
     });
@@ -948,9 +935,9 @@ fn expand_vec_domain(
         #err_clone
     };
 
-    let (struct_and_impl, verus_block) = if let Some((v_elem, vk)) = verus_kind {
+    let (struct_and_impl, verus_block) = if let Some(vk) = verus_kind {
         let verus_tokens =
-            emit_vec_verus(vis, name, generics, attrs, inner_ty, v_elem, &pred_ty, err_name, vk);
+            emit_vec_verus(vis, name, generics, attrs, inner_ty, elem_ty, &pred_ty, err_name, vk);
         (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
     } else {
         (plain_struct_and_impl, TokenStream::new())
@@ -1063,6 +1050,20 @@ fn expand_vec_domain(
         #schema_impls
         #arb_impl
     }
+}
+
+#[cfg(test)]
+fn check_vec_projection(output: &str) {
+    let elem = quote!(<Vec<Item> as ::verin::__private::SeqCarrier>::Elem);
+    assert!(output.contains(&quote!(Seq<#elem>).to_string()));
+    assert!(output.contains(&format!("__verin_item : {elem}) -> (")));
+}
+
+#[cfg(test)]
+fn check_map_projection(output: &str) {
+    let carrier = quote!(<BTreeMap<u32, Item> as ::verin::__private::MapCarrier>);
+    let view = quote!(type V = ::verin::__private::vstd::map::Map<#carrier::Key, #carrier::Value>;);
+    assert!(output.contains(&view.to_string()));
 }
 
 #[cfg(test)]
@@ -1471,6 +1472,7 @@ mod tests {
             assert!(gen_vec_out.contains(":: verin :: __private :: verus !"));
             assert!(!gen_vec_out.contains("mod __verin_verus_"));
             assert!(gen_vec_out.contains("reject_recursive_types (Item)"));
+            super::super::check_vec_projection(&gen_vec_out);
 
             let gen_vec_ord = expand_collection_domain(
                 &vis,
@@ -1485,7 +1487,7 @@ mod tests {
             )
             .to_string();
             assert!(gen_vec_ord.contains("Item : Copy"));
-            assert!(gen_vec_ord.contains("Item : :: core :: cmp :: Ord"));
+            assert!(gen_vec_ord.contains("SeqCarrier > :: Elem : :: core :: cmp :: Ord"));
             assert!(!gen_vec_ord.contains(":: verin :: __private :: verus !"));
 
             let gen_vec_distinct_only_ord = expand_collection_domain(
@@ -1500,7 +1502,9 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(gen_vec_distinct_only_ord.contains("Item : :: core :: cmp :: Ord"));
+            assert!(
+                gen_vec_distinct_only_ord.contains("SeqCarrier > :: Elem : :: core :: cmp :: Ord")
+            );
             assert!(!gen_vec_distinct_only_ord.contains(":: verin :: __private :: verus !"));
 
             let gen_vec_distinct_by = expand_collection_domain(
@@ -1535,6 +1539,7 @@ mod tests {
             assert!(gen_int_map_out.contains(":: verin :: __private :: verus !"));
             assert!(!gen_int_map_out.contains("mod __verin_verus_"));
             assert!(gen_int_map_out.contains("reject_recursive_types (Item)"));
+            super::super::check_map_projection(&gen_int_map_out);
 
             let gen_kv_map_out = expand_collection_domain(
                 &vis,
@@ -1937,6 +1942,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(gen_vec.contains("reject_recursive_types (Item)"));
+                super::super::check_vec_projection(&gen_vec);
 
                 let gen_vec_ord = expand_collection_domain(
                     &vis,
@@ -1953,7 +1959,7 @@ mod proptests {
                     },
                 )
                 .to_string();
-                prop_assert!(gen_vec_ord.contains("Item : :: core :: cmp :: Ord"));
+                prop_assert!(gen_vec_ord.contains("SeqCarrier > :: Elem : :: core :: cmp :: Ord"));
 
                 let gen_vec_by = expand_collection_domain(
                     &vis,
@@ -1986,6 +1992,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(gen_int_map.contains("reject_recursive_types (Item)"));
+                super::super::check_map_projection(&gen_int_map);
 
                 let mut gen_kv: syn::Generics = syn::parse_quote!(<K, V>);
                 gen_kv.where_clause = Some(syn::parse_quote!(where K: Ord));

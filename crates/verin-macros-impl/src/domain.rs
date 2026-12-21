@@ -2021,17 +2021,20 @@ mod tests {
             let generic = quote!(
                 pub struct Item<V>(BTreeMap<r#u64, V>);
             );
-            for (attr, item) in [
-                (quote!(distinct), set.clone()),
-                (quote!(len(1..=4), distinct), set.clone()),
-                (quote!(len_entries(1..=4)), map),
-                (quote!(len_entries(1..=4)), generic),
+            let elem = quote!(<Vec<r#u64> as ::verin::__private::SeqCarrier>::Elem);
+            let key = quote!(<BTreeMap<r#u64, u8> as ::verin::__private::MapCarrier>::Key);
+            let generic_key = quote!(<BTreeMap<r#u64, V> as ::verin::__private::MapCarrier>::Key);
+            for (attr, item, payload) in [
+                (quote!(distinct), set.clone(), &elem),
+                (quote!(len(1..=4), distinct), set.clone(), &elem),
+                (quote!(len_entries(1..=4)), map, &key),
+                (quote!(len_entries(1..=4)), generic, &generic_key),
             ] {
                 let out = expand(attr, quote!(#[derive(Clone)] #item)).unwrap().to_string();
                 let (_, clone) = out.split_once("clone :: Clone for Item ").unwrap();
                 let (signature, body) = clone.split_once("ensures").unwrap();
-                assert!(signature.contains(&format!("r#u64 : {LAW}")));
-                let step = format!("proof {{ < r#u64 as {LAW} > :: lemma_clone_eq () ;");
+                assert!(signature.contains(&format!("{payload} : {LAW}")));
+                let step = format!("proof {{ < {payload} as {LAW} > :: lemma_clone_eq () ;");
                 assert!(body.contains(&step));
             }
 
@@ -3118,23 +3121,31 @@ mod proptests {
                     let ty: syn::Type = syn::parse_str(scalar).unwrap();
                     let max = proc_macro2::Literal::u8_unsuffixed(max);
                     let law = quote!(::verin::__private::__verus_internal::VerusCloneEq);
-                    let bound = format!("{} : {law}", quote!(#ty));
-                    let step = quote!(<#ty as #law>::lemma_clone_eq();).to_string();
-                    for (attr, item, laws) in [
-                        (quote!(distinct), quote!(struct #name(Vec<#ty>);), 1),
-                        (quote!(len(1..=#max), distinct), quote!(struct #name(Vec<#ty>);), 1),
-                        (quote!(len(1..=#max)), quote!(struct #name(Vec<#ty>);), 0),
+                    let elem = quote!(<Vec<#ty> as ::verin::__private::SeqCarrier>::Elem);
+                    for (attr, item, payload, laws) in [
+                        (quote!(distinct), quote!(struct #name(Vec<#ty>);), elem.clone(), 1),
+                        (
+                            quote!(len(1..=#max), distinct),
+                            quote!(struct #name(Vec<#ty>);),
+                            elem.clone(),
+                            1,
+                        ),
+                        (quote!(len(1..=#max)), quote!(struct #name(Vec<#ty>);), elem, 0),
                         (
                             quote!(len_entries(1..=#max)),
                             quote!(struct #name(BTreeMap<#ty, #ty>);),
+                            quote!(<BTreeMap<#ty, #ty> as ::verin::__private::MapCarrier>::Key),
                             1,
                         ),
                         (
                             quote!(len_entries(1..=#max)),
                             quote!(struct #name<V>(BTreeMap<#ty, V>);),
+                            quote!(<BTreeMap<#ty, V> as ::verin::__private::MapCarrier>::Key),
                             1,
                         ),
                     ] {
+                        let bound = format!("{payload} : {law}");
+                        let step = quote!(<#payload as #law>::lemma_clone_eq();).to_string();
                         let plain = expand(attr.clone(), item.clone()).unwrap().to_string();
                         prop_assert_eq!(plain.matches("VerusCloneEq").count(), 0);
                         let out = expand(attr, quote!(#[derive(Clone)] #item)).unwrap();

@@ -5270,3 +5270,19 @@ pub struct TypedPercent(u8);
 
 /// The constructor accepts a typed constant without an implicit narrowing cast.
 pub const HALF: TypedPercent = TypedPercent::const_new::<50u16>();
+
+/// Length-only domains whose written arguments differ from their payloads.
+pub mod aliases {
+    type Vec<T> = alloc::vec::Vec<Option<T>>;
+    type BTreeMap<K, V> = alloc::collections::BTreeMap<K, Option<V>>;
+
+    /// Pushes and views use optional elements.
+    #[verin::domain(len(1..=4))]
+    #[derive(Debug, Clone)]
+    pub struct Optional<T>(Vec<T>);
+
+    /// Views use optional values.
+    #[verin::domain(len_entries(1..=4))]
+    #[derive(Debug, Clone)]
+    pub struct Entries<T>(BTreeMap<u32, T>);
+}
