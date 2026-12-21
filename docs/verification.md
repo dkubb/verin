@@ -53,7 +53,8 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
 1. **Kernel, Constructors & Helpers (`verin-core`):** `Refined::from_proven`,
     `as_inner`, `into_inner`, `weaken`, `const_try_new` for `IndexBelow<N>`,
     `Within`, `AtLeast`, `AtMost` across all 11 integer widths,
-    `IndexBelow::get_from`, `set_in`, `checked_add`, `checked_sub`, zero-TCB
+    `get_from`, `set_in`, `checked_add`, and `checked_sub` on
+    `Refined<usize, IndexBelow<N>>`, zero-TCB
     `bytes_eq` (`out == (lhs@ == rhs@)`), and verified `verus_try_new` /
     `verus_try_new_ref` / `verus_try_push_*` / `verus_first` / `verus_last` /
     `verus_as_str` / `verus_as_str_ref` / `verus_as_str_refined` /

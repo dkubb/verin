@@ -38,11 +38,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 ## 1. Choose the Least-Power Primitive
 
 1. **Integer ranges, `NonZero<T>`, & array indices:** Use
-    `#[verin::domain(min..=max)]`, `#[verin::domain(min..)]`,
-    `#[verin::domain(..=max)]`, or `#[verin::domain(index_below(N))]` on
-    built-in integers (`i8..=i128`, `isize`, `u8..=u64`, `usize`) or
-    `core::num::NonZero` carriers (`NonZeroU8`..`NonZeroUsize`,
-    `NonZeroI8`..`NonZeroIsize`, or `NonZero<T>`).
+    `#[verin::domain(min..=max)]`, `#[verin::domain(min..)]`, or
+    `#[verin::domain(..=max)]` on built-in integers (`i8..=i128`, `isize`,
+    `u8..=u64`, `usize`) or their `core::num::NonZero<T>` forms. Use
+    `#[verin::domain(index_below(N))]` only on `usize`.
     - Named `const` path bounds are supported across numeric, `index_below`,
         collection (`len`, `len_entries`), and string (`chars`, `bytes`)
         domains (e.g., `1..=MAX_PLACES`, `len(0..=MAX_ITEMS)`). When the type

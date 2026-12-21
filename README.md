@@ -67,11 +67,13 @@ Reach for the smallest tool that expresses your invariant:
 
 1. **Numeric bounds, `NonZero<T>`, & finite indices:**
     `#[verin::domain(1024..=65535)]`, `#[verin::domain(..=100)]`,
-    `#[verin::domain(1..=MAX_PLACES)]`, `#[verin::domain(index_below(4))]`,
-    `widens_to(Target)`, on primitive integers or `core::num::NonZero*` /
-    `NonZero<T>` carriers (preserving `Option<Self>` niches and zero-excluding
-    signed schemas/proptests). When exactly one endpoint of a two-sided range is
-    a literal equal to a known carrier limit, the macro drops that endpoint
+    `#[verin::domain(1..=MAX_PLACES)]`, and `widens_to(Target)` support
+    primitive integers and their `NonZero<T>` forms except `u128` and
+    `NonZeroU128`. The nonzero forms preserve `Option<Self>` niches and exclude
+    zero from signed schemas and generated values. Use
+    `#[verin::domain(index_below(4))]` only on `usize`. When exactly one
+    endpoint of a two-sided range is a literal equal to a known carrier limit,
+    the macro drops that endpoint
     (e.g., `0..=100` on `u8` becomes `..=100`). Because proc macros cannot see
     through type aliases (`type Octet = u8`), write explicit one-sided bounds
     (`..=100` or `1..`) there. Bounds that exclude no values (`0..`, `..=255`,
