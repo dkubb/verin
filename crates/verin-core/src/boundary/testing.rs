@@ -1255,6 +1255,9 @@ where
         3 => lo..=local_hi,
         3 => lo..=hi,
     ]
+    .prop_ind_flat_map(move |start| {
+        FromTree(proptest::num::u128::BinarySearch::new_above(lo, start))
+    })
     .prop_filter_map("admissible duration", |nanos| D::try_new(nanos_to_duration(nanos)).ok())
     .boxed()
 }
@@ -6372,13 +6375,18 @@ mod tests {
 
     mod duration_domain_strategy {
         use alloc::collections::BTreeSet;
+        use core::time::Duration;
 
         use proptest::strategy::{Strategy, ValueTree};
         use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::duration_domain_strategy;
-        use super::super::test_support::{DurDom, SubsecDurDom};
+        use super::super::test_support::{
+            DurDom, PredSchema, SubsecDurDom, TestDom, first_moved_start, lost_minima,
+            returned_failures,
+        };
         use crate::kernel::DomainType;
+        use crate::primitive::DurationInRange;
 
         #[test]
         fn generates_admissible_durations_within_nanos_range() {
@@ -6419,6 +6427,46 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+
+        type NanosDom = TestDom<Duration, DurationInRange<0, 100>, PredSchema>;
+
+        #[test]
+        fn shrink_keeps_shortest_failure_seen() {
+            let strategy = duration_domain_strategy::<NanosDom>(0, 2);
+
+            let lost = lost_minima(
+                &strategy,
+                |value| usize::try_from(value.as_inner().as_nanos()).unwrap(),
+                |nanos| nanos == 2,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn shrink_stays_in_range() {
+            let strategy = duration_domain_strategy::<NanosDom>(5, 8);
+            let nanos = |value: &NanosDom| value.as_inner().as_nanos();
+
+            let returned = returned_failures(&strategy, nanos, |_| false);
+
+            assert_eq!(returned, [5]);
+        }
+
+        #[test]
+        fn starts_keep_their_weights() {
+            let nanos =
+                duration_domain_strategy::<NanosDom>(1, 90).prop_map(|d| d.as_inner().as_nanos());
+            let weighted = proptest::prop_oneof![
+                2 => proptest::sample::select(alloc::vec![1, 90, 45, 2, 89]),
+                3 => 1_u128..=90,
+                3 => 1_u128..=90,
+            ];
+
+            let moved = first_moved_start(&nanos, &weighted);
+
+            assert_eq!(moved, None);
         }
     }
 
@@ -10145,12 +10193,17 @@ mod proptests {
     }
 
     mod duration_domain_strategy {
+        use core::time::Duration;
+
         use proptest::prelude::*;
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::duration_domain_strategy;
-        use super::super::test_support::{DurDom, SubsecDurDom};
+        use super::super::test_support::{
+            DurDom, PredSchema, SubsecDurDom, TestDom, check, failures, witnessed_minimum,
+        };
         use crate::kernel::DomainType;
+        use crate::primitive::DurationInRange;
 
         proptest! {
             #![proptest_config(Config {
@@ -10184,6 +10237,41 @@ mod proptests {
                 let error = inverted.new_tree(&mut runner).err();
                 prop_assert_eq!(error, Some("empty duration interval".into()));
             }
+        }
+
+        type NanosPropDom = TestDom<Duration, DurationInRange<0, 100>, PredSchema>;
+
+        #[test]
+        fn shrink_ends_at_shortest_duration_when_every_one_fails() {
+            check(&(any::<u64>(), 0_u128..=50, 1_u128..=50), |(seed, lo, extra)| {
+                let strategy = duration_domain_strategy::<NanosPropDom>(lo, lo + extra);
+                let nanos = |value: &NanosPropDom| value.as_inner().as_nanos();
+
+                let (_, returned) = failures(seed, &strategy, nanos, |_| false);
+
+                prop_assert_eq!(returned, lo);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn shrink_never_loses_shortest_failure_seen() {
+            let inputs = (any::<u64>(), 0_u8..=9, 1_u8..=6, any::<u16>());
+            check(&inputs, |(seed, lo, extra, passing)| {
+                let strategy = duration_domain_strategy::<NanosPropDom>(
+                    u128::from(lo),
+                    u128::from(lo + extra),
+                );
+                let size =
+                    |value: &NanosPropDom| usize::try_from(value.as_inner().as_nanos()).unwrap();
+
+                let lost = witnessed_minimum(seed, &strategy, size, |nanos| {
+                    nanos != usize::from(lo) && passing >> nanos & 1 == 1
+                });
+
+                prop_assert_eq!(lost, None);
+                Ok(())
+            });
         }
     }
 
