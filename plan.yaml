@@ -3010,122 +3010,139 @@ tasks:
 - id: NH-351
   title: 'dde11732: Fix coverage(off) accepted by cargo xtask coverage'
   description: 'Reference: dde11732 [WIP] Fix coverage(off) accepted by cargo xtask coverage'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-350
+  evidence: Commit aa83858e (ref dde11732); verified by all 11 xtask gates
 - id: NH-352
   title: '16ca636e: Fix script recipes hidden by quotes in a justfile'
   description: 'Reference: 16ca636e [WIP] Fix script recipes hidden by quotes in a justfile'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-351
+  evidence: Commit 052e2b67 (ref 16ca636e); verified by all 11 xtask gates
 - id: NH-353
   title: '909318af: Fix doc attributes that replace a recipe description'
   description: 'Reference: 909318af [WIP] Fix doc attributes that replace a recipe description'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-352
+  evidence: Commit 1b3d5e92 (ref 909318af); verified by all 11 xtask gates
 - id: NH-354
   title: '1d4b61e5: Fix unchecked table of trusted code in verification.md'
   description: 'Reference: 1d4b61e5 [WIP] Fix unchecked table of trusted code in verification.md'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-353
+  evidence: Commit fefaff33 (ref 1d4b61e5); verified by all 11 xtask gates
 - id: NH-355
   title: 'fac9650c: Add docs on what `predicate(Custom)` needs from its types'
   description: 'Reference: fac9650c [WIP] Add docs on what `predicate(Custom)` needs from its types'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-354
+  evidence: Commit 47584488 (ref fac9650c); verified by all 11 xtask gates
 - id: NH-356
   title: 'b2b7d982: Fix the guide''s claim that every `bytes` form takes constants'
   description: 'Reference: b2b7d982 [WIP] Fix the guide''s claim that every `bytes` form takes constants'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-355
+  evidence: Commit d118d043 (ref b2b7d982); verified by all 11 xtask gates
 - id: NH-357
   title: 'fc5ec2a2: Fix the claim that a relative path is always safe to join'
   description: 'Reference: fc5ec2a2 [WIP] Fix the claim that a relative path is always safe to join'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-356
+  evidence: Commit 759d6d2a (ref fc5ec2a2); verified by all 11 xtask gates
 - id: NH-358
   title: '9507bfbe: Fix the docs of a test type that claim HTTPS only'
   description: 'Reference: 9507bfbe [WIP] Fix the docs of a test type that claim HTTPS only'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-357
+  evidence: Commit 8dd7f1e4 (ref 9507bfbe); verified by all 11 xtask gates
 - id: NH-359
   title: '02a524c0: Fix porting advice that changes the width of an index on the wire'
   description: 'Reference: 02a524c0 [WIP] Fix porting advice that changes the width of an index on the wire'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-358
+  evidence: Commit 4a3e1485 (ref 02a524c0); verified by all 11 xtask gates
 - id: NH-360
   title: '0fcbfc6c: Fix porting advice for constructors that always succeed'
   description: 'Reference: 0fcbfc6c [WIP] Fix porting advice for constructors that always succeed'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-359
+  evidence: Commit 5eaf4f86 (ref 0fcbfc6c); verified by all 11 xtask gates
 - id: NH-361
   title: '9be38be6: Add docs on Decimal and serde_json''s arbitrary_precision'
   description: 'Reference: 9be38be6 [WIP] Add docs on Decimal and serde_json''s arbitrary_precision'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-360
+  evidence: Commit b031e030 (ref 9be38be6); verified by all 11 xtask gates
 - id: NH-362
   title: '771e5a0b: Add docs on models as CSV rows and XML root elements'
   description: 'Reference: 771e5a0b [WIP] Add docs on models as CSV rows and XML root elements'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-361
+  evidence: Commit 12bbe41f (ref 771e5a0b); verified by all 11 xtask gates
 - id: NH-363
   title: 'be721b23: Fix a postcondition without a named result in a test crate'
   description: 'Reference: be721b23 [WIP] Fix a postcondition without a named result in a test crate'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-362
+  evidence: Commit 58503133 (ref be721b23); verified by all 11 xtask gates
 - id: NH-364
   title: '23dbca6d: Fix proofs that lose the items of a cloned vector'
   description: 'Reference: 23dbca6d [WIP] Fix proofs that lose the items of a cloned vector'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-363
+  evidence: Commit e9c14b67 (ref 23dbca6d); verified by all 11 xtask gates
 - id: NH-365
   title: 'fef745c3: Fix proofs that lose the values of a cloned map'
   description: 'Reference: fef745c3 [WIP] Fix proofs that lose the values of a cloned map'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-364
+  evidence: Commit b7f5fb59 (ref fef745c3); verified by all 11 xtask gates
 - id: NH-366
   title: 'a8729673: Fix a kernel proof that accepts numbers below the minimum'
   description: 'Reference: a8729673 [WIP] Fix a kernel proof that accepts numbers below the minimum'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-365
+  evidence: Commit c864a935 (ref a8729673); verified by all 11 xtask gates
 - id: NH-367
   title: 'da2a5677: Fix proofs that lose where trimmed whitespace ends'
   description: 'Reference: da2a5677 [WIP] Fix proofs that lose where trimmed whitespace ends'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-366
+  evidence: Commit 4022f0a8 (ref da2a5677); verified by all 11 xtask gates
 - id: NH-368
   title: '421de384: Fix `exec` fields refused by verin::verus!'
   description: 'Reference: 421de384 [WIP] Fix `exec` fields refused by verin::verus!'
