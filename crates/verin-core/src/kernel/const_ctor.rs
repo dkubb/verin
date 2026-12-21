@@ -44,8 +44,10 @@ use crate::verus_proofs::{VerusStrImpliesPost, VerusStrPred, spec_distinct};
 /// so aliased `NonZero*` carriers and shadowed integer type names convert from
 /// primitive const parameters without `E0741` or wrong-carrier mismatches.
 #[doc(hidden)]
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub struct ConstCtor<T>(PhantomData<fn() -> T>);
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl ConstCtor<i128> {
     /// Convert an `i128` constant directly into `i128`.
     #[inline]
@@ -55,6 +57,7 @@ impl ConstCtor<i128> {
     }
 }
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl ConstCtor<core::num::NonZeroI128> {
     /// Convert a non-zero `i128` constant into `NonZeroI128`.
     #[inline]
@@ -67,6 +70,7 @@ impl ConstCtor<core::num::NonZeroI128> {
 macro_rules! impl_const_ctor_int {
     ($($ty:ty),* $(,)?) => {
         $(
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
             impl ConstCtor<$ty> {
                 /// Convert an `i128` constant into `$ty` if in range.
                 #[inline]
@@ -91,6 +95,12 @@ macro_rules! impl_const_ctor_int {
 macro_rules! impl_const_ctor_nonzero {
     ($($nz:ty => $prim:ty),* $(,)?) => {
         $(
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            verified_ctor!($prim, $prim, true, raw, Some(raw as $prim));
+            #[cfg(all(feature = "verus", verus_keep_ghost))]
+            verified_ctor!($nz, $prim, false, raw, <$nz>::new(raw as $prim));
+
+            #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
             impl ConstCtor<$nz> {
                 /// Convert a non-zero in-range `i128` constant into `$nz`.
                 #[inline]
@@ -111,6 +121,50 @@ macro_rules! impl_const_ctor_nonzero {
         )*
     };
 }
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+verus! {
+    /// Verified counterpart of the constant conversion bridge.
+    #[doc(hidden)]
+    pub struct ConstCtor<T>(PhantomData<T>);
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+macro_rules! verified_ctor {
+    ($ty:ty, $prim:ty, $zero:literal, $raw:ident, $convert:expr) => {
+        verus! {
+            impl ConstCtor<$ty> {
+                /// Lower limit before narrowing the constant.
+                pub const MIN: i128 = <$prim>::MIN as i128;
+
+                /// Upper limit before narrowing the constant.
+                pub const MAX: i128 = <$prim>::MAX as i128;
+
+                /// Zero policy for the compile-time gate.
+                pub const ALLOWS_ZERO: bool = $zero;
+
+                /// Whether the carrier can represent this integer.
+                pub open spec fn accepts(value: int) -> bool {
+                    (<$prim>::MIN as int) <= value && value <= (<$prim>::MAX as int)
+                        && ($zero || value != 0)
+                }
+
+                /// Convert a representable constant without changing its value.
+                pub const fn try_from_i128($raw: i128) -> (out: Option<$ty>)
+                    requires Self::accepts($raw as int),
+                    ensures out matches Some(v) && (v@ as int) == ($raw as int),
+                {
+                    $convert
+                }
+            }
+        }
+    };
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+verified_ctor!(i128, i128, true, raw, Some(raw));
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+verified_ctor!(core::num::NonZeroI128, i128, false, raw, core::num::NonZeroI128::new(raw));
 
 impl_const_ctor_int!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 impl_const_ctor_nonzero!(

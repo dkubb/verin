@@ -561,7 +561,7 @@ pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
 const KNOWN_NUMERIC_PRIMS: [&str; 11] =
     ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
 
-fn extract_numeric_const_param_prim(ty: &Type) -> Option<&'static str> {
+pub(crate) fn extract_numeric_const_param_prim(ty: &Type) -> Option<&'static str> {
     if let Some(prim) = crate::verus_emit::extract_nonzero_primitive(ty) {
         return Some(prim);
     }
