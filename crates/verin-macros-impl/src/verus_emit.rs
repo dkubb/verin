@@ -702,50 +702,26 @@ pub fn emit_numeric_verus(
 
     let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
     let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
-    let extra_plain_verus_companion = {
-        let multi_widen = if widens_to.len() > 1 {
-            let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
-            quote! {
-                /// Zero-cost widening into any declared target domain type via `From<Self>`
-                /// (dual-mode parity with plain Rust).
-                #[inline]
-                #[must_use]
-                #vis fn widen<#elem_ty_param: #widen_trait>(self) -> #elem_ty_param {
-                    <#elem_ty_param as ::core::convert::From<Self>>::from(self)
-                }
-            }
-        } else {
-            quote! {}
-        };
-        let idx_mut = if let NumericConstraint::IndexBelow(bound) = constraint {
-            let n = bound.const_usize_arg(name);
-            quote! {
-                /// Panic-free mutable indexing into `[T; N]` (dual-mode parity with plain Rust).
-                #[inline]
-                #[must_use]
-                #vis const fn get_mut_from<'a, #elem_ty_param>(&self, #arr_var: &'a mut [#elem_ty_param; #n]) -> &'a mut #elem_ty_param {
-                    ::verin::Refined::get_mut_from(&self.0, #arr_var)
-                }
-            }
-        } else {
-            quote! {}
-        };
-        if multi_widen.is_empty() && idx_mut.is_empty() {
-            quote! {}
-        } else {
-            let companion_masks = crate::emit_local_masks(&[&arr_var]);
-            quote! {
-                #allow_dep
-                const _: () = {
-                    #companion_masks
+    let extra_plain_verus_companion = if let NumericConstraint::IndexBelow(bound) = constraint {
+        let n = bound.const_usize_arg(name);
+        let companion_masks = crate::emit_local_masks(&[&arr_var]);
+        quote! {
+            #allow_dep
+            const _: () = {
+                #companion_masks
 
-                    impl #name {
-                        #multi_widen
-                        #idx_mut
+                impl #name {
+                    /// Panic-free mutable indexing into `[T; N]` (dual-mode parity with plain Rust).
+                    #[inline]
+                    #[must_use]
+                    #vis const fn get_mut_from<'a, #elem_ty_param>(&self, #arr_var: &'a mut [#elem_ty_param; #n]) -> &'a mut #elem_ty_param {
+                        ::verin::Refined::get_mut_from(&self.0, #arr_var)
                     }
-                };
-            }
+                }
+            };
         }
+    } else {
+        quote! {}
     };
 
     let clone_witness = emit_clone_derive_witness(&relative_clones);
@@ -3872,7 +3848,7 @@ mod tests {
             )
             .to_string();
             assert!(at_least_out.contains("impl :: core :: clone :: Clone for Rate"));
-            assert!(at_least_out.contains("pub fn widen < __VerinElem"));
+            assert!(!at_least_out.contains("pub fn widen < __VerinElem"));
             assert!(at_least_out.contains("pub fn widen_to_wide_a"));
             assert!(at_least_out.contains("pub fn widen_to_wide_b"));
             assert!(!at_least_out.contains("derive ("));
@@ -5784,7 +5760,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(al.contains(&expected_clone));
-                prop_assert!(al.contains("pub fn widen < __VerinElem"));
+                prop_assert!(!al.contains("pub fn widen < __VerinElem"));
                 prop_assert!(al.contains("pub fn widen_to_wide_a"));
                 prop_assert!(al.contains("pub fn widen_to_wide_b"));
                 prop_assert!(!al.contains("derive ("));

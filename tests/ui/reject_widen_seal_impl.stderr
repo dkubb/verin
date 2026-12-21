@@ -1,0 +1,13 @@
+error[E0405]: cannot find trait `__VerinWidenTargetForAmount` in this scope
+ --> tests/ui/reject_widen_seal_impl.rs:5:6
+  |
+5 | impl __VerinWidenTargetForAmount for Other {}
+  |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0433]: cannot find module or crate `__verin_widen_seal_amount` in this scope
+ --> tests/ui/reject_widen_seal_impl.rs:4:6
+  |
+4 | impl __verin_widen_seal_amount::Sealed for Other {}
+  |      ^^^^^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `__verin_widen_seal_amount`
+  |
+  = help: if you wanted to use a crate named `__verin_widen_seal_amount`, use `cargo add __verin_widen_seal_amount` to add it to your `Cargo.toml`

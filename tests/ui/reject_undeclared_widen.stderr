@@ -1,0 +1,25 @@
+error[E0277]: the trait bound `Other: __VerinWidenTargetForAmount` is not satisfied
+  --> tests/ui/reject_undeclared_widen.rs:22:45
+   |
+22 |     let _: Other = Amount::const_new::<2>().widen();
+   |                                             ^^^^^ unsatisfied trait bound
+   |
+help: the trait `__VerinWidenTargetForAmount` is not implemented for `Other`
+  --> tests/ui/reject_undeclared_widen.rs:13:1
+   |
+13 | struct Other;
+   | ^^^^^^^^^^^^
+help: the following other types implement trait `__VerinWidenTargetForAmount`
+  --> tests/ui/reject_undeclared_widen.rs:9:1
+   |
+ 9 | #[verin::domain(1..=4, widens_to(WideA, WideB))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | |
+   | `WideA`
+   | `WideB`
+note: required by a bound in `_::<impl Amount>::widen`
+  --> tests/ui/reject_undeclared_widen.rs:9:1
+   |
+ 9 | #[verin::domain(1..=4, widens_to(WideA, WideB))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `_::<impl Amount>::widen`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

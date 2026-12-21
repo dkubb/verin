@@ -1045,29 +1045,30 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    // Keep the widening seal trait and generic `widen` inside an anonymous const so
+    // it occupies no module-level name, needs no `allow(unreachable_pub)`, and cannot
+    // be implemented by caller code even in the same module.
     let widen_seal_items = if widens_to.len() > 1 {
-        let seal_mod = format_ident!(
-            "__verin_widen_seal_{}",
-            crate::verus_emit::pascal_to_snake(&crate::unraw_ident(name))
+        let widen_trait = crate::fresh_hygienic_ident(
+            &format!("__VerinWidenTargetFor{}", crate::unraw_ident(name)),
+            &reserved,
         );
-        let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
         quote! {
-            #[doc(hidden)]
-            #[allow(unreachable_pub)]
-            mod #seal_mod {
-                pub trait Sealed {}
-            }
-
-            #[doc(hidden)]
             #allow_dep
-            #vis trait #widen_trait: #seal_mod::Sealed + ::core::convert::From<#name> {}
+            const _: () = {
+                #vis trait #widen_trait: ::core::convert::From<#name> {}
 
-            #(
-                #allow_dep
-                impl #seal_mod::Sealed for #widens_to {}
-                #allow_dep
-                impl #widen_trait for #widens_to {}
-            )*
+                #(impl #widen_trait for #widens_to {})*
+
+                impl #name {
+                    /// Zero-cost proof-preserving widening into a declared target domain type.
+                    #[inline]
+                    #[must_use]
+                    #vis fn widen<#elem_ty_param: #widen_trait>(self) -> #elem_ty_param {
+                        <#elem_ty_param as ::core::convert::From<Self>>::from(self)
+                    }
+                }
+            };
         }
     } else {
         TokenStream::new()
@@ -1084,7 +1085,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             }
         },
         many => {
-            let widen_trait = format_ident!("__VerinWidenTargetFor{}", crate::unraw_ident(name));
             let mut target_methods = Vec::new();
             for (target, fn_name) in many.iter().zip(plan_widen_helper_names(many)) {
                 if let Some(fn_name) = fn_name {
@@ -1098,16 +1098,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     });
                 }
             }
-            quote! {
-                /// Zero-cost proof-preserving widening into a declared target domain type.
-                #[inline]
-                #[must_use]
-                #vis fn widen<#elem_ty_param: #widen_trait>(self) -> #elem_ty_param {
-                    <#elem_ty_param as ::core::convert::From<Self>>::from(self)
-                }
-
-                #(#target_methods)*
-            }
+            quote! { #(#target_methods)* }
         }
     };
 
@@ -1947,7 +1938,8 @@ mod tests {
             assert!(
                 two.contains("fn widen < __VerinT : __VerinWidenTargetForTwo > (self) -> __VerinT")
             );
-            assert!(two.contains("mod __verin_widen_seal_two"));
+            assert!(two.contains("const _ : () = { pub trait __VerinWidenTargetForTwo"));
+            assert!(!two.contains("unreachable_pub"));
             assert!(!two.contains("non_snake_case"));
             assert!(!two.contains("non_camel_case_types"));
             assert!(two.contains("pub fn widen_to_a (self) -> A"));
@@ -2606,6 +2598,56 @@ mod proptests {
 
         use super::super::expand;
 
+        fn widen_targets(output: proc_macro2::TokenStream) -> Vec<syn::Ident> {
+            fn read<T: syn::parse::Parse>(part: impl quote::ToTokens) -> Option<T> {
+                syn::parse2(part.into_token_stream()).ok()
+            }
+
+            let file: syn::File = syn::parse2(output).unwrap();
+            let block = file
+                .items
+                .iter()
+                .filter_map(read::<syn::ItemConst>)
+                .filter_map(|item| read::<syn::ExprBlock>(item.expr))
+                .map(|body| body.block.stmts)
+                .find(|stmts| quote!(#(#stmts)*).to_string().contains("fn widen <"))
+                .unwrap();
+            let bound = block.iter().find_map(read::<syn::ItemTrait>).unwrap().ident;
+            block
+                .iter()
+                .filter_map(read::<syn::ItemImpl>)
+                .filter(|item| item.trait_.as_ref().is_some_and(|(path, _)| path.is_ident(&bound)))
+                .map(|item| read(item.self_ty).unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn seals_only_declared_targets() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0u16..1000, 2usize..=5), |(suffix, count)| {
+                    let owner = format_ident!("Owner{suffix}");
+                    let targets: Vec<_> = (0..count).map(|i| format_ident!("Wide{i}")).collect();
+                    let output = expand(
+                        quote!(1..=4, widens_to(#(#targets),*)),
+                        quote!(pub struct #owner(u8);),
+                    )
+                    .unwrap();
+
+                    prop_assert_eq!(widen_targets(output), targets);
+                    Ok(())
+                })
+                .unwrap();
+        }
+
         #[test]
         fn distinct_by_leaves_only_owner_struct_at_module_scope() {
             use proptest::test_runner::{Config, TestRunner};
@@ -2801,10 +2843,8 @@ mod proptests {
                 .to_string();
                 let expected_widen =
                     format!("fn widen < __VerinT : __VerinWidenTargetFor{name} > (self) -> __VerinT");
-                let expected_seal = format!(
-                    "mod __verin_widen_seal_{}",
-                    crate::verus_emit::pascal_to_snake(&name.to_string())
-                );
+                let expected_seal =
+                    format!("const _ : () = {{ pub trait __VerinWidenTargetFor{name}");
                 prop_assert!(two_widen.contains(&expected_widen));
                 prop_assert!(two_widen.contains(&expected_seal));
                 prop_assert!(!two_widen.contains("non_snake_case"));
