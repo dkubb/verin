@@ -43,6 +43,16 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// looks like a list and may fall through to another variant. Use named maps
 /// (such as `rmp_serde::to_vec_named`) inside untagged envelopes, and ensure
 /// every field decodes in human-readable mode.
+///
+/// Generated Serde decoding delegates to `try_new` for checked models, so both
+/// forms of `#[verin::check]` must still hold on decoded fields for a round
+/// trip to succeed. Check sequence contents rather than allocation capacity,
+/// since codecs do not preserve spare capacity. Logical equality also depends
+/// on the codec preserving distinctions meaningful to the model: even with
+/// infallible `new`, JSON encodes `Some(None)` and `Some(())` as `null`, which
+/// decodes as `None` (while a missing field remains an error). When presence
+/// matters, use `#[verin::model(no_serde)]` and decode a tagged format through
+/// the constructor.
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::model::expand(&attr.into(), item.into())
