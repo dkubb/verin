@@ -897,6 +897,11 @@ mod tests {
 
         #[test]
         fn reduces_decimals_and_reports_numerator_and_denominator_overflow() {
+            assert_eq!(reduce_decimal_to_rational(-(1_i128 << 64), scale(1)), Ok((i64::MIN, 5)));
+            assert_eq!(
+                reduce_decimal_to_rational(1_i128 << 64, scale(1)),
+                Err(DecimalRationalError::NumeratorOverflow)
+            );
             assert_eq!(reduce_decimal_to_rational(0, scale(2)), Ok((0, 1)));
             assert_eq!(reduce_decimal_to_rational(150, scale(2)), Ok((15, 10)));
             assert_eq!(reduce_decimal_to_rational(-250, scale(2)), Ok((-25, 10)));
@@ -1349,6 +1354,28 @@ mod proptests {
                 assert_eq!(
                     reduce_decimal_to_rational(n, scale),
                     Err(DecimalRationalError::NumeratorOverflow)
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn cancels_powers_of_two_at_the_negative_numerator_limit() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(1_u32..=27), |shift| {
+                let scale = Refined::<u32, AtMost<28>>::const_try_new(shift).unwrap();
+                prop_assert_eq!(
+                    reduce_decimal_to_rational(i128::from(i64::MIN) << shift, scale),
+                    Ok((i64::MIN, 5_u64.pow(shift)))
                 );
                 Ok(())
             })
