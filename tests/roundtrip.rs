@@ -1678,3 +1678,98 @@ mod json_floats {
             .unwrap();
     }
 }
+
+#[cfg(feature = "serde")]
+mod buffered_models {
+    use super::compact_seq_codec::{from_compact_seq, to_compact_seq};
+    use serde::{Deserialize, Serialize};
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Amount {
+        #[verin(1..=33_554_432)]
+        units: u32,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    struct Plain<T> {
+        units: T,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(untagged)]
+    enum Envelope<T, L = String> {
+        Current(T),
+        Legacy(L),
+    }
+
+    fn check_shapes(units: u32) {
+        let model = Amount::try_new(units).unwrap();
+        let plain = Plain { units };
+        let compact = format!("[{units}]");
+        let named = format!(r#"{{"units":{units}}}"#);
+
+        assert_eq!(to_compact_seq(&model), compact);
+        assert_eq!(to_compact_seq(&plain), compact);
+        assert_eq!(serde_json::to_string(&model).unwrap(), named);
+        for wire in [&compact, &named] {
+            assert_eq!(from_compact_seq::<Amount>(wire).unwrap(), model);
+            assert_eq!(from_compact_seq::<Plain<u32>>(wire).unwrap(), plain);
+            assert_eq!(
+                from_compact_seq::<Envelope<Plain<u32>>>(wire).unwrap(),
+                Envelope::Current(Plain { units })
+            );
+        }
+
+        assert!(from_compact_seq::<Envelope<Amount>>(&compact).is_err());
+        assert!(serde_json::from_str::<Amount>(&compact).is_err());
+        assert!(serde_json::from_str::<Envelope<Amount>>(&compact).is_err());
+        let expected = Envelope::<Amount, Plain<f32>>::Current(model);
+        assert_eq!(from_compact_seq::<Envelope<Amount, Plain<f32>>>(&named).unwrap(), expected);
+        assert_eq!(serde_json::from_str::<Envelope<Amount, Plain<f32>>>(&named).unwrap(), expected);
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::{Amount, Envelope, Plain, check_shapes, from_compact_seq};
+
+            #[test]
+            fn compact_requires_direct_decoding() {
+                for units in [3, 16_777_216, 16_777_217, 16_777_218] {
+                    check_shapes(units);
+                }
+            }
+
+            #[test]
+            fn overlapping_legacy_variant_can_round_amount() {
+                assert_eq!(
+                    from_compact_seq::<Envelope<Amount, Plain<f32>>>("[16777217]").unwrap(),
+                    Envelope::Legacy(Plain { units: 16_777_216.0 })
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod deserialize {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn model_shape_across_valid_amounts() {
+                TestRunner::new(Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(1_u32..=33_554_432), |units| {
+                    super::super::check_shapes(units);
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+    }
+}
