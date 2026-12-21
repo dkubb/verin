@@ -88,6 +88,14 @@ verin::verus! {
         if first { a.len() } else { b.len() }
     }
 
+    fn split_halves(x: u8) -> ((low, high): (u8, u8))
+        ensures
+            low + high == x,
+            low <= high,
+    {
+        (x / 2, x - x / 2)
+    }
+
     fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
         ensures
             out <= price_cents,
@@ -2393,6 +2401,11 @@ fn erases_ghost_struct_impl() {
 #[test]
 fn finds_body_after_conditional_view_in_clause() {
     assert_eq!([true, false].map(|first| selected_len(first, &[1], &[2, 3])), [1, 2]);
+}
+
+#[test]
+fn strips_names_in_tuple_return() {
+    assert_eq!([0, 7, 255].map(split_halves), [(0, 0), (3, 4), (127, 128)]);
 }
 
 #[test]

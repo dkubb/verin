@@ -504,6 +504,15 @@ verin::verus! {
         if first { a.len() } else { b.len() }
     }
 
+    /// Splits a byte into two named halves (`tests/verus_macro.rs` runs the same body).
+    pub fn split_halves(x: u8) -> ((low, high): (u8, u8))
+        ensures
+            low + high == x,
+            low <= high,
+    {
+        (x / 2, x - x / 2)
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires

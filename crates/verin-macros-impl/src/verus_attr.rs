@@ -273,7 +273,11 @@ fn try_parse_named_return(input: ParseStream<'_>) -> Option<syn::Type> {
     let stripped = strip_proof_blocks(group.stream(), BraceContext::Type);
     let ty = syn::parse::Parser::parse2(
         |inner: ParseStream<'_>| -> syn::Result<syn::Type> {
-            let _name: syn::Ident = inner.parse()?;
+            if inner.peek(syn::token::Paren) {
+                syn::Pat::parse_single(inner)?;
+            } else {
+                inner.parse::<syn::Ident>()?;
+            }
             if inner.peek(Token![::]) {
                 return Err(inner.error("path separator"));
             }
@@ -3215,6 +3219,24 @@ mod tests {
                     let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
                     assert_eq!(plain.trim(), expected);
                 }
+            }
+        }
+
+        #[test]
+        fn strips_the_names_in_a_tuple_result() {
+            for (verus, rust) in [
+                (quote!(((a, b): (u8, u8))), quote!((u8, u8))),
+                (quote!(((a, (_, c)): S<u8>)), quote!(S<u8>)),
+                (quote!(((u8, u8), u8)), quote!(((u8, u8), u8))),
+                (quote!(((u8, u8))), quote!(((u8, u8)))),
+                (quote!(((dyn A + B), u8)), quote!(((dyn A + B), u8))),
+            ] {
+                let expanded = expand(&quote!(fn f() -> #verus { g() })).unwrap().to_string();
+                let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+                assert_eq!(
+                    plain.trim(),
+                    quote!(::verin::__verin_if_not_verus! { fn f() -> #rust { g() } }).to_string()
+                );
             }
         }
 
