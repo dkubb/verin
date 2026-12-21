@@ -1071,7 +1071,7 @@ mod compact_seq_codec {
         }
     }
 
-    struct CompactStructSer<'a>(&'a mut Vec<serde_json::Value>);
+    struct CompactStructSer<'a>(&'a mut Vec<serde_json::Value>, usize);
     impl SerializeStruct for CompactStructSer<'_> {
         type Ok = ();
         type Error = serde_json::Error;
@@ -1086,6 +1086,7 @@ mod compact_seq_codec {
         }
 
         fn end(self) -> Result<Self::Ok, Self::Error> {
+            assert_eq!(self.1, self.0.len());
             Ok(())
         }
     }
@@ -1109,9 +1110,9 @@ mod compact_seq_codec {
         fn serialize_struct(
             self,
             _name: &'static str,
-            _len: usize,
+            len: usize,
         ) -> Result<Self::SerializeStruct, Self::Error> {
-            Ok(CompactStructSer(self.0))
+            Ok(CompactStructSer(self.0, len))
         }
 
         fn serialize_bool(self, _: bool) -> Result<(), Self::Error> {
@@ -1302,6 +1303,7 @@ mod compact_seq_codec {
     pub(crate) struct HumanMapState<'a>(
         &'a mut serde_json::Map<String, serde_json::Value>,
         Option<String>,
+        Option<usize>,
     );
     impl serde::ser::SerializeMap for HumanMapState<'_> {
         type Ok = ();
@@ -1314,6 +1316,7 @@ mod compact_seq_codec {
             let serde_json::Value::String(s) = serde_json::to_value(key)? else {
                 return Err(serde::ser::Error::custom("expected string key"));
             };
+            assert!(self.1.is_none(), "a key has no value");
             self.1 = Some(s);
             Ok(())
         }
@@ -1323,11 +1326,13 @@ mod compact_seq_codec {
             value: &T,
         ) -> Result<(), Self::Error> {
             let key = self.1.take().ok_or_else(|| serde::ser::Error::custom("missing key"))?;
-            self.0.insert(key, serde_json::to_value(value)?);
+            assert!(self.0.insert(key, serde_json::to_value(value)?).is_none());
             Ok(())
         }
 
         fn end(self) -> Result<Self::Ok, Self::Error> {
+            assert_eq!(self.2, Some(self.0.len()));
+            assert!(self.1.is_none(), "a key has no value");
             Ok(())
         }
     }
@@ -1347,8 +1352,8 @@ mod compact_seq_codec {
             true
         }
 
-        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
-            Ok(HumanMapState(self.0, None))
+        fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            Ok(HumanMapState(self.0, None, len))
         }
 
         fn serialize_bool(self, _: bool) -> Result<(), Self::Error> {
