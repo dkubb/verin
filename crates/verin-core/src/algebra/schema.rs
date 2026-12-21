@@ -4542,6 +4542,47 @@ mod proptests {
                 .unwrap();
             }
 
+            #[test]
+            fn clips_mixed_intervals_at_adjacent_f32_values() {
+                use proptest::test_runner::{Config, TestRunner};
+
+                TestRunner::new(Config {
+                    cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(1_u32..0x0080_0000, 0x0080_0000_u32..0x7f7f_ffff), |(tiny, normal)| {
+                    for bits in [tiny, normal] {
+                        let x = f32::from_bits(bits);
+                        let y = f32::from_bits(bits + 1);
+                        let lo = f64::from(x);
+                        let hi = f64::from(y);
+                        let mid = f64::midpoint(lo, hi);
+                        let narrow = Schema::Float32Interval { min: 0.0, max: y };
+                        for (min, max, expected) in [
+                            (lo, mid, Schema::Float32Interval { min: x, max: x }),
+                            (mid, hi, Schema::Float32Interval { min: y, max: y }),
+                            (mid, mid, Schema::Empty),
+                            (f64::NAN, hi, Schema::Empty),
+                            (lo, f64::NAN, Schema::Empty),
+                        ] {
+                            let wide = Schema::FloatInterval { min, max };
+                            assert_eq!(narrow.intersect(&wide), expected);
+                            assert_eq!(wide.intersect(&narrow), expected);
+                        }
+                        let wide = Schema::FloatInterval { min: lo, max: hi };
+                        for (min, max) in [(f32::NAN, y), (x, f32::NAN)] {
+                            let invalid = Schema::Float32Interval { min, max };
+                            assert_eq!(invalid.intersect(&wide), Schema::Empty);
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+
             proptest::proptest! {
                 #![proptest_config(proptest::test_runner::Config {
                     cases: 32,
@@ -4660,36 +4701,6 @@ mod proptests {
                                 max: f64::INFINITY,
                             }),
                         Schema::FloatInterval { min: f64::MIN, max: f64::MAX }
-                    );
-                    let f32_all = Schema::Float32Interval { min: f32::MIN, max: f32::MAX };
-                    let f64_unit = Schema::FloatInterval { min: 0.0, max: 1.0 };
-                    proptest::prop_assert_eq!(
-                        f32_all.intersect(&f64_unit),
-                        Schema::Float32Interval { min: 0.0_f32, max: 1.0_f32 }
-                    );
-                    proptest::prop_assert_eq!(
-                        f64_unit.intersect(&f32_all),
-                        Schema::Float32Interval { min: 0.0_f32, max: 1.0_f32 }
-                    );
-                    proptest::prop_assert_eq!(
-                        f32_all.intersect(&Schema::FloatInterval { min: 0.1, max: 0.1 }),
-                        Schema::Empty
-                    );
-                    proptest::prop_assert_eq!(
-                        Schema::Float32Interval { min: f32::NAN, max: 1.0 }.intersect(&f64_unit),
-                        Schema::Empty
-                    );
-                    proptest::prop_assert_eq!(
-                        Schema::Float32Interval { min: 0.0, max: f32::NAN }.intersect(&f64_unit),
-                        Schema::Empty
-                    );
-                    proptest::prop_assert_eq!(
-                        f32_all.intersect(&Schema::FloatInterval { min: f64::NAN, max: 1.0 }),
-                        Schema::Empty
-                    );
-                    proptest::prop_assert_eq!(
-                        f32_all.intersect(&Schema::FloatInterval { min: 0.0, max: f64::NAN }),
-                        Schema::Empty
                     );
                     proptest::prop_assert_eq!(s1.intersect(&f1), Schema::Empty);
 
