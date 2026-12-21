@@ -411,46 +411,43 @@ vstd::prelude::verus! {
     }
 }
 
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl Predicate<str> for NormalRelativePath {
     type Error = PathError;
 
     fn check(value: &str) -> Result<(), Self::Error> {
-        let bytes = value.as_bytes();
-        if bytes.is_empty() {
-            return Err(PathError::Empty);
-        }
-
-        for (byte_offset, &byte) in bytes.iter().enumerate() {
-            if byte == b'\\' || byte < 0x20 || byte == 0x7F {
-                return Err(PathError::ForbiddenByte { byte_offset, byte });
-            }
-        }
-
-        if matches!(bytes, [b'/', ..])
-            || matches!(bytes, [drive, b':', ..] if drive.is_ascii_alphabetic())
+        #[cfg(all(feature = "verus", verus_keep_ghost))]
         {
-            return Err(PathError::AbsoluteRoot);
+            check_normal_relative_path_bytes(value.as_bytes())
         }
-
-        for seg in bytes.split(|&b| b == b'/') {
-            match seg {
-                b"" => return Err(PathError::EmptySegment),
-                b"." => return Err(PathError::CurrentSegment),
-                b".." => return Err(PathError::ParentSegment),
-                _ => {}
+        #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+        {
+            let bytes = value.as_bytes();
+            if bytes.is_empty() {
+                return Err(PathError::Empty);
             }
+
+            for (byte_offset, &byte) in bytes.iter().enumerate() {
+                if byte == b'\\' || byte < 0x20 || byte == 0x7F {
+                    return Err(PathError::ForbiddenByte { byte_offset, byte });
+                }
+            }
+
+            if matches!(bytes, [b'/', ..])
+                || matches!(bytes, [drive, b':', ..] if drive.is_ascii_alphabetic())
+            {
+                return Err(PathError::AbsoluteRoot);
+            }
+
+            for seg in bytes.split(|&b| b == b'/') {
+                match seg {
+                    b"" => return Err(PathError::EmptySegment),
+                    b"." => return Err(PathError::CurrentSegment),
+                    b".." => return Err(PathError::ParentSegment),
+                    _ => {}
+                }
+            }
+            Ok(())
         }
-        Ok(())
-    }
-}
-
-#[cfg(all(feature = "verus", verus_keep_ghost))]
-impl Predicate<str> for NormalRelativePath {
-    type Error = PathError;
-
-    fn check(value: &str) -> Result<(), Self::Error> {
-        check_normal_relative_path_bytes(value.as_bytes())
     }
 }
 
