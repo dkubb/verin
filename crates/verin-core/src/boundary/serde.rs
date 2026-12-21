@@ -1805,15 +1805,18 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
 /// `NonZero*`, `Duration`, `IpAddr`/`Ipv4Addr`/`Ipv6Addr`/`SocketAddrV4`,
 /// `Uuid`, `NaiveDate`, `Refined<Url, HttpUrl>`, homogeneous
 /// arrays/tuples/collections of wire-injective types, `Option<T>` when
-/// `T: NonNullWire`, `#[verin::closed_set]` enums, scalar/string/url/uuid/
+/// `T: NonNullWire`, `#[verin::closed_set]` enums, integer/string/url/uuid/
 /// duration `#[verin::domain]` wrappers, and collection `#[verin::domain]`
-/// wrappers whose carrier is wire-injective.
+/// wrappers whose carrier is wire-injective. Macros emit this marker only
+/// alongside generated `serde` impls (not when `no_serde` is set).
 ///
 /// Intentionally **not** implemented for:
 /// - `Option<Option<T>>` and `Option<()>` (multiple values collapse to `null`),
 /// - `SocketAddrV6` / `SocketAddr` (human-readable serialization drops `flowinfo`),
 /// - `Url` outside `Refined<Url, HttpUrl>` (it can hold text that re-parsing
 ///   changes, such as a `localhost` file host or `..` path segments),
+/// - `f32`, `f64`, and float `#[verin::domain]` wrappers (JSON float parsing
+///   without `serde_json/float_roundtrip` can shift a value to a neighbor),
 /// - `rust_decimal::Decimal` (downstream `rust_decimal/serde-float` feature
 ///   unification can switch serialization to lossy `f64`),
 /// - arbitrary user structs (for example structs with `#[serde(skip)]` fields).
