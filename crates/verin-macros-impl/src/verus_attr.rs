@@ -3912,6 +3912,7 @@ mod tests {
                     #[allow(dead_code)]
                     get!();
                     my_mod::emit_braced! { a }
+                    get!();
                     closed spec fn view(&self) -> Seq<Item> { self.items@ }
                     fn len(&self) -> usize { self.items.len() }
                 }
@@ -3924,7 +3925,7 @@ mod tests {
             assert!(impl_plain.contains("# [cfg (all ())] type V = Seq < Item > ;"));
             assert!(impl_plain.contains("default type Assoc < T > = Vec < T > where T : Copy ;"));
             assert!(impl_plain.contains("# [allow (dead_code)] get ! () ;"));
-            assert!(impl_plain.contains("my_mod :: emit_braced ! { a }"));
+            assert!(impl_plain.contains("my_mod :: emit_braced ! { a } get ! () ;"));
             assert!(!impl_plain.contains("closed spec fn view"));
             assert!(impl_verus.contains("type V = Seq < Item > ;"));
             assert!(impl_verus.contains("closed spec fn view"));
@@ -4122,6 +4123,7 @@ mod tests {
                 quote! { pub broadcast group 123; },
                 quote! { pub broadcast group bad_grp 123; },
                 quote! { pub broadcast group bad_grp (a, b); },
+                quote! { pub broadcast group bad_grp (a); },
                 quote! { impl S { pub const exec const X: u8 = 1; } },
                 quote! { impl S { type 123; } },
                 quote! { impl S { type T<1> where U: Copy = u8; } },
@@ -4954,10 +4956,61 @@ mod proptests {
                 .unwrap();
         }
 
+        #[test]
+        fn preserves_rust_impl_items() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let inputs = (0_u8..3, any::<bool>(), any::<bool>(), any::<bool>(), 1_usize..500);
+            TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&inputs, |(delimiter, qualified, first, allow, n)| {
+                let path = if qualified { quote!(helpers::get) } else { quote!(get) };
+                let call = match delimiter {
+                    0 => quote!(#path!(#n);),
+                    1 => quote!(#path![#n];),
+                    _ => quote!(#path! { #n }),
+                };
+                let meta = allow.then(|| quote!(#[allow(dead_code)]));
+                let assoc = quote!(#meta type V = [u8; #n];);
+                let items = if first { quote!(#assoc #call) } else { quote!(#call #assoc) };
+                let rust = quote! {
+                    impl View for Context {
+                        #![allow(dead_code)]
+                        #items
+                        fn len(&self) -> usize { 0 }
+                    }
+                };
+                syn::parse2::<syn::ItemImpl>(rust.clone()).unwrap();
+                let input = quote! {
+                    impl View for Context {
+                        #![allow(dead_code)]
+                        #![verifier::inline]
+                        #items
+                        closed spec fn view(&self) -> Seq<u8> { self.0@ }
+                        fn len(&self) -> usize { 0 }
+                    }
+                };
+                let out = expand(&input).unwrap().to_string();
+                let (plain, verus) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+                let expected = quote!(::verin::__verin_if_not_verus! { #rust });
+                prop_assert_eq!(plain.trim(), expected.to_string());
+                prop_assert!(verus.contains(&items.to_string()));
+                Ok(())
+            })
+            .unwrap();
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 32,
                 failure_persistence: None,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 ..proptest::test_runner::Config::default()
             })]
 
@@ -4965,6 +5018,9 @@ mod proptests {
             fn strips_specs_and_validates_errors_for_arbitrary_names(
                 suffix in 1u32..500u32,
                 bound in 1u64..1000u64,
+                scoped in any::<bool>(),
+                after in any::<bool>(),
+                tuple in any::<bool>(),
             ) {
                 let fn_name = format_ident!("fn_{suffix}");
                 let ty_name = format_ident!("Ty{suffix}");
@@ -5264,6 +5320,8 @@ mod proptests {
                 let tight_out = expand(&tight_ts).unwrap().to_string();
                 prop_assert!(tight_out.contains(&expected_tight));
 
+                let vis = if scoped { quote!(pub(crate)) } else { quote!(pub) };
+                let ty = if tuple { quote!((u8, u8)) } else { quote!([u8; 2]) };
                 for bad in [
                     quote!(),
                     quote!(#!),
@@ -5272,42 +5330,42 @@ mod proptests {
                     quote!(impl #ty_name { struct Bad {} }),
                     quote!(impl #ty_name { enum Bad {} }),
                     quote!(impl #ty_name { impl Bad {} }),
-                    quote!(async const BAD_CONST: u8 = 1;),
+                    quote!(#vis async const BAD_CONST: #ty = #bound;),
                     quote!(async struct #ty_name;),
                     quote!(async enum #ty_name {}),
-                    quote!(spec const BAD_SEMI: int = 1),
-                    quote!(spec const 123: int = 1;),
-                    quote!(spec const BAD_COLON int = 1;),
-                    quote!(const 123: u8 = 1;),
-                    quote!(const BAD_COLON u8 = 1;),
-                    quote!(const BAD_TY: 123 = 1;),
-                    quote!(const BAD_EQ: u8 1;),
-                    quote!(const BAD_EXPR: u8 = ;),
-                    quote!(const BAD_SEMI: u8 = 1),
-                    quote!(struct 123;),
+                    quote!(#vis spec const BAD_SEMI: int = #bound),
+                    quote!(#vis spec const #bound: int = #bound;),
+                    quote!(#vis spec const BAD_COLON int = #bound;),
+                    quote!(#vis const #bound: #ty = #bound;),
+                    quote!(#vis const BAD_COLON #ty = #bound;),
+                    quote!(#vis const BAD_TY: #bound = #bound;),
+                    quote!(#vis const BAD_EQ: #ty #bound;),
+                    quote!(#vis const BAD_EXPR: #ty = ;),
+                    quote!(#vis const BAD_SEMI: #ty = #bound),
+                    quote!(#vis struct #bound;),
                     quote!(struct #ty_name<1>;),
-                    quote!(struct #ty_name where 123;),
+                    quote!(struct #ty_name where #bound;),
                     quote!(struct #ty_name),
-                    quote!(struct #ty_name(u8) where 123;),
+                    quote!(struct #ty_name(u8) where #bound;),
                     quote!(struct #ty_name(u8)),
                     quote!(struct #ty_name(u8 u16);),
                     quote!(struct #ty_name(#! u8);),
-                    quote!(struct #ty_name(pub(in 123) u8);),
-                    quote!(struct #ty_name(123);),
-                    quote!(struct #ty_name { a: u8 b: u16 }),
-                    quote!(struct #ty_name { #! a: u8 }),
-                    quote!(struct #ty_name { pub(in 123) a: u8 }),
-                    quote!(struct #ty_name { 123: u8 }),
+                    quote!(struct #ty_name(pub(in #bound) u8);),
+                    quote!(struct #ty_name(#bound);),
+                    quote!(struct #ty_name { a: #ty b: u16 }),
+                    quote!(struct #ty_name { #! a: #ty }),
+                    quote!(struct #ty_name { pub(in #bound) a: #ty }),
+                    quote!(struct #ty_name { #bound: #ty }),
                     quote!(struct #ty_name { a u8 }),
-                    quote!(struct #ty_name { a: 123 }),
-                    quote!(ghost struct 123;),
+                    quote!(struct #ty_name { a: #bound }),
+                    quote!(#vis ghost struct #bound;),
                     quote!(ghost struct #ty_name<1>;),
-                    quote!(ghost struct #ty_name(int) where 123;),
+                    quote!(ghost struct #ty_name(int) where #bound;),
                     quote!(ghost struct #ty_name(int)),
-                    quote!(ghost struct #ty_name where 123;),
+                    quote!(ghost struct #ty_name where #bound;),
                     quote!(ghost struct #ty_name),
-                    quote!(ghost enum 123 {}),
-                    quote!(enum 123 {}),
+                    quote!(#vis ghost enum #bound {}),
+                    quote!(#vis enum #bound {}),
                     quote!(enum #ty_name<1> {}),
                     quote!(enum #ty_name where 123 {}),
                     quote!(enum #ty_name),
@@ -5492,6 +5550,8 @@ mod proptests {
                 prop_assert!(extra_plain.contains(&expected_fwd));
                 prop_assert!(extra_plain.contains(needle_cast));
 
+                let step = quote!(i += #bound;);
+                let body = if after { quote!(#step proof {}) } else { quote!(proof {} #step) };
                 let s12_items = quote! {
                     #[verifier::opaque]
                     pub const MAX_BOUND: u64 = { proof { assert(true); } #bound };
@@ -5524,8 +5584,8 @@ mod proptests {
                     }
                     fn #fn_name(mut i: u64, n: u64, flag: bool, xs: [u64; 1]) -> u64 {
                         #[verifier::loop_isolation(false)]
-                        while i < n invariant i <= n, decreases n - i, { proof {} i += 1; }
-                        { let _ = 1; }
+                        while i < #bound invariant i <= #bound, decreases #bound - i, { #body }
+                        { let _ = #bound; }
                         while { proof {} i < n } invariant { i <= n } { i += 1; }
                         while i < n invariant if flag { true } else { false } { i += 1; }
                         while i < n invariant match i { 0 => true, _ => true } { i += 1; }
@@ -5538,12 +5598,12 @@ mod proptests {
                         while (flag) { i += 1; }
                         while invariant { break; }
                         while i < decreases { break; }
-                        for &x in 0..n invariant x <= n, { proof {} i += x; }
-                        for x in it: 0..n invariant it.index == x, { proof {} i += x; }
-                        for x in it: 0..n { i += x; }
+                        for &x in 0..#bound invariant x <= n, { proof {} i += x; }
+                        for x in it: 0..#bound invariant it.index == x, { proof {} i += x; }
+                        for x in it: 0..#bound { i += x; }
                         for x in foo::bar() { i += x; }
                         for x in xs + ys { i += x; }
-                        for x in (0..n) { i += x; }
+                        for x in (0..#bound) { i += x; }
                         for x in a + { xs } { i += x; }
                         for x in a + invariant { i += x; }
                         for Foo { x } in { proof {}; xs } invariant true, { i += x; }
@@ -5573,14 +5633,15 @@ mod proptests {
                 prop_assert!(!s12_plain.contains("GhostS"));
                 prop_assert!(!s12_plain.contains("verifier"));
                 prop_assert!(!s12_plain.contains("Tracked"));
-                let needle_while_next = "while i < n { i += 1 ; } { let _ = 1 ; }";
+                let needle_while_next =
+                    quote!(while i < #bound { #step } { let _ = #bound; }).to_string();
                 let needle_while_blk = "while { i < n } { i += 1 ; }";
-                let needle_for_plain = "for & x in 0 .. n { i += x ; }";
+                let needle_for_plain = quote!(for &x in 0..#bound { i += x; }).to_string();
                 let needle_for_pat = "for Foo { x } in { xs } { i += x ; }";
                 let needle_loop_plain = "loop { break ; }";
-                prop_assert!(s12_plain.contains(needle_while_next));
+                prop_assert!(s12_plain.contains(&needle_while_next));
                 prop_assert!(s12_plain.contains(needle_while_blk));
-                prop_assert!(s12_plain.contains(needle_for_plain));
+                prop_assert!(s12_plain.contains(&needle_for_plain));
                 prop_assert!(s12_plain.contains(needle_for_pat));
                 prop_assert!(s12_plain.contains(needle_loop_plain));
                 prop_assert!(!s12_plain.contains("invariant_except_break"));
@@ -5596,26 +5657,6 @@ mod proptests {
                     only_enum_out.split_once(":: verin :: __verin_if_verus !").unwrap();
                 prop_assert_eq!(only_enum_verus.matches("__private :: verus !").count(), 1);
 
-                // S15-1: `impl` inner attrs, associated types, and impl-body macros.
-                let impl_forms = quote! {
-                    impl View for #ty_name {
-                        #![allow(dead_code)]
-                        #![verifier::inline]
-                        type V = Seq<u8>;
-                        default type Out<T> = Vec<T> where T: Copy;
-                        get!();
-                        closed spec fn view(&self) -> Seq<u8> { self.0@ }
-                        fn #fn_name(&self) -> usize { 0 }
-                    }
-                };
-                let impl_out = expand(&impl_forms).unwrap().to_string();
-                let (impl_plain, impl_verus) =
-                    impl_out.split_once(":: verin :: __verin_if_verus !").unwrap();
-                prop_assert!(impl_plain.contains("# ! [allow (dead_code)]"));
-                prop_assert!(!impl_plain.contains("verifier"));
-                prop_assert!(impl_plain.contains("type V = Seq < u8 > ;"));
-                prop_assert!(impl_plain.contains("get ! () ;"));
-                prop_assert!(impl_verus.contains("type V = Seq < u8 > ;"));
                 for bad_impl in [
                     quote! { impl #ty_name { #![] } },
                     quote! { impl #ty_name { pub(123) fn f() {} } },
@@ -5747,31 +5788,33 @@ mod proptests {
                 for bad_s16 in [
                     quote! { spec fn #fn_name() -> bool requires true, impl #ty_name { fn s() {} } },
                     quote! { spec fn #fn_name() -> Option<bool> impl #ty_name { fn s() {} } },
-                    quote! { spec fn #fn_name() -> 123 {} },
-                    format!("spec fn {fn_name}() requires true, static X: u8 = 1;").parse().unwrap(),
+                    quote! { spec fn #fn_name() -> #bound {} },
+                    format!("spec fn {fn_name}() requires true, static X: u8 = {bound};")
+                        .parse()
+                        .unwrap(),
                     quote! { spec fn #fn_name() requires true },
                     quote! { fn #fn_name() #fwd_expr },
-                    quote! { spec const BAD: int = 1, const SAVED: u8 = 6; },
-                    quote! { spec const BAD: for u8 = 1; },
-                    quote! { spec const BAD: Option<int = 1; },
-                    quote! { spec const BAD: fn 123 = 1; },
-                    quote! { spec const BAD: fn { } = 1; },
-                    quote! { spec const BAD: fn() -> 123 = 1; },
-                    quote! { spec const BAD: <u8 as Copy> 123 = 1; },
-                    quote! { spec const BAD: <u8 = 1; },
-                    quote! { spec const BAD: spec_fn = 1; },
-                    quote! { spec const BAD: impl Fn(int) -> 123 = 1; },
-                    quote! { spec const BAD: dyn Copy + 123 = 1; },
-                    quote! { spec const BAD: *123 = 1; },
-                    quote! { pub broadcast group 123; },
-                    quote! { pub broadcast group bad 123; },
-                    quote! { pub broadcast group bad (a); },
-                    quote! { impl #ty_name { type 123; } },
+                    quote! { #vis spec const BAD: int = #bound, const SAVED: u8 = 6; },
+                    quote! { #vis spec const BAD: for #ty = #bound; },
+                    quote! { #vis spec const BAD: Option<#ty = #bound; },
+                    quote! { #vis spec const BAD: fn #bound = #bound; },
+                    quote! { #vis spec const BAD: fn { #bound } = #bound; },
+                    quote! { #vis spec const BAD: fn(#ty) -> #bound = #bound; },
+                    quote! { #vis spec const BAD: <#ty as Copy> #bound = #bound; },
+                    quote! { #vis spec const BAD: <#ty = #bound; },
+                    quote! { #vis spec const BAD: spec_fn = #bound; },
+                    quote! { #vis spec const BAD: impl Fn(int) -> #bound = #bound; },
+                    quote! { #vis spec const BAD: dyn Copy + #bound = #bound; },
+                    quote! { #vis spec const BAD: *#bound = #bound; },
+                    quote! { #vis broadcast group #bound; },
+                    quote! { #vis broadcast group bad #bound; },
+                    quote! { #vis broadcast group bad (#ty); },
+                    quote! { impl #ty_name { type #bound; } },
                     quote! { impl #ty_name { type T<1> where U: Copy = u8; } },
                     quote! { impl #ty_name { type T where U: Copy u8; } },
                     quote! { impl #ty_name { type T where U: Copy = ; } },
                     quote! { impl #ty_name { type T where U: Copy = u8 } },
-                    quote! { pub const C: u8 ensures C == 1; },
+                    quote! { #vis const C: u64 ensures C == #bound; },
                 ] {
                     prop_assert!(expand(&bad_s16).is_err());
                 }
