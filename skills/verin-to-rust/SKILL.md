@@ -82,9 +82,11 @@ needed) while deleting 100% of `verin`'s framework plumbing (`Refined<T, P>`,
   `pub enum PortError { Zero }` or `AboveMax { value: u8 }`) with zero dead
   variants.
 - **Constructors:** Shape around real non-test callsites. Prefer a total
-  constructor (`pub const fn new(raw: NonZeroU16) -> Self`) if all inputs are
-  already `NonZeroU16`; emit `try_new` / `TryFrom` / `const_new<const N: T>()`
-  only when non-test callsites need them.
+  constructor only when the argument type already enforces every rule of the
+  domain (`pub const fn new(raw: NonZeroU16) -> Self` fits `1..=65535`, whereas
+  `1024..=65535` still requires `try_new` because `80` is a valid `NonZeroU16`).
+  Otherwise emit `try_new` / `TryFrom` / `const_new<const N: T>()` only when
+  non-test callsites need them.
 - **Accessor:** `pub const fn get(self) -> T` (stdlib `NonZero::get` style).
   Emit `get_non_zero` or `From<Self> for T` only when needed (e.g., `From` for
   `#[serde(into = "...")]`).
