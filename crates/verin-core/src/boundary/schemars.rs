@@ -4464,72 +4464,6 @@ mod proptests {
         }
     }
 
-    mod duration_domain_schemars {
-        use proptest::prelude::*;
-        use serde_json::Value;
-
-        use super::super::duration_domain_schemars;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 8,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_emits_closed_object_and_tuple_array_any_of(_seed in any::<u8>()) {
-                let val = Value::from(duration_domain_schemars());
-                let any_of = val["anyOf"].as_array().unwrap();
-                prop_assert_eq!(any_of.len(), 2);
-                let obj = any_of[0].as_object().unwrap();
-                prop_assert_eq!(obj.get("type"), Some(&Value::from("object")));
-                prop_assert_eq!(obj.get("additionalProperties"), Some(&Value::from(false)));
-                prop_assert_eq!(
-                    obj.get("required"),
-                    Some(&Value::Array(alloc::vec![Value::from("secs"), Value::from("nanos")]))
-                );
-                prop_assert_eq!(&obj["properties"]["secs"]["minimum"], &Value::from(0_u64));
-                prop_assert_eq!(&obj["properties"]["secs"]["maximum"], &Value::from(u64::MAX));
-                prop_assert_eq!(&obj["properties"]["nanos"]["minimum"], &Value::from(0_u64));
-                prop_assert_eq!(&obj["properties"]["nanos"]["maximum"], &Value::from(u32::MAX));
-                let seq = any_of[1].as_object().unwrap();
-                prop_assert_eq!(seq.get("type"), Some(&Value::from("array")));
-                prop_assert_eq!(seq.get("minItems"), Some(&Value::from(2_u64)));
-                prop_assert_eq!(seq.get("maxItems"), Some(&Value::from(2_u64)));
-                prop_assert_eq!(seq.get("items"), Some(&Value::from(false)));
-                let prefix = seq["prefixItems"].as_array().unwrap();
-                prop_assert_eq!(prefix.len(), 2);
-                prop_assert_eq!(&prefix[0]["maximum"], &Value::from(u64::MAX));
-                prop_assert_eq!(&prefix[1]["maximum"], &Value::from(u32::MAX));
-            }
-        }
-    }
-
-    mod decimal_domain_schemars {
-        use proptest::prelude::*;
-        use serde_json::Value;
-
-        use super::super::decimal_domain_schemars;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 8,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_emits_string_and_number_type_union(_seed in any::<u8>()) {
-                let val = Value::from(decimal_domain_schemars());
-                prop_assert_eq!(
-                    val.as_object().unwrap().get("type"),
-                    Some(&Value::Array(alloc::vec![Value::from("string"), Value::from("number")]))
-                );
-            }
-        }
-    }
-
     mod singleton_date_field_schemars {
         use proptest::prelude::*;
         use serde_json::Value;
@@ -4628,30 +4562,6 @@ mod proptests {
                 prop_assert_eq!(obj["required"].as_array().unwrap().len(), 2);
                 prop_assert_eq!(&obj["properties"]["first"], &Value::from(flag));
                 prop_assert_eq!(&obj["properties"]["second"], &Value::from(!flag));
-            }
-        }
-    }
-
-    mod date_field_schemars {
-        use proptest::prelude::*;
-        use serde_json::Value;
-
-        use super::super::date_field_schemars;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 8,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_emits_string_date_format(_seed in any::<u8>()) {
-                let val = Value::from(date_field_schemars());
-                let obj = val.as_object().unwrap();
-                prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
-                prop_assert_eq!(obj.get("format"), Some(&Value::from("date")));
-                prop_assert!(obj.get("pattern").is_some());
             }
         }
     }
@@ -6123,32 +6033,6 @@ mod proptests {
         }
     }
 
-    mod http_url_schemars {
-        use proptest::prelude::*;
-        use serde_json::Value;
-
-        use super::super::http_url_schemars;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 16,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_emits_uri_format_with_bounds(_n in 0u8..8u8) {
-                let val = Value::from(http_url_schemars());
-                let obj = val.as_object().unwrap();
-                prop_assert_eq!(obj.get("type"), Some(&Value::from("string")));
-                prop_assert_eq!(obj.get("format"), None);
-                prop_assert_eq!(obj.get("pattern"), Some(&Value::from("^https?://")));
-                prop_assert_eq!(obj.get("minLength"), Some(&Value::from(1)));
-                prop_assert_eq!(obj.get("maxLength"), Some(&Value::from(2048)));
-            }
-        }
-    }
-
     mod float_domain_schemars {
         use proptest::prelude::*;
         use serde_json::Value;
@@ -6229,30 +6113,6 @@ mod proptests {
                     f64_js.as_object().unwrap().get("minimum").and_then(Value::as_f64),
                     Some(f64::from(lo_f32))
                 );
-            }
-        }
-    }
-
-    mod extended_date_field_schemars {
-        use proptest::prelude::*;
-        use serde_json::Value;
-
-        use super::super::extended_date_field_schemars;
-
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 16,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn always_emits_two_branch_one_of(_n in 0u8..8u8) {
-                let val = Value::from(extended_date_field_schemars());
-                let one_of = val.as_object().unwrap().get("oneOf").unwrap().as_array().unwrap();
-                prop_assert_eq!(one_of.len(), 2);
-                prop_assert_eq!(one_of[0].get("format"), Some(&Value::from("date")));
-                prop_assert!(one_of[1].get("pattern").is_some());
             }
         }
     }

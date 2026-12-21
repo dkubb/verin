@@ -336,6 +336,7 @@ mod tests {
 
         #[test]
         fn rejects_first_duplicate_index() {
+            assert_eq!(check_distinct_by(&[7, 7, 7, 7], |x| x), Err(DuplicateError { index: 1 }));
             assert_eq!(
                 check_distinct_by(&[(1, 10), (2, 20), (1, 30), (2, 40)], first_key),
                 Err(DuplicateError { index: 2 })
@@ -576,8 +577,38 @@ mod proptests {
 
     mod check_distinct_by {
         use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
 
         use super::{BTreeSet, DuplicateError, Vec, check_distinct_by, first_key};
+
+        #[test]
+        fn reports_the_first_repeated_value_even_with_later_duplicates() {
+            TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(
+                &(proptest::collection::vec(any::<u8>(), 0..=4), any::<u8>()),
+                |(mut items, key)| {
+                    let original = items.len();
+                    // Four copies distinguish forward and reverse scans even on an empty prefix.
+                    items.extend([key, key, key, key]);
+                    for values in
+                        [&items[..original], core::slice::from_ref(&key), items.as_slice()]
+                    {
+                        let expected = (1..values.len())
+                            .find(|&i| values[..i].contains(&values[i]))
+                            .map_or(Ok(()), |index| Err(DuplicateError { index }));
+                        prop_assert_eq!(check_distinct_by(values, |value| value), expected);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
