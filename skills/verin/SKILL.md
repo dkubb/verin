@@ -251,8 +251,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     implement `vstd::std_specs::cmp::PartialEqSpecImpl` under
     `#[cfg(verus_keep_ghost)]`). For string and `Vec` domains compare
     `as_inner()`; Verus states nothing about `==` on `BTreeMap`. Non-eligible
-    shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`) fall back
-    cleanly to plain Rust. Write canonical `derive` and
+    shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
+    `predicate(..)`) fall back cleanly to plain Rust, so Verus reports them as
+    ignored. For a custom rule that Verus needs to reason about, use a
+    single-field `#[verin::model]` with `#[verin::check(Variant, "message",
+    exec = f, spec = g)]` instead of `predicate(..)` (serialized as a
+    single-field object). Write canonical `derive` and
     `Clone`/`Copy`/`PartialEq` paths (`#[derive(Clone)]`,
     `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
     so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.

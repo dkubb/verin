@@ -93,13 +93,14 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     fields can be mutated in place while each field type keeps its own
     invariant. In contrast, `#[verin::closed_set]` emits `View` (`@`),
     `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
-    (e.g., Unicode trim, `distinct_by`, floats, durations, external boundary
-    carriers) fall back to plain Rust. Without the `verus` feature, `verin` does
-    not depend on `vstd`. Models with any `&self` `#[verin::check]` predicate
-    (including models that mix `&self` checks with borrowed-field checks)
-    construct a candidate embedding a `!Clone`/`!Copy` `SelfRefModelSeal` that
-    blocks `Copy` and derived `Clone` on rejected candidates (code inside the
-    declaring module still follows ordinary Rust private-field visibility).
+    (e.g., Unicode trim, `distinct_by`, `predicate(..)`, floats, durations,
+    external boundary carriers) fall back to plain Rust. Without the `verus`
+    feature, `verin` does not depend on `vstd`. Models with any `&self`
+    `#[verin::check]` predicate (including models that mix `&self` checks with
+    borrowed-field checks) construct a candidate embedding a `!Clone`/`!Copy`
+    `SelfRefModelSeal` that blocks `Copy` and derived `Clone` on rejected
+    candidates (code inside the declaring module still follows ordinary Rust
+    private-field visibility).
     Models whose checks are exclusively pre-construction borrowed-field
     `#[verin::check(..., exec = ...)]` predicates embed `CheckedModelSeal` in
     plain Rust, allowing derived `Copy`/`Clone` only when all fields are `Copy`

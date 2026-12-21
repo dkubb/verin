@@ -5537,3 +5537,45 @@ pub mod equality {
         }
     }
 }
+
+/// Single-field model alternative to a `predicate(..)` domain for Verus proofs.
+pub mod custom_rule {
+    use alloc::string::String;
+
+    use vstd::string::StrSliceExecFns;
+
+    verin::verus! {
+        /// Specification of the custom domain rule.
+        pub open spec fn starts_with_a(text: String) -> bool {
+            text@.len() > 0 && text@[0] == 'a'
+        }
+
+        /// Executable check matching [`starts_with_a`].
+        pub fn check_starts_with_a(text: &String) -> (out: bool)
+            ensures
+                out == starts_with_a(*text),
+        {
+            let text = text.as_str();
+            text.unicode_len() > 0 && text.get_char(0) == 'a'
+        }
+    }
+
+    /// Text bounded in length with a custom Verus-visible rule.
+    #[verin::model]
+    #[verin::check(NotA, "must start with a", exec = check_starts_with_a, spec = starts_with_a)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct AlphaName {
+        #[verin(bytes(1..=8))]
+        text: String,
+    }
+
+    verin::verus! {
+        /// Proves the leading character directly from the custom model rule.
+        pub fn first_char(name: &AlphaName) -> (out: char)
+            ensures
+                out == 'a',
+        {
+            name.text().as_str().get_char(0)
+        }
+    }
+}
