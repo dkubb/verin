@@ -3206,29 +3206,26 @@ fn json_schema_soundness_and_precision_regressions() {
 
     use serde_json::json;
 
-    let validate = |schema: &schemars::Schema, instance: &serde_json::Value| -> bool {
-        let val = serde_json::to_value(schema).unwrap();
-        jsonschema::validator_for(&val).unwrap().is_valid(instance)
-    };
+    let compile = |schema: schemars::Schema| jsonschema::validator_for(schema.as_value()).unwrap();
 
     // 1. Discrete ASCII lengths (GitOid rejects 41..=63; 2|4 rejects 3).
     #[verin::domain(bytes(40 | 64), each_char(ascii_hexdigit_lower))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct GitOid(String);
-    let oid_schema = schemars::schema_for!(GitOid);
-    assert!(validate(&oid_schema, &json!("a".repeat(40))));
-    assert!(validate(&oid_schema, &json!("a".repeat(64))));
+    let oid_validator = compile(schemars::schema_for!(GitOid));
+    assert!(oid_validator.is_valid(&json!("a".repeat(40))));
+    assert!(oid_validator.is_valid(&json!("a".repeat(64))));
     for bad_len in 41..=63 {
-        assert!(!validate(&oid_schema, &json!("a".repeat(bad_len))));
+        assert!(!oid_validator.is_valid(&json!("a".repeat(bad_len))));
     }
 
     #[verin::domain(bytes(2 | 4), each_char(ascii_lowercase))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct TwoOrFour(String);
-    let tf_schema = schemars::schema_for!(TwoOrFour);
-    assert!(validate(&tf_schema, &json!("ab")));
-    assert!(validate(&tf_schema, &json!("abcd")));
-    assert!(!validate(&tf_schema, &json!("abc")));
+    let tf_validator = compile(schemars::schema_for!(TwoOrFour));
+    assert!(tf_validator.is_valid(&json!("ab")));
+    assert!(tf_validator.is_valid(&json!("abcd")));
+    assert!(!tf_validator.is_valid(&json!("abc")));
 
     // 2. distinct_by without `wire_key_preserving` stays in-memory and does not emit false `uniqueItems: true`.
     fn f64_sign(x: &f64) -> &bool {
@@ -3237,10 +3234,10 @@ fn json_schema_soundness_and_precision_regressions() {
     #[verin::domain(len(0..=4), distinct_by(f64_sign), no_proptest)]
     #[derive(Debug, Clone, PartialEq)]
     struct SignDistinct(Vec<f64>);
-    let sd_schema = schemars::schema_for!(SignDistinct);
+    let sd_validator = compile(schemars::schema_for!(SignDistinct));
     let sd_val = SignDistinct::try_new(vec![0.0, -0.0]).unwrap();
     assert_eq!(sd_val.as_inner().len(), 2);
-    assert!(validate(&sd_schema, &json!([0.0, -0.0])));
+    assert!(sd_validator.is_valid(&json!([0.0, -0.0])));
 
     // Without `serde`, non-injective distinct carriers still compile in-memory and
     // their JSON Schema omits `uniqueItems` so serialized duplicates stay valid.
@@ -3251,16 +3248,16 @@ fn json_schema_soundness_and_precision_regressions() {
         #[verin::domain(len(2..=2), distinct, no_proptest)]
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct NestedNullDistinct(Vec<Option<Option<u8>>>);
-        let nnd_schema = schemars::schema_for!(NestedNullDistinct);
+        let nnd_validator = compile(schemars::schema_for!(NestedNullDistinct));
         assert!(NestedNullDistinct::try_new(vec![None, Some(None)]).is_ok());
-        assert!(validate(&nnd_schema, &json!([null, null])));
+        assert!(nnd_validator.is_valid(&json!([null, null])));
 
         #[verin::domain(len(2..=2), distinct, no_proptest)]
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct UnitOptDistinct(Vec<Option<()>>);
-        let uod_schema = schemars::schema_for!(UnitOptDistinct);
+        let uod_validator = compile(schemars::schema_for!(UnitOptDistinct));
         assert!(UnitOptDistinct::try_new(vec![None, Some(())]).is_ok());
-        assert!(validate(&uod_schema, &json!([null, null])));
+        assert!(uod_validator.is_valid(&json!([null, null])));
 
         // Transparent scalar struct with skipped tag: distinct in Rust Ord, equal in JSON (`[7, 7]`).
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
@@ -3284,8 +3281,8 @@ fn json_schema_soundness_and_precision_regressions() {
             TaggedScalar { n: 7, tag: 1 },
         ])
         .unwrap();
-        let tagged_schema = schemars::schema_for!(TaggedDistinct);
-        assert!(validate(&tagged_schema, &json!([7, 7])));
+        let tagged_validator = compile(schemars::schema_for!(TaggedDistinct));
+        assert!(tagged_validator.is_valid(&json!([7, 7])));
         assert_eq!(td_val.as_inner().len(), 2);
     }
 
@@ -3326,7 +3323,7 @@ fn json_schema_soundness_and_precision_regressions() {
         assert_eq!(opt_back, opt_val);
         assert_eq!(serde_json::to_string(&opt_back).unwrap(), opt_json);
         assert!(serde_json::from_str::<UniqueOptBytes>("[null,null]").is_err());
-        assert!(validate(&schemars::schema_for!(UniqueOptBytes), &json!([null, 0, 7])));
+        assert!(compile(schemars::schema_for!(UniqueOptBytes)).is_valid(&json!([null, 0, 7])));
 
         let tag_val = UniqueTags::try_new(vec![InjectiveTag::Alpha, InjectiveTag::Beta]).unwrap();
         let tag_json = serde_json::to_string(&tag_val).unwrap();
@@ -3335,7 +3332,7 @@ fn json_schema_soundness_and_precision_regressions() {
         assert_eq!(tag_back, tag_val);
         assert_eq!(serde_json::to_string(&tag_back).unwrap(), tag_json);
         assert!(serde_json::from_str::<UniqueTags>(r#"["alpha","alpha"]"#).is_err());
-        assert!(validate(&schemars::schema_for!(UniqueTags), &json!(["alpha", "beta"])));
+        assert!(compile(schemars::schema_for!(UniqueTags)).is_valid(&json!(["alpha", "beta"])));
 
         let slug_val = UniqueSlugs::try_new(vec![
             InjectiveSlug::try_new("a".to_owned()).unwrap(),
@@ -3348,7 +3345,7 @@ fn json_schema_soundness_and_precision_regressions() {
         assert_eq!(slug_back, slug_val);
         assert_eq!(serde_json::to_string(&slug_back).unwrap(), slug_json);
         assert!(serde_json::from_str::<UniqueSlugs>(r#"["a","a"]"#).is_err());
-        assert!(validate(&schemars::schema_for!(UniqueSlugs), &json!(["a", "b"])));
+        assert!(compile(schemars::schema_for!(UniqueSlugs)).is_valid(&json!(["a", "b"])));
 
         // Wrapping an injective Vec in a length domain preserves `WireInjective` + `NonNullWire`.
         #[verin::domain(len(1..=4), no_proptest)]
@@ -3451,56 +3448,56 @@ fn json_schema_soundness_and_precision_regressions() {
     #[verin::domain(normal_relative_path, bytes(0 | 2), each_char(ascii_lowercase))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct PathZeroOrTwo(String);
-    let pzt_schema = schemars::schema_for!(PathZeroOrTwo);
+    let pzt_validator = compile(schemars::schema_for!(PathZeroOrTwo));
     assert!(PathZeroOrTwo::try_new(String::new()).is_err());
     assert!(PathZeroOrTwo::try_new("ab".to_owned()).is_ok());
-    assert!(!validate(&pzt_schema, &json!("")));
-    assert!(validate(&pzt_schema, &json!("ab")));
+    assert!(!pzt_validator.is_valid(&json!("")));
+    assert!(pzt_validator.is_valid(&json!("ab")));
 
     // 3. UTF-8 byte bounds preserve sound char-count envelope and ASCII deduction.
     #[verin::domain(bytes(2))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct TwoBytes(String);
-    let two_bytes_schema = schemars::schema_for!(TwoBytes);
-    assert!(validate(&two_bytes_schema, &json!("ab")));
-    assert!(validate(&two_bytes_schema, &json!("é")));
-    assert!(!validate(&two_bytes_schema, &json!("")));
-    assert!(!validate(&two_bytes_schema, &json!("abc")));
+    let two_bytes_validator = compile(schemars::schema_for!(TwoBytes));
+    assert!(two_bytes_validator.is_valid(&json!("ab")));
+    assert!(two_bytes_validator.is_valid(&json!("é")));
+    assert!(!two_bytes_validator.is_valid(&json!("")));
+    assert!(!two_bytes_validator.is_valid(&json!("abc")));
 
     #[verin::domain(chars(2), bytes(2))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct TwoCharsTwoBytes(String);
-    let tctb_schema = schemars::schema_for!(TwoCharsTwoBytes);
-    assert!(validate(&tctb_schema, &json!("ab")));
-    assert!(!validate(&tctb_schema, &json!("éa")));
+    let tctb_validator = compile(schemars::schema_for!(TwoCharsTwoBytes));
+    assert!(tctb_validator.is_valid(&json!("ab")));
+    assert!(!tctb_validator.is_valid(&json!("éa")));
 
     // 4. Mixed and non-ASCII-only literal sets preserve ASCII exclusions.
     #[verin::domain(chars(1), each_char('a' | 'é'))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct MixedAOrE(String);
-    let mixed_schema = schemars::schema_for!(MixedAOrE);
-    assert!(validate(&mixed_schema, &json!("a")));
-    assert!(validate(&mixed_schema, &json!("é")));
-    assert!(!validate(&mixed_schema, &json!("z")));
+    let mixed_validator = compile(schemars::schema_for!(MixedAOrE));
+    assert!(mixed_validator.is_valid(&json!("a")));
+    assert!(mixed_validator.is_valid(&json!("é")));
+    assert!(!mixed_validator.is_valid(&json!("z")));
 
     #[verin::domain(chars(1), each_char('é' | 'λ'))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct NonAsciiOnly(String);
-    let nao_schema = schemars::schema_for!(NonAsciiOnly);
-    assert!(validate(&nao_schema, &json!("é")));
-    assert!(!validate(&nao_schema, &json!("z")));
+    let nao_validator = compile(schemars::schema_for!(NonAsciiOnly));
+    assert!(nao_validator.is_valid(&json!("é")));
+    assert!(!nao_validator.is_valid(&json!("z")));
 
     // 5. Duration domain schema accepts {secs, nanos} and [secs, nanos], rejects primitives/null/{}.
     #[verin::domain(1s..=60s)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     struct Timeout(Duration);
-    let dur_schema = schemars::schema_for!(Timeout);
-    assert!(validate(&dur_schema, &json!({"secs": 5, "nanos": 0})));
-    assert!(validate(&dur_schema, &json!([5, 0])));
-    assert!(!validate(&dur_schema, &json!(null)));
-    assert!(!validate(&dur_schema, &json!({})));
-    assert!(!validate(&dur_schema, &json!(5)));
-    assert!(!validate(&dur_schema, &json!({"secs": 5, "nanos": 0, "extra": 1})));
+    let dur_validator = compile(schemars::schema_for!(Timeout));
+    assert!(dur_validator.is_valid(&json!({"secs": 5, "nanos": 0})));
+    assert!(dur_validator.is_valid(&json!([5, 0])));
+    assert!(!dur_validator.is_valid(&json!(null)));
+    assert!(!dur_validator.is_valid(&json!({})));
+    assert!(!dur_validator.is_valid(&json!(5)));
+    assert!(!dur_validator.is_valid(&json!({"secs": 5, "nanos": 0, "extra": 1})));
 
     // 6. Decimal domain schema accepts strings and numbers, rejects bool/null/{}/[].
     #[cfg(feature = "decimal")]
@@ -3508,13 +3505,13 @@ fn json_schema_soundness_and_precision_regressions() {
         #[verin::domain(0.00..=100.00, max_scale = 2)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         struct Price(rust_decimal::Decimal);
-        let dec_schema = schemars::schema_for!(Price);
-        assert!(validate(&dec_schema, &json!("12.34")));
-        assert!(validate(&dec_schema, &json!(12.34)));
-        assert!(!validate(&dec_schema, &json!(true)));
-        assert!(!validate(&dec_schema, &json!(null)));
-        assert!(!validate(&dec_schema, &json!({})));
-        assert!(!validate(&dec_schema, &json!([])));
+        let dec_validator = compile(schemars::schema_for!(Price));
+        assert!(dec_validator.is_valid(&json!("12.34")));
+        assert!(dec_validator.is_valid(&json!(12.34)));
+        assert!(!dec_validator.is_valid(&json!(true)));
+        assert!(!dec_validator.is_valid(&json!(null)));
+        assert!(!dec_validator.is_valid(&json!({})));
+        assert!(!dec_validator.is_valid(&json!([])));
     }
 
     // 7. Singleton date fields emit exact `"const"` across 4-digit, year-0, negative, and >9999 years.
@@ -3532,43 +3529,31 @@ fn json_schema_soundness_and_precision_regressions() {
             #[verin(+10000-01-01..=+10000-01-01)]
             ext: chrono::NaiveDate,
         }
-        let sd_model_schema = schemars::schema_for!(SingletonDates);
-        assert!(validate(
-            &sd_model_schema,
-            &json!({
-                "mid": "2025-06-15",
-                "zero": "0000-01-01",
-                "neg": "-0001-12-31",
-                "ext": "+10000-01-01"
-            })
-        ));
-        assert!(!validate(
-            &sd_model_schema,
-            &json!({
-                "mid": "2025-06-16",
-                "zero": "0000-01-01",
-                "neg": "-0001-12-31",
-                "ext": "+10000-01-01"
-            })
-        ));
-        assert!(!validate(
-            &sd_model_schema,
-            &json!({
-                "mid": "2025-06-15",
-                "zero": "0000-01-02",
-                "neg": "-0001-12-31",
-                "ext": "+10000-01-01"
-            })
-        ));
-        assert!(!validate(
-            &sd_model_schema,
-            &json!({
-                "mid": "2025-06-15",
-                "zero": "0000-01-01",
-                "neg": "-0001-12-30",
-                "ext": "+10000-01-01"
-            })
-        ));
+        let sd_model_validator = compile(schemars::schema_for!(SingletonDates));
+        assert!(sd_model_validator.is_valid(&json!({
+            "mid": "2025-06-15",
+            "zero": "0000-01-01",
+            "neg": "-0001-12-31",
+            "ext": "+10000-01-01"
+        })));
+        assert!(!sd_model_validator.is_valid(&json!({
+            "mid": "2025-06-16",
+            "zero": "0000-01-01",
+            "neg": "-0001-12-31",
+            "ext": "+10000-01-01"
+        })));
+        assert!(!sd_model_validator.is_valid(&json!({
+            "mid": "2025-06-15",
+            "zero": "0000-01-02",
+            "neg": "-0001-12-31",
+            "ext": "+10000-01-01"
+        })));
+        assert!(!sd_model_validator.is_valid(&json!({
+            "mid": "2025-06-15",
+            "zero": "0000-01-01",
+            "neg": "-0001-12-30",
+            "ext": "+10000-01-01"
+        })));
     }
 
     // 8. Map `propertyNames` retains string key lengths/patterns/URL bounds, exact numeric key
@@ -3591,11 +3576,11 @@ fn json_schema_soundness_and_precision_regressions() {
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct UrlKeyMap(BTreeMap<UrlKey, u8>);
 
-        let urlm_schema = schemars::schema_for!(UrlKeyMap);
-        assert!(validate(&urlm_schema, &json!({"https://example.com": 1})));
+        let urlm_validator = compile(schemars::schema_for!(UrlKeyMap));
+        assert!(urlm_validator.is_valid(&json!({"https://example.com": 1})));
         let overlong_url = format!("https://example.com/{}", "a".repeat(2029));
         assert_eq!(overlong_url.len(), 2049);
-        assert!(!validate(&urlm_schema, &json!({ overlong_url: 1 })));
+        assert!(!urlm_validator.is_valid(&json!({ overlong_url: 1 })));
     }
 
     #[verin::domain(1..=3)]
@@ -3666,56 +3651,56 @@ fn json_schema_soundness_and_precision_regressions() {
         seats: BTreeMap<SeatKey, u8>,
     }
 
-    let tlm_schema = schemars::schema_for!(TwoLetterMap);
-    assert!(validate(&tlm_schema, &json!({"ab": 1})));
-    assert!(!validate(&tlm_schema, &json!({"": 1})));
-    assert!(!validate(&tlm_schema, &json!({"a": 1})));
-    assert!(!validate(&tlm_schema, &json!({"abc": 1})));
-    assert!(!validate(&tlm_schema, &json!({"AB": 1})));
+    let tlm_validator = compile(schemars::schema_for!(TwoLetterMap));
+    assert!(tlm_validator.is_valid(&json!({"ab": 1})));
+    assert!(!tlm_validator.is_valid(&json!({"": 1})));
+    assert!(!tlm_validator.is_valid(&json!({"a": 1})));
+    assert!(!tlm_validator.is_valid(&json!({"abc": 1})));
+    assert!(!tlm_validator.is_valid(&json!({"AB": 1})));
 
-    let seat_schema = schemars::schema_for!(SeatMap);
-    assert!(validate(&seat_schema, &json!({"1": 1, "3": 2})));
+    let seat_validator = compile(schemars::schema_for!(SeatMap));
+    assert!(seat_validator.is_valid(&json!({"1": 1, "3": 2})));
     for bad in ["-1", "0", "4", "255", "256", "01"] {
-        assert!(!validate(&seat_schema, &json!({ bad: 1 })));
+        assert!(!seat_validator.is_valid(&json!({ bad: 1 })));
     }
 
-    let signed_schema = schemars::schema_for!(SignedMap);
-    assert!(validate(&signed_schema, &json!({"-1": 1, "0": 2, "1": 3})));
-    assert!(!validate(&signed_schema, &json!({"-2": 1})));
-    assert!(!validate(&signed_schema, &json!({"2": 1})));
+    let signed_validator = compile(schemars::schema_for!(SignedMap));
+    assert!(signed_validator.is_valid(&json!({"-1": 1, "0": 2, "1": 3})));
+    assert!(!signed_validator.is_valid(&json!({"-2": 1})));
+    assert!(!signed_validator.is_valid(&json!({"2": 1})));
 
-    let u8_schema = schemars::schema_for!(RawU8Map);
-    assert!(validate(&u8_schema, &json!({"0": 1, "42": 2, "255": 3})));
-    assert!(!validate(&u8_schema, &json!({"256": 1})));
-    assert!(!validate(&u8_schema, &json!({"01": 1})));
-    assert!(!validate(&u8_schema, &json!({"-1": 1})));
+    let u8_validator = compile(schemars::schema_for!(RawU8Map));
+    assert!(u8_validator.is_valid(&json!({"0": 1, "42": 2, "255": 3})));
+    assert!(!u8_validator.is_valid(&json!({"256": 1})));
+    assert!(!u8_validator.is_valid(&json!({"01": 1})));
+    assert!(!u8_validator.is_valid(&json!({"-1": 1})));
 
-    let dkm_schema = schemars::schema_for!(DurationKeyMap);
-    assert!(validate(&dkm_schema, &json!({})));
-    assert!(!validate(&dkm_schema, &json!({"5": 1})));
+    let dkm_validator = compile(schemars::schema_for!(DurationKeyMap));
+    assert!(dkm_validator.is_valid(&json!({})));
+    assert!(!dkm_validator.is_valid(&json!({"5": 1})));
 
     // Direct, nested, and unconstrained recursive map keys terminate cleanly without stack overflow.
-    let rec_schema = schemars::schema_for!(RecursiveKeyNode);
-    assert!(validate(&rec_schema, &json!({"children": {}})));
-    assert!(!validate(&rec_schema, &json!({"children": {"k": 1}})));
+    let rec_validator = compile(schemars::schema_for!(RecursiveKeyNode));
+    assert!(rec_validator.is_valid(&json!({"children": {}})));
+    assert!(!rec_validator.is_valid(&json!({"children": {"k": 1}})));
 
-    let nested_rec_schema = schemars::schema_for!(NestedRecursiveKeyNode);
-    assert!(validate(&nested_rec_schema, &json!({"children": {"1": {}}})));
+    let nested_rec_validator = compile(schemars::schema_for!(NestedRecursiveKeyNode));
+    assert!(nested_rec_validator.is_valid(&json!({"children": {"1": {}}})));
 
-    let uncon_rec_schema = schemars::schema_for!(UnconstrainedRecursiveMapNode);
-    assert!(validate(&uncon_rec_schema, &json!({"id": 1, "children": {}})));
+    let uncon_rec_validator = compile(schemars::schema_for!(UnconstrainedRecursiveMapNode));
+    assert!(uncon_rec_validator.is_valid(&json!({"id": 1, "children": {}})));
 
-    let res_key_schema = schemars::schema_for!(ResultKeyMap);
-    assert!(validate(&res_key_schema, &json!({})));
-    assert!(!validate(&res_key_schema, &json!({"Ok": 1})));
+    let res_key_validator = compile(schemars::schema_for!(ResultKeyMap));
+    assert!(res_key_validator.is_valid(&json!({})));
+    assert!(!res_key_validator.is_valid(&json!({"Ok": 1})));
 
-    let shadow_map_schema = schemars::schema_for!(ConstShadowSafeMap);
-    assert!(validate(&shadow_map_schema, &json!({"0": 1})));
+    let shadow_map_validator = compile(schemars::schema_for!(ConstShadowSafeMap));
+    assert!(shadow_map_validator.is_valid(&json!({"0": 1})));
 
-    let km_schema = schemars::schema_for!(KeyedModel);
-    assert!(validate(&km_schema, &json!({"letters": {"ab": 1}, "seats": {"2": 1}})));
-    assert!(!validate(&km_schema, &json!({"letters": {"a": 1}, "seats": {"2": 1}})));
-    assert!(!validate(&km_schema, &json!({"letters": {"ab": 1}, "seats": {"4": 1}})));
+    let km_validator = compile(schemars::schema_for!(KeyedModel));
+    assert!(km_validator.is_valid(&json!({"letters": {"ab": 1}, "seats": {"2": 1}})));
+    assert!(!km_validator.is_valid(&json!({"letters": {"a": 1}, "seats": {"2": 1}})));
+    assert!(!km_validator.is_valid(&json!({"letters": {"ab": 1}, "seats": {"4": 1}})));
 
     // Collection-domain recursion through inline `BTreeMap` keys terminates cleanly.
     #[verin::domain(len(0..=2), no_proptest)]
@@ -3726,13 +3711,13 @@ fn json_schema_soundness_and_precision_regressions() {
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct Tree(BTreeMap<u8, BTreeMap<Tree, u8>>);
 
-    let forest_schema = schemars::schema_for!(Forest);
-    assert!(validate(&forest_schema, &json!([])));
-    assert!(validate(&forest_schema, &json!([{}])));
+    let forest_validator = compile(schemars::schema_for!(Forest));
+    assert!(forest_validator.is_valid(&json!([])));
+    assert!(forest_validator.is_valid(&json!([{}])));
 
-    let tree_schema = schemars::schema_for!(Tree);
-    assert!(validate(&tree_schema, &json!({})));
-    assert!(validate(&tree_schema, &json!({"1": {}})));
+    let tree_validator = compile(schemars::schema_for!(Tree));
+    assert!(tree_validator.is_valid(&json!({})));
+    assert!(tree_validator.is_valid(&json!({"1": {}})));
 
     // Direct map-key visit of a recursive model followed by a `$defs` field
     // backfills `$defs["BackfillNode"]` with its concrete object schema rather
@@ -3756,23 +3741,18 @@ fn json_schema_soundness_and_precision_regressions() {
 
     let parent_schema = schemars::schema_for!(BackfillParent);
     let parent_json = serde_json::to_value(&parent_schema).unwrap();
+    let parent_validator = compile(parent_schema);
     assert_eq!(parent_json["$defs"]["BackfillNode"]["type"], json!("object"));
-    assert!(validate(
-        &parent_schema,
-        &json!({
-            "keys": {},
-            "id": 1,
-            "node": { "id": 2, "children": [{ "id": 3, "children": [] }] }
-        }),
-    ));
-    assert!(!validate(
-        &parent_schema,
-        &json!({
-            "keys": {},
-            "id": 1,
-            "node": { "id": 0, "children": [] }
-        }),
-    ));
+    assert!(parent_validator.is_valid(&json!({
+        "keys": {},
+        "id": 1,
+        "node": { "id": 2, "children": [{ "id": 3, "children": [] }] }
+    })));
+    assert!(!parent_validator.is_valid(&json!({
+        "keys": {},
+        "id": 1,
+        "node": { "id": 0, "children": [] }
+    })));
 
     // A non-inline user key whose schema is `true` must NOT be misclassified as
     // an active model sentinel inside a constrained model map.
@@ -3798,8 +3778,8 @@ fn json_schema_soundness_and_precision_regressions() {
         items: BTreeMap<TrueSchemaKey, u8>,
     }
 
-    let true_key_schema = schemars::schema_for!(TrueKeyModel);
-    assert!(validate(&true_key_schema, &json!({"items": {"7": 1}})));
+    let true_key_validator = compile(schemars::schema_for!(TrueKeyModel));
+    assert!(true_key_validator.is_valid(&json!({"items": {"7": 1}})));
     #[cfg(feature = "serde")]
     {
         let parsed: TrueKeyModel = serde_json::from_str(r#"{"items":{"7":1}}"#).unwrap();
@@ -3816,15 +3796,15 @@ fn json_schema_soundness_and_precision_regressions() {
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct NonZeroU32Map(BTreeMap<core::num::NonZeroU32, u8>);
 
-    let nzi8_schema = schemars::schema_for!(NonZeroI8Map);
-    assert!(validate(&nzi8_schema, &json!({"-128": 1, "-1": 2, "1": 3, "127": 4})));
-    assert!(!validate(&nzi8_schema, &json!({"0": 1})));
-    assert!(!validate(&nzi8_schema, &json!({"128": 1})));
+    let nzi8_validator = compile(schemars::schema_for!(NonZeroI8Map));
+    assert!(nzi8_validator.is_valid(&json!({"-128": 1, "-1": 2, "1": 3, "127": 4})));
+    assert!(!nzi8_validator.is_valid(&json!({"0": 1})));
+    assert!(!nzi8_validator.is_valid(&json!({"128": 1})));
 
-    let nzu32_schema = schemars::schema_for!(NonZeroU32Map);
-    assert!(validate(&nzu32_schema, &json!({"1": 1, "4294967295": 2})));
-    assert!(!validate(&nzu32_schema, &json!({"0": 1})));
-    assert!(!validate(&nzu32_schema, &json!({"-1": 1})));
+    let nzu32_validator = compile(schemars::schema_for!(NonZeroU32Map));
+    assert!(nzu32_validator.is_valid(&json!({"1": 1, "4294967295": 2})));
+    assert!(!nzu32_validator.is_valid(&json!({"0": 1})));
+    assert!(!nzu32_validator.is_valid(&json!({"-1": 1})));
     #[cfg(feature = "serde")]
     {
         let nzi8: NonZeroI8Map =
