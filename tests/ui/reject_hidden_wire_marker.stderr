@@ -1,0 +1,154 @@
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_hidden_wire_marker.rs:29:30
+   |
+29 |     require_wire_injective::<KeyMap<u8>>();
+   |                              ^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+   = note: 2 redundant requirements hidden
+   = note: required for `KeyMap<u8>` to implement `WireInjective`
+note: required by a bound in `require_wire_injective`
+  --> tests/ui/reject_hidden_wire_marker.rs:24:30
+   |
+24 | fn require_wire_injective<T: verin::WireInjective>() {}
+   |                              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `require_wire_injective`
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_hidden_wire_marker.rs:30:24
+   |
+30 |     require_non_null::<KeyMap<u8>>();
+   |                        ^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+   = note: required for `BTreeMap<Option<Option<u8>>, u8>` to implement `NonNullWire`
+   = note: 1 redundant requirement hidden
+   = note: required for `KeyMap<u8>` to implement `NonNullWire`
+note: required by a bound in `require_non_null`
+  --> tests/ui/reject_hidden_wire_marker.rs:26:24
+   |
+26 | fn require_non_null<T: verin::NonNullWire>() {}
+   |                        ^^^^^^^^^^^^^^^^^^ required by this bound in `require_non_null`
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_hidden_wire_marker.rs:31:30
+   |
+31 |     require_wire_injective::<ValueMap<u8>>();
+   |                              ^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+   = note: 2 redundant requirements hidden
+   = note: required for `ValueMap<u8>` to implement `WireInjective`
+note: required by a bound in `require_wire_injective`
+  --> tests/ui/reject_hidden_wire_marker.rs:24:30
+   |
+24 | fn require_wire_injective<T: verin::WireInjective>() {}
+   |                              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `require_wire_injective`
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_hidden_wire_marker.rs:32:24
+   |
+32 |     require_non_null::<ValueMap<u8>>();
+   |                        ^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+   = note: required for `BTreeMap<u8, Option<Option<u8>>>` to implement `NonNullWire`
+   = note: 1 redundant requirement hidden
+   = note: required for `ValueMap<u8>` to implement `NonNullWire`
+note: required by a bound in `require_non_null`
+  --> tests/ui/reject_hidden_wire_marker.rs:26:24
+   |
+26 | fn require_non_null<T: verin::NonNullWire>() {}
+   |                        ^^^^^^^^^^^^^^^^^^ required by this bound in `require_non_null`
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_hidden_wire_marker.rs:33:30
+   |
+33 |     require_wire_injective::<Rows<u8>>();
+   |                              ^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+   = note: 3 redundant requirements hidden
+   = note: required for `Rows<u8>` to implement `WireInjective`
+note: required by a bound in `require_wire_injective`
+  --> tests/ui/reject_hidden_wire_marker.rs:24:30
+   |
+24 | fn require_wire_injective<T: verin::WireInjective>() {}
+   |                              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `require_wire_injective`
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_hidden_wire_marker.rs:34:24
+   |
+34 |     require_non_null::<Rows<u8>>();
+   |                        ^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+   = note: 1 redundant requirement hidden
+   = note: required for `(u8, Option<Option<u8>>)` to implement `WireInjective`
+   = note: required for `Vec<(u8, Option<Option<u8>>)>` to implement `NonNullWire`
+   = note: 1 redundant requirement hidden
+   = note: required for `Rows<u8>` to implement `NonNullWire`
+note: required by a bound in `require_non_null`
+  --> tests/ui/reject_hidden_wire_marker.rs:26:24
+   |
+26 | fn require_non_null<T: verin::NonNullWire>() {}
+   |                        ^^^^^^^^^^^^^^^^^^ required by this bound in `require_non_null`

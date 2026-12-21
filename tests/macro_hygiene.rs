@@ -3773,3 +3773,249 @@ mod serde_reader_selection {
         assert!(serde_json::from_str::<DistinctDirectory>(r#"{"a":1,"b":2}"#).is_err());
     }
 }
+
+/// Caller macros expanding to `__VerinWireMarker` must never let a generic
+/// collection claim `WireInjective` or `NonNullWire` for a lossy carrier.
+#[cfg(feature = "serde")]
+mod macro_hidden_wire_marker {
+    use std::collections::BTreeMap;
+    use std::marker::PhantomData;
+    use std::net::{Ipv6Addr, SocketAddrV6};
+
+    use proptest::prelude::*;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use verin::{DomainType, NonNullWire, WireInjective};
+
+    macro_rules! hidden_types {
+        ($case:ident, key: $key:ty, value: $value:ty) => {
+            mod $case {
+                pub mod key {
+                    type __VerinWireMarker = $key;
+                    macro_rules! hidden {
+                        () => {
+                            __VerinWireMarker
+                        };
+                    }
+
+                    #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+                    pub struct KeyMap<V>(std::collections::BTreeMap<hidden!(), V>);
+                }
+                pub mod value {
+                    type __VerinWireMarker = $value;
+                    macro_rules! hidden {
+                        () => {
+                            __VerinWireMarker
+                        };
+                    }
+
+                    #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+                    pub struct ValueMap<K>(std::collections::BTreeMap<K, hidden!()>);
+
+                    #[verin::domain(len(1..=2), no_proptest, no_schemars)]
+                    pub struct Rows<T: verin::Value>(Vec<(T, hidden!())>);
+                }
+            }
+        };
+    }
+
+    /// Socket address wrapper whose IPv6 flow label JSON drops on the wire.
+    #[derive(
+        serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+    )]
+    #[serde(transparent)]
+    pub struct Endpoint(SocketAddrV6);
+    impl verin::Value for Endpoint {}
+
+    // JSON encodes both `None` and `Some(None)` as `null`.
+    hidden_types!(lossy, key: super::super::Endpoint, value: Option<Option<u8>>);
+    hidden_types!(lossless, key: u8, value: Option<u8>);
+
+    /// Inherent constants override the trait defaults iff the marker holds.
+    struct Claim<T>(PhantomData<T>);
+
+    trait NoClaim {
+        const INJECTIVE: bool = false;
+        const NON_NULL: bool = false;
+    }
+    impl<T> NoClaim for Claim<T> {}
+    impl<T: WireInjective> Claim<T> {
+        const INJECTIVE: bool = true;
+    }
+    impl<T: NonNullWire> Claim<T> {
+        const NON_NULL: bool = true;
+    }
+
+    macro_rules! claims {
+        ($ty:ty) => {
+            [Claim::<$ty>::INJECTIVE, Claim::<$ty>::NON_NULL]
+        };
+    }
+
+    fn to_json<D>(raw: D::Raw) -> String
+    where
+        D: DomainType<Error: std::fmt::Debug> + Serialize,
+    {
+        serde_json::to_string(&D::try_new(raw).unwrap()).unwrap()
+    }
+
+    fn survives<D>(raw: &D::Raw) -> bool
+    where
+        D: DomainType<Raw: Clone + PartialEq, Error: std::fmt::Debug>
+            + Serialize
+            + DeserializeOwned,
+    {
+        serde_json::from_str::<D>(&to_json::<D>(raw.clone()))
+            .is_ok_and(|back| back.as_inner() == raw)
+    }
+
+    fn keeps<D>(first: D::Raw, second: D::Raw, both: &D::Raw) -> [bool; 2]
+    where
+        D: DomainType<Raw: Clone + PartialEq, Error: std::fmt::Debug>
+            + Serialize
+            + DeserializeOwned,
+    {
+        [to_json::<D>(first) != to_json::<D>(second), survives::<D>(both)]
+    }
+
+    fn keeps_keys<D, K>([a, b]: [K; 2], item: u8) -> [bool; 2]
+    where
+        K: Copy + Ord,
+        D: DomainType<Raw = BTreeMap<K, u8>, Error: std::fmt::Debug> + Serialize + DeserializeOwned,
+    {
+        let single = |key| BTreeMap::from([(key, item)]);
+        keeps::<D>(single(a), single(b), &BTreeMap::from([(a, item), (b, item)]))
+    }
+
+    fn keeps_values<D, V>([a, b]: [V; 2], item: u8) -> [bool; 2]
+    where
+        V: Copy + PartialEq,
+        D: DomainType<Raw = BTreeMap<u8, V>, Error: std::fmt::Debug> + Serialize + DeserializeOwned,
+    {
+        let single = |value| BTreeMap::from([(item, value)]);
+        keeps::<D>(single(a), single(b), &BTreeMap::from([(item, a), (item ^ 1, b)]))
+    }
+
+    fn keeps_rows<D, V>([a, b]: [V; 2], item: u8) -> [bool; 2]
+    where
+        V: Copy + PartialEq,
+        D: DomainType<Raw = Vec<(u8, V)>, Error: std::fmt::Debug> + Serialize + DeserializeOwned,
+    {
+        keeps::<D>(vec![(item, a)], vec![(item, b)], &vec![(item, a), (item, b)])
+    }
+
+    #[test]
+    fn lossy_key_value_or_element_claims_neither_marker() {
+        assert_eq!(claims!(lossy::key::KeyMap<u8>), [false; 2]);
+        assert_eq!(claims!(lossy::value::ValueMap<u8>), [false; 2]);
+        assert_eq!(claims!(lossy::value::Rows<u8>), [false; 2]);
+    }
+
+    #[test]
+    fn lossless_key_value_or_element_claims_both_markers() {
+        assert_eq!(claims!(lossless::key::KeyMap<u8>), [true; 2]);
+        assert_eq!(claims!(lossless::value::ValueMap<u8>), [true; 2]);
+        assert_eq!(claims!(lossless::value::Rows<u8>), [true; 2]);
+    }
+
+    #[test]
+    fn lossless_key_pair_and_each_value_round_trip() {
+        let keys = BTreeMap::from([(1, 4), (2, 9)]);
+        assert_eq!(to_json::<lossless::key::KeyMap<u8>>(keys.clone()), r#"{"1":4,"2":9}"#);
+        assert!(survives::<lossless::key::KeyMap<u8>>(&keys));
+
+        for value in std::iter::once(None).chain((0..=u8::MAX).map(Some)) {
+            assert!(survives::<lossless::value::ValueMap<u8>>(&BTreeMap::from([(1, value)])));
+            assert!(survives::<lossless::value::Rows<u8>>(&vec![(1, value)]));
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Side {
+        Key,
+        Value,
+        Element,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Pair {
+        Merged,
+        Apart,
+        Lossless,
+    }
+
+    #[test]
+    fn claimed_marker_keeps_distinct_values_distinct() {
+        use proptest::test_runner::{Config, TestRunner};
+
+        let config = Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let draws = (
+            prop::sample::select(vec![Side::Key, Side::Value, Side::Element]),
+            prop::sample::select(vec![Pair::Merged, Pair::Apart, Pair::Lossless]),
+            any::<u8>(),
+            1..=u8::MAX,
+            any::<bool>(),
+            any::<bool>(),
+            any::<u8>(),
+        );
+
+        TestRunner::new(config)
+            .run(&draws, |(side, pair, first, step, with_none, swap, item)| {
+                let second = first.wrapping_add(step);
+                let address = |port: u8, flow: u8| {
+                    Endpoint(SocketAddrV6::new(Ipv6Addr::LOCALHOST, port.into(), flow.into(), 0))
+                };
+                let mut keys = [address(first, 0), address(second, 0)];
+                let mut lossy =
+                    [if with_none { None } else { Some(Some(first)) }, Some(Some(second))];
+                let mut lossless = [if with_none { None } else { Some(first) }, Some(second)];
+                if matches!(pair, Pair::Merged) {
+                    keys = [address(first, first), address(first, second)];
+                    lossy = [None, Some(None)];
+                }
+                if swap {
+                    keys.reverse();
+                    lossy.reverse();
+                    lossless.reverse();
+                }
+
+                let (claimed, kept) = match (side, pair) {
+                    (Side::Key, Pair::Lossless) => (
+                        claims!(lossless::key::KeyMap<u8>),
+                        keeps_keys::<lossless::key::KeyMap<u8>, _>([first, second], item),
+                    ),
+                    (Side::Key, _) => (
+                        claims!(lossy::key::KeyMap<u8>),
+                        keeps_keys::<lossy::key::KeyMap<u8>, _>(keys, item),
+                    ),
+                    (Side::Value, Pair::Lossless) => (
+                        claims!(lossless::value::ValueMap<u8>),
+                        keeps_values::<lossless::value::ValueMap<u8>, _>(lossless, item),
+                    ),
+                    (Side::Value, _) => (
+                        claims!(lossy::value::ValueMap<u8>),
+                        keeps_values::<lossy::value::ValueMap<u8>, _>(lossy, item),
+                    ),
+                    (Side::Element, Pair::Lossless) => (
+                        claims!(lossless::value::Rows<u8>),
+                        keeps_rows::<lossless::value::Rows<u8>, _>(lossless, item),
+                    ),
+                    (Side::Element, _) => (
+                        claims!(lossy::value::Rows<u8>),
+                        keeps_rows::<lossy::value::Rows<u8>, _>(lossy, item),
+                    ),
+                };
+
+                prop_assert_eq!(kept, [!matches!(pair, Pair::Merged); 2]);
+                prop_assert_eq!(claimed, [matches!(pair, Pair::Lossless); 2]);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
