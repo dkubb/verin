@@ -638,7 +638,11 @@ pub(crate) mod test_support {
             if let Some(payload) = &self.write_output_path {
                 for pair in args.windows(2) {
                     if pair[0] == "--output-path" {
-                        drop(fs::write(pair[1], payload));
+                        fs::write(pair[1], payload)
+                            .map_err(|e| {
+                                format!("failed to write FakeRunner fixture {}: {e}", pair[1])
+                            })
+                            .unwrap();
                     }
                 }
             }
@@ -933,6 +937,96 @@ mod tests {
                     );
                     let spawn_err = runner.run_stdin_program(&missing, &[], "").unwrap_err();
                     assert_ne!(spawn_err, "");
+                }
+            }
+        }
+    }
+
+    mod fake_runner {
+        mod command_runner {
+            mod run_status {
+                use std::fs;
+
+                use super::super::super::super::test_support::FakeRunner;
+                use super::super::super::super::{
+                    CommandRunner, Program, StdinMode, TempDirGuard, TempEntryName, Tool,
+                };
+
+                fn fixture_dir(label: &str) -> TempDirGuard {
+                    let name = TempEntryName::try_new(format!(
+                        "verin_fake_runner_{label}_{}",
+                        std::process::id()
+                    ))
+                    .unwrap();
+                    TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap()
+                }
+
+                #[test]
+                fn writes_payload_to_every_output_path_and_returns_queued_status() {
+                    let dir = fixture_dir("writes");
+                    let first = dir.path().join("first.json");
+                    let second = dir.path().join("second.json");
+                    fs::write(&second, "stale").unwrap();
+                    let first_arg = first.display().to_string();
+                    let second_arg = second.display().to_string();
+                    let mut runner = FakeRunner {
+                        write_output_path: Some("fresh".to_owned()),
+                        ..FakeRunner::default()
+                    };
+                    runner.push_status(Err("queued".to_owned()));
+                    let result = runner.run_status(
+                        &Program::Tool(Tool::Cargo),
+                        &["--output-path", &first_arg, "--output-path", &second_arg],
+                        &[],
+                        &[],
+                        StdinMode::Inherit,
+                        None,
+                    );
+                    assert_eq!(result, Err("queued".to_owned()));
+                    assert_eq!(fs::read_to_string(&first).unwrap(), "fresh");
+                    assert_eq!(fs::read_to_string(&second).unwrap(), "fresh");
+                }
+
+                #[test]
+                #[should_panic(expected = "missing-parent/report.json")]
+                fn panics_when_a_fixture_write_fails_under_the_default_ok_status() {
+                    let dir = fixture_dir("default_status");
+                    let missing = dir.path().join("missing-parent/report.json");
+                    let missing_arg = missing.display().to_string();
+                    let mut runner = FakeRunner {
+                        write_output_path: Some("{}".to_owned()),
+                        ..FakeRunner::default()
+                    };
+                    drop(runner.run_status(
+                        &Program::Tool(Tool::Cargo),
+                        &["--output-path", &missing_arg],
+                        &[],
+                        &[],
+                        StdinMode::Inherit,
+                        None,
+                    ));
+                }
+
+                #[test]
+                #[should_panic(expected = "missing-parent/fixture.json")]
+                fn panics_when_any_output_path_fixture_write_fails() {
+                    let dir = fixture_dir("missing_parent");
+                    let ok = dir.path().join("ok.json").display().to_string();
+                    let missing = dir.path().join("missing-parent/fixture.json");
+                    let missing_arg = missing.display().to_string();
+                    let mut runner = FakeRunner {
+                        write_output_path: Some(String::new()),
+                        ..FakeRunner::default()
+                    };
+                    runner.push_status(Err("queued".to_owned()));
+                    drop(runner.run_status(
+                        &Program::Tool(Tool::Cargo),
+                        &["--output-path", &ok, "--output-path", &missing_arg],
+                        &[],
+                        &[],
+                        StdinMode::Inherit,
+                        None,
+                    ));
                 }
             }
         }
