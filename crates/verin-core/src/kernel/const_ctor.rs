@@ -1364,8 +1364,38 @@ vstd::prelude::verus! {
 }
 
 #[cfg(test)]
+fn check_high_bit(value: u64) {
+    use crate::{AtLeast, AtMost, Refined, Within};
+    const HIGH: i128 = 1 << 63;
+    let wide = i128::from(value);
+    let within = Refined::<u64, Within<1, HIGH>>::const_try_new(value).map(Refined::into_inner);
+    let expected = if wide < 1 {
+        Err(crate::RangeError::BelowMin { value })
+    } else if wide > HIGH {
+        Err(crate::RangeError::AboveMax { value })
+    } else {
+        Ok(value)
+    };
+    assert_eq!(within, expected);
+    assert_eq!(Refined::<u64, AtLeast<1>>::const_try_new(value).is_ok(), wide >= 1);
+    assert_eq!(Refined::<u64, AtMost<{ HIGH - 1 }>>::const_try_new(value).is_ok(), wide < HIGH);
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod const_try_new {
+        #[test]
+        fn preserves_unsigned_high_bit() {
+            use crate::{force_gate, primitive::const_value_gate};
+            const HIGH: u64 = 1 << 63;
+            force_gate::<const_value_gate::u64<HIGH, 1, { 1 << 63 }>>();
+            for value in [0, 1, HIGH - 1, HIGH, HIGH + 1, u64::MAX] {
+                super::super::check_high_bit(value);
+            }
+        }
+    }
+
     mod const_ctor {
         pub(super) mod i128 {
             pub(super) mod try_from_i128 {
@@ -1656,6 +1686,25 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod const_try_new {
+        #[test]
+        fn matches_wide_comparisons() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::arbitrary::any::<u64>(), |value| {
+                super::super::check_high_bit(value);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     mod const_ctor {
         pub(super) mod i128 {
             pub(super) mod try_from_i128 {

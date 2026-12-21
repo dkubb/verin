@@ -278,6 +278,11 @@ impl<T: Numeric, const MAX: i128> Predicate<T> for AtMost<MAX> {
 ///
 /// Used by `#[verin::domain]` Verus `const_new::<N>()` expansions so out-of-range
 /// constants fail to compile for both verified and unverified callers.
+///
+/// ```compile_fail,E0080
+/// use verin_core::{Gate, primitive::const_value_gate};
+/// const _: () = const_value_gate::u64<{(1 << 63) + 1}, 1, {1 << 63}>::VALID;
+/// ```
 #[allow(non_camel_case_types)]
 pub mod const_value_gate {
     use crate::kernel::Gate;
@@ -390,8 +395,42 @@ pub const fn assert_int_bound<T: IntBoundScalar>(_val: T, as_i128: i128) {
 }
 
 #[cfg(test)]
+fn check_conversions(value: i128) {
+    macro_rules! check {
+        ($($ty:ty),*) => {
+            $(
+                let expected = <$ty>::try_from(value).ok();
+                assert_eq!(<$ty>::from_i128(value), expected);
+                assert_eq!(expected.map(Numeric::to_i128), expected.map(|_| value));
+                let nonzero = expected.and_then(core::num::NonZero::new);
+                assert_eq!(core::num::NonZero::<$ty>::from_i128(value), nonzero);
+                assert_eq!(nonzero.map(Numeric::to_i128), nonzero.map(|_| value));
+            )*
+        };
+    }
+    check!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, usize);
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod from_i128 {
+        #[test]
+        fn checks_both_neighbors_of_every_limit() {
+            for bits in [0, 7, 8, 15, 16, 31, 32, 63, 64] {
+                let power = 1_i128 << bits;
+                for limit in [-power, power - 1] {
+                    for value in limit - 1..=limit + 1 {
+                        super::super::check_conversions(value);
+                    }
+                }
+            }
+            for value in [i128::MIN, i128::MIN + 1, i128::MAX - 1, i128::MAX] {
+                super::super::check_conversions(value);
+            }
+        }
+    }
+
     use alloc::format;
     use core::error::Error;
     use core::fmt::{self, Display, Formatter};
@@ -593,6 +632,26 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod from_i128 {
+        #[test]
+        fn agrees_with_checked_narrowing_and_lossless_widening() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::arbitrary::any::<(i128, u64)>(), |(wide, unsigned)| {
+                super::super::check_conversions(wide);
+                super::super::check_conversions(i128::from(unsigned));
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     use alloc::format;
     use core::error::Error;
     use core::fmt::{self, Display, Formatter};
