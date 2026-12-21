@@ -1005,12 +1005,18 @@ fn bounded_i128_strategy(mut lo: i128, mut hi: i128, allows_zero: bool) -> Boxed
     if lo == hi {
         return proptest::strategy::Just(lo).boxed();
     }
+    let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
     if !allows_zero && lo < 0 && hi > 0 {
         let mid_neg = lo.wrapping_add_unsigned((-1_i128).abs_diff(lo) / 2);
         let mid_pos = 1_i128.wrapping_add_unsigned(hi.abs_diff(1) / 2);
         let near_lo = lo.saturating_add(1).min(-1);
         let near_hi = hi.saturating_sub(1).max(1);
-        let edges = alloc::vec![lo, near_lo, mid_neg, -1, 1, mid_pos, near_hi, hi];
+        // Keep the two sign-specific midpoints and weight the whole interval's
+        // midpoint too, unless it is forbidden or already represented.
+        let mut edges = alloc::vec![lo, near_lo, mid_neg, -1, 1, mid_pos, near_hi, hi];
+        if mid != 0 && !edges.contains(&mid) {
+            edges.push(mid);
+        }
         let starts = proptest::prop_oneof![
             1 => proptest::sample::select(edges),
             3 => lo..=-1_i128,
@@ -1018,7 +1024,6 @@ fn bounded_i128_strategy(mut lo: i128, mut hi: i128, allows_zero: bool) -> Boxed
         ];
         return ints_in_order(starts, i128::signum);
     }
-    let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
     let near_lo = lo.saturating_add(1).min(hi);
     let near_hi = hi.saturating_sub(1).max(lo);
     let mut edges = alloc::vec![lo, hi, mid, near_lo, near_hi];
@@ -3010,6 +3015,40 @@ mod test_support {
         let strategy = PrefixVecStrategy { lens, items: &items, min_len: 0 };
         let (_, returned) = failures(seed, &strategy, Vec::len, |&len| len < count - 1);
         (items.0.get(), returned)
+    }
+
+    pub fn mirrored_weights() {
+        let weighted = proptest::prop_oneof![
+            1 => proptest::sample::select(alloc::vec![-30, -29, -16, -1, 1, 10, 19, 20, -5]),
+            3 => -30_i128..=-1,
+            3 => 1_i128..=20,
+        ];
+        assert_eq!(
+            first_moved_start(&super::bounded_i128_strategy(-30, 20, false), &weighted),
+            None
+        );
+    }
+
+    pub fn hits_midpoint(lo: i64, hi: i64) -> bool {
+        use core::num::NonZeroI64;
+
+        let strategy = super::bounded_int_strategy::<NonZeroI64>(lo.into(), hi.into());
+        let mut runner = sampler(13);
+        let target = (lo + hi).div_euclid(2);
+        (0..1024).any(|_| strategy.new_tree(&mut runner).unwrap().current().get() == target)
+    }
+
+    pub fn sampler(seed: u8) -> TestRunner {
+        TestRunner::new_with_rng(
+            Config {
+                cases: 1,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            proptest::test_runner::TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]),
+        )
     }
 
     pub fn draws_after_rejection(seed: u64) -> (u64, u64) {
@@ -6377,6 +6416,17 @@ mod tests {
         use super::super::{bounded_i128_strategy, bounded_int_strategy};
 
         #[test]
+        fn sampler_weights_nonzero_midpoints() {
+            use super::super::test_support::{hits_midpoint, mirrored_weights};
+
+            mirrored_weights();
+            assert!(hits_midpoint(-1_000_000_000, 100_000_000));
+            assert!(hits_midpoint(-100_000_001, 1_000_000_000));
+            assert!(!hits_midpoint(-10, 10));
+            assert!(hits_midpoint(-3, 1));
+        }
+
+        #[test]
         fn generates_values_in_bounds_including_full_i128_extremes() {
             use core::num::NonZeroU8;
 
@@ -6545,9 +6595,9 @@ mod tests {
         }
 
         #[test]
-        fn nonzero_starts_keep_their_weights() {
+        fn nonzero_starts_include_the_interval_midpoint() {
             let weighted = proptest::prop_oneof![
-                1 => proptest::sample::select(alloc::vec![-20, -19, -11, -1, 1, 15, 29, 30]),
+                1 => proptest::sample::select(alloc::vec![-20, -19, -11, -1, 1, 15, 29, 30, 5]),
                 3 => -20_i128..=-1,
                 3 => 1_i128..=30,
             ];
@@ -11015,6 +11065,20 @@ mod proptests {
 
         use super::super::test_support::{check, witnessed_minimum};
         use super::super::{bounded_i128_strategy, bounded_int_strategy};
+
+        #[test]
+        fn sampler_weights_asymmetric_ranges() {
+            use super::super::test_support::{hits_midpoint, mirrored_weights};
+
+            mirrored_weights();
+            check(&(100_000_i64..1_000_000), |n| {
+                prop_assert!(hits_midpoint(-10 * n, n));
+                prop_assert!(hits_midpoint(-n, 10 * n + 1));
+                prop_assert!(hits_midpoint(-n - 1, n));
+                prop_assert!(!hits_midpoint(-n, n));
+                Ok(())
+            });
+        }
 
         proptest! {
             #![proptest_config(Config {
