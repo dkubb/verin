@@ -235,8 +235,94 @@ impl EmitControls {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn syntax_errors(tokens: &proc_macro2::TokenStream) -> Vec<syn::Error> {
+    use syn::visit_mut::VisitMut;
+    use syn::{Expr, Path, Token, punctuated::Punctuated};
+
+    #[derive(Default)]
+    struct Syntax(Vec<syn::Error>);
+
+    impl VisitMut for Syntax {
+        fn visit_attribute_mut(&mut self, attr: &mut syn::Attribute) {
+            if attr.path().is_ident("derive") {
+                self.0.extend(
+                    attr.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated).err(),
+                );
+            }
+        }
+
+        fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+            match mac.path.segments.last().unwrap().ident.to_string().as_str() {
+                "__verin_if_not_verus" | "__verin_if_verus" => {
+                    // Only Rust wrapper macros are parsed here; inner `verus!` uses Verus syntax.
+                    let file = mac.parse_body::<syn::File>();
+                    let result = file.map(|mut file| self.visit_file_mut(&mut file));
+                    self.0.extend(result.err());
+                }
+                "write" => {
+                    let args = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated);
+                    let format = args.and_then(|args| {
+                        let second = args.iter().nth(1).map(quote::ToTokens::to_token_stream);
+                        syn::parse2::<syn::LitStr>(second.unwrap_or_default())
+                    });
+                    self.0.extend(format.err());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut syntax = Syntax::default();
+    syntax.visit_file_mut(&mut syn::parse_file(&tokens.to_string()).unwrap());
+    syntax.0
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod expand {
+        use super::super::syntax_errors;
+        use quote::quote;
+
+        #[test]
+        fn checks_syntax_inside_rust_wrappers() {
+            let valid = quote! {
+                ::verin::__verin_if_verus! {
+                    use a::B;
+                    verus! { pub proof fn ok() {} }
+                    ::verin::__verin_if_not_verus! {
+                        #[derive(Clone, Copy)]
+                        struct S;
+                        impl S { fn f() { ::core::write!(out, "{}", 1); } }
+                    }
+                }
+            };
+            assert!(syntax_errors(&valid).is_empty());
+            for bad in [
+                quote!(__verin_if_verus! { __verin_if_not_verus! { impl S { pub const f() {} } } }),
+                quote!(__verin_if_not_verus! { impl S { pub const f() {} } }),
+                quote!(__verin_if_verus! { pub use a B; }),
+                quote!(
+                    #[derive(Clone Copy)]
+                    struct S;
+                ),
+                quote!(
+                    const _: () = {
+                        write!(out, "{}" 1);
+                    };
+                ),
+                quote!(
+                    const _: () = {
+                        write!(out);
+                    };
+                ),
+            ] {
+                assert_eq!(syntax_errors(&bad).len(), 1);
+            }
+        }
+    }
+
     mod unraw_ident {
         use quote::format_ident;
 
@@ -432,53 +518,48 @@ mod proptests {
         }
     }
 
-    mod macro_ast_oracle {
+    mod expand {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
 
         use super::super::{closed_set, domain, model, value, verus_attr};
 
         fn check_expanded_ast(tokens: &proc_macro2::TokenStream) {
-            let file = syn::parse_file(&tokens.to_string()).unwrap();
-            for item in &file.items {
-                if let syn::Item::Macro(item_macro) = item {
-                    let is_not_verus = item_macro
-                        .mac
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|s| s.ident == "__verin_if_not_verus");
-                    if is_not_verus {
-                        drop(syn::parse_file(&item_macro.mac.tokens.to_string()).unwrap());
-                    }
-                }
-            }
+            let errors = super::super::syntax_errors(tokens);
+            assert!(errors.is_empty(), "{errors:?}");
         }
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
-                cases: 16,
-                failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn every_macro_family_emits_syntactically_valid_rust_ast() {
+            use proptest::test_runner::{Config, TestRunner};
 
-            #[test]
-            fn every_macro_family_emits_syntactically_valid_rust_ast(
-                suffix in 1_u32..500_u32,
-                lo in 1_u8..=40_u8,
-                span in 0_u8..=40_u8,
-                use_cfg in any::<bool>(),
-            ) {
-                let hi = lo + span;
-                let lo_lit = proc_macro2::Literal::u8_unsuffixed(lo);
-                let hi_lit = proc_macro2::Literal::u8_unsuffixed(hi);
-                let dom_ty = format_ident!("Dom{suffix}");
-                let ref_ty = format_ident!("DomRef{suffix}");
-                let set_ty = format_ident!("Set{suffix}");
-                let mod_ty = format_ident!("Mod{suffix}");
-                let val_ty = format_ident!("Val{suffix}");
-                let fn_name = format_ident!("verified_fn_{suffix}");
-                let emit_ctrl = if use_cfg {
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let cases = (1_u32..500_u32, 1_u8..=40_u8, 0_u8..=40_u8, any::<bool>());
+            runner
+                .run(&cases, |(suffix, lo, span, use_cfg)| {
+                    let hi = lo + span;
+                    let lo_lit = proc_macro2::Literal::u8_unsuffixed(lo);
+                    let hi_lit = proc_macro2::Literal::u8_unsuffixed(hi);
+                    let dom_ty = format_ident!("Dom{suffix}");
+                    let ref_ty = format_ident!("DomRef{suffix}");
+                    let set_ty = format_ident!("Set{suffix}");
+                    let mod_ty = format_ident!("Mod{suffix}");
+                    let val_ty = format_ident!("Val{suffix}");
+                    let fn_name = format_ident!("verified_fn_{suffix}");
+                    let malformed = quote! {
+                        __verin_if_not_verus! {
+                            __verin_if_verus! { impl #mod_ty { pub const #fn_name() {} } }
+                        }
+                    };
+                    prop_assert_eq!(super::super::syntax_errors(&malformed).len(), 1);
+                    let emit_ctrl = if use_cfg {
                     quote!(, serde_cfg(feature = "wire"), schemars_cfg(feature = "schema"))
                 } else {
                     quote!(, no_serde, no_schemars)
@@ -641,7 +722,9 @@ mod proptests {
                 })
                 .unwrap();
                 check_expanded_ast(&verus_expanded);
-            }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 }
