@@ -6,7 +6,7 @@
 //! items are compiled or resolved, keeping plain builds completely free of `vstd`.
 
 use proc_macro2::{Punct, Spacing, TokenStream, TokenTree};
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::{Attribute, Ident, Type, Visibility};
 
 use crate::bounds::UsizeBound;
@@ -727,7 +727,7 @@ pub fn emit_numeric_verus(
         | NumericConstraint::AtMost(_) => quote! {},
     };
 
-    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, clone_witness) = strip_non_copy_clone_derive(attrs);
     let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
     let extra_plain_verus_companion = if let NumericConstraint::IndexBelow(bound) = constraint {
         let n = bound.const_usize_arg(name);
@@ -751,7 +751,6 @@ pub fn emit_numeric_verus(
         quote! {}
     };
 
-    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let verified_clone_impl = if emit_verified_clone {
         quote! {
             impl ::core::clone::Clone for #name {
@@ -938,31 +937,116 @@ fn is_absolute_std_derive(path: &syn::Path, module: &str, trait_name: &str) -> b
     path.leading_colon.is_some() && is_canonical_std_derive(path, module, trait_name)
 }
 
-fn emit_clone_derive_witness(relative_clones: &[syn::Path]) -> TokenStream {
-    if relative_clones.is_empty() {
-        return TokenStream::new();
-    }
-    quote! {
-        const _: () = {
-            struct __VerinCloneWitness;
-            impl ::core::clone::Clone for __VerinCloneWitness {
-                fn clone(&self) -> Self {
-                    Self
-                }
+/// Built-in attributes that a struct can carry before a derive. Rust rejects
+/// any import or macro in scope that collides with one of these names.
+const BUILTIN_STRUCT_ATTRS: [&str; 10] = [
+    "allow",
+    "deny",
+    "deprecated",
+    "doc",
+    "expect",
+    "forbid",
+    "must_use",
+    "non_exhaustive",
+    "repr",
+    "warn",
+];
+
+/// Emit compile-time witnesses ensuring an attribute standing at or before a
+/// stripped `Clone` derive cannot alter or omit that derive in plain Rust.
+///
+/// Rust rejects a name when a glob import and an outer scope bind different
+/// macros:
+/// - For a `derive` attribute, import the caller's `derive` and `Clone` paths
+///   beside the standard macros under the same local names.
+/// - For any other single-segment attribute (e.g., `serde` helper attributes),
+///   import the standard `derive` under that name so any macro with that name
+///   fails to compile.
+/// - For a multi-segment path, place it on a struct field where attribute
+///   macros are disallowed, permitting only registered tool attributes.
+///
+/// Mixed-site spans ensure relative `use` paths resolve in the current scope
+/// across Rust editions (including 2015).
+fn emit_attr_witness(meta: &syn::Meta) -> TokenStream {
+    let site = proc_macro2::Span::mixed_site();
+    let path = meta.path();
+    let first = &path.segments[0].ident;
+    let first_name = crate::unraw_ident(first);
+    match crate::parse_util::classify_builtin_attr(path) {
+        crate::parse_util::BuiltinAttr::Derive => {
+            let derive = current_edition_path(path);
+            let mut clones = derive_paths(meta).unwrap_or_default();
+            clones.retain(|path| is_canonical_std_derive(path, "clone", "Clone"));
+            if clones.is_empty() {
+                clones.push(syn::parse_quote_spanned!(site=> ::core::clone::Clone));
             }
-            fn __verin_assert_clone<__VerinT: #(#relative_clones)+*>() {}
-            let _ = __verin_assert_clone::<__VerinCloneWitness>;
-        };
+            let clones = clones.iter().map(current_edition_path);
+            quote_spanned! {site=>
+                #(const _: () = {
+                    use #derive as __verin_attr;
+                    use #clones as __VerinClone;
+                    #[__verin_attr(__VerinClone)]
+                    struct __VerinCallerClone;
+                    const _: () = {
+                        mod __verin_std {
+                            pub(crate) use ::core::clone::Clone as __VerinClone;
+                            pub(crate) use ::core::prelude::v1::derive as __verin_attr;
+                        }
+                        use __verin_std::*;
+                        #[__verin_attr(__VerinClone)]
+                        struct __VerinCloneWitness;
+                    };
+                };)*
+            }
+        }
+        _ if path.get_ident().is_some() => {
+            if BUILTIN_STRUCT_ATTRS.contains(&first_name.as_str()) {
+                return TokenStream::new();
+            }
+            quote_spanned! {site=>
+                const _: () = {
+                    mod __verin_std {
+                        pub(crate) use ::core::prelude::v1::derive as #first;
+                    }
+                    use __verin_std::*;
+                    #[#first(::core::clone::Clone)]
+                    struct __VerinHelperWitness;
+                };
+            }
+        }
+        _ => quote_spanned! {site=>
+            const _: () = {
+                struct __VerinToolWitness {
+                    #[#path]
+                    __verin_field: (),
+                }
+            };
+        },
     }
 }
 
-fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
-    if crate::parse_util::classify_builtin_attr(attr.path())
+/// Anchor a relative path's leading segment in the current edition scope.
+fn current_edition_path(path: &syn::Path) -> syn::Path {
+    let mut path = path.clone();
+    if path.leading_colon.is_none() {
+        let first = &mut path.segments[0].ident;
+        first.set_span(proc_macro2::Span::mixed_site().located_at(first.span()));
+    }
+    path
+}
+
+fn derive_paths(meta: &syn::Meta) -> Option<Vec<syn::Path>> {
+    if crate::parse_util::classify_builtin_attr(meta.path())
         != crate::parse_util::BuiltinAttr::Derive
     {
         return None;
     }
-    attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
+    meta.require_list()
+        .and_then(|list| {
+            list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            )
+        })
         .ok()
         .map(|paths| paths.into_iter().collect())
 }
@@ -970,50 +1054,41 @@ fn derive_paths(attr: &Attribute) -> Option<Vec<syn::Path>> {
 /// For Verus structs with `#[verifier::type_invariant]` that derive `Clone`
 /// without an absolute `::core::marker::Copy` / `::std::marker::Copy`, strip
 /// `Clone` from `#[derive(...)]` so Verus emitters can emit a Z3-verified
-/// `Clone` implementation invoking `use_type_invariant(self)`. Any stripped
-/// relative `Clone` paths are returned so callers emit a compile-time
-/// trait-identity witness that fails closed if `Clone` was shadowed.
-fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool, Vec<syn::Path>) {
+/// `Clone` implementation invoking `use_type_invariant(self)`. The returned
+/// witness checks every attribute up to the last stripped derive so caller
+/// macros cannot drop or hijack `Clone` in plain Rust.
+fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool, TokenStream) {
     let mut has_absolute_copy = false;
-    let mut has_clone = false;
-    for attr in attrs {
-        if let Some(paths) = derive_paths(attr) {
+    let mut checked = 0;
+    for (index, attr) in attrs.iter().enumerate() {
+        if let Some(paths) = derive_paths(&attr.meta) {
             for path in paths {
                 if is_absolute_std_derive(&path, "marker", "Copy") {
                     has_absolute_copy = true;
                 } else if is_canonical_std_derive(&path, "clone", "Clone") {
-                    has_clone = true;
+                    checked = index + 1;
                 }
             }
         }
     }
-    if has_absolute_copy || !has_clone {
-        return (attrs.to_vec(), false, Vec::new());
+    if has_absolute_copy || checked == 0 {
+        return (attrs.to_vec(), false, TokenStream::new());
     }
 
     let mut out = Vec::with_capacity(attrs.len());
-    let mut relative_clones = Vec::new();
     for attr in attrs {
-        if let Some(paths) = derive_paths(attr) {
-            let mut kept = Vec::new();
-            for path in paths {
-                if is_canonical_std_derive(&path, "clone", "Clone") {
-                    if path.leading_colon.is_none() {
-                        relative_clones.push(path);
-                    }
-                } else {
-                    kept.push(path);
-                }
-            }
-            if !kept.is_empty() {
+        if let Some(mut paths) = derive_paths(&attr.meta) {
+            paths.retain(|path| !is_canonical_std_derive(path, "clone", "Clone"));
+            if !paths.is_empty() {
                 let derive_path = attr.path();
-                out.push(syn::parse_quote!(#[#derive_path(#(#kept),*)]));
+                out.push(syn::parse_quote!(#[#derive_path(#(#paths),*)]));
             }
         } else {
             out.push(attr.clone());
         }
     }
-    (out, true, relative_clones)
+    let witness = attrs[..checked].iter().map(|attr| emit_attr_witness(&attr.meta)).collect();
+    (out, true, witness)
 }
 
 /// Build the HRTB `VerusCloneEq` trait bound and proof lemma call for `ty`.
@@ -1346,12 +1421,11 @@ pub fn emit_model_verus(
         )
     };
 
-    let (verus_struct_attrs, emit_verified_clone, relative_clones) =
+    let (verus_struct_attrs, emit_verified_clone, clone_witness) =
         strip_non_copy_clone_derive(struct_attrs);
     let (allow_dep, field_dep_attrs) = model_deprecations(struct_attrs, clean_fields);
     let field_allow: TokenStream =
         field_dep_attrs.iter().map(|attrs| crate::parse_util::member_allow(attrs)).collect();
-    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let open_vis = open_spec_vis(vis);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
@@ -1966,12 +2040,11 @@ pub fn emit_composite_model_verus(
     let verus_masks = crate::emit_local_masks(&mask_idents);
 
     let spec_getters = allocate_model_spec_getters(field_idents, &field_names);
-    let (verus_struct_attrs, emit_verified_clone, relative_clones) =
+    let (verus_struct_attrs, emit_verified_clone, clone_witness) =
         strip_non_copy_clone_derive(struct_attrs);
     let (allow_dep, field_dep_attrs) = model_deprecations(struct_attrs, clean_fields);
     let field_allow: TokenStream =
         field_dep_attrs.iter().map(|attrs| crate::parse_util::member_allow(attrs)).collect();
-    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
     } else {
@@ -2156,9 +2229,8 @@ pub fn emit_str_verus(
 ) -> TokenStream {
     let imp = verus_implies();
     let anon_traits = verus_anon_trait_imports();
-    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, clone_witness) = strip_non_copy_clone_derive(attrs);
     let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
-    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let inner_pred_ty = match post_pred_ty {
         Some(post) => quote!(::verin::And<#user_pred_ty, #post>),
         None => user_pred_ty.clone(),
@@ -2518,9 +2590,8 @@ pub fn emit_vec_verus(
     let imp = verus_implies();
     let anon_traits = verus_anon_trait_imports();
     let open_vis = open_spec_vis(vis);
-    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, clone_witness) = strip_non_copy_clone_derive(attrs);
     let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
-    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let mut reserved = std::collections::BTreeSet::new();
@@ -3017,9 +3088,8 @@ pub fn emit_map_verus(
     let imp = verus_implies();
     let anon_traits = verus_anon_trait_imports();
     let open_vis = open_spec_vis(vis);
-    let (verus_attrs, emit_verified_clone, relative_clones) = strip_non_copy_clone_derive(attrs);
+    let (verus_attrs, emit_verified_clone, clone_witness) = strip_non_copy_clone_derive(attrs);
     let allow_dep = crate::deprecated_allow_attr(crate::has_deprecated_attr(attrs));
-    let clone_witness = emit_clone_derive_witness(&relative_clones);
     let min_const = min.const_usize_arg(name);
     let max_const = max.const_usize_arg(name);
     let min_expr = min.verus_usize_expr(name);
@@ -3418,6 +3488,8 @@ mod tests {
     }
 
     mod strip_non_copy_clone_derive {
+        use quote::quote;
+
         use super::super::strip_non_copy_clone_derive;
 
         #[test]
@@ -3430,22 +3502,16 @@ mod tests {
                 syn::parse_quote!(#[derive(core::prelude::rust_2018::Clone)]),
                 syn::parse_quote!(#[derive(core::prelude::rust_2021::Clone)]),
                 syn::parse_quote!(#[derive(std::prelude::rust_2024::Clone)]),
-            ] {
-                let (kept, emit, rel) = strip_non_copy_clone_derive(&[attr]);
-                assert!(emit);
-                assert_eq!(kept.len(), 0);
-                assert_eq!(rel.len(), 1);
-            }
-
-            for abs_clone in [
-                syn::parse_quote!(#[derive(::std::clone::Clone)]),
                 syn::parse_quote!(#[derive(::core::clone::Clone)]),
-                syn::parse_quote!(#[derive(::core::prelude::v1::Clone)]),
+                syn::parse_quote!(#[::core::derive(Clone)]),
+                syn::parse_quote!(#[::core::prelude::v1::derive(::std::clone::Clone)]),
+                syn::parse_quote!(#[::core::derive(::core::clone::Clone)]),
+                syn::parse_quote!(#[::std::derive(::core::prelude::v1::Clone)]),
             ] {
-                let (kept, emit, rel) = strip_non_copy_clone_derive(&[abs_clone]);
+                let (kept, emit, witness) = strip_non_copy_clone_derive(&[attr]);
                 assert!(emit);
                 assert_eq!(kept.len(), 0);
-                assert_eq!(rel.len(), 0);
+                assert!(witness.to_string().contains("__VerinCloneWitness"));
             }
 
             for abs_copy_attr in [
@@ -3454,9 +3520,9 @@ mod tests {
                 syn::parse_quote!(#[derive(Clone, ::core::prelude::v1::Copy)]),
                 syn::parse_quote!(#[derive(::core::clone::Clone, ::std::prelude::rust_2024::Copy)]),
             ] {
-                let (_, emit, rel) = strip_non_copy_clone_derive(&[abs_copy_attr]);
+                let (_, emit, witness) = strip_non_copy_clone_derive(&[abs_copy_attr]);
                 assert!(!emit);
-                assert_eq!(rel.len(), 0);
+                assert!(witness.is_empty());
             }
 
             // Relative `Copy` paths (which may be shadowed by `Debug`/`PartialOrd`) do NOT
@@ -3484,12 +3550,80 @@ mod tests {
                 syn::parse_quote!(#[derive(core::prelude::v2::Clone)]),
                 syn::parse_quote!(#[derive(core::prelude::v1::Debug)]),
             ] {
-                let (kept, emit, rel) =
+                let (kept, emit, witness) =
                     strip_non_copy_clone_derive(std::slice::from_ref(&fake_clone));
                 assert!(!emit, "must not strip non-canonical derive: {fake_clone:?}");
                 assert_eq!(kept.len(), 1);
-                assert_eq!(rel.len(), 0);
+                assert!(witness.is_empty());
             }
+        }
+
+        #[test]
+        fn witnesses_each_attribute_up_to_removed_derive() {
+            let (kept, _, witness) = strip_non_copy_clone_derive(&[
+                syn::parse_quote!(#[allow(dead_code)]),
+                syn::parse_quote!(#[std::derive(Debug)]),
+                syn::parse_quote!(#[serde(transparent)]),
+                syn::parse_quote!(#[verifier::ext_equal]),
+                syn::parse_quote!(#[allow::nested(x)]),
+                syn::parse_quote!(#[::rustfmt::skip]),
+                syn::parse_quote!(#[derive(Clone)]),
+                syn::parse_quote!(#[late]),
+                syn::parse_quote!(#[other::late]),
+            ]);
+            assert_eq!(kept.len(), 8);
+            let derive = |attr, clone| {
+                quote!(
+                    const _: () = {
+                        use #attr as __verin_attr;
+                        use #clone as __VerinClone;
+                        #[__verin_attr(__VerinClone)]
+                        struct __VerinCallerClone;
+                        const _: () = {
+                            mod __verin_std {
+                                pub(crate) use ::core::clone::Clone as __VerinClone;
+                                pub(crate) use ::core::prelude::v1::derive as __verin_attr;
+                            }
+                            use __verin_std::*;
+                            #[__verin_attr(__VerinClone)]
+                            struct __VerinCloneWitness;
+                        };
+                    };
+                )
+            };
+            let first = derive(quote!(std::derive), quote!(::core::clone::Clone));
+            let last = derive(quote!(derive), quote!(Clone));
+            let expected = quote!(
+                #first
+                const _: () = {
+                    mod __verin_std {
+                        pub(crate) use ::core::prelude::v1::derive as serde;
+                    }
+                    use __verin_std::*;
+                    #[serde(::core::clone::Clone)]
+                    struct __VerinHelperWitness;
+                };
+                const _: () = {
+                    struct __VerinToolWitness {
+                        #[verifier::ext_equal]
+                        __verin_field: (),
+                    }
+                };
+                const _: () = {
+                    struct __VerinToolWitness {
+                        #[allow::nested]
+                        __verin_field: (),
+                    }
+                };
+                const _: () = {
+                    struct __VerinToolWitness {
+                        #[::rustfmt::skip]
+                        __verin_field: (),
+                    }
+                };
+                #last
+            );
+            assert_eq!(witness.to_string(), expected.to_string());
         }
     }
 

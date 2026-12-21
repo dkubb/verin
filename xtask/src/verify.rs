@@ -445,11 +445,25 @@ impl<'ast> Visit<'ast> for HygieneVisitor {
             &[VerinItemMacro::ClosedSet],
             &mut self.errors,
         );
+        check_conditional_clone(
+            &self.file,
+            &node.ident,
+            &node.attrs,
+            &[VerinItemMacro::ClosedSet],
+            &mut self.errors,
+        );
         visit::visit_item_enum(self, node);
     }
 
     fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
         check_forbidden_derives_above_verin_macro(
+            &self.file,
+            &node.ident,
+            &node.attrs,
+            &[VerinItemMacro::Domain, VerinItemMacro::Model],
+            &mut self.errors,
+        );
+        check_conditional_clone(
             &self.file,
             &node.ident,
             &node.attrs,
@@ -623,6 +637,87 @@ fn check_forbidden_derives_above_verin_macro(
         if let Some(verin_macro) = active_after {
             scan_meta_for_forbidden_derive(file, item_ident, verin_macro, meta, errors);
         }
+    }
+}
+
+/// Whether an attribute inside a `cfg_attr` cannot alter later derives.
+///
+/// Permits standard derives, Verin macros, known tool attributes, and built-in
+/// item attributes. Crate-local paths to `derive` could name an arbitrary macro
+/// and are rejected.
+fn keeps_later_derives(meta: &syn::Meta, allowed_macros: &[VerinItemMacro]) -> bool {
+    let path = meta.path();
+    let segs: Vec<String> = path.segments.iter().map(|seg| ident_name(&seg.ident)).collect();
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    // A path through another module can be a macro that only shares the name.
+    if let [_] | ["verin", _] = skip_crate_local(&segs)
+        && parse_verin_item_meta(meta, allowed_macros).is_some()
+    {
+        return true;
+    }
+    match segs.as_slice() {
+        ["verin", "check"] => true,
+        [root, _, ..] if is_tool_root(root) => path.leading_colon.is_none(),
+        [
+            "allow" | "cfg" | "deny" | "deprecated" | "doc" | "expect" | "forbid" | "must_use"
+            | "non_exhaustive" | "repr" | "warn",
+        ] => path.leading_colon.is_none(),
+        // A possible re-export can also be an unrelated attribute macro.
+        ["derive"]
+        | ["core" | "std", "derive"]
+        | [
+            "core" | "std",
+            "prelude",
+            "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024" | "rust_future",
+            "derive",
+        ] => true,
+        _ => false,
+    }
+}
+
+/// Whether an attribute is a derive mentioning `Clone` under any path.
+fn derives_clone(meta: &syn::Meta) -> bool {
+    let parser = syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated;
+    matches!(classify_builtin_attr(meta.path()), BuiltinAttr::Derive)
+        && meta.require_list().and_then(|list| list.parse_args_with(parser)).is_ok_and(|paths| {
+            paths
+                .iter()
+                .any(|path| path.segments.last().is_some_and(|s| ident_name(&s.ident) == "Clone"))
+        })
+}
+
+/// Reject any `cfg_attr` on a Verin item that could cause plain Rust and Verus
+/// to disagree on `Clone`.
+fn check_conditional_clone(
+    file: &str,
+    item_ident: &syn::Ident,
+    attrs: &[syn::Attribute],
+    allowed_macros: &[VerinItemMacro],
+    errors: &mut Vec<String>,
+) {
+    let mut flat = Vec::with_capacity(attrs.len());
+    for attr in attrs {
+        let conditional = matches!(classify_builtin_attr(attr.path()), BuiltinAttr::CfgAttr);
+        let mut metas = Vec::new();
+        flatten_meta_in_order(&attr.meta, &mut metas);
+        flat.extend(metas.into_iter().map(|meta| (conditional, meta)));
+    }
+    if !flat.iter().any(|(_, meta)| parse_verin_item_meta(meta, allowed_macros).is_some()) {
+        return;
+    }
+    let mut clone_follows = false;
+    for (conditional, meta) in flat.iter().rev() {
+        let clone = derives_clone(meta);
+        if *conditional && clone {
+            errors.push(format!(
+                "{file}: forbidden `Clone` derive in a `cfg_attr` on Verin item `{item_ident}` (plain Rust and Verus could disagree about `Clone`; remove the condition and keep the paths of the derive)"
+            ));
+        } else if *conditional && clone_follows && !keeps_later_derives(meta, allowed_macros) {
+            errors.push(format!(
+                "{file}: forbidden attribute in a `cfg_attr` before the `Clone` derive on Verin item `{item_ident}` (it could remove the derive for only one of plain Rust and Verus; move it below `#[derive(Clone)]`)"
+            ));
+        }
+        clone_follows |= clone;
     }
 }
 
@@ -2208,6 +2303,116 @@ mod tests {
         }
 
         #[test]
+        fn rejects_cfg_attr_that_could_change_clone_on_verin_item() {
+            let derive = "forbidden `Clone` derive in a `cfg_attr` on Verin item `Item` (plain Rust and Verus could disagree about `Clone`; remove the condition and keep the paths of the derive)";
+            let before = "forbidden attribute in a `cfg_attr` before the `Clone` derive on Verin item `Item` (it could remove the derive for only one of plain Rust and Verus; move it below `#[derive(Clone)]`)";
+            let model = "#[verin::model]";
+            let clone = "#[derive(Clone)]";
+            let cases: &[(&str, &[&str])] = &[
+                // `Clone` in either direction, in each spelling, nested, above and below.
+                ("#[verin::model] #[cfg_attr(verus_keep_ghost, derive(Clone))]", &[derive]),
+                ("#[verin::model] #[cfg_attr(not(verus_keep_ghost), derive(Clone))]", &[derive]),
+                (
+                    "#[verin::domain(1..=2)] #[cfg_attr(a, cfg_attr(b, ::std::derive(Debug, ::core::clone::Clone)))]",
+                    &[derive],
+                ),
+                ("#[r#cfg_attr(feature = \"a\", self::derive(r#Clone))] #[model]", &[derive]),
+                ("#[cfg_attr(a, verin::model, derive(Clone))]", &[derive]),
+                // An attribute before the derive, wherever the Verin attribute stands.
+                (
+                    "#[verin::model] #[cfg_attr(not(verus_keep_ghost), strip)] #[derive(Clone)]",
+                    &[before],
+                ),
+                ("#[cfg_attr(a, other::strip)] #[verin::model] #[derive(Clone)]", &[before]),
+                // A caller's own module can be called `verin` too.
+                ("#[::verin::model] #[cfg_attr(a, verin::strip)] #[derive(Clone)]", &[before]),
+                ("#[cfg_attr(a, self::model, crate::verin::model)] #[derive(Clone)]", &[]),
+                (
+                    "#[verin::model] #[cfg_attr(a, cfg_attr(b, strip(x)))] #[core::derive(Clone)]",
+                    &[before],
+                ),
+                (
+                    "#[verin::model] #[cfg_attr(a, ::rustfmt::skip, crate::rustfmt::skip)] #[derive(Clone)]",
+                    &[before, before],
+                ),
+                (
+                    "#[verin::model] #[cfg_attr(a, ::doc, r#strip = \"x\")] #[derive(Clone)]",
+                    &[before, before],
+                ),
+                // Another module can hold any macro as `derive` or `verin::model`.
+                (
+                    "#[verin::model] #[cfg_attr(a, other::derive(Debug), helpers::verin::model)] #[derive(Clone)]",
+                    &[before, before],
+                ),
+                (
+                    "#[verin::model] #[cfg_attr(a, self::derive, crate::derive(Debug), super::core::derive(Debug))] #[::core::derive(Clone)]",
+                    &[before, before, before],
+                ),
+                ("#[verin::model] #[cfg_attr(a, strip, derive(Clone))]", &[derive, before]),
+                (
+                    "#[verin::model] #[cfg_attr(a, ::core::derive(Debug), std::prelude::v1::derive(Debug))] #[derive(Clone)]",
+                    &[],
+                ),
+                // These leave the derive alone.
+                (
+                    "#[verin::model] #[cfg_attr(a, allow(dead_code), doc = include_str!(\"x\"), rustfmt::skip, verifier::ext_equal, derive(Debug), ::verin::domain(1), verin::check(A, \"a\", f))] #[derive(Clone)]",
+                    &[],
+                ),
+                ("#[cfg_attr(a, model, crate::verin::model)] #[derive(Clone)]", &[]),
+                ("#[verin::model] #[derive(Clone)] #[cfg_attr(a, strip, serde(transparent))]", &[]),
+                ("#[verin::model] #[cfg_attr(a, strip, serde(transparent))]", &[]),
+                ("#[verin::model] #[strip] #[derive(Clone)]", &[]),
+                ("#[verin::model] #[cfg_attr(a, derive(Debug, Copy), derive)]", &[]),
+                (
+                    "#[verin::model] #[clippy::cfg_attr(a, derive(Clone), strip)] #[derive(Clone)]",
+                    &[],
+                ),
+                // No Verin item, or a macro that this item kind does not have.
+                ("#[cfg_attr(a, strip, derive(Clone))]", &[]),
+                ("#[closed_set] #[cfg_attr(a, derive(Clone))]", &[]),
+            ];
+            let repo = create_valid_fixture_repo("verin_v_cond_clone");
+            for (i, &(attrs, _)) in cases.iter().enumerate() {
+                write_file(
+                    repo.path(),
+                    &format!("tests/plain_consumer/src/clone_{i}.rs"),
+                    &format!("{attrs} struct Item {{ n: u8 }}"),
+                );
+            }
+            for (name, item) in [
+                (
+                    "set",
+                    "#[verin::closed_set] #[cfg_attr(a, derive(Clone))] enum Item { A }".to_owned(),
+                ),
+                (
+                    "inner",
+                    format!(
+                        "fn f() {{ {model} #[cfg_attr(a, strip)] {clone} struct Item {{ n: u8 }} }}"
+                    ),
+                ),
+            ] {
+                write_file(
+                    repo.path(),
+                    &format!("tests/plain_consumer/src/clone_{name}.rs"),
+                    &item,
+                );
+            }
+            let err = run(repo.path()).unwrap_err();
+            let found = |name: &str| -> Vec<String> {
+                let prefix = format!("tests/plain_consumer/src/clone_{name}.rs: ");
+                err.lines()
+                    .filter_map(|line| line.strip_prefix(&prefix))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            for (i, &(attrs, expected)) in cases.iter().enumerate() {
+                assert_eq!(found(&i.to_string()), expected, "attributes `{attrs}`, got:\n{err}");
+            }
+            assert_eq!(found("set"), [derive]);
+            assert_eq!(found("inner"), [before]);
+        }
+
+        #[test]
         fn rejects_tcb_drift_missing_roots_empty_roots_and_filesystem_errors() {
             // TCB count drift + stale TCB entry.
             let repo = create_valid_fixture_repo("verin_v_tcb");
@@ -2364,6 +2569,68 @@ mod proptests {
                         prop_assert_eq!(errors.lines().count(), 2);
                         prop_assert!(errors.contains(diagnostic));
                     }
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn accepts_only_conditions_that_cannot_change_clone() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let repo = create_valid_fixture_repo("verin_cond_clone_prop");
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("x[a-z]{1,8}", any::<bool>()), |(name, nested)| {
+                    let wrap = |attr: &str| {
+                        let inner = if nested {
+                            format!("cfg_attr({name}, {attr})")
+                        } else {
+                            attr.to_owned()
+                        };
+                        format!("#[cfg_attr(not({name}), {inner})]")
+                    };
+                    // Attribute, whether it names `Clone`, whether it may stand before that derive.
+                    for (attr, clones, keeps) in [
+                        (format!("derive({name}::Clone)"), true, true),
+                        (format!("derive({name}::Debug)"), false, true),
+                        (format!("rustfmt::{name}"), false, true),
+                        (format!("doc = \"{name}\""), false, true),
+                        (format!("verin::check({name})"), false, true),
+                        ("model".to_owned(), false, true),
+                        (name.clone(), false, false),
+                        (format!("{name}::derive(Debug)"), false, false),
+                        ("core::derive(Debug)".to_owned(), false, true),
+                        ("std::prelude::v1::derive(Debug)".to_owned(), false, true),
+                        (format!("{name}::skip(x)"), false, false),
+                        (format!("::rustfmt::{name}"), false, false),
+                    ] {
+                        let attr = wrap(&attr);
+                        for (attrs, forbidden) in [
+                            (format!("#[verin::model] {attr} #[derive(Clone)]"), clones || !keeps),
+                            (format!("{attr} #[verin::model] #[derive(Clone)]"), clones || !keeps),
+                            (format!("#[verin::model] #[derive(Clone)] {attr}"), clones),
+                            (format!("#[verin::model] {attr}"), clones),
+                            (format!("#[{name}] #[derive(Clone)]"), false),
+                        ] {
+                            write_file(
+                                repo.path(),
+                                "src/item.rs",
+                                &format!("{attrs} struct S {{ n: u8 }}"),
+                            );
+                            prop_assert_eq!(run(repo.path()).is_err(), forbidden);
+                        }
+                    }
+                    let set =
+                        format!("#[verin::closed_set] {} enum S {{ A }}", wrap("derive(Clone)"));
+                    write_file(repo.path(), "src/item.rs", &set);
+                    prop_assert!(run(repo.path()).is_err());
                     Ok(())
                 })
                 .unwrap();

@@ -2069,6 +2069,42 @@ mod tests {
         }
 
         #[test]
+        fn witnesses_removed_clone_against_standard_macros() {
+            let item = |attr| quote!(#attr pub struct Count(u8););
+            for (attr, outer, inner) in [
+                (quote!(#[derive(Clone)]), quote!(derive), quote!(Clone)),
+                (
+                    quote!(#[std::derive(::core::clone::Clone)]),
+                    quote!(std::derive),
+                    quote!(::core::clone::Clone),
+                ),
+                (quote!(#[::core::derive(Clone)]), quote!(::core::derive), quote!(Clone)),
+                (
+                    quote!(#[::core::derive(::std::clone::Clone)]),
+                    quote!(::core::derive),
+                    quote!(::std::clone::Clone),
+                ),
+            ] {
+                let out = expand(quote!(1..=3), item(attr)).unwrap().to_string();
+                let caller = quote!(
+                    use #outer as __verin_attr;
+                    use #inner as __VerinClone;
+                );
+                let standard = quote!(
+                    mod __verin_std {
+                        pub(crate) use ::core::clone::Clone as __VerinClone;
+                        pub(crate) use ::core::prelude::v1::derive as __verin_attr;
+                    }
+                    use __verin_std::*;
+                    #[__verin_attr(__VerinClone)]
+                    struct __VerinCloneWitness;
+                );
+                assert!(out.contains(&caller.to_string()));
+                assert!(out.contains(&standard.to_string()));
+            }
+        }
+
+        #[test]
         fn emits_builtin_derive_by_full_path() {
             let item = quote!(
                 #[derive(Debug)]
@@ -3182,6 +3218,100 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn witnesses_every_path_of_removed_clone() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let outers = [quote!(derive), quote!(std::derive), quote!(::core::derive)];
+            let inners = [quote!(Clone), quote!(core::clone::Clone), quote!(::std::clone::Clone)];
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&any::<u16>(), |id| {
+                    let name = format_ident!("Count{id}");
+                    for (args, ty) in [
+                        (quote!(1..=3), quote!(u8)),
+                        (quote!(len(1..=3)), quote!(Vec<u8>)),
+                        (quote!(len_entries(1..=3)), quote!(BTreeMap<u8, u8>)),
+                        (quote!(bytes(1..=3)), quote!(String)),
+                    ] {
+                        for outer in &outers {
+                            for inner in &inners {
+                                let item =
+                                    quote!(#[#outer(Debug, #inner, Eq)] pub struct #name(#ty););
+                                let out = expand(args.clone(), item).unwrap().to_string();
+                                let kept = quote!(#[#outer(Debug, Eq)]).to_string();
+                                prop_assert!(out.contains(&kept));
+                                let caller = quote!(
+                                    use #outer as __verin_attr;
+                                    use #inner as __VerinClone;
+                                );
+                                prop_assert!(out.contains(&caller.to_string()));
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn witnesses_each_attribute_before_removed_clone() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(any::<u16>(), any::<bool>()), |(id, before)| {
+                    let helper = format_ident!("helper{id}");
+                    let root = format_ident!("root{id}");
+                    let others = quote!(
+                        #[doc = "text"]
+                        #[#helper]
+                        #[#root::change]
+                        #[::verus::change]
+                        #[::core::derive(Debug)]
+                    );
+                    let clone = quote!(#[derive(Clone)]);
+                    let attrs =
+                        if before { quote!(#others #clone) } else { quote!(#clone #others) };
+                    let helper_check = quote!(#[#helper(::core::clone::Clone)]).to_string();
+                    let tool_check = quote!(#[#root::change] __verin_field: ()).to_string();
+                    let crate_check = quote!(#[::verus::change] __verin_field: ()).to_string();
+                    let derive_check = quote!(
+                        use ::core::derive as __verin_attr;
+                        use ::core::clone::Clone as __VerinClone;
+                    )
+                    .to_string();
+                    for (args, ty) in [
+                        (quote!(1..=3), quote!(u8)),
+                        (quote!(len(1..=3)), quote!(Vec<u8>)),
+                        (quote!(len_entries(1..=3)), quote!(BTreeMap<u8, u8>)),
+                        (quote!(bytes(1..=3)), quote!(String)),
+                    ] {
+                        let item = quote!(#attrs pub struct Count(#ty););
+                        let out = expand(args, item).unwrap().to_string();
+                        prop_assert!(out.contains("__VerinCloneWitness"));
+                        for check in [&helper_check, &tool_check, &crate_check, &derive_check] {
+                            prop_assert_eq!(out.contains(check), before);
+                        }
+                        prop_assert!(!out.contains("doc (::"));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         #[test]
         fn both_emitters_use_requested_const_param_width() {

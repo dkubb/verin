@@ -176,18 +176,59 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       `#[core::prelude::{v1,rust_2015,rust_2018,rust_2021,rust_2024}::derive]`,
       and `std::prelude::...` / leading-`::` / raw-ident spellings) with
       canonical `Clone` paths (`Clone`, `core::clone::Clone`,
-      `std::clone::Clone`, and `core`/`std` prelude edition paths). Every
-      stripped relative `Clone` path emits a compile-time trait-identity
-      witness that fails closed if `Clone` was shadowed by another derive (such
-      as `Debug`), preventing Verus from fabricating `Clone` or proving an
-      opposite dispatch result; only absolute `::core::marker::Copy` /
-      `::std::marker::Copy` (and absolute prelude `Copy`) paths suppress
-      verified `Clone` rewriting so shadowed relative `Copy` aliases never
-      break verified `Clone`. User-defined derive aliases (such as
-      `fake::Clone`) are left untouched so plain Rust and Verus preserve
-      identical trait sets. Generic collection verified `Clone` impls also
-      require `T: Clone` for every generic type parameter `T`, matching Rust's
-      built-in `#[derive(Clone)]` dispatch.
+      `std::clone::Clone`, and `core`/`std` prelude edition paths). The
+      expansion imports the attribute and the `Clone` path of each stripped
+      derive again beside the standard macros. Rust refuses a name bound to two
+      different macros, so verification stops if `derive` or `Clone` is another
+      macro. Only absolute `::core::marker::Copy` / `::std::marker::Copy` (and
+      absolute prelude `Copy`) paths suppress verified `Clone` rewriting so
+      shadowed relative `Copy` aliases never break verified `Clone`.
+      User-defined derive aliases (such as `fake::Clone`) are left untouched so
+      plain Rust and Verus preserve identical trait sets. Generic collection
+      verified `Clone` impls also require `T: Clone` for every generic type
+      parameter `T`, matching Rust's built-in `#[derive(Clone)]` dispatch.
+    - **Attributes before a verified `Clone`:** An attribute macro between the
+      Verin attribute and `#[derive(Clone)]` could remove the derive in plain
+      Rust, so verification stops there, even if the macro keeps the derive. Put
+      such a macro above the Verin attribute or below the derive. For example,
+      `#[serde_with::skip_serializing_none]` goes first:
+
+      ```rust
+      #[serde_with::skip_serializing_none]
+      #[verin::model]
+      #[derive(Clone)]
+      pub struct Packet {
+          code: u8,
+      }
+      ```
+
+      (To an `Option` field without `#[serialize_always]`, this macro adds a
+      `serde` attribute. Unless another derive on the model registers `serde`,
+      that does not compile in plain Rust either.) Helper attributes such as
+      `serde`, tool attributes such as `rustfmt::skip`, and the built-in
+      attributes `allow`, `deny`, `deprecated`, `doc`, `expect`, `forbid`,
+      `must_use`, `non_exhaustive`, `repr` and `warn` may stand there. So may
+      other derives, if `derive` has one of the paths listed above.
+      `#[self::derive(Debug)]` is refused, even if it is the standard macro;
+      write `#[derive(Debug)]` or `#[::core::derive(Debug)]`. Verus itself
+      refuses `extern crate self as core`.
+    - **Conditional `Clone`:** The checks above run only under Verus, and Rust
+      resolves each `cfg_attr` before it calls Verin. They cannot see that the
+      other build gets different attributes, in either direction:
+      `cfg_attr(verus_keep_ghost, derive(Clone))` gives `Clone` only to Verus,
+      and `cfg_attr(not(verus_keep_ghost), strip_clone)` can take it from plain
+      Rust alone. `cargo xtask verify` therefore rejects, on a Verin item, a
+      `Clone` derive in any `cfg_attr`. Before a `Clone` derive, it also rejects
+      any other attribute in a `cfg_attr`, except for Verin macros, `cfg`, the
+      tool and built-in attributes above, and derives written `derive` or with a
+      `core` or `std` path. Remove the condition, keep the paths of the derive,
+      and put the other attributes below it. The checker reads only the source
+      text of the folders that it audits in this repository. It trusts these
+      names, so it misses an import or a module of the caller with such a name,
+      and a Verin attribute or `Clone` derive with another name. It does not see
+      whole items that a `cfg` switches, or items made by macros. A program that
+      does not run the checker keeps the whole limit, so do not make `Clone`
+      depend on `verus_keep_ghost` there.
     - **Verified `Clone` of distinct vectors and maps:** Verin proves that the
       clone preserves the invariant using `verin::verus_spec::VerusCloneEq`
       (cloning an element or key returns an equal value). Under Verus, distinct

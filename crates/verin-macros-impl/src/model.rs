@@ -2369,6 +2369,19 @@ mod tests {
         }
 
         #[test]
+        fn witnesses_attributes_before_removed_clone() {
+            for field in [quote!(n: u8), quote!(#[verin(1..=2)] n: u8)] {
+                let model = |attrs| expand(&quote!(), quote!(#attrs struct M { #field })).unwrap();
+                let before = model(quote!(#[other::change] #[derive(Clone)])).to_string();
+                let after = model(quote!(#[derive(Clone)] #[other::change])).to_string();
+                let check = quote!(#[other::change] __verin_field: ()).to_string();
+                assert!(before.contains(&check));
+                assert!(!after.contains(&check));
+                assert!(after.contains("__VerinCloneWitness"));
+            }
+        }
+
+        #[test]
         fn refuses_self_beside_item_hiding_model() {
             let hidden = quote!({
                 struct Packet;

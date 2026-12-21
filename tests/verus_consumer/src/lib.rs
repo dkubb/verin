@@ -4518,6 +4518,42 @@ pub mod s16_e3 {
         }
     }
 
+    /// A caller can export the standard `derive` and `Clone` again from a local
+    /// module, and Verus still proves the clone.
+    pub mod reexported_clone {
+        mod core {
+            pub(super) use ::core::{clone, derive};
+        }
+
+        #[verin::domain(1..=9, no_serde, no_schemars, no_proptest)]
+        #[core::derive(core::clone::Clone)]
+        pub struct Level(u8);
+
+        /// Built-in attributes, tool attributes and other derives may stand before the derive.
+        #[verin::domain(1..=9, no_serde, no_schemars, no_proptest)]
+        #[must_use]
+        #[rustfmt::skip]
+        #[derive(Debug)]
+        #[derive(core::clone::Clone)]
+        pub struct Reading(u8);
+
+        verin::verus! {
+            pub fn prove_reexported_clone(level: &Level) -> (out: Level)
+                ensures
+                    out@ == level@,
+            {
+                level.clone()
+            }
+
+            pub fn prove_clone_after_attributes(reading: &Reading) -> (out: Reading)
+                ensures
+                    out@ == reading@,
+            {
+                reading.clone()
+            }
+        }
+    }
+
     /// Regression proof (`L112`): Verus-verified normalized string domain whose
     /// alphabet implies normalization omits `NotNormalized` on its borrowed error enum.
     pub mod s17_b_implied_post {
