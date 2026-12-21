@@ -175,6 +175,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     Downstream crates round-tripping singleton or 1-ULP-tight `f64` domains
     through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
     parsing does not shift a valid singleton by 1 ULP outside its bounds.
+    Enable it in `serde_json::Value` relays too; rewriting the number can
+    otherwise move an `f32` endpoint outside its schema.
     Custom `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
     For manual capped deserialization on custom types, reuse the helpers in
     `verin::serde_caps` (`deserialize_capped_string`, `deserialize_capped_vec`,

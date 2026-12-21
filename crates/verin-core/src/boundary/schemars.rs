@@ -875,9 +875,9 @@ fn float_schemars_impl(schema: &Schema, is_f32: bool) -> JsonSchemaVal {
 }
 
 /// Translate a float domain's canonical [`Schema`] into a `schemars` JSON
-/// Schema, widening `f32` endpoints only to include each endpoint's canonical
-/// `serde_json` (`ryu`) shortest-decimal wire representation so every valid
-/// serialized `f32` value validates against its own JSON Schema.
+/// Schema. Bounds include each `f32` endpoint and its shortest `serde_json`
+/// decimal parsed as `f64`; a `serde_json::Value` relay without
+/// `float_roundtrip` can round that decimal outside the bounds.
 #[must_use]
 pub fn float_domain_schemars<T: crate::boundary::float::FloatCarrier>(
     schema: &Schema,

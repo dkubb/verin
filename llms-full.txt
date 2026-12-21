@@ -132,11 +132,13 @@ Reach for the smallest tool that expresses your invariant:
 > and model deserializers materialize at most the permitted prefix (`<= MAX`
 > items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
 > field before the enclosing domain `try_new` or cross-field model check runs.
-> For exact JSON round-trips on singleton or 1-ULP-tight `f64` domains, enable
-> `serde_json`'s `float_roundtrip` feature in the downstream crate so
-> `serde_json` parses back the exact IEEE-754 bit pattern. For `rust_decimal`
-> or `chrono` parse errors propagated as `Box<dyn Error>`, enable the upstream
-> `rust_decimal/std` or `chrono/core-error` feature as needed.
+> Enable `serde_json/float_roundtrip` for exact round trips on singleton or
+> 1-ULP-tight `f64` domains. Enable it in `serde_json::Value` relays too;
+> otherwise reading and rewriting a number can move an `f32` endpoint outside
+> its schema even when a typed read recovers the original `f32`. For
+> `rust_decimal` or `chrono` parse errors propagated as `Box<dyn Error>`,
+> enable the upstream `rust_decimal/std` or `chrono/core-error` feature as
+> needed.
 >
 > Some values change in JSON. See
 > [JSON Round-Trip Limits](#json-round-trip-limits).
@@ -437,6 +439,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     Downstream crates round-tripping singleton or 1-ULP-tight `f64` domains
     through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
     parsing does not shift a valid singleton by 1 ULP outside its bounds.
+    Enable it in `serde_json::Value` relays too; rewriting the number can
+    otherwise move an `f32` endpoint outside its schema.
     Custom `DeserializeRule` impls must declare `const CAP_POLICY: CapPolicy`.
     For manual capped deserialization on custom types, reuse the helpers in
     `verin::serde_caps` (`deserialize_capped_string`, `deserialize_capped_vec`,
