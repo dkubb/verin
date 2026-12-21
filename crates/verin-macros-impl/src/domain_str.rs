@@ -1314,8 +1314,34 @@ pub fn expand_string_domain_with_emit(
                 }
                 None => TokenStream::new(),
             };
+            // After trimming, ASCII case conversion preserves both lengths.
+            // Check only the first predicate, so the order of errors stays.
+            let precheck = match (&args.first_pred, plan.case) {
+                (
+                    StrPredSpec::Chars(..) | StrPredSpec::Bytes(..) | StrPredSpec::BytesEither(..),
+                    Some(_),
+                ) => {
+                    let first = compile_single_pred(
+                        &args.first_pred,
+                        name,
+                        &err_name,
+                        &binders,
+                        &|inner| inner,
+                    );
+                    let ty = first.pred_ty;
+                    let map = first.map_fn;
+                    quote! {
+                        ::core::result::Result::map_err(
+                            <#ty as ::verin::Predicate<::core::primitive::str>>::check(#raw_var),
+                            #map,
+                        )?;
+                    }
+                }
+                _ => TokenStream::new(),
+            };
             quote! {
                 #pre_trim
+                #precheck
                 ::verin::Refined::<::verin::__private::String, #rule_alias>::try_from_str_normalized_post::<#norm_ty>(#raw_var)
             }
         }
@@ -2156,6 +2182,35 @@ fn check_string_errors(n: usize, extra: char) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn check_length_order(n: usize) {
+    for (attrs, early) in [
+        (quote!(normalize(trim, ascii_uppercase), chars(1..=#n), each_char(ascii_uppercase)), true),
+        (quote!(normalize(trim_ascii, ascii_lowercase), bytes(1..=#n)), true),
+        (quote!(normalize(ascii_lowercase), bytes(1 | #n)), true),
+        (quote!(normalize(trim), chars(#n)), false),
+        (quote!(normalize(ascii_uppercase), each_char(ascii_uppercase), chars(#n)), false),
+    ] {
+        let out = crate::domain::expand(
+            attrs,
+            quote!(
+                struct Code(String);
+            ),
+        )
+        .unwrap()
+        .to_string();
+        let before = out
+            .split_once("fn from_str")
+            .unwrap()
+            .1
+            .split_once("try_from_str_normalized_post")
+            .unwrap()
+            .0;
+        assert_eq!(before.contains(":: check ("), early);
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod builtin_variant_key {
@@ -2485,6 +2540,11 @@ mod tests {
         use quote::format_ident;
 
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        #[test]
+        fn checks_leading_length_before_owning() {
+            super::super::check_length_order(8);
+        }
 
         #[test]
         fn checks_named_minima_only_for_empty_alphabets() {
@@ -4092,6 +4152,24 @@ mod proptests {
         use quote::format_ident;
 
         use super::super::{CharAtom, StrDomainArgs, StrNorm, StrPredSpec, expand_string_domain};
+
+        #[test]
+        fn checks_leading_length_before_owning() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(2..64usize), |n| {
+                super::super::check_length_order(n);
+                Ok(())
+            })
+            .unwrap();
+        }
 
         #[test]
         fn checks_named_minima_against_ascii_uppercase_outputs() {

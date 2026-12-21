@@ -2713,3 +2713,78 @@ mod exact_decimal {
         }
     }
 }
+
+mod normalized_length {
+    #[verin::domain(normalize(trim, ascii_uppercase), chars(3..=8), each_char(ascii_uppercase | ascii_digit))]
+    #[derive(Debug, PartialEq)]
+    struct Flight(String);
+
+    #[verin::domain(normalize(trim_ascii, ascii_lowercase), bytes(3..=8))]
+    #[derive(Debug, PartialEq)]
+    struct Lower(String);
+
+    #[verin::domain(normalize(ascii_uppercase), each_char(ascii_uppercase), chars(3..=8))]
+    #[derive(Debug, PartialEq)]
+    struct Letter(String);
+
+    fn check(raw: &str) {
+        let upper = raw.trim().to_ascii_uppercase();
+        let actual = upper.chars().count();
+        let expected = if !(3..=8).contains(&actual) {
+            Err(FlightError::CharLen { actual })
+        } else if let Some((byte_offset, ch)) =
+            upper.char_indices().find(|(_, ch)| !ch.is_ascii_alphanumeric())
+        {
+            Err(FlightError::InvalidChar { byte_offset, ch })
+        } else {
+            Ok(upper)
+        };
+        assert_eq!(raw.parse::<Flight>().map(Flight::into_inner), expected);
+        assert_eq!(Flight::try_from(raw).map(Flight::into_inner), expected);
+
+        let lower = raw.trim_ascii().to_ascii_lowercase();
+        let actual = lower.len();
+        let expected =
+            if (3..=8).contains(&actual) { Ok(lower) } else { Err(LowerError::ByteLen { actual }) };
+        assert_eq!(raw.parse::<Lower>().map(Lower::into_inner), expected);
+        assert_eq!(Lower::try_from(raw).map(Lower::into_inner), expected);
+        assert_eq!(Letter::try_from(raw), Letter::try_new(raw.to_owned()));
+    }
+
+    mod tests {
+        mod from_str {
+            #[test]
+            fn preserves_trimmed_lengths_and_error_order() {
+                for raw in [" a ", "  ab3  ", "\u{2002}abé\u{2002}", "éa", "猫a🦀", "!a"] {
+                    super::super::check(raw);
+                }
+                let mut long = "A".repeat(65_536);
+                super::super::check(&long);
+                long.replace_range(65_535.., "a");
+                super::super::check(&long);
+            }
+        }
+    }
+
+    mod proptests {
+        mod from_str {
+            #[test]
+            fn preserves_trimmed_lengths_and_error_order() {
+                use proptest::test_runner::{Config, TestRunner};
+
+                TestRunner::new(Config {
+                    cases: 128,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&"[ aZ9!é猫🦀\u{2002}]{0,16}", |raw| {
+                    super::super::check(&raw);
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+    }
+}
