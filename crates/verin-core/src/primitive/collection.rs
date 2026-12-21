@@ -114,10 +114,9 @@ impl<K, V> MapCarrier for BTreeMap<K, V> {
 /// const _: () = <<LenItems<0, 3> as NonEmptyVec>::NonEmptyGate as Gate>::VALID;
 /// ```
 ///
-/// Downstream crates cannot forge non-emptiness proofs on `And<Local, Local>`:
+/// Downstream crates cannot forge non-emptiness proofs for a local predicate:
 ///
-/// ```compile_fail
-/// use verin_core::composition::And;
+/// ```compile_fail,E0277
 /// use verin_core::kernel::{AlwaysValidGate, Predicate};
 /// use verin_core::primitive::NonEmptyVec;
 ///
@@ -129,7 +128,7 @@ impl<K, V> MapCarrier for BTreeMap<K, V> {
 ///     }
 /// }
 ///
-/// impl NonEmptyVec for And<EmptyOk, EmptyOk> {
+/// impl NonEmptyVec for EmptyOk {
 ///     type NonEmptyGate = AlwaysValidGate;
 /// }
 /// ```
