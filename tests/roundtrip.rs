@@ -2589,3 +2589,45 @@ mod constrained_maps {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod model_key_width {
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Long {
+        n: u8,
+        #[verin(1..=10)]
+        xéééééééééééééééééééééééééééééééé: u8,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Short {
+        n: u8,
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::{Long, Short};
+
+            #[test]
+            fn measures_keys_after_unescaping() {
+                let value = Long::try_new(1, 2).unwrap();
+                let canonical = format!(r#"{{"n":1,"x{}":2}}"#, "é".repeat(32));
+                assert_eq!(serde_json::to_string(&value).unwrap(), canonical);
+                for spelling in ["é", r"\u00e9"] {
+                    let suffix = spelling.repeat(32);
+                    let wire = |prefix: &str| format!(r#"{{"n":1,"{prefix}{suffix}":2}}"#);
+                    assert_eq!(serde_json::from_str::<Long>(&wire("x")).unwrap(), value);
+                    let short =
+                        |p| serde_json::from_str::<Short>(&wire(p)).unwrap_err().to_string();
+                    let long = |p| serde_json::from_str::<Long>(&wire(p)).unwrap_err().to_string();
+                    assert!(short("").contains("unknown field"));
+                    assert!(short("x").contains("ingress cap"));
+                    assert!(long("y").contains("unknown field"));
+                    assert!(long("xy").contains("ingress cap"));
+                }
+            }
+        }
+    }
+}
