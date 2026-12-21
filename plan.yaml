@@ -2290,108 +2290,123 @@ tasks:
 - id: NH-261
   title: 'd8868382: Fix the RTI test that rejects a forwarded scope flag'
   description: 'Reference: d8868382 [WIP] Fix the RTI test that rejects a forwarded scope flag'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-260
+  evidence: 'main 327ecbd5 (ref d8868382): split owned prefix vs forwarded tail assertions in xtask::tasks::rti tests; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-262
   title: '30d8bc7f: Fix repeated labels in generated closed set schemas'
   description: 'Reference: 30d8bc7f [WIP] Fix repeated labels in generated closed set schemas'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-261
+  evidence: 'main 0dcef00b (ref 30d8bc7f): draw unique shuffled labels in Arbitrary for Schema closed sets; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-263
   title: 'bb520eb4: Fix wasted draws in the opaque integer domain property'
   description: 'Reference: bb520eb4 [WIP] Fix wasted draws in the opaque integer domain property'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-262
+  evidence: 'main f0a561f2 (ref bb520eb4): eliminate wasted local rejects in opaque integer domain property and pin 5-case ChaCha unit check; all 10 xtask gates pass'
 - id: NH-264
   title: 'fa145e74: Fix repeated validator builds in schema regressions'
   description: 'Reference: fa145e74 [WIP] Fix repeated validator builds in schema regressions'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-263
+  evidence: 'main 021da182 (ref fa145e74): compile each JSON Schema validator once via schema.as_value() in schema_and_proptest; all 10 xtask gates pass'
 - id: NH-265
   title: '7aee098a: Add a check for fresh trees in prop_total'
   description: 'Reference: 7aee098a [WIP] Add a check for fresh trees in prop_total'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-264
+  evidence: 'main 8c7a49a4 (ref 7aee098a): verify prop_total starts 64 fresh value trees in sequence; all 10 xtask gates pass'
 - id: NH-266
   title: '0fae27f7: Fix redundant copies in the exhaustive Unicode check'
   description: 'Reference: 0fae27f7 [WIP] Fix redundant copies in the exhaustive Unicode check'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-265
+  evidence: 'main 5d9d4f35 (ref 0fae27f7): reuse scratch String allocation in exhaustive Unicode NFC whitespace check; all 10 xtask gates pass'
 - id: NH-267
   title: '1549bfa4: Add a check for three letters in a row in `to_regex_pattern`'
   description: 'Reference: 1549bfa4 [WIP] Add a check for three letters in a row in `to_regex_pattern`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-266
+  evidence: 'main 0e85e7b9 (ref 1549bfa4): verify three consecutive letters render as a range in CharSet::to_regex_pattern; all 10 xtask gates pass'
 - id: NH-268
   title: '3ad64e15: Add a check for reducing decimals at the `i64::MIN` limit'
   description: 'Reference: 3ad64e15 [WIP] Add a check for reducing decimals at the `i64::MIN` limit'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-267
+  evidence: 'main 3eb9722c (ref 3ad64e15): verify reduce_decimal_to_rational cancels powers of two at the i64::MIN boundary; all 10 xtask gates pass'
 - id: NH-269
   title: '0903847c: Add checks for `StrLenCap::union` with six byte lengths'
   description: 'Reference: 0903847c [WIP] Add checks for `StrLenCap::union` with six byte lengths'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-268
+  evidence: 'main 9471d301 (ref 0903847c): verify StrLenCap::union and JSON deserialization across six disjoint byte lengths; all 10 xtask gates pass'
 - id: NH-270
   title: 'e6e1547d: Add a check for the raw length limit in `parse_http_url`'
   description: 'Reference: e6e1547d [WIP] Add a check for the raw length limit in `parse_http_url`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-269
+  evidence: 'main 789314ab (ref e6e1547d): verify pre-parse raw length cap in parse_http_url using trailing spaces; all 10 xtask gates pass'
 - id: NH-271
   title: 'c7ed0885: Add a check for NaN in `partial_cmp` of refined values'
   description: 'Reference: c7ed0885 [WIP] Add a check for NaN in `partial_cmp` of refined values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-270
+  evidence: 'main 605d519a (ref c7ed0885): verify Refined::partial_cmp returns None for NaN values; all 10 xtask gates pass'
 - id: NH-272
   title: 'cb7b7062: Fix index `checked_add` tests that miss a wrapped sum'
   description: 'Reference: cb7b7062 [WIP] Fix index `checked_add` tests that miss a wrapped sum'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-271
+  evidence: 'main f4052439 (ref cb7b7062): verify IndexBelow::checked_add returns None on wrapped sums near usize::MAX; all 10 xtask gates pass'
 - id: NH-273
   title: 'bf657fc9: Add a check for `DurationAtMost` limits above 64 bits'
   description: 'Reference: bf657fc9 [WIP] Add a check for `DurationAtMost` limits above 64 bits'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-272
+  evidence: 'main 9b589d7e (ref bf657fc9): verify DurationAtMost handles u128 nanosecond limits above 2^64; all 10 xtask gates pass'
 - id: NH-274
   title: 'fac75e1f: Fix `TotalMap` equality tests that miss a difference'
   description: 'Reference: fac75e1f [WIP] Fix `TotalMap` equality tests that miss a difference'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-273
+  evidence: 'main faadf480 (ref fac75e1f): verify TotalMap PartialEq detects single-slot and all-slot differences; all 10 xtask gates pass'
 - id: NH-275
   title: 'b9482c01: Fix temporary allocations when decoding small arrays'
   description: 'Reference: b9482c01 [WIP] Fix temporary allocations when decoding small arrays'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-274
+  evidence: 'main e7c98f39 (ref b9482c01): decode small arrays inline on stack (<=256B) in ArrayVisitor::visit_seq with zero Vec allocations; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-276
   title: '34c3fac1: Fix early string copies on rejected lengths'
   description: 'Reference: 34c3fac1 [WIP] Fix early string copies on rejected lengths'
