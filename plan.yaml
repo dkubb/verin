@@ -1010,171 +1010,195 @@ tasks:
 - id: NH-101
   title: 'ea5dd007: Fix task runner tests that miss wrong target arguments'
   description: 'Reference: ea5dd007 [WIP] Fix task runner tests that miss wrong target arguments'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-100
+  evidence: 'commit 2362351f (ref ea5dd007): TDD + Milestone 5 full gates (100% 4-axis coverage, verify, lint, feature-matrix, consumers)'
 - id: NH-102
   title: '0691ea3f: Fix path sampler test that misses lost seven-character paths'
   description: 'Reference: 0691ea3f [WIP] Fix path sampler test that misses lost seven-character paths'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-101
+  evidence: 'commit de6f3b4f (ref 0691ea3f): TDD + Milestone 5 full gates'
 - id: NH-103
   title: '1846960d: Fix coverage diagnostics for cfg conditions named coverage'
   description: 'Reference: 1846960d [WIP] Fix coverage diagnostics for cfg conditions named coverage'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-102
+  evidence: 'commit c7e6b9a5 (ref 1846960d; folds NH-104 0a1333de and NH-105 7e34d35e per Order Rule #3): direct scan_attr_meta + splice_repetitions + scan_attr_head with zero dead AttrPosition or macro-repetition regression; TDD + Milestone 5 full gates'
 - id: NH-104
   title: '0a1333de: Fix Verus directive counts from inert tool metadata'
   description: 'Reference: 0a1333de [WIP] Fix Verus directive counts from inert tool metadata'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-103
+  evidence: 'folded into NH-103 commit c7e6b9a5 per Order Rule #3 (ref 0a1333de introduced AttrPosition with a macro-repetition regression that NH-105 immediately removed)'
 - id: NH-105
   title: '7e34d35e: Fix coverage diagnostics from inert tool metadata'
   description: 'Reference: 7e34d35e [WIP] Fix coverage diagnostics from inert tool metadata'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-104
+  evidence: 'folded into NH-103 commit c7e6b9a5 per Order Rule #3 (ref 7e34d35e scan_attr_meta/splice_repetitions/scan_attr_head and test tables landed directly in c7e6b9a5)'
 - id: NH-106
   title: '7653c9a7: Fix Verin macro detection from tool paths'
   description: 'Reference: 7653c9a7 [WIP] Fix Verin macro detection from tool paths'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-105
+  evidence: 'commit 8157060d (ref 7653c9a7; folds NH-107 38c8ecf1 per Order Rule #3): skip_crate_local + assert_exact_derive_order_diagnostics + clippy::cfg_attr coverage; TDD + Milestone 5 full gates'
 - id: NH-107
   title: '38c8ecf1: Fix forbidden derives from inert tool attributes'
   description: 'Reference: 38c8ecf1 [WIP] Fix forbidden derives from inert tool attributes'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-106
+  evidence: 'folded into NH-106 commit 8157060d per Order Rule #3 (ref 38c8ecf1 immediately refactored NH-106 and closed clippy::cfg_attr gap)'
 - id: NH-108
   title: '62b8a44f: Fix vacuous decimal Kani scale guards'
   description: 'Reference: 62b8a44f [WIP] Fix vacuous decimal Kani scale guards'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-107
+  evidence: 'commit e1c6a76f (ref 62b8a44f): verified with cargo kani -p verin-core --features decimal --harness kani_decimal_le (2/2 VERIFICATION SUCCESSFUL) + Milestone 5 full gates'
 - id: NH-109
   title: 'bdccf7e3: Fix ignored fake runner fixture write failures'
   description: 'Reference: bdccf7e3 [WIP] Fix ignored fake runner fixture write failures'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-108
+  evidence: 'commit 5f967cb6 (ref bdccf7e3): TDD + Milestone 5 full gates'
 - id: NH-110
   title: 'e13f4dd7: Fix doc(hidden) detection after an entry with a value'
   description: 'Reference: e13f4dd7 [WIP] Fix doc(hidden) detection after an entry with a value'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-109
+  evidence: 'commit c6c4d2bf (ref e13f4dd7): TDD + Milestone 5 full gates'
 - id: NH-111
   title: 'e93f2db1: Fix help success after its output fails'
   description: 'Reference: e93f2db1 [WIP] Fix help success after its output fails'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-110
+  evidence: 'commit 2f1d81b3 (ref e93f2db1): TDD + Milestone 5 full gates'
 - id: NH-112
   title: '4e114e51: Add tests that discrete byte lengths shrink to the shortest word'
   description: 'Reference: 4e114e51 [WIP] Add tests that discrete byte lengths shrink to the shortest word'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-111
+  evidence: 'commit e70140c8 (ref 4e114e51): Milestone 5 full gates'
 - id: NH-113
   title: '0de8606e: Add tests that distinct vector starts keep first draws in order'
   description: 'Reference: 0de8606e [WIP] Add tests that distinct vector starts keep first draws in order'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-112
+  evidence: 'commit ca375b5a (ref 0de8606e): Milestone 5 full gates'
 - id: NH-114
   title: 'f24d7eeb: Fix distinct tail tests that use only sorted prefixes'
   description: 'Reference: f24d7eeb [WIP] Fix distinct tail tests that use only sorted prefixes'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-113
+  evidence: 'commit 786bda95 (ref f24d7eeb): Milestone 5 full gates'
 - id: NH-115
   title: 'e62ca900: Add tests for distinct vector shrinking from a pair'
   description: 'Reference: e62ca900 [WIP] Add tests for distinct vector shrinking from a pair'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-114
+  evidence: 'commit 3044decc (ref e62ca900): Milestone 5 full gates'
 - id: NH-116
   title: '8f0855c9: Fix the test of a referenced map key with a tighter sibling'
   description: 'Reference: 8f0855c9 [WIP] Fix the test of a referenced map key with a tighter sibling'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-115
+  evidence: 'commit 9d958f73 (ref 8f0855c9): Milestone 5 full gates'
 - id: NH-117
   title: '82265ad6: Add tests for date sampling limits at carrier endpoints'
   description: 'Reference: 82265ad6 [WIP] Add tests for date sampling limits at carrier endpoints'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-116
+  evidence: 'commit 24569103 (ref 82265ad6): Milestone 5 full gates'
 - id: NH-118
   title: '50b0da46: Fix closed-set comment to name the trait at its real path'
   description: 'Reference: 50b0da46 [WIP] Fix closed-set comment to name the trait at its real path'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-117
+  evidence: 'commit c8b58c7f (ref 50b0da46): Milestone 5 full gates (incl. verus_consumer)'
 - id: NH-119
   title: '3a343ecf: Fix published backlog status for completed S17-B tasks'
   description: 'Reference: 3a343ecf [WIP] Fix published backlog status for completed S17-B tasks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-118
+  evidence: 'commit 189c7f44 (ref 3a343ecf): Milestone 5 full gates'
 - id: NH-120
   title: '310e9b9a: Fix published backlog to list three pending S18 tasks'
   description: 'Reference: 310e9b9a [WIP] Fix published backlog to list three pending S18 tasks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-119
+  evidence: 'commit 5465eb62 (ref 310e9b9a): Milestone 5 full gates'
 - id: NH-121
   title: 'ffbf4505: Fix S16-E4 reference to name its ledger section'
   description: 'Reference: ffbf4505 [WIP] Fix S16-E4 reference to name its ledger section'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-120
+  evidence: 'commit 1e9bd955 (ref ffbf4505): updated via dag-chart + Milestone 5 full gates'
 - id: NH-122
   title: '392efec4: Fix distinct vec shrink skipping values after a collision'
   description: 'Reference: 392efec4 [WIP] Fix distinct vec shrink skipping values after a collision'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-121
+  evidence: 'commit 137ecaca (ref 392efec4): TDD + Milestone 5 full gates'
 - id: NH-123
   title: '2e6d90d4: Fix field paths in wide tuples and mixed Results'
   description: 'Reference: 2e6d90d4 [WIP] Fix field paths in wide tuples and mixed Results'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-122
+  evidence: 'commit c00c0d29 (ref 2e6d90d4): TDD + Milestone 5 full gates'
 - id: NH-124
   title: 'b44857af: Fix wire markers behind a caller''s macro'
   description: 'Reference: b44857af [WIP] Fix wire markers behind a caller''s macro'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-123
+  evidence: 'commit 2f3f1ccc (ref b44857af): TDD + UI fixtures ok + Milestone 5 full gates'
 - id: NH-125
   title: 'aeb9a3a2: Add docs on JSON loss for unrestricted floats'
   description: 'Reference: aeb9a3a2 [WIP] Add docs on JSON loss for unrestricted floats'
