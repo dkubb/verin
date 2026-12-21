@@ -429,6 +429,12 @@ mod tests {
             let exact_max = format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN - 20));
             assert_eq!(exact_max.len(), HTTP_URL_MAX_LEN);
             assert!(parse_http_url(&exact_max).is_ok());
+            let padded = format!("{exact_max} ");
+            assert_eq!(url::Url::parse(&padded).unwrap().as_str(), exact_max);
+            assert_eq!(
+                parse_http_url(&padded),
+                Err(HttpUrlError::TooLong { actual: padded.len() })
+            );
 
             let raw_long = format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN));
             assert_eq!(
@@ -743,57 +749,72 @@ mod proptests {
 
         use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrlError, parse_http_url};
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn enforces_pre_parse_cap_url_syntax_and_post_parse_policy() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            TestRunner::new(Config {
                 cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
+                ..Config::default()
+            })
+            .run(
+                &(
+                    proptest::string::string_regex("[a-z0-9]{1,16}").expect("valid pattern"),
+                    1_usize..=64_usize,
+                    700_usize..=800_usize,
+                    proptest::string::string_regex("[a-z ]{1,12}").expect("valid pattern"),
+                ),
+                |(path, extra, spaces, bad_raw)| {
+                    let valid = format!("https://example.com/{path}");
+                    let parsed = parse_http_url(&valid).unwrap();
+                    prop_assert_eq!(parsed.as_inner().as_str(), valid.as_str());
 
-            #[test]
-            fn enforces_pre_parse_cap_url_syntax_and_post_parse_policy(
-                path in proptest::string::string_regex("[a-z0-9]{1,16}").expect("valid pattern"),
-                extra in 1_usize..=64_usize,
-                spaces in 700_usize..=800_usize,
-                bad_raw in proptest::string::string_regex("[a-z ]{1,12}").expect("valid pattern"),
-            ) {
-                let valid = format!("https://example.com/{path}");
-                let parsed = parse_http_url(&valid).unwrap();
-                prop_assert_eq!(parsed.as_inner().as_str(), valid.as_str());
+                    let prefix = "https://example.com/";
+                    let exact_max =
+                        format!("{prefix}{}", "a".repeat(HTTP_URL_MAX_LEN - prefix.len()));
+                    prop_assert_eq!(exact_max.len(), HTTP_URL_MAX_LEN);
+                    prop_assert!(parse_http_url(&exact_max).is_ok());
+                    let padded = format!("{exact_max}{}", " ".repeat(extra));
+                    prop_assert_eq!(
+                        parse_http_url(&padded),
+                        Err(HttpUrlError::TooLong { actual: padded.len() })
+                    );
 
-                let prefix = "https://example.com/";
-                let exact_max = format!("{prefix}{}", "a".repeat(HTTP_URL_MAX_LEN - prefix.len()));
-                prop_assert_eq!(exact_max.len(), HTTP_URL_MAX_LEN);
-                prop_assert!(parse_http_url(&exact_max).is_ok());
+                    let pre_long =
+                        format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN + extra));
+                    prop_assert_eq!(
+                        parse_http_url(&pre_long),
+                        Err(HttpUrlError::TooLong { actual: pre_long.len() })
+                    );
+                    let over_two = format!("{exact_max}ab");
+                    prop_assert_eq!(
+                        parse_http_url(&over_two),
+                        Err(HttpUrlError::TooLong { actual: HTTP_URL_MAX_LEN + 2 })
+                    );
 
-                let pre_long = format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN + extra));
-                prop_assert_eq!(
-                    parse_http_url(&pre_long),
-                    Err(HttpUrlError::TooLong { actual: pre_long.len() })
-                );
-                let over_two = format!("{exact_max}ab");
-                prop_assert_eq!(
-                    parse_http_url(&over_two),
-                    Err(HttpUrlError::TooLong { actual: HTTP_URL_MAX_LEN + 2 })
-                );
+                    let post_long = format!("https://example.com/{}x", " ".repeat(spaces));
+                    prop_assert!(post_long.len() <= HTTP_URL_MAX_LEN);
+                    prop_assert_eq!(
+                        parse_http_url(&post_long),
+                        Err(HttpUrlError::TooLong { actual: 20 + spaces * 3 + 1 })
+                    );
 
-                let post_long = format!("https://example.com/{}x", " ".repeat(spaces));
-                prop_assert!(post_long.len() <= HTTP_URL_MAX_LEN);
-                prop_assert_eq!(
-                    parse_http_url(&post_long),
-                    Err(HttpUrlError::TooLong { actual: 20 + spaces * 3 + 1 })
-                );
-
-                prop_assert_eq!(parse_http_url(&bad_raw), Err(HttpUrlError::InvalidUrl));
-                prop_assert_eq!(
-                    parse_http_url(&format!("ftp://example.com/{path}")),
-                    Err(HttpUrlError::UnsupportedScheme)
-                );
-                prop_assert_eq!(
-                    parse_http_url(&format!("https://example.com/{path}#f")),
-                    Err(HttpUrlError::HasFragment)
-                );
-            }
+                    prop_assert_eq!(parse_http_url(&bad_raw), Err(HttpUrlError::InvalidUrl));
+                    prop_assert_eq!(
+                        parse_http_url(&format!("ftp://example.com/{path}")),
+                        Err(HttpUrlError::UnsupportedScheme)
+                    );
+                    prop_assert_eq!(
+                        parse_http_url(&format!("https://example.com/{path}#f")),
+                        Err(HttpUrlError::HasFragment)
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
         }
     }
 }
