@@ -175,6 +175,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     normalized or scale-sensitive (`Decimal`) keys, use a bounded map domain or
     field (`len_entries`) so duplicate aliases are rejected at ingress rather
     than silently overwritten by ordinary `BTreeMap` deserialization.
+    Models serialize as maps in human-readable formats, so `csv` cannot write
+    or read a model directly as a row (use a plain Serde row struct instead),
+    and `quick-xml` requires `to_string_with_root` for a root-level model.
     Collection `serde` codecs for `distinct` require `WireInjective`
     (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
     as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an `http_url`
