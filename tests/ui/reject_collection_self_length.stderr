@@ -1,0 +1,11 @@
+error: generic collection lengths cannot depend on Self
+  --> tests/ui/reject_collection_self_length.rs:12:21
+   |
+12 | #[verin::domain(len(RowLimits::<Self>::N..=RowLimits::<Self>::N))]
+   |                     ^^^^^^^^^^^^^^^^^^^^
+
+error: generic collection lengths cannot depend on Self
+  --> tests/ui/reject_collection_self_length.rs:16:29
+   |
+16 | #[verin::domain(len_entries(TableLimits::<Self>::N..=TableLimits::<Self>::N))]
+   |                             ^^^^^^^^^^^^^^^^^^^^^^

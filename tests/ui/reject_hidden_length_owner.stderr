@@ -1,0 +1,5 @@
+error: `Rows` hides the type of this name, so `Self` cannot be used beside it
+  --> tests/ui/reject_hidden_length_owner.rs:11:41
+   |
+11 | #[verin::domain(len(0..=Limits::<{ type Rows = Other; Self::N }>::N))]
+   |                                         ^^^^

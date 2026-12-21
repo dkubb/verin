@@ -121,6 +121,65 @@ pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn check_collection_limits(name: &syn::Ident) {
+    use crate::bounds::UsizeBound::Const;
+
+    let owner = Const(Box::new(syn::parse_quote!(Limits::<Self>::N)));
+    let fixed = Const(Box::new(syn::parse_quote!(Limits::<u8>::N)));
+    let hidden = Const(Box::new(syn::parse_quote!(Limits::<{ type #name = Other; Self::N }>::N)));
+    let imported =
+        Const(Box::new(syn::parse_quote!(Limits::<{ use crate::Other as #name; Self::N }>::N)));
+    let nested = Const(Box::new(syn::parse_quote!(
+        Limits::<
+            {
+                struct Local;
+                impl Local {
+                    const N: usize = Self::M;
+                }
+                Local::N
+            },
+        >::N
+    )));
+    let generic = "generic collection lengths cannot depend on Self";
+    let shadow = "hides the type of this name";
+    for (min, max, generic_error, plain_error) in [
+        (owner.clone(), fixed.clone(), generic, ""),
+        (fixed.clone(), owner, generic, ""),
+        (hidden.clone(), fixed.clone(), shadow, shadow),
+        (imported, fixed.clone(), shadow, shadow),
+        (fixed.clone(), hidden, shadow, shadow),
+        (UsizeBound::Lit(0), Const(Box::new(syn::parse_quote!(Limits::<pick!(Self)>::N))), "", ""),
+        (nested, fixed.clone(), "", ""),
+        (fixed.clone(), fixed, "", ""),
+    ] {
+        let len = UsizeRange::try_new(min, max).unwrap();
+        for kind in [
+            CollectionKind::Map { len_entries: len.clone() },
+            CollectionKind::VecLen { len, distinct: None },
+        ] {
+            let args = CollectionDomainArgs { kind, no_proptest: true };
+            for (params, diagnostic) in [
+                (syn::parse_quote!(<T = u8>), generic_error),
+                (syn::Generics::default(), plain_error),
+            ] {
+                let output = expand_collection_domain(
+                    &syn::Visibility::Inherited,
+                    name,
+                    &params,
+                    &[],
+                    &syn::parse_quote!(Storage),
+                    &args,
+                );
+                let output = output.to_string();
+                assert_eq!(output.contains("compile_error"), !diagnostic.is_empty());
+                assert!(output.contains(diagnostic));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub fn expand_collection_domain(
     vis: &Visibility,
     name: &Ident,
@@ -150,6 +209,26 @@ pub fn expand_collection_domain_with_emit(
     args: &CollectionDomainArgs,
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    if let CollectionKind::Map { len_entries: len } | CollectionKind::VecLen { len, .. } =
+        &args.kind
+    {
+        for bound in [len.min(), len.max()] {
+            let UsizeBound::Const(path) = bound else { continue };
+            let tokens = quote!(#path);
+            let resolved = match crate::name_owner(tokens.clone(), name) {
+                Ok(resolved) => resolved,
+                Err(error) => return error.to_compile_error(),
+            };
+            // A bare owner in a const argument could silently select its defaults.
+            if !generics.params.is_empty() && resolved.to_string() != tokens.to_string() {
+                return syn::Error::new_spanned(
+                    path,
+                    "generic collection lengths cannot depend on Self",
+                )
+                .to_compile_error();
+            }
+        }
+    }
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -1069,6 +1148,13 @@ fn check_map_projection(output: &str) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod expand_collection_domain {
+        #[test]
+        fn rejects_generic_self_in_either_endpoint() {
+            super::super::check_collection_limits(&quote::format_ident!("Rows"));
+        }
+    }
+
     mod extract_vec_elem_type_opt {
         use quote::quote;
 
@@ -1585,6 +1671,27 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod expand_collection_domain {
+        use proptest::test_runner::{Config, TestRunner};
+
+        #[test]
+        fn checks_lengths_for_any_owner_name() {
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0u16..1000), |suffix| {
+                    super::super::check_collection_limits(&quote::format_ident!("Rows{suffix}"));
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
     mod extract_vec_elem_type_opt {
         use proptest::prelude::*;
         use quote::{format_ident, quote};

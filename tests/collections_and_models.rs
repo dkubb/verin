@@ -4208,3 +4208,76 @@ mod collection_carriers {
         }
     }
 }
+
+mod collection_lengths {
+    use std::collections::BTreeMap;
+
+    struct Limits<T>(std::marker::PhantomData<T>);
+
+    macro_rules! owner {
+        (Self) => {
+            Rows<u16>
+        };
+    }
+
+    #[verin::domain(len(Limits::<Rows<u16>>::N..=Limits::<owner!(Self)>::N), no_proptest)]
+    struct Rows<T: verin::Value = u8>(Vec<T>);
+
+    impl<T: verin::Value> Limits<Rows<T>> {
+        const N: usize = size_of::<T>();
+    }
+
+    #[verin::domain(len_entries(Limits::<Table<u16>>::N..=Limits::<Table<u16>>::N))]
+    #[derive(Debug)]
+    struct Table<T: verin::Value = u8>(BTreeMap<u8, T>);
+
+    impl<T: verin::Value> Limits<Table<T>> {
+        const N: usize = size_of::<T>();
+    }
+
+    struct Limit<const N: usize>;
+    impl<const N: usize> Limit<N> {
+        const N: usize = N;
+    }
+
+    #[verin::domain(len(0..=Limit::<{
+        struct Local;
+        impl Local {
+            const WIDTH: usize = 2;
+            const N: usize = Self::WIDTH;
+        }
+        Local::N
+    }>::N))]
+    #[derive(Debug)]
+    struct Nested<T: verin::Value>(Vec<T>);
+
+    #[verin::domain(len(0..=Limit::<{
+        let _ = stringify!(type Batch = Other;);
+        Self::N
+    }>::N))]
+    #[derive(Debug)]
+    struct Batch(Vec<u16>);
+
+    impl Batch {
+        const N: usize = 2;
+    }
+
+    mod tests {
+        mod try_new {
+            use super::super::{Batch, Nested, Rows, Table};
+
+            #[test]
+            fn concrete_lengths_use_selected_owner() {
+                for n in 0u8..=3 {
+                    let raw = vec![1u16; usize::from(n)];
+                    let map = (0..n).map(|i| (i, 1u16)).collect();
+                    let expected = raw.len() == size_of::<u16>();
+                    assert_eq!(Table::<u16>::try_new(map).is_ok(), expected);
+                    assert_eq!(Rows::try_new(raw.clone()).is_ok(), expected);
+                    assert_eq!(Batch::try_new(raw.clone()).is_ok(), n <= 2);
+                    assert_eq!(Nested::try_new(raw).is_ok(), n <= 2);
+                }
+            }
+        }
+    }
+}
