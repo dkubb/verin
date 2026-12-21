@@ -311,8 +311,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `#[verin::domain(index_below(N))]` only on `usize`.
     - Named `const` path bounds are supported across numeric, `index_below`,
         collection (`len`, `len_entries`), and string (`chars`, `bytes`)
-        domains (e.g., `1..=MAX_PLACES`, `len(0..=MAX_ITEMS)`). When the type
-        is verified by Verus, declare referenced `const` bounds inside
+        domains (e.g., `1..=MAX_PLACES`, `len(0..=MAX_ITEMS)`), except the
+        two-length form `bytes(40 | 64)`, which requires integer literals. When
+        the type is verified by Verus, declare referenced `const` bounds inside
         `verin::verus! { pub const MAX: u16 = 256; }` so Z3 can inspect them.
     - For integer domains, including indices, `const_param(u8)` sets the
         input type of `const_new`. For example, use
