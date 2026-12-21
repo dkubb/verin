@@ -231,7 +231,7 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `verin::testing::prop_total(...)` to run the supplied strategy (panicking
     on either a failing check or an aborted/empty strategy).
 - **Optional Verus formal verification:** Wrap functions, `impl` blocks,
-    `struct`s, `enum`s, `const`s, or `ghost struct`s with
+    `struct`s, `enum`s, `const`s, `type` aliases, or `ghost struct`s with
     `verin::verus! { ... }` (including `while` / `for` / `loop` specification
     clauses `invariant`, `ensures`, and `decreases`). Under plain `cargo`,
     specs, loop clauses, ghost structs, `proof { ... }` blocks, and the

@@ -448,6 +448,18 @@ verin::verus! {
         status.verus_index()
     }
 
+    /// A pair of bytes.
+    pub type BytePair = (u8, u8);
+
+    /// Returns the larger byte of a pair (`tests/verus_macro.rs` runs the same body).
+    pub fn larger_byte(pair: BytePair) -> (out: u8)
+        ensures
+            out >= pair.0,
+            out >= pair.1,
+    {
+        if pair.0 < pair.1 { pair.1 } else { pair.0 }
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires

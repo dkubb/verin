@@ -125,8 +125,8 @@ Reach for the smallest tool that expresses your invariant:
     `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`, `chrono` date ranges, `regex`,
     `unicode` NFC.
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
-    `struct`, `enum`, `const`, `ghost struct`, and loop specification clauses)
-    with carried `#[verifier::type_invariant]` bounds and zero `vstd`
+    `struct`, `enum`, `const`, `type`, `ghost struct`, and loop specification
+    clauses) with carried `#[verifier::type_invariant]` bounds and zero `vstd`
     dependencies without the `verus` feature.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
@@ -498,7 +498,7 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `verin::testing::prop_total(...)` to run the supplied strategy (panicking
     on either a failing check or an aborted/empty strategy).
 - **Optional Verus formal verification:** Wrap functions, `impl` blocks,
-    `struct`s, `enum`s, `const`s, or `ghost struct`s with
+    `struct`s, `enum`s, `const`s, `type` aliases, or `ghost struct`s with
     `verin::verus! { ... }` (including `while` / `for` / `loop` specification
     clauses `invariant`, `ensures`, and `decreases`). Under plain `cargo`,
     specs, loop clauses, ghost structs, `proof { ... }` blocks, and the

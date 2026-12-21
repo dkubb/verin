@@ -120,8 +120,8 @@ Reach for the smallest tool that expresses your invariant:
     `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`, `chrono` date ranges, `regex`,
     `unicode` NFC.
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
-    `struct`, `enum`, `const`, `ghost struct`, and loop specification clauses)
-    with carried `#[verifier::type_invariant]` bounds and zero `vstd`
+    `struct`, `enum`, `const`, `type`, `ghost struct`, and loop specification
+    clauses) with carried `#[verifier::type_invariant]` bounds and zero `vstd`
     dependencies without the `verus` feature.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check

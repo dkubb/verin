@@ -3,7 +3,7 @@ verin::verus! {
         x
     }
 
-    type UnsupportedAlias = u8;
+    static UNSUPPORTED: u8 = 1;
 }
 
 fn main() {}

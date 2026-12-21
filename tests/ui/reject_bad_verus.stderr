@@ -1,5 +1,5 @@
-error: `verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items
+error: `verin::verus!` supports `fn`, `impl`, `struct`, `enum`, `const`, and `type` items
  --> tests/ui/reject_bad_verus.rs:6:5
   |
-6 |     type UnsupportedAlias = u8;
-  |     ^^^^
+6 |     static UNSUPPORTED: u8 = 1;
+  |     ^^^^^^

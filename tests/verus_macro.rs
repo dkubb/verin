@@ -13,6 +13,16 @@ pub struct DiscountRate(u8);
 pub struct LedgerBucket(usize);
 
 verin::verus! {
+    type BytePair = (u8, u8);
+
+    fn larger_byte(pair: BytePair) -> (out: u8)
+        ensures
+            out >= pair.0,
+            out >= pair.1,
+    {
+        if pair.0 < pair.1 { pair.1 } else { pair.0 }
+    }
+
     fn ghost_statements(start: u8) -> (out: u8)
         requires
             start < 255,
@@ -2331,4 +2341,9 @@ mod empty_proof_positions {
 #[test]
 fn erases_ghost_statements_in_body() {
     assert_eq!([0, 7, 254].map(ghost_statements), [1, 8, 255]);
+}
+
+#[test]
+fn preserves_top_level_type_alias() {
+    assert_eq!([larger_byte((1, 2)), larger_byte((2, 1))], [2, 2]);
 }

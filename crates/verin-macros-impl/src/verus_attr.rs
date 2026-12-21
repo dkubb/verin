@@ -2111,7 +2111,7 @@ fn consume_verus_modifier(
     let ident: syn::Ident = input.fork().parse().map_err(|_| {
         syn::Error::new(
             input.span(),
-            "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
+            "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, `const`, and `type` items",
         )
     })?;
     match ident.to_string().as_str() {
@@ -2156,9 +2156,26 @@ fn consume_verus_modifier(
         }
         _ => Err(syn::Error::new(
             ident.span(),
-            "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
+            "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, `const`, and `type` items",
         )),
     }
+}
+
+/// Sanitize a top-level `type` alias for plain Rust compilation.
+fn parse_plain_type_alias(
+    attrs: &[syn::Attribute],
+    vis: &syn::Visibility,
+    input: ParseStream<'_>,
+) -> syn::Result<TokenStream> {
+    let alias = parse_with_stripped_type_braces::<syn::ItemType>(input, true)?;
+    let syn::ItemType { type_token, ident, generics, eq_token, ty, semi_token, .. } = &alias;
+    let plain_generics = sanitize_plain_generics(generics);
+    let plain_where = sanitize_plain_where_clause(generics.where_clause.as_ref());
+    let plain_ty = sanitize_plain_type(ty);
+    Ok(quote! {
+        #(#attrs)*
+        #vis #type_token #ident #plain_generics #plain_where #eq_token #plain_ty #semi_token
+    })
 }
 
 fn parse_verus_vis_item(
@@ -2234,6 +2251,13 @@ fn parse_verus_vis_item(
                 return Ok((TokenStream::new(), pub_enum_ident));
             }
             return Ok((parse_plain_enum(attrs, &vis, enum_tok, input)?, pub_enum_ident));
+        }
+        if ctx == ItemContext::TopLevel
+            && !is_ghost
+            && rust_quals.is_empty()
+            && input.peek(Token![type])
+        {
+            return Ok((parse_plain_type_alias(attrs, &vis, input)?, None));
         }
         if let Ok(tok) = input.parse::<Token![async]>() {
             rust_quals.push(quote!(#tok));
@@ -3609,6 +3633,33 @@ mod tests {
         }
 
         #[test]
+        fn keeps_type_aliases() {
+            for alias in [
+                quote!(
+                    type Pair = (u8, u8);
+                ),
+                quote!(
+                    #[allow(dead_code)]
+                    pub(crate) type Named<T, const N: usize> = Holder<T, { N }>;
+                ),
+                quote!(
+                    pub type Items<T>
+                    where
+                        T: Clone,
+                    = [T; 2];
+                ),
+            ] {
+                let expanded = expand(&alias).unwrap().to_string();
+                let (plain, verus) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+                assert_eq!(
+                    plain.trim(),
+                    quote!(::verin::__verin_if_not_verus! { #alias }).to_string()
+                );
+                assert!(verus.contains(&alias.to_string()));
+            }
+        }
+
+        #[test]
         #[allow(clippy::too_many_lines)]
         fn rejects_empty_unsupported_and_incomplete_items() {
             for bad in [
@@ -3636,6 +3687,11 @@ mod tests {
                     }
                 ),
                 quote!(async const BAD_CONST: u8 = 1;),
+                quote!(async type BadAsyncAlias = u8;),
+                quote!(spec type BadGhostAlias = u8;),
+                quote!(
+                    type NoValue;
+                ),
                 quote!(async struct BadAsyncStruct;),
                 quote!(async enum BadAsyncEnum {}),
                 quote!(spec const MISSING_SEMI: int = 1),
