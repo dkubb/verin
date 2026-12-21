@@ -1049,7 +1049,15 @@ pub fn bounded_int_strategy<T>(min: i128, max: i128) -> BoxedStrategy<T>
 where
     T: Numeric + core::fmt::Debug + 'static,
 {
-    bounded_i128_strategy(min.max(T::MIN_I128), max.min(T::MAX_I128), T::ALLOWS_ZERO)
+    int_samples(min, max, T::ALLOWS_ZERO)
+}
+
+fn int_samples<T: Numeric + core::fmt::Debug + 'static>(
+    min: i128,
+    max: i128,
+    allows_zero: bool,
+) -> BoxedStrategy<T> {
+    bounded_i128_strategy(min.max(T::MIN_I128), max.min(T::MAX_I128), allows_zero)
         .prop_filter_map("admissible bounded integer", T::from_i128)
         .boxed()
 }
@@ -1061,11 +1069,12 @@ where
     let Some((lo, hi)) = int_bounds_from_schema(schema, T::MIN_I128, T::MAX_I128) else {
         return rejecting_strategy("empty bounded integer interval");
     };
-    bounded_int_strategy::<T>(lo, hi)
+    let allows_zero = !matches!(schema, Schema::NonZeroIntInterval { .. }) && T::ALLOWS_ZERO;
+    int_samples(lo, hi, allows_zero)
 }
 
 /// Boundary-biased constructive `proptest` strategy for any integer
-/// [`DomainType`] whose [`Schema`] is an `IntInterval`.
+/// [`DomainType`] whose [`Schema`] is an `IntInterval` or `NonZeroIntInterval`.
 pub fn int_domain_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType + core::fmt::Debug + 'static,
@@ -3017,6 +3026,48 @@ mod test_support {
         (items.0.get(), returned)
     }
 
+    pub struct ExceptZero<const MIN: i8, const MAX: i8>;
+
+    impl<const MIN: i8, const MAX: i8> Predicate<i8> for ExceptZero<MIN, MAX> {
+        type Error = ();
+
+        fn check(value: &i8) -> Result<(), ()> {
+            assert_ne!(*value, 0);
+            (MIN..=MAX).contains(value).then_some(()).ok_or(())
+        }
+    }
+
+    impl<const MIN: i8, const MAX: i8> PredicateSchema<i8> for ExceptZero<MIN, MAX> {
+        fn schema() -> Schema {
+            Schema::NonZeroIntInterval { min: MIN.into(), max: MAX.into() }
+        }
+    }
+
+    pub fn nonzero_start(seed: u8) -> i8 {
+        type Signed = TestDom<i8, ExceptZero<-5, 5>, PredSchema>;
+        type Positive = TestDom<i8, ExceptZero<0, 2>, PredSchema>;
+        type Typed = TestDom<core::num::NonZeroI8, Within<-5, 5>, PredSchema>;
+        type Zero = TestDom<i8, Within<0, 0>, PredSchema>;
+        type Empty = TestDom<i8, And<Within<-5, -1>, Within<1, 5>>, PredSchema>;
+
+        let positive =
+            super::int_domain_strategy::<Positive>().new_tree(&mut sampler(seed)).unwrap();
+        let plain = super::bounded_int_strategy::<i8>(1, 2).new_tree(&mut sampler(seed)).unwrap();
+        assert_eq!(positive.current().into_inner(), plain.current());
+        assert!(super::int_domain_strategy::<Empty>().new_tree(&mut sampler(seed)).is_err());
+        let zero = super::int_domain_strategy::<Zero>().new_tree(&mut sampler(seed)).unwrap();
+        assert_eq!(zero.current().into_inner(), 0);
+        let mut tree = super::int_domain_strategy::<Signed>().new_tree(&mut sampler(seed)).unwrap();
+        let start = tree.current().into_inner();
+        let typed = super::int_domain_strategy::<Typed>().new_tree(&mut sampler(seed)).unwrap();
+        assert_eq!(start, typed.current().into_inner().get());
+        while tree.simplify() {
+            assert_eq!(tree.current().into_inner().signum(), start.signum());
+        }
+        assert_eq!(tree.current().into_inner(), start.signum());
+        start
+    }
+
     pub fn mirrored_weights() {
         let weighted = proptest::prop_oneof![
             1 => proptest::sample::select(alloc::vec![-30, -29, -16, -1, 1, 10, 19, 20, -5]),
@@ -3673,6 +3724,15 @@ mod tests {
         use super::super::int_domain_strategy;
         use super::super::test_support::{DomU8, OpaqueIntU8};
         use crate::kernel::DomainType;
+
+        #[test]
+        fn sampler_excludes_zero_on_plain_integers() {
+            use super::super::test_support::nonzero_start;
+            use alloc::collections::BTreeSet;
+
+            let seen: BTreeSet<_> = (0..=255).map(nonzero_start).collect();
+            assert_eq!(seen, (-5..=5).filter(|&n| n != 0).collect());
+        }
 
         #[test]
         fn generates_admissible_values_for_interval_and_opaque_domains() {
@@ -9658,6 +9718,16 @@ mod proptests {
         use super::super::int_domain_strategy;
         use super::super::test_support::{DomU8, OpaqueIntU8};
         use crate::kernel::DomainType;
+
+        #[test]
+        fn sampler_preserves_nonzero_schema() {
+            use super::super::test_support::{check, nonzero_start};
+
+            check(&any::<u8>(), |seed| {
+                prop_assert!(matches!(nonzero_start(seed), -5..=-1 | 1..=5));
+                Ok(())
+            });
+        }
 
         #[test]
         fn sampled_values_always_satisfy_domain_invariant() {
