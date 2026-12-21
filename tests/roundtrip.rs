@@ -2303,3 +2303,57 @@ mod model_dispatch {
         }
     }
 }
+
+mod path_error_order {
+    use verin::{NormalRelativePath as Path, PathError, Predicate};
+
+    #[test]
+    fn first_path_error() {
+        for raw in ["é\\x", "é\\x\x7f", "é\\x\\"] {
+            assert_eq!(
+                Path::check(raw),
+                Err(PathError::ForbiddenByte { byte_offset: 2, byte: b'\\' })
+            );
+        }
+        assert_eq!(Path::check("a/./../b"), Err(PathError::CurrentSegment));
+        assert_eq!(Path::check("a/..//b"), Err(PathError::ParentSegment));
+        assert_eq!(Path::check("a//./b"), Err(PathError::EmptySegment));
+        assert_eq!(Path::check("é/a.b"), Ok(()));
+    }
+
+    #[test]
+    fn overlapping_path_errors() {
+        use proptest::test_runner::{Config, TestRunner};
+        let text = "[a-zé界🦀]{1,12}";
+        let forbidden = proptest::sample::select(vec!['\\', '\0', '\t', '\x7f']);
+        let segments = [
+            ("", PathError::EmptySegment),
+            (".", PathError::CurrentSegment),
+            ("..", PathError::ParentSegment),
+        ];
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+        .run(
+            &(text, text, forbidden.clone(), forbidden, 0..3usize, 1..3usize),
+            |(prefix, gap, a, b, i, step)| {
+                let raw = format!("{prefix}{a}{gap}{b}");
+                let (byte_offset, byte) = raw
+                    .bytes()
+                    .enumerate()
+                    .find(|(_, c)| c.is_ascii_control() || *c == b'\\')
+                    .unwrap();
+                assert_eq!(Path::check(&raw), Err(PathError::ForbiddenByte { byte_offset, byte }));
+                let (first, error) = &segments[i];
+                let second = segments[(i + step) % 3].0;
+                assert_eq!(Path::check(&format!("{prefix}/{first}/{gap}/{second}/z")), Err(*error));
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+}
