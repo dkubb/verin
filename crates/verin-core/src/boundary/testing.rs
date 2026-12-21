@@ -116,13 +116,13 @@ fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
     if max_len > span_hi && max_len <= MAX_COLLECTION_EXACT_UPPER {
         edges.push(max_len);
     }
-    CollectionLenPlan::Bounded(
+    CollectionLenPlan::Bounded(ranks_in_order(
+        min_len,
         proptest::prop_oneof![
             2 => proptest::sample::select(edges),
             6 => min_len..=span_hi,
-        ]
-        .boxed(),
-    )
+        ],
+    ))
 }
 
 fn distinct_len_plan(min_len: usize, max_len: usize) -> DistinctLenPlan {
@@ -1658,6 +1658,87 @@ fn empty_map_strategy<K: core::fmt::Debug + 'static, V: core::fmt::Debug + 'stat
     proptest::strategy::Just(()).prop_map(|()| BTreeMap::new()).boxed()
 }
 
+/// Vectors whose length starts from `lens` and shrinks monotonically toward `min_len`.
+#[derive(Debug)]
+struct PrefixVecStrategy<S> {
+    lens: BoxedStrategy<usize>,
+    items: S,
+    min_len: usize,
+}
+
+impl<S: Strategy> Strategy for PrefixVecStrategy<S> {
+    type Tree = PrefixVecTree<S::Tree>;
+    type Value = Vec<S::Value>;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.lens.new_tree(runner).and_then(|len| {
+            let count = len.current();
+            // Match the RNG advancement of `prop_flat_map` into `collection::vec`
+            // (a singleton size draw plus a child RNG fork) so seeds stay stable.
+            let _size = proptest::num::sample_uniform_incl(runner, count, count);
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(self.items.new_tree(runner)?);
+            }
+            let _fork = runner.new_rng();
+            Ok(PrefixVecTree {
+                len: Some(len),
+                items: VecItems { trees: items, shrink: SubsetShrink::new(0, self.min_len) },
+            })
+        })
+    }
+}
+
+/// Shrinks a drawn vector by truncating to shorter prefixes first, then
+/// interleaving deletion and shrinking of each surviving item.
+struct PrefixVecTree<T> {
+    /// Active length shrinker until prefix truncation finishes.
+    len: Option<Box<dyn ValueTree<Value = usize>>>,
+    items: VecItems<T>,
+}
+
+impl<T: ValueTree> ValueTree for PrefixVecTree<T> {
+    type Value = Vec<T::Value>;
+
+    fn current(&self) -> Self::Value {
+        self.len.as_ref().map_or_else(
+            || self.items.active_vec(),
+            |len| self.items.trees.iter().take(len.current()).map(ValueTree::current).collect(),
+        )
+    }
+
+    fn simplify(&mut self) -> bool {
+        if let Some(len) = &mut self.len {
+            if len.simplify() {
+                return true;
+            }
+            let count = len.current();
+            self.len = None;
+            // Items past `count` have no inclusion flag, so they remain excluded.
+            self.items.shrink = SubsetShrink::new(count, self.items.shrink.min);
+        }
+        // Try deleting each item once; if it must remain, shrink it before
+        // advancing so long vectors do not exhaust the budget on deletions alone.
+        let shrink = &mut self.items.shrink;
+        while let Some(idx) = shrink.next_included_from_item_cursor() {
+            if idx == shrink.del_cursor && shrink.try_remove_next() {
+                return true;
+            }
+            if self.items.trees[idx].simplify() {
+                shrink.last = Some(ShrinkOp::ShrinkItem(idx));
+                return true;
+            }
+            shrink.item_cursor += 1;
+        }
+        shrink.last = None;
+        false
+    }
+
+    fn complicate(&mut self) -> bool {
+        self.len.as_mut().map_or_else(|| self.items.complicate(), ValueTree::complicate)
+    }
+}
+
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` values with
 /// length in `min_len..=max_len`.
 pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<Vec<T>>
@@ -1670,13 +1751,8 @@ where
         CollectionLenPlan::Fixed(len) => {
             proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len).boxed()
         }
-        CollectionLenPlan::Bounded(len_strat) => {
-            let elem_strat = alloc::sync::Arc::new(proptest::arbitrary::any::<T>());
-            len_strat
-                .prop_flat_map(move |len| {
-                    proptest::collection::vec(alloc::sync::Arc::clone(&elem_strat), len..=len)
-                })
-                .boxed()
+        CollectionLenPlan::Bounded(lens) => {
+            PrefixVecStrategy { lens, items: proptest::arbitrary::any::<T>(), min_len }.boxed()
         }
     }
 }
@@ -1771,68 +1847,27 @@ fn all_distinct_ord<T: Ord>(items: &Vec<T>) -> bool {
 
 type VecValidFn<T> = Box<dyn Fn(&Vec<T>) -> bool>;
 
-struct DistinctVecTree<T> {
-    trees: Vec<Box<dyn ValueTree<Value = T>>>,
+struct VecItems<T> {
+    trees: Vec<T>,
     shrink: SubsetShrink,
-    is_valid: VecValidFn<T>,
 }
 
-impl<T: core::fmt::Debug> DistinctVecTree<T> {
-    fn new(
-        trees: Vec<Box<dyn ValueTree<Value = T>>>,
-        min_len: usize,
-        is_valid: VecValidFn<T>,
-    ) -> Self {
+impl<T: ValueTree> VecItems<T> {
+    fn new(trees: Vec<T>, min_len: usize) -> Self {
         let shrink = SubsetShrink::new(trees.len(), min_len);
-        Self { trees, shrink, is_valid }
+        Self { trees, shrink }
     }
 
-    fn active_vec(&self) -> Vec<T> {
-        self.trees
-            .iter()
-            .zip(self.shrink.included.iter())
-            .filter(|&(_, &inc)| inc)
-            .map(|(t, _)| t.current())
-            .collect()
-    }
-
-    /// Offers the value that `trees[idx]` just stepped to. When that value
-    /// collides with another active element, complicates the child step by step
-    /// (matching `prop_filter`) and offers the first valid value encountered on
-    /// the way back. Any child obeying the `ValueTree` contract reaches its
-    /// last valid value before exhausting `complicate`; running out of steps
-    /// while still colliding panics loudly instead of exposing a duplicate.
-    fn offer(&mut self, idx: usize) {
-        while !(self.is_valid)(&self.active_vec()) {
-            assert!(
-                self.trees[idx].complicate(),
-                "distinct vec item ran out of complicate steps with its key still taken"
-            );
-        }
-        self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
-    }
-}
-
-impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
-    type Value = Vec<T>;
-
-    fn current(&self) -> Self::Value {
-        self.active_vec()
-    }
-
-    fn simplify(&mut self) -> bool {
-        if self.shrink.try_remove_next() {
-            return true;
-        }
-        while let Some(idx) = self.shrink.next_included_from_item_cursor() {
-            if self.trees[idx].simplify() {
-                self.offer(idx);
-                return true;
-            }
-            self.shrink.item_cursor += 1;
-        }
-        self.shrink.last = None;
-        false
+    fn active_vec(&self) -> Vec<T::Value> {
+        let mut values = Vec::with_capacity(self.shrink.active);
+        values.extend(
+            self.trees
+                .iter()
+                .zip(self.shrink.included.iter())
+                .filter(|&(_, &inc)| inc)
+                .map(|(t, _)| t.current()),
+        );
+        values
     }
 
     fn complicate(&mut self) -> bool {
@@ -1843,15 +1878,75 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
             }
             Some(ShrinkOp::ShrinkItem(idx)) => {
                 let stepped = self.trees[idx].complicate();
-                if stepped {
-                    self.offer(idx);
-                } else {
+                if !stepped {
                     self.shrink.last = None;
                 }
                 stepped
             }
             None => false,
         }
+    }
+}
+
+struct DistinctVecTree<T> {
+    items: VecItems<Box<dyn ValueTree<Value = T>>>,
+    is_valid: VecValidFn<T>,
+}
+
+impl<T: core::fmt::Debug> DistinctVecTree<T> {
+    fn new(
+        trees: Vec<Box<dyn ValueTree<Value = T>>>,
+        min_len: usize,
+        is_valid: VecValidFn<T>,
+    ) -> Self {
+        Self { items: VecItems::new(trees, min_len), is_valid }
+    }
+
+    /// Offers the value that `trees[idx]` just stepped to. When that value
+    /// collides with another active element, complicates the child step by step
+    /// (matching `prop_filter`) and offers the first valid value encountered on
+    /// the way back. Any child obeying the `ValueTree` contract reaches its
+    /// last valid value before exhausting `complicate`; running out of steps
+    /// while still colliding panics loudly instead of exposing a duplicate.
+    fn offer(&mut self, idx: usize) {
+        while !(self.is_valid)(&self.items.active_vec()) {
+            assert!(
+                self.items.trees[idx].complicate(),
+                "distinct vec item ran out of complicate steps with its key still taken"
+            );
+        }
+        self.items.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
+    }
+}
+
+impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
+    type Value = Vec<T>;
+
+    fn current(&self) -> Self::Value {
+        self.items.active_vec()
+    }
+
+    fn simplify(&mut self) -> bool {
+        if self.items.shrink.try_remove_next() {
+            return true;
+        }
+        while let Some(idx) = self.items.shrink.next_included_from_item_cursor() {
+            if self.items.trees[idx].simplify() {
+                self.offer(idx);
+                return true;
+            }
+            self.items.shrink.item_cursor += 1;
+        }
+        self.items.shrink.last = None;
+        false
+    }
+
+    fn complicate(&mut self) -> bool {
+        let stepped = self.items.complicate();
+        if let (true, Some(ShrinkOp::ShrinkItem(idx))) = (stepped, self.items.shrink.last) {
+            self.offer(idx);
+        }
+        stepped
     }
 }
 
@@ -2845,6 +2940,61 @@ mod test_support {
             failure_persistence: None,
             ..Config::default()
         })
+    }
+
+    pub fn prefix_draws(seed: u64, count: usize) -> (usize, usize) {
+        use super::{FromTree, PrefixVecStrategy};
+        use core::cell::Cell;
+        use proptest::strategy::{Just, NewTree};
+
+        #[derive(Debug)]
+        struct Counted(Cell<usize>);
+        impl Strategy for Counted {
+            type Tree = Just<()>;
+            type Value = ();
+            fn new_tree(&self, _: &mut TestRunner) -> NewTree<Self> {
+                self.0.set(self.0.get() + 1);
+                Ok(Just(()))
+            }
+        }
+
+        let items = Counted(Cell::new(0));
+        let lens = FromTree(proptest::num::usize::BinarySearch::new(count)).boxed();
+        let strategy = PrefixVecStrategy { lens, items: &items, min_len: 0 };
+        let (_, returned) = failures(seed, &strategy, Vec::len, |&len| len < count - 1);
+        (items.0.get(), returned)
+    }
+
+    pub fn draws_after_rejection(seed: u64) -> (u64, u64) {
+        use proptest::arbitrary::{Arbitrary, any};
+
+        #[derive(Debug)]
+        struct Rejected;
+
+        impl Arbitrary for Rejected {
+            type Parameters = ();
+            type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                super::rejecting_strategy("item")
+            }
+        }
+
+        let mut actual = shrink_runner(seed, 0);
+        let mut expected = shrink_runner(seed, 0);
+        // An empty vector succeeds without drawing an item; min = 1 rejects before the u64.
+        for min in [0_usize, 1] {
+            let bounded = super::bounded_vec_strategy::<Rejected>(min, 3);
+            let plain = proptest::prop_oneof![
+                2 => proptest::sample::select(alloc::vec![min, 3, min.midpoint(3)]),
+                6 => min..=3,
+            ]
+            .prop_flat_map(|len| proptest::collection::vec(any::<Rejected>(), len..=len));
+            let rejected = bounded.new_tree(&mut actual).err();
+            assert_eq!(rejected, plain.new_tree(&mut expected).err());
+        }
+        let next = |runner: &mut TestRunner| any::<u64>().new_tree(runner).unwrap().current();
+        (next(&mut actual), next(&mut expected))
     }
 
     pub fn start<S: Strategy>(seed: u64, strategy: &S) -> S::Value {
@@ -7730,13 +7880,15 @@ mod tests {
     }
 
     mod bounded_vec_strategy {
+        use alloc::vec::Vec;
         use core::sync::atomic::{AtomicUsize, Ordering};
 
-        use proptest::arbitrary::Arbitrary;
+        use proptest::arbitrary::{Arbitrary, any};
         use proptest::strategy::{Just, Strategy, ValueTree};
         use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::bounded_vec_strategy;
+        use super::super::test_support::{first_moved_start, lost_minima, returned_failures};
 
         static BUILDS: AtomicUsize = AtomicUsize::new(0);
 
@@ -7828,6 +7980,115 @@ mod tests {
                 drop(proptest::strategy::Strategy::new_tree(&cap_one, &mut r).unwrap());
             }
             assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn shrink_keeps_shortest_failure_seen() {
+            let strategy = bounded_vec_strategy::<()>(0, 4);
+
+            // Two and four items fail, so dropping one item cannot get from four
+            // back to two.
+            let lost = lost_minima(&strategy, Vec::len, |len| !matches!(len, 2 | 4));
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn shrink_reaches_shortest_failing_length_within_default_budget() {
+            let strategy = bounded_vec_strategy::<()>(0, 64);
+
+            let returned = returned_failures(&strategy, Vec::len, |&len| len < 63);
+
+            assert_eq!(returned, [63]);
+        }
+
+        #[test]
+        fn prefix_search_draws_each_item_once() {
+            assert_eq!(super::super::test_support::prefix_draws(0, 64), (64, 63));
+        }
+
+        #[test]
+        fn rejected_item_preserves_next_draw() {
+            for seed in 0..64 {
+                let (actual, expected) = super::super::test_support::draws_after_rejection(seed);
+                assert_eq!(actual, expected);
+            }
+        }
+
+        #[test]
+        fn restoring_byte_does_not_read_vector() {
+            use alloc::rc::Rc;
+            use core::cell::Cell;
+
+            use super::super::{FromTree, PrefixVecStrategy};
+
+            let reads = Rc::new(Cell::new(0));
+            let counter = Rc::clone(&reads);
+            let items = FromTree(proptest::num::u8::BinarySearch::new(100)).prop_map(move |byte| {
+                counter.set(counter.get() + 1);
+                byte
+            });
+            let strategy = PrefixVecStrategy { lens: Just(1024).boxed(), items, min_len: 1024 };
+            let mut runner = TestRunner::new(Config {
+                cases: 1,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let mut tree = strategy.new_tree(&mut runner).unwrap();
+            assert!(tree.simplify());
+            assert!(tree.complicate());
+            while tree.complicate() {}
+            assert_eq!(reads.get(), 0);
+            assert_eq!(tree.current(), [100; 1024]);
+            assert_eq!(reads.get(), 1024);
+        }
+
+        #[test]
+        fn shrink_reaches_first_byte_before_budget_runs_out() {
+            let strategy = bounded_vec_strategy::<u8>(1023, 1024);
+            let (tried, returned) = super::super::test_support::failures(
+                0,
+                &strategy,
+                |items| (items.len(), items[0]),
+                |&(len, _)| len < 1024,
+            );
+            assert_ne!(tried[0].1, 0);
+            assert_eq!(returned, (1024, 0));
+        }
+
+        #[test]
+        fn shrink_keeps_only_failing_item() {
+            let strategy = bounded_vec_strategy::<u8>(0, 16);
+
+            let returned =
+                returned_failures(&strategy, Vec::clone, |items| items.iter().all(|&n| n < 100));
+
+            assert_eq!(returned, [[100]]);
+        }
+
+        #[test]
+        fn shrink_keeps_least_length() {
+            let strategy = bounded_vec_strategy::<u8>(2, 16);
+
+            let returned = returned_failures(&strategy, Vec::clone, |_| false);
+
+            assert_eq!(returned, [[0, 0]]);
+        }
+
+        #[test]
+        fn starts_and_later_draws_keep_their_weights() {
+            let strategy = (bounded_vec_strategy::<u8>(0, 40), any::<u64>());
+            let weighted = proptest::prop_oneof![
+                2 => proptest::sample::select(alloc::vec![0, 16, 8, 40]),
+                6 => 0_usize..=16,
+            ]
+            .prop_flat_map(|len| proptest::collection::vec(any::<u8>(), len..=len));
+
+            let moved = first_moved_start(&strategy, &(weighted, any::<u64>()));
+
+            assert_eq!(moved, None);
         }
     }
 
@@ -11590,6 +11851,7 @@ mod proptests {
     }
 
     mod bounded_vec_strategy {
+        use alloc::vec::Vec;
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         use proptest::prelude::*;
@@ -11597,6 +11859,7 @@ mod proptests {
         use proptest::test_runner::{Config, RngSeed, TestRunner};
 
         use super::super::bounded_vec_strategy;
+        use super::super::test_support::{check, failures, witnessed_minimum};
 
         static PROP_BUILDS: AtomicUsize = AtomicUsize::new(0);
 
@@ -11689,6 +11952,67 @@ mod proptests {
                 })?;
             }
         }
+
+        #[test]
+        fn shrink_never_loses_shortest_failure_seen() {
+            let inputs = (any::<u64>(), 0_usize..=3, 1_usize..=20, any::<u32>());
+            check(&inputs, |(seed, min, extra, passing)| {
+                let strategy = bounded_vec_strategy::<()>(min, min + extra);
+
+                let lost = witnessed_minimum(seed, &strategy, Vec::len, |len| {
+                    len != min && passing >> len & 1 == 1
+                });
+
+                prop_assert_eq!(lost, None);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn shrink_reaches_shortest_failing_length_within_default_budget() {
+            check(&(any::<u64>(), 0_usize..=40, 57_usize..=64), |(seed, min, least)| {
+                let strategy = bounded_vec_strategy::<()>(min, 64);
+                let least = least.min(super::super::test_support::start(seed, &strategy).len());
+
+                let (_, returned) = failures(seed, &strategy, Vec::len, |&len| len < least);
+
+                prop_assert_eq!(returned, least);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn prefix_search_draws_each_item_once() {
+            check(&(any::<u64>(), 2_usize..=128), |(seed, count)| {
+                let found = super::super::test_support::prefix_draws(seed, count);
+                prop_assert_eq!(found, (count, count - 1));
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn rejected_item_preserves_next_draw() {
+            check(&any::<u64>(), |seed| {
+                let (actual, expected) = super::super::test_support::draws_after_rejection(seed);
+                prop_assert_eq!(actual, expected);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn shrink_keeps_only_failing_item() {
+            check(&(any::<u64>(), 1_usize..=20, 1_u8..=250), |(seed, max, least)| {
+                let strategy = bounded_vec_strategy::<u8>(1, max);
+                let first = super::super::test_support::start(seed, &strategy);
+                let least = least.min(*first.iter().max().unwrap());
+                let passes = |items: &Vec<u8>| items.iter().all(|&n| n < least);
+
+                let (_, returned) = failures(seed, &strategy, Vec::clone, passes);
+
+                prop_assert_eq!(returned, [least]);
+                Ok(())
+            });
+        }
     }
 
     mod vec_domain_strategy {
@@ -11727,6 +12051,42 @@ mod proptests {
         use super::super::test_support::DistinctVecDom;
         use super::super::vec_distinct_domain_strategy;
         use crate::kernel::DomainType;
+
+        #[test]
+        fn restoring_distinct_items_skips_occupied_key() {
+            use alloc::boxed::Box;
+
+            use proptest::strategy::ValueTree;
+
+            use super::super::test_support::check;
+            use super::super::{DistinctVecTree, all_distinct_ord};
+
+            check(&(1_u16..=1000), |n| {
+                let mut tree = DistinctVecTree::new(
+                    alloc::vec![
+                        Box::new(Just(3 * n)),
+                        Box::new(proptest::num::u16::BinarySearch::new(4 * n)),
+                    ],
+                    1,
+                    Box::new(all_distinct_ord),
+                );
+                prop_assert!(!tree.complicate());
+                for remaining in [4 * n, 3 * n] {
+                    prop_assert!(tree.simplify());
+                    prop_assert_eq!(tree.current(), [remaining]);
+                    prop_assert!(tree.complicate());
+                    prop_assert_eq!(tree.current(), [3 * n, 4 * n]);
+                }
+                prop_assert!(tree.simplify());
+                prop_assert_eq!(tree.current(), [3 * n, 2 * n]);
+                // The first step back lands on the occupied key 3n.
+                prop_assert!(tree.complicate());
+                let restored = tree.current();
+                prop_assert_eq!(restored[0], 3 * n);
+                prop_assert!((3 * n + 1..=4 * n).contains(&restored[1]));
+                Ok(())
+            });
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
