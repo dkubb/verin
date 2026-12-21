@@ -3197,4 +3197,448 @@ mod deserialize {
             })
             .unwrap();
     }
+
+    mod collection_paths {
+        use std::collections::BTreeMap;
+
+        use serde_json::{Value, json};
+        use verin::{LenEntries, LenItems, Refined};
+
+        use super::{Cell, cause, error_of, round_trips};
+
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Code {
+            #[verin(wire = "ok")]
+            Ok,
+            #[verin(wire = "no")]
+            No,
+        }
+
+        #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Table<K = Code, V = Cell>(BTreeMap<K, V>);
+
+        #[verin::domain(len(1..=2), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Batch<T = Cell>(Vec<T>);
+
+        /// Text with ordinary Serde only.
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+        #[serde(transparent)]
+        struct Text(String);
+        impl verin::Value for Text {}
+
+        /// Custom item rule that consumes the field label in `deserialize_raw_field_label`.
+        struct Even;
+        impl verin::Predicate<u8> for Even {
+            type Error = &'static str;
+            fn check(raw: &u8) -> Result<(), Self::Error> {
+                raw.is_multiple_of(2).then_some(()).ok_or("odd")
+            }
+        }
+        impl<'de> verin::DeserializeRule<'de, u8> for Even {
+            const CAP_POLICY: verin::serde_caps::CapPolicy = verin::serde_caps::CapPolicy::Uncapped;
+            fn deserialize_raw<D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+                Self::deserialize_raw_field_label(d, verin::FieldLabel::None)
+            }
+            fn deserialize_raw_field_label<D: serde::Deserializer<'de>>(
+                d: D,
+                label: verin::FieldLabel<'_>,
+            ) -> Result<u8, D::Error> {
+                let raw = serde::Deserialize::deserialize(d)?;
+                <Self as verin::Predicate<u8>>::check(&raw)
+                    .map(|()| raw)
+                    .map_err(|reason| label.format_err(reason))
+            }
+        }
+        impl verin::SerializeRule<u8> for Even {}
+
+        /// Custom collection rule with a non-sequence wire format (comma-separated string).
+        struct Joined;
+        impl verin::Predicate<Vec<u8>> for Joined {
+            type Error = &'static str;
+            fn check(raw: &Vec<u8>) -> Result<(), Self::Error> {
+                (!raw.is_empty()).then_some(()).ok_or("empty")
+            }
+        }
+        impl<'de> verin::DeserializeRule<'de, Vec<u8>> for Joined {
+            const CAP_POLICY: verin::serde_caps::CapPolicy = verin::serde_caps::CapPolicy::Uncapped;
+            fn deserialize_raw<D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+                let text: String = serde::Deserialize::deserialize(d)?;
+                text.split(',').map(|n| n.parse().map_err(serde::de::Error::custom)).collect()
+            }
+        }
+        impl verin::SerializeRule<Vec<u8>> for Joined {}
+
+        type Rows = BTreeMap<Code, Cell>;
+        type Checked = Refined<Rows, LenEntries<1, 2>>;
+
+        macro_rules! pair {
+            ($name:ident, $ty:ty) => {
+                #[verin::model(no_proptest, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct $name {
+                    left: $ty,
+                    right: $ty,
+                }
+            };
+        }
+
+        pair!(Direct, Rows);
+        pair!(DefaultMap, Table);
+        pair!(ExplicitMap, Table<Code, Cell>);
+        pair!(CheckedMap, Checked);
+        pair!(PlainValues, BTreeMap<Code, Text>);
+        pair!(TextValues, Table<Code, Text>);
+        pair!(TextKeys, Refined<BTreeMap<Text, Cell>, LenEntries<1, 2>>);
+        pair!(DefaultVec, Batch);
+        pair!(ExplicitVec, Batch<Cell>);
+        pair!(CheckedVec, Refined<Vec<Cell>, LenItems<1, 2>>);
+        type List<T> = Refined<Vec<T>, LenItems<1, 2>>;
+        pair!(Lists, List<List<Cell>>);
+        pair!(Tables, Batch<Table>);
+        pair!(MapLists, Table<Code, Batch>);
+        pair!(MapTables, Table<Code, Checked>);
+        pair!(CodeToText, Table<Code, BTreeMap<Text, Cell>>);
+        pair!(CodeToCode, Table<Code, BTreeMap<Code, Text>>);
+        pair!(TextToText, Table<Text, BTreeMap<Text, Cell>>);
+        pair!(TextToCode, Table<Text, BTreeMap<Code, Text>>);
+        pair!(ListOfText, Batch<BTreeMap<Text, Cell>>);
+        pair!(ListOfCode, Batch<BTreeMap<Code, Text>>);
+        pair!(PlainLists, BTreeMap<Code, List<Cell>>);
+        pair!(PlainTextLists, BTreeMap<Text, List<Cell>>);
+        pair!(PlainTables, BTreeMap<Code, Checked>);
+        pair!(PlainOuter, Table<Text, Batch>);
+        pair!(PlainInner, Batch<Table<Text, Cell>>);
+        pair!(PlainLeaf, Batch<Table<Code, Text>>);
+        pair!(Unique, Refined<Vec<Code>, verin::Distinct>);
+        pair!(Nested, Table<Code, Rows>);
+        pair!(OptionalMap, Option<Table>);
+        pair!(OptionalVec, Option<Batch>);
+        pair!(Batches, Vec<Batch>);
+        pair!(PlainRule, Vec<Refined<u8, Even>>);
+        pair!(JoinedList, Refined<Vec<u8>, Joined>);
+        pair!(CheckedRule, Refined<Vec<Refined<u8, Even>>, LenItems<1, 2>>);
+
+        #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Concrete(BTreeMap<Code, Cell>);
+
+        pair!(Nominal, Concrete);
+
+        #[verin::model(no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Inline {
+            #[verin(len_entries(1..=2))]
+            left: Rows,
+            #[verin(len_entries(1..=2))]
+            right: Rows,
+        }
+
+        // Binary deserializer that supports both map-encoded and positional-seq models.
+        #[derive(Clone, Copy)]
+        struct Binary<'a> {
+            value: &'a Value,
+            compact: bool,
+        }
+
+        impl<'de> serde::de::IntoDeserializer<'de, serde_json::Error> for Binary<'de> {
+            type Deserializer = Self;
+
+            fn into_deserializer(self) -> Self {
+                self
+            }
+        }
+
+        impl<'de> serde::Deserializer<'de> for Binary<'de> {
+            type Error = serde_json::Error;
+
+            fn is_human_readable(&self) -> bool {
+                false
+            }
+
+            fn deserialize_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                if self.compact && fields.iter().all(|key| self.value.get(key).is_some()) {
+                    let values = fields.iter().map(|key| Self { value: &self.value[key], ..self });
+                    visitor.visit_seq(serde::de::value::SeqDeserializer::new(values))
+                } else {
+                    self.deserialize_any(visitor)
+                }
+            }
+
+            fn deserialize_option<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_some(self)
+            }
+
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                use serde::de::value::{MapDeserializer, SeqDeserializer};
+
+                match self.value {
+                    Value::Object(map) => visitor.visit_map(MapDeserializer::new(
+                        map.iter().map(|(k, value)| (k.as_str(), Self { value, ..self })),
+                    )),
+                    Value::Array(seq) => visitor.visit_seq(SeqDeserializer::new(
+                        seq.iter().map(|value| Self { value, ..self }),
+                    )),
+                    value => value.deserialize_any(visitor),
+                }
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf unit unit_struct newtype_struct seq tuple tuple_struct
+                map enum identifier ignored_any
+            }
+        }
+
+        fn check<M>(good: &Value, bad: &Value, reason: &str)
+        where
+            M: serde::de::DeserializeOwned + serde::Serialize + PartialEq + std::fmt::Debug,
+        {
+            let layouts = |left: &Value, right: &Value| {
+                [(json!({"left": left, "right": right}), false), (json!([left, right]), true)]
+            };
+            let [(valid, _), _] = layouts(good, good);
+            assert!(round_trips::<M>(&valid));
+            let expected: M = serde_json::from_value(valid).unwrap();
+            for (value, compact) in &layouts(good, good) {
+                assert_eq!(M::deserialize(Binary { value, compact: *compact }).unwrap(), expected);
+            }
+            for (side, left, right) in [("left", bad, good), ("right", good, bad)] {
+                let message = format!("field `{side}`: {reason}");
+                let docs = layouts(left, right);
+                for (value, compact) in &docs {
+                    let err = M::deserialize(Binary { value, compact: *compact }).unwrap_err();
+                    assert_eq!(err.to_string(), message);
+                }
+                let [(doc, _), _] = docs;
+                assert_eq!(error_of::<M>(doc), message);
+            }
+        }
+
+        fn items(good: u8, bad: u8, key: &str) {
+            let reason = format!("field `socket`: {}", cause(bad));
+            let row = json!({"socket": good});
+            let invalid = json!({"socket": bad});
+            let map = json!({key: row});
+            let wrong = json!({key: invalid});
+            check::<Direct>(&map, &wrong, &reason);
+            check::<Inline>(&map, &wrong, &reason);
+            check::<Nominal>(&map, &wrong, &reason);
+            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<DefaultMap>(&map, &wrong, &reason);
+            check::<ExplicitMap>(&map, &wrong, &reason);
+            check::<CheckedMap>(&map, &wrong, &reason);
+            check::<OptionalMap>(&map, &wrong, &reason);
+            check::<TextKeys>(&map, &wrong, &reason);
+            check::<Tables>(&json!([map]), &json!([wrong]), &reason);
+            check::<PlainInner>(&json!([map]), &json!([wrong]), &reason);
+            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<CodeToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<TextToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<ListOfText>(&json!([map]), &json!([wrong]), &reason);
+            let seq = json!([row]);
+            let wrong = json!([invalid]);
+            check::<DefaultVec>(&seq, &wrong, &reason);
+            check::<ExplicitVec>(&seq, &wrong, &reason);
+            check::<CheckedVec>(&seq, &wrong, &reason);
+            check::<OptionalVec>(&seq, &wrong, &reason);
+            check::<Batches>(&json!([seq]), &json!([wrong]), &reason);
+            check::<Lists>(&json!([seq]), &json!([wrong]), &reason);
+            check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
+            check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
+            check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
+            check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
+        }
+
+        const CAP: &str = "string byte length exceeds ingress cap";
+
+        fn keys(key: &str) {
+            let reason = if key.len() > 2 {
+                CAP.to_owned()
+            } else {
+                format!("unrecognized closed-set wire value {key:?}")
+            };
+            let map = json!({"ok": {"socket": 1}});
+            let wrong = json!({key: {"socket": 0}});
+            check::<Direct>(&map, &wrong, &reason);
+            check::<Inline>(&map, &wrong, &reason);
+            check::<Nominal>(&map, &wrong, &reason);
+            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<DefaultMap>(&map, &wrong, &reason);
+            check::<ExplicitMap>(&map, &wrong, &reason);
+            check::<CheckedMap>(&map, &wrong, &reason);
+            check::<OptionalMap>(&map, &wrong, &reason);
+            check::<Tables>(&json!([map]), &json!([wrong]), &reason);
+            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<MapLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
+            check::<PlainLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
+            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            let text = json!({"no": "x"});
+            let wrong = json!({key: "x"});
+            check::<PlainValues>(&text, &wrong, &reason);
+            check::<TextValues>(&text, &wrong, &reason);
+            check::<PlainLeaf>(&json!([text]), &json!([wrong]), &reason);
+            check::<CodeToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
+            check::<TextToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
+            check::<ListOfCode>(&json!([text]), &json!([wrong]), &reason);
+            check::<Unique>(&json!(["ok"]), &json!([key]), &reason);
+        }
+
+        mod tests {
+            mod deserialize {
+                use super::super::*;
+
+                #[test]
+                fn invalid_key_precedes_invalid_value() {
+                    keys("xx");
+                    keys("éa");
+                }
+
+                #[test]
+                fn nested_item_keeps_both_fields() {
+                    items(1, 0, "ok");
+                    for key in ["x".repeat(65), "é".repeat(33)] {
+                        let bad = json!({key: 1});
+                        let row = json!({"socket": 1});
+                        check::<CheckedVec>(&json!([row]), &json!([bad]), CAP);
+                        check::<CheckedMap>(&json!({"ok": row}), &json!({"ok": bad}), CAP);
+                    }
+                }
+
+                #[cfg(feature = "uuid-serde")]
+                #[test]
+                fn uuid_bytes_keep_the_parent_and_child() {
+                    use serde::Deserialize;
+                    use serde::de::value::{
+                        BytesDeserializer, Error, MapDeserializer, SeqDeserializer,
+                    };
+
+                    #[verin::domain(uuid_v4, no_proptest, no_schemars)]
+                    #[derive(Debug, PartialEq, Eq)]
+                    struct Id(uuid::Uuid);
+
+                    #[verin::model(no_proptest, no_schemars)]
+                    #[derive(Debug, PartialEq, Eq)]
+                    struct Account {
+                        id: Id,
+                    }
+
+                    pair!(Accounts, Batch<Account>);
+                    let good = uuid::Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001);
+                    let batches = |bytes| {
+                        let id = BytesDeserializer::<Error>::new(bytes);
+                        let account = MapDeserializer::new([("id", id)].into_iter());
+                        SeqDeserializer::new([account].into_iter())
+                    };
+                    let bytes = [0; 32];
+                    for len in (0..=32).filter(|&n| n != 16) {
+                        for side in ["left", "right"] {
+                            let mut fields = [good.as_bytes().as_slice(); 2];
+                            fields[usize::from(side == "right")] = &bytes[..len];
+                            let wire = MapDeserializer::new(
+                                ["left", "right"].into_iter().zip(fields.map(batches)),
+                            );
+                            let error = Accounts::deserialize(wire).unwrap_err();
+                            assert_eq!(
+                                error.to_string(),
+                                format!(
+                                    "field `{side}`: field `id`: invalid length {len}, expected a 16-byte RFC 9562 UUID"
+                                )
+                            );
+                        }
+                    }
+                }
+
+                #[test]
+                fn short_checked_collection_names_its_field() {
+                    let row = json!({"socket": 1});
+                    let reason = "LenError { actual: 0 }";
+                    check::<CheckedMap>(&json!({"ok": row}), &json!({}), reason);
+                    check::<CheckedVec>(&json!([row]), &json!([]), reason);
+                }
+
+                #[test]
+                fn custom_collection_rule_keeps_its_wire_format() {
+                    let read = |doc: Value| serde_json::from_value::<JoinedList>(doc);
+                    let pair = read(json!({"left": "1,2", "right": "3"})).unwrap();
+                    assert_eq!(pair.left().as_inner(), &[1, 2]);
+                    assert_eq!(pair.right().as_inner(), &[3]);
+                    assert!(read(json!({"left": [1, 2], "right": "3"})).is_err());
+                }
+
+                #[test]
+                fn custom_item_rule_receives_field_label() {
+                    check::<PlainRule>(&json!([2]), &json!([3]), "odd");
+                    check::<CheckedRule>(&json!([2]), &json!([3]), "odd");
+                }
+
+                #[test]
+                fn duplicate_and_overflow_precede_trailing_items() {
+                    for (entries, reason) in [
+                        (r#""ok":{"socket":1},"ok":0"#, "duplicate map key"),
+                        (
+                            r#""ok":{"socket":1},"no":{"socket":1},"xx":0"#,
+                            "map entry count exceeds ingress cap",
+                        ),
+                    ] {
+                        let wire = format!(r#"{{"left":{{{entries}}}}}"#);
+                        let error = serde_json::from_str::<DefaultMap>(&wire).unwrap_err();
+                        assert!(
+                            error
+                                .to_string()
+                                .starts_with(&format!("field `left`: {reason} at line"))
+                        );
+                    }
+                    let row = json!({"socket": 1});
+                    check::<CheckedVec>(
+                        &json!([row]),
+                        &json!([row, row, 0]),
+                        "sequence item count exceeds ingress cap",
+                    );
+                }
+            }
+        }
+
+        #[cfg(feature = "proptest")]
+        mod proptests {
+            mod deserialize {
+                use proptest::test_runner::{Config, TestRunner};
+
+                #[test]
+                fn only_the_corrupted_side_is_named() {
+                    let mut runner = TestRunner::new(Config {
+                        cases: 64,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    });
+                    runner
+                        .run(
+                            &(1u8..=5, 6u8..=255, "[A-Z]{1,4}", proptest::bool::ANY),
+                            |(good, bad, key, first)| {
+                                super::super::items(good, bad, if first { "ok" } else { "no" });
+                                super::super::keys(&key);
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                }
+            }
+        }
+    }
 }

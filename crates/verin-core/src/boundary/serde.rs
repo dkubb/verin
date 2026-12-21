@@ -30,7 +30,7 @@ use serde::ser::{Serialize, Serializer};
 
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::composition::{And, Or};
-use crate::kernel::{Normalize, Predicate, Refined, Value};
+use crate::kernel::{DomainType, Normalize, Predicate, Refined, Value};
 use crate::primitive::{
     AtLeast, AtMost, CharPredicate, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
     DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed,
@@ -832,6 +832,14 @@ where
 ///
 /// `CAP_POLICY` has **no default**: every rule author must make an explicit
 /// boundedness decision.
+///
+/// # Field labels
+///
+/// Verin passes a field's label wherever it can, including to the rule of an
+/// item inside a collection. A reader may use the label only in error text:
+/// for the same input, [`Self::deserialize_raw`],
+/// [`Self::deserialize_raw_labeled`], and [`Self::deserialize_raw_field_label`]
+/// must either succeed with the same value or all fail.
 ///
 /// # Preserving identity
 ///
@@ -2771,6 +2779,81 @@ where
     }
 }
 
+// Only built-in collection rules can replace their raw reader with a seeded
+// one; a custom rule may decode a different wire representation.
+trait CollectionRule {}
+impl<const MIN: usize, const MAX: usize> CollectionRule for LenItems<MIN, MAX> {}
+impl<const MIN: usize, const MAX: usize> CollectionRule for LenEntries<MIN, MAX> {}
+impl CollectionRule for Distinct {}
+impl<C> CollectionRule for DistinctBy<C> {}
+impl<L: CollectionRule, R: CollectionRule> CollectionRule for And<L, R> {}
+
+/// Marker implemented by generated generic collection domains so
+/// [`SpecDispatch`] can delegate through their underlying [`Refined`] type.
+#[doc(hidden)]
+pub trait CollectionDomain: DomainType {}
+
+/// Seed mode that reads a checked collection with selected component modes.
+#[doc(hidden)]
+pub struct Collection<M>(PhantomData<M>);
+
+impl<'a, 'de, T, M> DeserializeSeed<'de> for LabeledItemSeed<'a, T, Collection<M>>
+where
+    T: CollectionDomain + DeserializeLabeled<'de>,
+    LabeledItemSeed<'a, Refined<T::Raw, T::Predicate>, Collection<M>>:
+        DeserializeSeed<'de, Value = Refined<T::Raw, T::Predicate>>,
+{
+    type Value = T;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<T, D::Error> {
+        LabeledItemSeed::<Refined<T::Raw, T::Predicate>, Collection<M>>::new(self.label)
+            .deserialize(d)
+            .map(T::from_refined)
+    }
+}
+
+impl<'a, 'de, T: Value, P, M> DeserializeSeed<'de>
+    for LabeledItemSeed<'a, Refined<Vec<T>, P>, Collection<M>>
+where
+    P: CollectionRule + DeserializeRule<'de, Vec<T>>,
+    P::Error: fmt::Debug,
+    LabeledItemSeed<'a, T, M>: DeserializeSeed<'de, Value = T>,
+{
+    type Value = Refined<Vec<T>, P>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_vec_with_policy_and_seed(
+            d,
+            P::CAP_POLICY,
+            self.label,
+            LabeledItemSeed::<T, M>::new(self.label),
+        )?;
+        check_field(raw, self.label)
+    }
+}
+
+impl<'a, 'de, K: Value + Ord, V: Value, P, Keys, Values> DeserializeSeed<'de>
+    for LabeledItemSeed<'a, Refined<BTreeMap<K, V>, P>, Collection<(Keys, Values)>>
+where
+    P: CollectionRule + DeserializeRule<'de, BTreeMap<K, V>>,
+    P::Error: fmt::Debug,
+    LabeledItemSeed<'a, K, Keys>: DeserializeSeed<'de, Value = K>,
+    LabeledItemSeed<'a, V, Values>: DeserializeSeed<'de, Value = V>,
+{
+    type Value = Refined<BTreeMap<K, V>, P>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_map_with_policy_and_seeds(
+            d,
+            P::CAP_POLICY,
+            self.label,
+            LabeledItemSeed::<K, Keys>::new(self.label),
+            LabeledItemSeed::<V, Values>::new(self.label),
+        )?;
+        check_field(raw, self.label)
+    }
+}
+
 // Reuse mode-pair dispatch for pairs and `Result` arms so one plain sibling
 // does not downgrade the other side's field label.
 impl<'a, 'de, T0, T1, M0, M1> DeserializeSeed<'de> for LabeledItemSeed<'a, (T0, T1), (M0, M1)>
@@ -2812,7 +2895,13 @@ trait MapMode {}
 impl<K, V> MapMode for (K, V) {}
 impl<Tail> MapMode for ViaKeys<Tail> {}
 
-impl<'a, 'de, T, M: MapMode> DeserializeSeed<'de> for LabeledItemSeed<'a, Option<T>, M>
+// Collection modes also pass through `Option` and `Vec`, but not `Box`, because
+// a downstream crate could implement `CollectionDomain` for `Box<Local>`.
+trait WrapperMode {}
+impl<M: MapMode> WrapperMode for M {}
+impl<M> WrapperMode for Collection<M> {}
+
+impl<'a, 'de, T, M: WrapperMode> DeserializeSeed<'de> for LabeledItemSeed<'a, Option<T>, M>
 where
     LabeledItemSeed<'a, T, M>: DeserializeSeed<'de, Value = T>,
 {
@@ -2836,7 +2925,7 @@ where
     }
 }
 
-impl<'a, 'de, T, M: MapMode> DeserializeSeed<'de> for LabeledItemSeed<'a, Vec<T>, M>
+impl<'a, 'de, T, M: WrapperMode> DeserializeSeed<'de> for LabeledItemSeed<'a, Vec<T>, M>
 where
     LabeledItemSeed<'a, T, M>: DeserializeSeed<'de, Value = T>,
 {
@@ -2956,6 +3045,82 @@ type NestedMap<'de, T> = OuterMap<'de, T, Labeled, OuterMap<'de, T, Plain, KeysO
 type MixedMap<'de, T> =
     MapDispatch<'de, T, Values, MapDispatch<'de, T, ViaValues, NestedMap<'de, T>>>;
 
+// A checked collection also implements `DeserializeLabeled`, which only labels
+// its own rule. Try seeded collection readers first for single and nested
+// collections before falling back to `DeserializeLabeled` and `MixedMap`.
+type NestedCollection<'de, T, M, Next> = MapDispatch<
+    'de,
+    T,
+    Collection<Collection<M>>,
+    MapDispatch<
+        'de,
+        T,
+        Collection<(Labeled, Collection<M>)>,
+        MapDispatch<
+            'de,
+            T,
+            Collection<(Plain, Collection<M>)>,
+            MapDispatch<
+                'de,
+                T,
+                (Labeled, Collection<M>),
+                MapDispatch<'de, T, (Plain, Collection<M>), Next>,
+            >,
+        >,
+    >,
+>;
+
+type FieldDispatch<'de, T> = NestedCollection<
+    'de,
+    T,
+    Labeled,
+    NestedCollection<
+        'de,
+        T,
+        (Labeled, Labeled),
+        NestedCollection<'de, T, Values, NestedCollection<'de, T, Keys, SingleCollection<'de, T>>>,
+    >,
+>;
+
+type SingleCollection<'de, T> = MapDispatch<
+    'de,
+    T,
+    Collection<Labeled>,
+    MapDispatch<
+        'de,
+        T,
+        Collection<(Labeled, Labeled)>,
+        PlainMaps<
+            'de,
+            T,
+            Labeled,
+            MapDispatch<
+                'de,
+                T,
+                Collection<Values>,
+                PlainMaps<
+                    'de,
+                    T,
+                    Plain,
+                    MapDispatch<
+                        'de,
+                        T,
+                        Collection<Keys>,
+                        MapDispatch<'de, T, Labeled, MixedMap<'de, T>>,
+                    >,
+                >,
+            >,
+        >,
+    >,
+>;
+
+type PlainMaps<'de, T, Key, Next> = MapDispatch<
+    'de,
+    T,
+    Collection<(Key, Values)>,
+    MapDispatch<'de, T, Collection<(Key, Keys)>, Next>,
+>;
+
 impl<'de, T, Mode, Next> core::ops::Index<()> for MapDispatch<'de, T, Mode, Next>
 where
     for<'a> LabeledItemSeed<'a, T, Mode>: DeserializeSeed<'de, Value = T>,
@@ -2973,10 +3138,10 @@ where
 ///
 /// Indexing `carrier[()]` resolves through the `Index` and `Deref` lang items
 /// rather than method lookup, so traits imported in caller scope cannot hijack
-/// or shadow specialization steps. The chain tries [`DeserializeLabeled`], then
-/// mixed-map seeds, then plain `serde::Deserialize`.
+/// or shadow specialization steps. The chain tries seeded collection readers,
+/// [`DeserializeLabeled`], mixed-map seeds, then plain `serde::Deserialize`.
 #[doc(hidden)]
-pub struct SpecDispatch<'de, T>(MixedMap<'de, T>);
+pub struct SpecDispatch<'de, T>(FieldDispatch<'de, T>);
 
 trait DispatchChain {
     const NEW: Self;
@@ -2996,7 +3161,7 @@ impl<T> SpecDispatch<'_, T> {
     #[inline]
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
-        Self(MixedMap::NEW)
+        Self(FieldDispatch::NEW)
     }
 
     /// Construct a dispatch carrier for the field borrowed by `_field`,
@@ -3006,15 +3171,6 @@ impl<T> SpecDispatch<'_, T> {
     #[inline]
     pub const fn of_field<M>(_field: fn(&M) -> &T) -> Self {
         Self::new()
-    }
-}
-
-impl<'de, T: DeserializeLabeled<'de>> core::ops::Index<()> for SpecDispatch<'de, T> {
-    type Output = NewSeed<T, Labeled>;
-
-    #[inline]
-    fn index(&self, (): ()) -> &Self::Output {
-        &(new_seed::<T, Labeled> as NewSeed<T, Labeled>)
     }
 }
 
@@ -3061,7 +3217,7 @@ impl<'de, T> SpecDispatch<'de, T> {
 }
 
 impl<'de, T> core::ops::Deref for SpecDispatch<'de, T> {
-    type Target = MixedMap<'de, T>;
+    type Target = FieldDispatch<'de, T>;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
@@ -3176,7 +3332,7 @@ where
             self.label,
             self.item,
         )?;
-        check_field::<_, P, _>(raw, self.label)
+        check_field::<_, P, _>(raw, self.label).map(Refined::into_inner)
     }
 }
 
@@ -3219,20 +3375,18 @@ where
             self.key,
             self.value,
         )?;
-        check_field::<_, P, _>(raw, self.label)
+        check_field::<_, P, _>(raw, self.label).map(Refined::into_inner)
     }
 }
 
-fn check_field<T, P, E>(raw: T, label: FieldLabel<'_>) -> Result<T, E>
+fn check_field<T, P, E>(raw: T, label: FieldLabel<'_>) -> Result<Refined<T, P>, E>
 where
     T: Value,
     P: Predicate<T>,
     P::Error: fmt::Debug,
     E: de::Error,
 {
-    Refined::<T, P>::try_new(raw)
-        .map(Refined::into_inner)
-        .map_err(|err| label.format_err(format_args!("{err:?}")))
+    Refined::<T, P>::try_new(raw).map_err(|err| label.format_err(format_args!("{err:?}")))
 }
 
 #[cfg(test)]

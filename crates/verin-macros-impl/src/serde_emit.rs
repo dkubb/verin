@@ -463,6 +463,9 @@ pub(crate) fn emit_refined_serde_with_generics(
                     }
                 }
 
+                impl #impl_generics ::verin::__private::CollectionDomain for #self_ref #ty_generics
+                #path_where {}
+
                 impl #impl_generics ::verin::__private::MapValuePath for #self_ref #ty_generics
                 #path_where
                 {
