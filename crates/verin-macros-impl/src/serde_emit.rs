@@ -110,29 +110,17 @@ pub(crate) fn emit_delegated_wire_injective(
     TokenStream::new()
 }
 
-/// Emit `impl verin::WireKeyPreserving<Elem> for Checker` when a
+/// Emit `impl verin::WireKeyPreserving<Elem> for #checker::Checker<Owner>` when a
 /// `distinct_by(..., wire_key_preserving)` domain explicitly opts into `serde`.
 #[cfg(feature = "serde")]
-pub(crate) fn emit_wire_key_preserving(
-    checker: &Ident,
-    generics: &syn::Generics,
-    elem_ty: &Type,
-    struct_extra_where: &[TokenStream],
-) -> TokenStream {
-    let (impl_generics, _, base_where) = generics.split_for_impl();
-    let where_clause = crate::extend_where_clause(base_where, struct_extra_where);
+pub(crate) fn emit_wire_key_preserving(checker: &Ident) -> TokenStream {
     quote! {
-        impl #impl_generics ::verin::WireKeyPreserving<#elem_ty> for #checker #where_clause {}
+        impl<Owner: #checker::Key<Elem>, Elem: ::verin::Value> ::verin::WireKeyPreserving<Elem> for #checker::Checker<Owner> {}
     }
 }
 
 #[cfg(not(feature = "serde"))]
-pub(crate) fn emit_wire_key_preserving(
-    _checker: &Ident,
-    _generics: &syn::Generics,
-    _elem_ty: &Type,
-    _struct_extra_where: &[TokenStream],
-) -> TokenStream {
+pub(crate) fn emit_wire_key_preserving(_checker: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
@@ -1390,26 +1378,16 @@ mod tests {
         #[test]
         fn emits_wire_key_preserving_impl_according_to_feature() {
             let checker = format_ident!("__VerinDistinctItems");
-            let no_gen = syn::Generics::default();
-            let gen_t: syn::Generics = syn::parse_quote!(<T>);
-            let elem_ty: syn::Type = syn::parse_quote!(LineItem);
-            let gen_elem: syn::Type = syn::parse_quote!(T);
-            let rendered = emit_wire_key_preserving(&checker, &no_gen, &elem_ty, &[]).to_string();
-            let generic = emit_wire_key_preserving(&checker, &gen_t, &gen_elem, &[]).to_string();
+            let rendered = emit_wire_key_preserving(&checker).to_string();
             #[cfg(feature = "serde")]
             {
-                assert!(
-                    rendered.contains("WireKeyPreserving < LineItem > for __VerinDistinctItems")
-                );
-                assert!(generic.contains(
-                    "impl < T > :: verin :: WireKeyPreserving < T > for __VerinDistinctItems"
+                assert!(rendered.contains("Owner : __VerinDistinctItems :: Key < Elem >"));
+                assert!(rendered.contains(
+                    "WireKeyPreserving < Elem > for __VerinDistinctItems :: Checker < Owner >"
                 ));
             }
             #[cfg(not(feature = "serde"))]
-            {
-                assert_eq!(rendered, "");
-                assert_eq!(generic, "");
-            }
+            assert_eq!(rendered, "");
         }
     }
 
@@ -1904,38 +1882,34 @@ mod proptests {
 
         use super::super::emit_wire_key_preserving;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn emits_wire_key_preserving_for_any_checker() {
+            use proptest::test_runner::{Config, TestRunner};
+            let mut runner = TestRunner::new(Config {
                 cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn emits_wire_key_preserving_for_any_checker_and_elem(suffix in 1u32..1000u32) {
-                let checker = format_ident!("__VerinDistinct{suffix}");
-                let no_gen = syn::Generics::default();
-                let gen_t: syn::Generics = syn::parse_quote!(<T>);
-                let elem_id = format_ident!("Elem{suffix}");
-                let elem_ty: syn::Type = syn::parse_quote!(#elem_id);
-                let gen_elem: syn::Type = syn::parse_quote!(T);
-                let rendered =
-                    emit_wire_key_preserving(&checker, &no_gen, &elem_ty, &[]).to_string();
-                let generic =
-                    emit_wire_key_preserving(&checker, &gen_t, &gen_elem, &[]).to_string();
-                #[cfg(feature = "serde")]
-                {
-                    let expected = format!("WireKeyPreserving < {elem_id} > for {checker}");
-                    let expected_gen = format!("impl < T > :: verin :: WireKeyPreserving < T > for {checker}");
-                    prop_assert!(rendered.contains(&expected));
-                    prop_assert!(generic.contains(&expected_gen));
-                }
-                #[cfg(not(feature = "serde"))]
-                {
+                ..Config::default()
+            });
+            runner
+                .run(&(1u32..1000), |suffix| {
+                    let checker = format_ident!("__VerinDistinct{suffix}");
+                    let rendered = emit_wire_key_preserving(&checker).to_string();
+                    #[cfg(feature = "serde")]
+                    {
+                        let bound = format!("Owner : {checker} :: Key < Elem >");
+                        let expected = format!(
+                            "WireKeyPreserving < Elem > for {checker} :: Checker < Owner >"
+                        );
+                        prop_assert!(rendered.contains(&bound));
+                        prop_assert!(rendered.contains(&expected));
+                    }
+                    #[cfg(not(feature = "serde"))]
                     prop_assert!(rendered.is_empty());
-                    prop_assert!(generic.is_empty());
-                }
-            }
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 

@@ -485,60 +485,76 @@ fn build_distinct_tokens(
     match distinct {
         VecDistinct::Ord => quote! { ::verin::Distinct },
         VecDistinct::By { key_fn, wire_key_preserving } => {
-            let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
             let mut key_reserved = std::collections::BTreeSet::new();
             key_reserved.insert(crate::unraw_ident(name));
             crate::collect_generics_idents(generics, &mut key_reserved);
             crate::verus_emit::collect_token_idents(quote!(#elem_ty), &mut key_reserved);
-            crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
+            crate::verus_emit::collect_token_idents(quote!(#key_fn), &mut key_reserved);
             let checker_ident = crate::fresh_hygienic_ident(
                 &format!("__VerinDistinct{}", crate::unraw_ident(name)),
                 &key_reserved,
             );
             let owner = crate::owner_binding(name, Span::mixed_site());
             let owner_mask = crate::emit_local_masks(&[&owner]);
-            let (impl_generics, _, base_where) = generics.split_for_impl();
+            let (self_alias_def, self_ref) =
+                crate::emit_generic_self_alias(name, generics, &key_reserved);
+            let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
             let where_clause = crate::extend_where_clause(base_where, struct_extra);
             let wire_key_impl = if *wire_key_preserving {
-                emit.serde.apply(emit_wire_key_preserving(
-                    &checker_ident,
-                    generics,
-                    elem_ty,
-                    struct_extra,
-                ))
+                emit.serde.apply(emit_wire_key_preserving(&checker_ident))
             } else {
                 TokenStream::new()
             };
             helper_items.push(quote! {
                 #[doc(hidden)]
-                #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy)]
-                #[allow(clippy::exhaustive_structs)]
-                #vis struct #checker_ident;
+                // Keep helper type and trait names out of caller bounds, including macro expansions.
+                #vis mod #checker_ident {
+                    pub struct Checker<Owner>(::core::marker::PhantomData<fn() -> Owner>);
 
-                #allow_dep
-                const _: () = {
-                    #owner_mask
+                    pub trait Key<Elem> {
+                        fn check(items: &[Elem]) -> ::core::result::Result<(), ::verin::DuplicateError>;
+                        fn check_last(items: &[Elem]) -> ::core::result::Result<(), ::verin::DuplicateError>;
+                    }
 
-                    impl #impl_generics ::verin::DistinctChecker<#elem_ty> for #checker_ident #where_clause {
+                    impl<Owner: Key<Elem>, Elem> ::verin::DistinctChecker<Elem> for Checker<Owner> {
                         #[inline]
-                        fn check_distinct(
-                            #owner: &[#elem_ty],
-                        ) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                            ::verin::check_distinct_by(#owner, #resolved_key_fn)
+                        fn check_distinct(items: &[Elem]) -> ::core::result::Result<(), ::verin::DuplicateError> {
+                            Owner::check(items)
                         }
 
                         #[inline]
-                        fn check_distinct_last(
+                        fn check_distinct_last(items: &[Elem]) -> ::core::result::Result<(), ::verin::DuplicateError> {
+                            Owner::check_last(items)
+                        }
+                    }
+                }
+
+                #allow_dep
+                const _: () = {
+                    #self_alias_def
+                    #owner_mask
+
+                    // Self in caller bounds and key_fn denotes the instantiated domain.
+                    impl #impl_generics #checker_ident::Key<#elem_ty> for #self_ref #ty_generics #where_clause {
+                        #[inline]
+                        fn check(
                             #owner: &[#elem_ty],
                         ) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                            ::verin::check_distinct_last_by(#owner, #resolved_key_fn)
+                            ::verin::check_distinct_by(#owner, #key_fn)
+                        }
+
+                        #[inline]
+                        fn check_last(
+                            #owner: &[#elem_ty],
+                        ) -> ::core::result::Result<(), ::verin::DuplicateError> {
+                            ::verin::check_distinct_last_by(#owner, #key_fn)
                         }
                     }
                 };
 
                 #wire_key_impl
             });
-            quote! { ::verin::DistinctBy<#checker_ident> }
+            quote! { ::verin::DistinctBy<#checker_ident::Checker<Self>> }
         }
     }
 }
@@ -627,7 +643,6 @@ fn expand_vec_domain(
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     if collapsed_distinct && let Some(VecDistinct::By { key_fn, .. }) = raw_distinct {
-        let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
         helper_items.push(quote! {
             #allow_dep
             const _: () = {
@@ -637,7 +652,7 @@ fn expand_vec_domain(
                     for #self_ref #ty_generics #struct_where
                 {
                     fn __verin_check_fields() {
-                        let _ = ::verin::check_distinct_by::<#elem_ty, _, _>(&[], #resolved_key_fn);
+                        let _ = ::verin::check_distinct_by::<#elem_ty, _, _>(&[], #key_fn);
                     }
                 }
             };

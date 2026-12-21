@@ -3856,3 +3856,225 @@ mod map_length_limits {
         }
     }
 }
+
+mod collection_keys {
+    use proptest::test_runner::{Config, TestRunner};
+    use verin::{DomainType, Predicate};
+
+    type Row = (u8, u8);
+    type Items<T> = Vec<T>;
+
+    struct Checker;
+    macro_rules! hidden {
+        () => {
+            Checker
+        };
+    }
+    trait Bound<M> {}
+    impl Bound<Checker> for Row {}
+
+    trait Key<Owner> {
+        fn key(&self) -> &u8;
+    }
+
+    impl<Owner> Key<Owner> for Row {
+        fn key(&self) -> &u8 {
+            if std::any::type_name::<Owner>() == std::any::type_name::<Bounded<Row>>() {
+                &self.0
+            } else {
+                &self.1
+            }
+        }
+    }
+
+    #[verin::domain(len(1..=2), distinct_by(T::key, wire_key_preserving), no_proptest)]
+    struct Bounded<T>(Vec<T>)
+    where
+        T: Key<Self>;
+
+    #[verin::domain(distinct_by(<T as Key<Self>>::key, wire_key_preserving), no_proptest)]
+    struct Aliased<T: Key<Self> + Bound<hidden!()>>(Items<T>);
+
+    trait Source {
+        type Item;
+    }
+
+    struct Rows;
+    impl Source for Rows {
+        type Item = Row;
+    }
+
+    #[verin::domain(distinct_by(Self::key), no_proptest)]
+    struct Projected<T: Source<Item = Row>>(Vec<T::Item>);
+
+    impl<T: Source<Item = Row>> Projected<T> {
+        fn key(row: &Row) -> &u8 {
+            &row.1
+        }
+    }
+
+    trait Project {
+        fn key<T>(row: &(u8, u8, T)) -> &u8;
+    }
+
+    #[verin::domain(distinct_by(<Self as Project>::key, wire_key_preserving), no_proptest)]
+    struct Defaulted<T: verin::Value = u8>(Vec<(u8, u8, T)>);
+
+    impl<F: verin::Value> Project for Defaulted<F> {
+        fn key<T>(row: &(u8, u8, T)) -> &u8 {
+            if size_of::<F>() == 1 { &row.0 } else { &row.1 }
+        }
+    }
+
+    #[verin::domain(len(0..=1), distinct_by(<Self as Project>::key), no_proptest)]
+    struct Single<T: verin::Value>(Vec<(u8, u8, T)>);
+
+    #[verin::domain(len(0..=1), distinct_by(<Named<T> as Project>::key), no_proptest)]
+    struct Named<T: verin::Value>(Vec<(u8, u8, T)>);
+
+    impl<F: verin::Value> Project for Single<F> {
+        fn key<T>(row: &(u8, u8, T)) -> &u8 {
+            &row.0
+        }
+    }
+
+    impl<F: verin::Value> Project for Named<F> {
+        fn key<T>(row: &(u8, u8, T)) -> &u8 {
+            &row.0
+        }
+    }
+
+    fn check_pair(a: Row, b: Row) {
+        macro_rules! check {
+            ($domain:ty, $error:ident, $left:expr, $right:expr, $duplicate:expr) => {{
+                type D = $domain;
+                let raw = vec![$left, $right];
+                let expected = $duplicate.then_some($error::Duplicate { index: 1 });
+                assert_eq!(D::try_new(raw.clone()).err(), expected);
+                assert_eq!(<D as DomainType>::try_new(raw.clone()).err(), expected);
+                assert_eq!(D::try_from(raw.clone()).err(), expected);
+                assert_eq!(<D as DomainType>::Predicate::check(&raw).is_err(), $duplicate);
+                #[cfg(feature = "serde")]
+                {
+                    let json = serde_json::to_string(&raw).unwrap();
+                    assert_eq!(serde_json::from_str::<D>(&json).is_err(), $duplicate);
+                }
+                let mut rows = D::try_new(vec![$left]).unwrap();
+                assert_eq!(rows.try_push($right).err(), expected);
+                assert_eq!(rows.into_inner(), if $duplicate { vec![$left] } else { raw });
+            }};
+        }
+        assert_eq!(<Row as Key<Bounded<Row>>>::key(&a), &a.0);
+        check!(Bounded<Row>, BoundedError, a, b, a.0 == b.0);
+        check!(Aliased<Row>, AliasedError, a, b, a.1 == b.1);
+        check!(Defaulted<u16>, DefaultedError, (a.0, a.1, 0u16), (b.0, b.1, 0u16), a.1 == b.1);
+        let mut rows = Projected::<Rows>::try_new(vec![a]).unwrap();
+        assert_eq!(rows.try_push(b).is_err(), a.1 == b.1);
+        assert_eq!(rows.into_inner(), if a.1 == b.1 { vec![a] } else { vec![a, b] });
+    }
+
+    mod tests {
+        #[cfg(feature = "proptest")]
+        mod arbitrary {
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+            trait Key<Owner> {
+                fn key(&self) -> &u8;
+            }
+
+            #[verin::domain(len(2..=2), distinct_by(T::key), no_serde, no_schemars)]
+            #[derive(Debug)]
+            struct Batch<T: verin::Value + Key<Self>>(Vec<T>);
+
+            #[verin::domain(len(2..=2), distinct_by(T::key), no_serde, no_schemars)]
+            #[derive(Debug)]
+            struct Named<T: verin::Value + Key<Named<T>>>(Vec<T>);
+
+            impl<Owner> Key<Owner> for [u8; 1] {
+                fn key(&self) -> &u8 {
+                    let owner = std::any::type_name::<Owner>();
+                    if owner == std::any::type_name::<Batch<Self>>()
+                        || owner == std::any::type_name::<Named<Self>>()
+                    {
+                        &self[0]
+                    } else {
+                        &0
+                    }
+                }
+            }
+
+            #[test]
+            fn draws_distinct_bytes_for_declared_owner() {
+                type Byte = [u8; 1];
+                let runner = || {
+                    TestRunner::new(Config {
+                        cases: 1,
+                        // Replay the same draws for both owners.
+                        rng_seed: RngSeed::Fixed(818_491),
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    })
+                };
+                let batch = any::<Batch<Byte>>().new_tree(&mut runner()).unwrap().current();
+                let named = any::<Named<Byte>>().new_tree(&mut runner()).unwrap().current();
+                let rows = batch.into_inner();
+                assert_eq!(rows.len(), 2);
+                assert_ne!(rows[0], rows[1]);
+                assert_eq!(rows, named.into_inner());
+            }
+        }
+
+        mod try_push {
+            use super::super::{Named, Single};
+
+            #[test]
+            fn singleton_keeps_owner_arguments() {
+                let mut single = Single::<u16>::try_new(vec![]).unwrap();
+                let mut named = Named::<u16>::try_new(vec![]).unwrap();
+                for (row, expected) in [((1, 2, 3), true), ((4, 5, 6), false)] {
+                    assert_eq!(single.try_push(row).is_ok(), expected);
+                    assert_eq!(named.try_push(row).is_ok(), expected);
+                }
+                assert_eq!(single.as_inner(), &[(1, 2, 3)]);
+                assert_eq!(single.as_inner(), named.as_inner());
+            }
+
+            #[test]
+            fn compares_both_columns_and_preserves_rejected_state() {
+                let rows = [(0, 0), (0, 1), (1, 0), (1, 1)];
+                for a in rows {
+                    for b in rows {
+                        super::super::check_pair(a, b);
+                    }
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod try_push {
+            use super::super::{Config, TestRunner, check_pair};
+
+            #[test]
+            fn checks_declared_owner() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(0u8..4, 0u8..4, 0u8..4, 0u8..4), |(a, b, c, d)| {
+                        check_pair((a, b), (c, d));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
