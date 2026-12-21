@@ -757,8 +757,18 @@ fn git_tree_id_mixed_width_ord_parity() {
 
 struct ModeCheckingSerializer {
     human_readable: bool,
-    saw_map: bool,
-    saw_struct: bool,
+    // Compare the calls made by the reference and port in each mode.
+    tokens: Vec<Token>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Map(Option<usize>),
+    Struct(&'static str, usize),
+    Key(serde_json::Value),
+    Value(serde_json::Value),
+    Field(&'static str, serde_json::Value),
+    End,
 }
 
 #[derive(Debug)]
@@ -779,14 +789,16 @@ struct MapRec<'a>(&'a mut ModeCheckingSerializer);
 impl serde::ser::SerializeMap for MapRec<'_> {
     type Ok = ();
     type Error = SerErr;
-    fn serialize_key<T: ?Sized + serde::Serialize>(&mut self, _key: &T) -> Result<(), SerErr> {
+    fn serialize_key<T: ?Sized + serde::Serialize>(&mut self, key: &T) -> Result<(), SerErr> {
+        self.0.tokens.push(Token::Key(serde_json::to_value(key).unwrap()));
         Ok(())
     }
-    fn serialize_value<T: ?Sized + serde::Serialize>(&mut self, _value: &T) -> Result<(), SerErr> {
+    fn serialize_value<T: ?Sized + serde::Serialize>(&mut self, value: &T) -> Result<(), SerErr> {
+        self.0.tokens.push(Token::Value(serde_json::to_value(value).unwrap()));
         Ok(())
     }
     fn end(self) -> Result<(), SerErr> {
-        self.0.saw_map = true;
+        self.0.tokens.push(Token::End);
         Ok(())
     }
 }
@@ -797,13 +809,14 @@ impl serde::ser::SerializeStruct for StructRec<'_> {
     type Error = SerErr;
     fn serialize_field<T: ?Sized + serde::Serialize>(
         &mut self,
-        _key: &'static str,
-        _value: &T,
+        key: &'static str,
+        value: &T,
     ) -> Result<(), SerErr> {
+        self.0.tokens.push(Token::Field(key, serde_json::to_value(value).unwrap()));
         Ok(())
     }
     fn end(self) -> Result<(), SerErr> {
-        self.0.saw_struct = true;
+        self.0.tokens.push(Token::End);
         Ok(())
     }
 }
@@ -822,20 +835,16 @@ impl<'a> serde::Serializer for &'a mut ModeCheckingSerializer {
     fn is_human_readable(&self) -> bool {
         self.human_readable
     }
-    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, SerErr> {
-        if !self.human_readable {
-            return Err(SerErr("expected struct".to_owned()));
-        }
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, SerErr> {
+        self.tokens.push(Token::Map(len));
         Ok(MapRec(self))
     }
     fn serialize_struct(
         self,
-        _name: &'static str,
-        _len: usize,
+        name: &'static str,
+        len: usize,
     ) -> Result<Self::SerializeStruct, SerErr> {
-        if self.human_readable {
-            return Err(SerErr("expected map".to_owned()));
-        }
+        self.tokens.push(Token::Struct(name, len));
         Ok(StructRec(self))
     }
     fn serialize_bool(self, _: bool) -> Result<(), SerErr> {
@@ -949,22 +958,64 @@ impl<'a> serde::Serializer for &'a mut ModeCheckingSerializer {
     }
 }
 
-#[test]
-fn edit_span_map_serializer_parity() {
-    let v_span = verin_ref::EditSpan::try_new(4, 6).unwrap();
-    let s_span = standalone::EditSpan::try_new(4, 6).unwrap();
+mod serialize {
+    use super::{ModeCheckingSerializer, Token, standalone, verin_ref};
+    use proptest::test_runner::{Config, TestRunner};
+    use serde::Serialize;
+    use serde_json::json;
 
-    for human_readable in [true, false] {
-        let mut ser_v =
-            ModeCheckingSerializer { human_readable, saw_map: false, saw_struct: false };
-        let mut ser_s =
-            ModeCheckingSerializer { human_readable, saw_map: false, saw_struct: false };
-        serde::Serialize::serialize(&v_span, &mut ser_v).unwrap();
-        serde::Serialize::serialize(&s_span, &mut ser_s).unwrap();
-        assert_eq!(ser_v.saw_map, human_readable);
-        assert_eq!(ser_s.saw_map, human_readable);
-        assert_eq!(ser_v.saw_struct, !human_readable);
-        assert_eq!(ser_s.saw_struct, !human_readable);
+    fn runner() -> TestRunner {
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    fn record(value: &impl Serialize, human_readable: bool) -> Vec<Token> {
+        let mut serializer = ModeCheckingSerializer { human_readable, tokens: Vec::new() };
+        value.serialize(&mut serializer).unwrap();
+        serializer.tokens
+    }
+
+    fn span(start: usize, end: usize) {
+        let reference = verin_ref::EditSpan::try_new(start, end).unwrap();
+        let port = standalone::EditSpan::try_new(start, end).unwrap();
+        let map = [
+            Token::Map(Some(2)),
+            Token::Key(json!("start")),
+            Token::Value(json!(start)),
+            Token::Key(json!("end")),
+            Token::Value(json!(end)),
+            Token::End,
+        ];
+        let compact = [
+            Token::Struct("EditSpan", 2),
+            Token::Field("start", json!(start)),
+            Token::Field("end", json!(end)),
+            Token::End,
+        ];
+        assert_eq!(record(&reference, true), map);
+        assert_eq!(record(&port, true), map);
+        assert_eq!(record(&reference, false), compact);
+        assert_eq!(record(&port, false), compact);
+    }
+
+    #[test]
+    fn span_modes_and_fields() {
+        span(4, 6);
+    }
+
+    #[test]
+    fn span_preserves_both_endpoints() {
+        runner()
+            .run(&(0..=usize::MAX / 2, 1..=usize::MAX / 2), |(start, width)| {
+                span(start, start + width);
+                Ok(())
+            })
+            .unwrap();
     }
 }
 
