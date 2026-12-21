@@ -1088,6 +1088,7 @@ pub(crate) struct StrPlan {
     empty: Option<BuiltinVariantKey>,
     min_bytes: usize,
     max_bytes: usize,
+    min_chars: usize,
     alphabet: verin_core::CharSet,
 }
 
@@ -1123,6 +1124,7 @@ impl StrPlan {
             empty: None,
             min_bytes: 0,
             max_bytes: usize::MAX,
+            min_chars: 0,
             alphabet: verin_core::CharSet::ANY,
         };
         plan.record(first);
@@ -1140,6 +1142,12 @@ impl StrPlan {
                 StrPredSpec::NonEmpty if plan.empty.is_some() => continue,
                 StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
                     if lo <= hi && *lo <= plan.min_bytes && *hi >= plan.max_bytes =>
+                {
+                    continue;
+                }
+                // Every UTF-8 scalar occupies 1..=4 bytes, so a byte range implies a char-count range.
+                StrPredSpec::Chars(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
+                    if lo <= hi && *lo <= plan.min_chars && *hi >= plan.max_bytes =>
                 {
                     continue;
                 }
@@ -1173,6 +1181,7 @@ impl StrPlan {
             StrPredSpec::NormalRelativePath | StrPredSpec::NonEmpty => {
                 self.empty.get_or_insert(BuiltinVariantKey::Empty);
                 self.min_bytes = self.min_bytes.max(1);
+                self.min_chars = self.min_chars.max(1);
             }
             StrPredSpec::Chars(lo, hi) => {
                 let min = lo.lit_value().unwrap_or(0);
@@ -1184,13 +1193,16 @@ impl StrPlan {
                     self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX).saturating_mul(4));
             }
             StrPredSpec::Bytes(lo, hi) => {
+                self.min_chars = self.min_chars.max(lo.lit_value().unwrap_or(0).div_ceil(4));
                 if lo.lit_value().is_some_and(|min| min > 0) {
                     self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
                 }
                 self.max_bytes = self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX));
             }
             StrPredSpec::BytesEither(pair) => {
-                if pair.first().min(pair.second()) > 0 {
+                let min = pair.first().min(pair.second());
+                self.min_chars = self.min_chars.max(min.div_ceil(4));
+                if min > 0 {
                     self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
                 }
                 self.max_bytes = self.max_bytes.min(pair.first().max(pair.second()));
@@ -2187,6 +2199,24 @@ fn check_path_special() {
     }
 }
 
+/// Every UTF-8 string of `len` bytes contains `len.div_ceil(4)..=len` chars.
+#[cfg(test)]
+fn check_counts_in_bytes(n: usize) {
+    let (long, short) = (4 * n, 4 * n - 1);
+    let ranges = [(1, long), (n, long), (n + 1, long), (n, short), (2, 1)];
+    for (lo, hi) in ranges.into_iter().chain([(n, long + 1), (n + 1, long + 1)]) {
+        let chars = [StrPredSpec::chars_lit(lo, hi)];
+        let fits = |len: usize| (len.div_ceil(4)..=len).all(|count| (lo..=hi).contains(&count));
+        let exact = StrPlan::new(&StrPredSpec::bytes_lit(long, long), &chars, false);
+        assert_eq!(exact.rest.is_empty(), fits(long));
+        for other in [short, long + 1] {
+            let pair = crate::bounds::DistinctPair::try_new(long, other).unwrap();
+            let either = StrPlan::new(&StrPredSpec::BytesEither(pair), &chars, false);
+            assert_eq!(either.rest.is_empty(), fits(long) && fits(other));
+        }
+    }
+}
+
 #[cfg(test)]
 fn check_string_errors(n: usize, extra: char) {
     use CharAtom::{AsciiDigit, Literal};
@@ -2200,6 +2230,7 @@ fn check_string_errors(n: usize, extra: char) {
         assert_eq!(plan.rest.is_empty(), samples.iter().all(|s| (min..=max).contains(&s.len())));
     }
 
+    check_counts_in_bytes(n);
     for (min, empty) in [(0, true), (n, false)] {
         let bytes = StrPredSpec::bytes_lit(min, widest);
         assert_eq!(StrPlan::new(&bytes, &[NormalRelativePath], false).emits_empty(), empty);

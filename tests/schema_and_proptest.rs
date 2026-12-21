@@ -6029,6 +6029,37 @@ mod string_error_reachability {
         }
     }
 
+    #[verin::domain(bytes(2 | 4), chars(1..=4))]
+    #[derive(Debug)]
+    struct Token(String);
+
+    #[verin::domain(bytes(2 | 4), chars(2..=4))]
+    #[derive(Debug)]
+    struct Pair(String);
+
+    #[test]
+    fn earlier_byte_lengths_bound_reachable_char_counts() {
+        for raw in ["", "a", "é", "ab", "猫", "🦀", "éé", "abcd", "abcde"] {
+            let valid = matches!(raw.len(), 2 | 4);
+            match Token::try_from(raw) {
+                Ok(_) => assert!(valid),
+                Err(TokenError::ByteLen { actual }) => {
+                    assert_eq!((actual, valid), (raw.len(), false));
+                }
+            }
+            // Schema keeps the byte length bounds 2..=4 from the written specification.
+            assert_eq!(Token::schema().denotes_str(raw), (2..=4).contains(&raw.len()));
+            match Pair::try_from(raw) {
+                Ok(_) => assert!(matches!(raw, "ab" | "éé" | "abcd")),
+                Err(PairError::ByteLen { .. }) => assert!(!valid),
+                Err(PairError::CharLen { actual }) => {
+                    assert!(actual < 2);
+                    assert_eq!((raw.chars().count(), valid), (actual, true));
+                }
+            }
+        }
+    }
+
     #[verin::domain(non_empty, chars(0..=1), bytes(1..=4))]
     #[derive(Debug)]
     struct Scalar(String);
