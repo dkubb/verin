@@ -1814,8 +1814,16 @@ where
 #[cfg(feature = "url")]
 fn http_url_raw_strategy() -> BoxedStrategy<url::Url> {
     let scheme = proptest::sample::select(alloc::vec!["http", "https"]);
-    let host =
-        proptest::sample::select(alloc::vec!["a.io", "example.com", "api.service-1.example.org"]);
+    let host = proptest::sample::select(alloc::vec![
+        "a.io",
+        "example.com",
+        "api.service-1.example.org",
+        "foo.example",
+        "127.0.0.1",
+        "[::1]",
+    ]);
+    let port = proptest::sample::select(alloc::vec!["", "", ":8080", ":65535"]);
+    let query = proptest::sample::select(alloc::vec!["", "", "?a=b", "?x=1&y=2"]);
     let seg_chars: Vec<char> = ('a'..='z').chain('0'..='9').chain(['-', '_']).collect();
     let seg = proptest::collection::vec(proptest::sample::select(seg_chars), 1..=8)
         .prop_map(|cs| cs.into_iter().collect::<String>());
@@ -1827,10 +1835,12 @@ fn http_url_raw_strategy() -> BoxedStrategy<url::Url> {
             out.push_str(&segs.join("/"));
             out
         }),
+        1 => (1..=2000usize).prop_map(|len| alloc::format!("/{}", "x".repeat(len))),
     ];
-    (scheme, host, path)
-        .prop_filter_map("admissible raw http url", |(sc, h, p)| {
-            let raw = alloc::format!("{sc}://{h}{p}");
+    // Even the longest authority, path, and query stay within the 2,048-byte cap.
+    (scheme, host, port, path, query)
+        .prop_filter_map("admissible raw http url", |(sc, h, port, p, q)| {
+            let raw = alloc::format!("{sc}://{h}{port}{p}{q}");
             crate::boundary::url::parse_http_url(&raw).ok().map(Refined::into_inner)
         })
         .boxed()
@@ -3274,6 +3284,64 @@ where
 mod test_support {
     // Fixed tests replay the same draws. Properties vary the seed for each check.
     pub mod sampling {
+        #[cfg(feature = "url")]
+        pub fn url_path_shrinks(seed: u64) -> usize {
+            use super::super::http_url_strategy;
+            use super::UrlDom;
+
+            let fails = |url: &UrlDom| url.as_inner().path().split('/').any(|s| s.len() >= 9);
+            let mut r = runner(seed);
+            let strategy = http_url_strategy::<UrlDom>();
+            let mut long = 0;
+            for _ in 0..64 {
+                let mut tree = strategy.new_tree(&mut r).unwrap();
+                if !fails(&tree.current()) {
+                    continue;
+                }
+                long += 1;
+                let mut more = tree.simplify();
+                while more {
+                    more = if fails(&tree.current()) { tree.simplify() } else { tree.complicate() };
+                }
+                assert_eq!(tree.current().as_inner().path(), "/xxxxxxxxx");
+            }
+            long
+        }
+
+        #[cfg(feature = "url")]
+        pub fn url_shapes(seed: u64) {
+            use super::super::http_url_strategy;
+            use super::UrlDom;
+
+            let mut r = runner(seed);
+            let strategy = http_url_strategy::<UrlDom>();
+            let mut ports = BTreeSet::new();
+            let mut queries = BTreeSet::new();
+            let mut hosts = BTreeSet::new();
+            let mut short = 0;
+            let mut longest = 0;
+            for _ in 0..256 {
+                let url = strategy.new_tree(&mut r).unwrap().current().into_inner();
+                let raw = url.as_str();
+                assert_eq!(url::Url::parse(raw).unwrap().as_str(), raw);
+                assert_eq!(url.username(), "");
+                assert!(url.password().is_none());
+                assert!(url.fragment().is_none());
+                assert!(raw.len() <= 2048);
+                short += usize::from(raw.len() <= 64);
+                longest = longest.max(raw.len());
+                ports.insert(url.port());
+                queries.insert(url.query().map(String::from));
+                hosts.insert(String::from(url.host_str().unwrap()));
+            }
+            assert!(short > 128);
+            assert!(longest > 1024);
+            assert!(hosts.contains("[::1]"));
+            assert!(hosts.contains("127.0.0.1"));
+            assert_eq!(ports, BTreeSet::from([None, Some(8080), Some(65535)]));
+            assert_eq!(queries, BTreeSet::from([None, Some("a=b".into()), Some("x=1&y=2".into())]));
+        }
+
         use super::super::{
             RefinedSample, bounded_map_strategy, bounded_vec_strategy,
             vec_distinct_by_domain_strategy, vec_distinct_domain_strategy,
@@ -9337,6 +9405,22 @@ mod tests {
 
     #[cfg(feature = "url")]
     mod http_url_strategy {
+        #[test]
+        fn samples_url_shapes() {
+            super::super::test_support::sampling::url_shapes(818_491);
+            assert!(super::super::test_support::sampling::url_path_shrinks(818_491) > 0);
+            for raw in [
+                alloc::format!("https://example.com/{}", "x".repeat(2028)),
+                "https://foo.example:8080/abc?a=b".into(),
+                "https://[::1]/".into(),
+            ] {
+                let url = UrlDom::try_new(url::Url::parse(&raw).unwrap()).unwrap();
+                assert_eq!(url.as_inner().as_str(), raw);
+            }
+            let over = alloc::format!("https://example.com/{}", "x".repeat(2029));
+            assert!(UrlDom::try_new(url::Url::parse(&over).unwrap()).is_err());
+        }
+
         use alloc::collections::BTreeSet;
 
         use proptest::strategy::{Strategy, ValueTree};
@@ -9350,7 +9434,8 @@ mod tests {
         fn generates_valid_http_and_https_urls() {
             let mut runner = TestRunner::new(Config {
                 rng_algorithm: RngAlgorithm::ChaCha,
-                // Covers both path shapes for every scheme and host in 20 draws.
+                // In 256 draws, both HTTP and HTTPS reach root and non-root paths
+                // on a.io, example.com, and api.service-1.example.org.
                 rng_seed: RngSeed::Fixed(52),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
@@ -9358,7 +9443,7 @@ mod tests {
                 ..Config::default()
             });
             let strategy = http_url_strategy::<UrlDom>();
-            let urls = core::array::from_fn::<_, 20, _>(|_| {
+            let urls = core::array::from_fn::<_, 256, _>(|_| {
                 strategy.new_tree(&mut runner).unwrap().current().into_inner()
             });
 
@@ -13594,6 +13679,15 @@ mod proptests {
 
     #[cfg(feature = "url")]
     mod http_url_strategy {
+        #[test]
+        fn samples_url_shapes() {
+            use super::super::test_support::sampling;
+            sampling::vary(sampling::url_shapes);
+            sampling::vary(|seed| {
+                sampling::url_path_shrinks(seed);
+            });
+        }
+
         use proptest::prelude::*;
 
         use super::super::http_url_strategy;
