@@ -810,3 +810,84 @@ fn aliased_and_shadowed_nonzero_const_new_and_runtime() {
     assert_eq!(*shadowed::ShadowUnsigned::try_new(2).unwrap().as_inner(), 2);
     assert!(shadowed::ShadowUnsigned::try_new(0).is_err());
 }
+
+/// Widening under a caller lint that generated code cannot relax.
+#[forbid(unreachable_pub)]
+#[allow(non_camel_case_types)]
+pub mod widening {
+    mod __verin_widen_seal_amount {}
+
+    /// First declared target.
+    #[verin::domain(1..=8)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct WideA(u8);
+
+    /// Second declared target.
+    #[verin::domain(1..=7)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct WideB(u8);
+
+    /// Public owner sharing a folded name with a private owner.
+    #[verin::domain(1..=4, widens_to(WideA, WideB))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Amount(u8);
+
+    #[verin::domain(1..=4, widens_to(WideA, WideB))]
+    #[derive(Debug, Clone, Copy)]
+    struct amount(u8);
+
+    #[test]
+    fn widen() {
+        #[verin::domain(1..=4, widens_to(WideA))]
+        #[derive(Debug, Clone, Copy)]
+        struct Single(u8);
+
+        #[verin::domain(1..=4, widens_to(WideA, WideB))]
+        #[derive(Debug, Clone, Copy)]
+        struct UserId(u8);
+
+        #[verin::domain(1..=4, widens_to(WideA, WideB))]
+        #[derive(Debug, Clone, Copy)]
+        struct User_id(u8);
+
+        #[verin::domain(1..=8)]
+        #[derive(Debug, Clone, Copy)]
+        struct __VerinWidenTargetForOdd(u8);
+
+        #[verin::domain(1..=4, widens_to(WideA, __VerinWidenTargetForOdd))]
+        #[derive(Debug, Clone, Copy)]
+        struct Odd(u8);
+
+        assert_eq!(Single::const_new::<1>().widen().into_inner(), 1);
+        macro_rules! check {
+            ($owner:ident) => {{
+                let value = $owner::const_new::<3>();
+                assert_eq!(value.widen::<WideA>().into_inner(), 3);
+                assert_eq!(value.widen::<WideB>().into_inner(), 3);
+            }};
+        }
+        check!(Amount);
+        check!(amount);
+        check!(UserId);
+        check!(User_id);
+        let odd = Odd::const_new::<3>();
+        assert_eq!(odd.widen::<__VerinWidenTargetForOdd>().into_inner(), 3);
+    }
+}
+
+#[deny(unreachable_pub)]
+#[test]
+fn widen_under_deny() {
+    use widening::{WideA, WideB};
+
+    #[verin::domain(1..=4, widens_to(WideA))]
+    #[derive(Debug, Clone, Copy)]
+    struct Single(u8);
+
+    #[verin::domain(1..=4, widens_to(WideA, WideB))]
+    #[derive(Debug, Clone, Copy)]
+    struct Multi(u8);
+
+    assert_eq!(Single::const_new::<1>().widen().into_inner(), 1);
+    assert_eq!(Multi::const_new::<2>().widen::<WideB>().into_inner(), 2);
+}
