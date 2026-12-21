@@ -5,7 +5,7 @@
 //!    (including inside `verus!` and other macro bodies).
 //! 3. Zero `unsafe` keywords, blocks, functions, traits, or impls anywhere in
 //!    library, macro, or consumer source code (including macro bodies).
-//! 4. Zero public `*Gate` exports at the `verin` crate root (`src/`).
+//! 4. Check explicit public `*Gate` names in `src/` without expanding macros or resolving aliases.
 //! 5. Zero `admit(...)`, `assume(...)`, `assume_(...)`, `assume_specification`,
 //!    `uninterp`, `axiom fn`, `fndecl!`, `verus_verify`, `exec_spec_unverified`,
 //!    `inline_air_stmt`, bodiless non-trait `spec fn`, or forbidden Verus
@@ -236,29 +236,45 @@ fn has_doc_hidden(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-fn check_public_use_tree(path_str: &str, tree: &syn::UseTree, errors: &mut Vec<String>) {
+// Check the names written at the export site. Private alias chains and macro
+// expansions require name resolution and are outside this syntax check.
+fn check_export(
+    path_str: &str,
+    ident: &syn::Ident,
+    alias: Option<&syn::Ident>,
+    errors: &mut Vec<String>,
+) {
+    let name = ident_name(ident);
+    let rename = alias.map(ident_name);
+    if name.ends_with("Gate") || rename.as_ref().is_some_and(|s| s.ends_with("Gate")) {
+        let export = match rename {
+            Some(alias) => format!("{name} as {alias}"),
+            None => name,
+        };
+        errors.push(format!(
+            "{path_str}: forbidden public `*Gate` export `{export}` (keep inside `__private`)"
+        ));
+    }
+}
+
+fn check_public_use_tree(
+    path_str: &str,
+    tree: &syn::UseTree,
+    parent: Option<&syn::Ident>,
+    errors: &mut Vec<String>,
+) {
+    fn source<'a>(ident: &'a syn::Ident, parent: Option<&'a syn::Ident>) -> &'a syn::Ident {
+        if ident == "self" { parent.unwrap_or(ident) } else { ident }
+    }
     match tree {
-        syn::UseTree::Path(p) => check_public_use_tree(path_str, &p.tree, errors),
-        syn::UseTree::Name(n) => {
-            let name = ident_name(&n.ident);
-            if name.ends_with("Gate") {
-                errors.push(format!(
-                    "{path_str}: forbidden public `*Gate` export `{name}` (keep inside `__private`)"
-                ));
-            }
-        }
+        syn::UseTree::Path(p) => check_public_use_tree(path_str, &p.tree, Some(&p.ident), errors),
+        syn::UseTree::Name(n) => check_export(path_str, source(&n.ident, parent), None, errors),
         syn::UseTree::Rename(r) => {
-            let orig = ident_name(&r.ident);
-            let rename = ident_name(&r.rename);
-            if orig.ends_with("Gate") || rename.ends_with("Gate") {
-                errors.push(format!(
-                    "{path_str}: forbidden public `*Gate` export `{orig} as {rename}` (keep inside `__private`)"
-                ));
-            }
+            check_export(path_str, source(&r.ident, parent), Some(&r.rename), errors);
         }
         syn::UseTree::Group(g) => {
             for item in &g.items {
-                check_public_use_tree(path_str, item, errors);
+                check_public_use_tree(path_str, item, parent, errors);
             }
         }
         syn::UseTree::Glob(_) => {
@@ -305,11 +321,17 @@ fn item_vis_ident_attrs(
 
 fn check_public_gate_items(path_str: &str, items: &[syn::Item], errors: &mut Vec<String>) {
     for item in items {
+        if let syn::Item::ExternCrate(e) = item {
+            if matches!(e.vis, syn::Visibility::Public(_)) && !has_doc_hidden(&e.attrs) {
+                check_export(path_str, &e.ident, e.rename.as_ref().map(|(_, alias)| alias), errors);
+            }
+            continue;
+        }
         if let syn::Item::Use(item_use) = item {
             if matches!(item_use.vis, syn::Visibility::Public(_))
                 && !has_doc_hidden(&item_use.attrs)
             {
-                check_public_use_tree(path_str, &item_use.tree, errors);
+                check_public_use_tree(path_str, &item_use.tree, None, errors);
             }
             continue;
         }
@@ -1151,6 +1173,32 @@ mod tests {
 
         use super::super::run;
         use crate::cmd::test_support::{create_valid_fixture_repo, verus_directives, write_file};
+
+        #[test]
+        fn checks_public_import_names() {
+            let repo = create_valid_fixture_repo("verin_import");
+            for (src, name) in [
+                ("pub use a::BadGate;", "BadGate"),
+                ("pub use a::{BadGate::{self}};", "BadGate"),
+                ("pub use a::BadGate::{self as Value};", "BadGate as Value"),
+                ("pub use a::Value::{self as BadGate};", "Value as BadGate"),
+                ("pub extern crate value as BadGate;", "value as BadGate"),
+                ("pub extern crate BadGate;", "BadGate"),
+            ] {
+                write_file(repo.path(), "src/import.rs", src);
+                assert!(run(repo.path()).unwrap_err().contains(&format!("export `{name}`")));
+            }
+            for src in [
+                "pub use a::BadGate::{Value};",
+                "pub use a::Value::{self};",
+                "use a::BadGate as B; use B as C; pub use C as Value;",
+                "extern crate value as BadGate;",
+                "#[doc(hidden)] pub extern crate value as BadGate;",
+            ] {
+                write_file(repo.path(), "src/import.rs", src);
+                run(repo.path()).unwrap();
+            }
+        }
 
         fn expect_violation(rel: &str, snippet: &str, needle: &str) {
             let repo = create_valid_fixture_repo("verin_v_viol");
@@ -2315,6 +2363,49 @@ mod proptests {
                         let errors = run(repo.path()).unwrap_err();
                         prop_assert_eq!(errors.lines().count(), 2);
                         prop_assert!(errors.contains(diagnostic));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn grouped_self_preserves_import_names() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let repo = create_valid_fixture_repo("verin_import_prop");
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&"x[a-z]{1,8}", |prefix| {
+                    for src in [
+                        format!("extern crate {prefix} as BadGate;"),
+                        format!("#[doc(hidden)] pub extern crate {prefix} as BadGate;"),
+                        format!("use a::{prefix}Gate as B; use B as C; pub use C as Value;"),
+                    ] {
+                        write_file(repo.path(), "src/import.rs", &src);
+                        prop_assert!(run(repo.path()).is_ok());
+                    }
+                    for (suffix, rename, forbidden) in [
+                        ("Value", "", false),
+                        ("Gate", "", true),
+                        ("Gate", " as Value", true),
+                        ("Value", " as AliasGate", true),
+                    ] {
+                        let name = format!("{prefix}{suffix}");
+                        for src in [
+                            format!("pub use a::{name}{rename};"),
+                            format!("pub use a::{name}::{{self{rename}}};"),
+                            format!("pub extern crate {name}{rename};"),
+                        ] {
+                            write_file(repo.path(), "src/import.rs", &src);
+                            prop_assert_eq!(run(repo.path()).is_err(), forbidden);
+                        }
                     }
                     Ok(())
                 })
