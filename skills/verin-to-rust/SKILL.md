@@ -207,9 +207,11 @@ impl From<UserPort> for Port {
       `{"economy":null}` in `serde_json` (and integer variant indices in
       non-JSON formats), whereas `#[verin::closed_set]` only accepts capped
       wire strings.
-    - When strict string-only wire parity or ingress capping is required at an
-      untrusted boundary, write a `visit_str`-only `serde::de::Visitor` capped
-      at the longest canonical variant byte length.
+    - When wire parity or ingress capping is required at an untrusted boundary,
+      write a `serde::de::Visitor` whose `visit_str` is capped at the longest
+      canonical variant byte length. Add a `visit_bytes` that passes valid
+      UTF-8 to `visit_str`, because `verin` also reads text that a format
+      passes as bytes. The same applies to string newtypes and field names.
     - Prefer `#[derive(Serialize, Deserialize)]` with
       `#[serde(rename_all = "...")]` / `#[serde(rename = "...")]` on trusted
       internal enums; prune `as_str`, `parse`, and `ALL` unless non-test

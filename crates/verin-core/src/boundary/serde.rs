@@ -410,8 +410,8 @@ fn check_str_cap(policy: StrCap, s: &str) -> Result<(), &'static str> {
 ///
 /// # Errors
 ///
-/// Returns a `serde` error if the wire value is not a string or exceeds the
-/// configured byte/char cap.
+/// Returns a `serde` error if the wire value is neither a string nor UTF-8
+/// bytes, or exceeds the configured byte/char cap.
 #[doc(hidden)]
 pub fn deserialize_capped_string_with_label<'de, D>(
     deserializer: D,
@@ -448,6 +448,14 @@ where
             self.check_len(&v)?;
             Ok(v)
         }
+
+        // Readers such as CSV headers pass string keys/values as UTF-8 bytes.
+        fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+            match core::str::from_utf8(v) {
+                Ok(text) => self.visit_str(text),
+                Err(_) => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+            }
+        }
     }
 
     deserializer.deserialize_string(CappedStringVisitor { policy, label })
@@ -458,8 +466,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns a `serde` error if the wire value is not a string or exceeds the
-/// configured byte/char cap.
+/// Returns a `serde` error if the wire value is neither a string nor UTF-8
+/// bytes, or exceeds the configured byte/char cap.
 pub fn deserialize_capped_string<'de, D>(
     deserializer: D,
     policy: StrCap,
@@ -4475,6 +4483,7 @@ mod tests {
         use alloc::string::String;
 
         use serde::de::IntoDeserializer;
+        use serde::de::value::BytesDeserializer;
 
         use super::super::test_support::{OwnedStringDe, TestErr};
         use super::super::{StrCap, deserialize_capped_string};
@@ -4537,6 +4546,25 @@ mod tests {
             let de_int = IntoDeserializer::<TestErr>::into_deserializer(123_u32);
             let err = deserialize_capped_string(de_int, StrCap::Bytes(4)).unwrap_err();
             assert!(alloc::format!("{err}").contains("a bounded UTF-8 string"));
+        }
+
+        #[test]
+        fn reads_utf8_bytes_under_the_same_caps_as_text() {
+            let read = |bytes, cap| {
+                deserialize_capped_string(BytesDeserializer::<TestErr>::new(bytes), cap)
+                    .map_err(|err| err.0)
+            };
+            let over = |unit| Err(alloc::format!("string {unit} exceeds ingress cap"));
+
+            assert_eq!(read("éé".as_bytes(), StrCap::Bytes(4)), Ok(String::from("éé")));
+            assert_eq!(read("éé".as_bytes(), StrCap::Chars(2)), Ok(String::from("éé")));
+            assert_eq!(read(b"", StrCap::Bytes(0)), Ok(String::new()));
+            assert_eq!(read(b"abcde", StrCap::Bytes(4)), over("byte length"));
+            assert_eq!(read(b"abc", StrCap::Chars(2)), over("character count"));
+            assert_eq!(
+                read(b"a\xff", StrCap::Bytes(4)),
+                Err(String::from("invalid value: byte array, expected a bounded UTF-8 string"))
+            );
         }
     }
 
@@ -8087,6 +8115,7 @@ mod proptests {
 
         use proptest::prelude::*;
         use serde::de::IntoDeserializer;
+        use serde::de::value::BytesDeserializer;
 
         use super::super::test_support::{OwnedStringDe, TestErr};
         use super::super::{StrCap, deserialize_capped_string};
@@ -8169,6 +8198,32 @@ mod proptests {
                 );
                 let msg = alloc::format!("{}", res_type.unwrap_err());
                 prop_assert!(msg.contains("a bounded UTF-8 string"));
+            }
+
+            #[test]
+            fn reads_bytes_exactly_as_the_text_they_hold(
+                bytes in prop_oneof![
+                    "[aé😀]{0,5}".prop_map(String::into_bytes),
+                    proptest::collection::vec(any::<u8>(), 0..=5),
+                ],
+                max in 0_usize..=8_usize,
+            ) {
+                for cap in [StrCap::Bytes(max), StrCap::Chars(max), StrCap::Uncapped] {
+                    let read = deserialize_capped_string(
+                        BytesDeserializer::<TestErr>::new(&bytes),
+                        cap,
+                    );
+                    match core::str::from_utf8(&bytes) {
+                        Ok(text) => prop_assert_eq!(
+                            read,
+                            deserialize_capped_string(
+                                IntoDeserializer::<TestErr>::into_deserializer(text),
+                                cap,
+                            )
+                        ),
+                        Err(_) => prop_assert!(read.unwrap_err().0.starts_with("invalid value")),
+                    }
+                }
             }
         }
     }

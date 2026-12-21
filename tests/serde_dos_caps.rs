@@ -969,3 +969,71 @@ mod map_keys {
         }
     }
 }
+
+/// Deserializing text passed as UTF-8 bytes (e.g. CSV header rows).
+mod text_as_bytes {
+    use serde::de::DeserializeOwned;
+    use serde::de::value::{BytesDeserializer, Error, MapDeserializer};
+    use std::collections::BTreeMap;
+
+    #[verin::domain(normalize(trim), chars(1..=3), no_proptest)]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Code(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Cabin {
+        #[verin(wire = "economy")]
+        Economy,
+        #[verin(wire = "business")]
+        Business,
+    }
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Columns(BTreeMap<Code, u8>);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Row {
+        #[verin(1..=100)]
+        seats: u8,
+        rows: u8,
+    }
+
+    fn read_row<T: DeserializeOwned>(row: &[(&str, u8)]) -> Result<T, String> {
+        let entries =
+            row.iter().map(|&(name, n)| (BytesDeserializer::<Error>::new(name.as_bytes()), n));
+        T::deserialize(MapDeserializer::new(entries)).map_err(|err| err.to_string())
+    }
+
+    fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+        T::deserialize(BytesDeserializer::<Error>::new(bytes)).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn model_field_names_can_be_bytes() {
+        let row = read_row::<Row>(&[("seats", 7), ("rows", 2)]);
+
+        assert_eq!(row, Ok(Row::try_new(7, 2).unwrap()));
+        let unknown = read_row::<Row>(&[("seats", 7), ("aisles", 2)]).unwrap_err();
+        assert!(unknown.starts_with("unknown field `aisles`"), "{unknown}");
+        let long = read_row::<Row>(&[(&"x".repeat(65), 7)]).unwrap_err();
+        assert_eq!(long, "string byte length exceeds ingress cap");
+    }
+
+    #[test]
+    fn string_domains_closed_sets_and_map_keys_can_be_bytes() {
+        let code = |text: &str| Code::try_new(text.to_owned()).unwrap();
+
+        assert_eq!(read(b" ab "), Ok(code("ab")));
+        assert_eq!(read(b"business"), Ok(Cabin::Business));
+        assert_eq!(
+            read_row(&[("ab", 1), ("cd", 2)]),
+            Ok(Columns::try_new(BTreeMap::from([(code("ab"), 1), (code("cd"), 2)])).unwrap())
+        );
+        for error in [read::<Code>(b"\xff").unwrap_err(), read::<Cabin>(b"\xff").unwrap_err()] {
+            assert_eq!(error, "invalid value: byte array, expected a bounded UTF-8 string");
+        }
+    }
+}

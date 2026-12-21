@@ -398,8 +398,19 @@ pub mod standalone {
                     }
                     CarrierCode::try_new(v).map_err(E::custom)
                 }
+                fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    visit_utf8(self, v)
+                }
             }
             deserializer.deserialize_str(CodeVisitor)
+        }
+    }
+
+    /// Delegate valid UTF-8 byte slices to `visit_str` (matching formats like CSV headers).
+    fn visit_utf8<'de, V: Visitor<'de>, E: de::Error>(visitor: V, v: &[u8]) -> Result<V::Value, E> {
+        match core::str::from_utf8(v) {
+            Ok(text) => visitor.visit_str(text),
+            Err(_) => Err(E::invalid_value(de::Unexpected::Bytes(v), &visitor)),
         }
     }
 
@@ -543,6 +554,9 @@ pub mod standalone {
                     }
                     GitTreeId::try_new(v).map_err(E::custom)
                 }
+                fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    visit_utf8(self, v)
+                }
             }
             deserializer.deserialize_str(OidVisitor)
         }
@@ -653,6 +667,9 @@ pub mod standalone {
                 fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
                     SourcePath::try_new(v).map_err(E::custom)
                 }
+                fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    visit_utf8(self, v)
+                }
             }
             deserializer.deserialize_str(SourcePathVisitor)
         }
@@ -701,6 +718,10 @@ pub mod standalone {
                         "first" => Ok(FareTier::First),
                         other => Err(E::unknown_variant(other, &["economy", "business", "first"])),
                     }
+                }
+
+                fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    visit_utf8(self, v)
                 }
             }
 
@@ -945,6 +966,10 @@ pub mod standalone {
                         "end" => Ok(Field::End),
                         other => Err(E::unknown_field(other, &["start", "end"])),
                     }
+                }
+
+                fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    visit_utf8(self, v)
                 }
             }
 

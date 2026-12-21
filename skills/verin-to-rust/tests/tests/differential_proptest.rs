@@ -1170,30 +1170,96 @@ fn source_path_string_ownership_preserves_results() {
     );
 }
 
+fn read_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    T::deserialize(RawBytesDeserializer(bytes)).map_err(|err| err.0)
+}
+
+/// Reads an `EditSpan` whose map keys are delivered as byte slices.
+fn read_span<T: serde::de::DeserializeOwned>(names: [&[u8]; 2]) -> Result<T, String> {
+    use serde::de::value::{BytesDeserializer, Error, MapDeserializer};
+
+    let entries = names.into_iter().map(BytesDeserializer::<Error>::new).zip([1_usize, 5]);
+    T::deserialize(MapDeserializer::new(entries)).map_err(|err| err.to_string())
+}
+
 #[test]
-fn source_path_rejects_byte_tokens_and_preserves_roundtrip_sizes() {
+fn text_readers_read_byte_tokens_as_text() {
+    assert_eq!(read_bytes(b"economy"), Ok(verin_ref::FareTier::Economy));
+    assert_eq!(read_bytes(b"economy"), Ok(standalone::FareTier::Economy));
+    let code = read_bytes::<verin_ref::CarrierCode>(b" ac ").unwrap();
+    assert_eq!(code.as_ref(), "AC");
+    let code = read_bytes::<standalone::CarrierCode>(b" ac ").unwrap();
+    assert_eq!(code.as_str(), "AC");
+    let id = "0".repeat(40);
+    let read = read_bytes::<verin_ref::GitTreeId>(id.as_bytes()).unwrap();
+    assert_eq!(read.as_ref(), id);
+    let read = read_bytes::<standalone::GitTreeId>(id.as_bytes()).unwrap();
+    assert_eq!(read.to_string(), id);
+    let names: [&[u8]; 2] = [b"start", b"end"];
+    assert_eq!(read_span(names), Ok(verin_ref::EditSpan::try_new(1, 5).unwrap()));
+    assert_eq!(read_span(names), Ok(standalone::EditSpan::try_new(1, 5).unwrap()));
+}
+
+#[test]
+fn text_readers_refuse_the_same_byte_tokens() {
+    fn errors<V, S>(bytes: &[u8]) -> [String; 2]
+    where
+        V: serde::de::DeserializeOwned + std::fmt::Debug,
+        S: serde::de::DeserializeOwned + std::fmt::Debug,
+    {
+        [read_bytes::<V>(bytes).unwrap_err(), read_bytes::<S>(bytes).unwrap_err()]
+    }
+    let not_text = [
+        errors::<verin_ref::FareTier, standalone::FareTier>(b"\xff"),
+        errors::<verin_ref::CarrierCode, standalone::CarrierCode>(b"\xff"),
+        errors::<verin_ref::GitTreeId, standalone::GitTreeId>(b"\xff"),
+        [
+            read_span::<verin_ref::EditSpan>([b"start", b"\xff"]).unwrap_err(),
+            read_span::<standalone::EditSpan>([b"start", b"\xff"]).unwrap_err(),
+        ],
+    ];
+    let too_long = [
+        errors::<verin_ref::FareTier, standalone::FareTier>(&[b'a'; 9]),
+        errors::<verin_ref::CarrierCode, standalone::CarrierCode>(&[b'a'; 68]),
+        errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 65]),
+        [
+            read_span::<verin_ref::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
+            read_span::<standalone::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
+        ],
+    ];
+
+    for error in not_text.as_flattened() {
+        assert!(error.starts_with("invalid value: byte array"), "{error}");
+    }
+    for error in too_long.as_flattened() {
+        assert!(error.contains("ingress cap"), "{error}");
+    }
+}
+
+#[test]
+fn source_path_reads_byte_tokens_as_text_and_preserves_roundtrip_sizes() {
     use serde::Deserialize as _;
 
-    // Valid UTF-8 byte token is rejected by BOTH verin and standalone visitors (string-only parity).
-    let v_bytes = verin_ref::SourcePath::deserialize(RawBytesDeserializer(b"src/lib.rs"));
-    let s_bytes = standalone::SourcePath::deserialize(RawBytesDeserializer(b"src/lib.rs"));
-    assert!(v_bytes.is_err(), "verin SourcePath must reject byte tokens");
-    assert!(s_bytes.is_err(), "standalone SourcePath must reject byte tokens");
+    let read = |bytes| {
+        let verin = verin_ref::SourcePath::deserialize(RawBytesDeserializer(bytes));
+        let standalone = standalone::SourcePath::deserialize(RawBytesDeserializer(bytes));
+        (
+            verin.map(|path| path.as_ref().to_owned()).map_err(|err| err.0),
+            standalone.map(String::from).map_err(|err| err.0),
+        )
+    };
 
-    // Reject byte tokens before inspecting the path text.
-    let bytes = b"src/../lib.rs";
-    for error in [
-        verin_ref::SourcePath::deserialize(RawBytesDeserializer(bytes)).unwrap_err(),
-        standalone::SourcePath::deserialize(RawBytesDeserializer(bytes)).unwrap_err(),
-    ] {
-        assert!(error.0.starts_with("invalid type: byte array"));
-    }
+    // Both accept UTF-8 byte tokens as text and apply path validation.
+    let path = Ok("src/lib.rs".to_owned());
+    assert_eq!(read(b"src/lib.rs"), (path.clone(), path));
+    let (v_parent, s_parent) = read(b"src/../lib.rs");
+    assert!(v_parent.unwrap_err().contains("`..`"));
+    assert!(s_parent.unwrap_err().contains("`..`"));
 
-    // Invalid UTF-8 byte token is also rejected by both.
-    let v_bad = verin_ref::SourcePath::deserialize(RawBytesDeserializer(&[0xff, 0xfe]));
-    let s_bad = standalone::SourcePath::deserialize(RawBytesDeserializer(&[0xff, 0xfe]));
-    assert!(v_bad.is_err());
-    assert!(s_bad.is_err());
+    // Invalid UTF-8 byte tokens are rejected by both.
+    let (v_bad, s_bad) = read(&[0xff, 0xfe]);
+    assert!(v_bad.unwrap_err().starts_with("invalid value: byte array"));
+    assert!(s_bad.unwrap_err().starts_with("invalid value: byte array"));
 
     // Valid string round-trip parity across four representative path sizes.
     for target_len in [8_usize, 64, 512, 4096] {
