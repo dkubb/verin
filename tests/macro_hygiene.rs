@@ -6135,3 +6135,67 @@ mod generated_derives {
         assert!(Keys::try_new(vec![1, 1]).is_err());
     }
 }
+
+mod qualified_debug_aliases {
+    use ::core::fmt::Debug as Default;
+    use ::core::fmt::Debug as Deserialize;
+
+    mod core {
+        pub mod default {
+            pub use ::core::fmt::Debug as Default;
+        }
+    }
+
+    mod serde {
+        pub use ::core::fmt::Debug as Deserialize;
+    }
+
+    #[derive(self::Default)]
+    struct Plain;
+
+    #[verin::model(no_proptest, no_serde, no_schemars)]
+    #[derive(self::Default)]
+    struct Entry {
+        count: u8,
+    }
+
+    #[verin::domain(1..=2, no_proptest, no_serde, no_schemars)]
+    #[derive(self::core::default::Default)]
+    struct Count(u8);
+
+    #[verin::closed_set(no_proptest, no_serde, no_schemars)]
+    #[derive(self::Deserialize, Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Open,
+        Closed,
+    }
+
+    #[verin::model(no_proptest, no_serde, no_schemars)]
+    #[derive(self::serde::Deserialize)]
+    struct Record {
+        value: u8,
+    }
+
+    #[test]
+    fn qualified_aliases_derive_debug() {
+        fn debug<T: ::core::fmt::Debug>() {}
+        debug::<Plain>();
+        debug::<Entry>();
+        debug::<Count>();
+        debug::<State>();
+        debug::<Record>();
+    }
+
+    #[test]
+    fn renamed_import_in_function_derives_debug() {
+        use ::core::fmt::Debug as Printed;
+
+        #[verin::model(no_proptest, no_serde, no_schemars)]
+        #[derive(Printed)]
+        struct Local {
+            value: u8,
+        }
+
+        assert!(format!("{:?}", Local::new(1)).contains("Local"));
+    }
+}

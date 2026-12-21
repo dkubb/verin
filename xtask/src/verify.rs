@@ -605,7 +605,7 @@ fn scan_meta_for_forbidden_derive(
                 if let Some(trait_name) = forbidden {
                     let macro_name = verin_macro.as_str();
                     errors.push(format!(
-                        "{file}: forbidden `{trait_name}` derive placed above `#[verin::{macro_name}]` on `{item_ident}` (place `#[verin::{macro_name}]` as the outermost attribute)"
+                        "{file}: forbidden `{trait_name}` derive placed above `#[verin::{macro_name}]` on `{item_ident}` (remove the derive; if this name is another derive, rename its import, or use a `self::` path if the import is at module level)"
                     ));
                 }
             }
@@ -2114,7 +2114,7 @@ mod tests {
                     .iter()
                     .map(|&(derive, mac, item)| {
                         format!(
-                            "{rel}: forbidden `{derive}` derive placed above `#[verin::{mac}]` on `{item}` (place `#[verin::{mac}]` as the outermost attribute)"
+                            "{rel}: forbidden `{derive}` derive placed above `#[verin::{mac}]` on `{item}` (remove the derive; if this name is another derive, rename its import, or use a `self::` path if the import is at module level)"
                         )
                     })
                     .collect();
@@ -2171,6 +2171,11 @@ mod tests {
             ),
             (
                 "#[a::cfg_attr(all(), derive(Default))]\n#[verin::model]\nstruct Other { n: u8 }",
+                &[],
+            ),
+            // Caller renames a derive or qualifies it with `self::` as advised.
+            (
+                "#[derive(Renamed, self::Default, self::core::default::Default)]\n#[verin::model]\npub struct Local { n: u8 }\n#[derive(self::Deserialize, self::serde::Deserialize)]\n#[verin::domain(1..=5)]\npub struct LocalDomain(u8);",
                 &[],
             ),
             (

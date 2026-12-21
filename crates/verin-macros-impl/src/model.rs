@@ -307,7 +307,7 @@ fn reject_forbidden_derive_tokens(
                 return Err(syn::Error::new(
                     path.span(),
                     format!(
-                        "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants"
+                        "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
                     ),
                 ));
             }
@@ -315,7 +315,7 @@ fn reject_forbidden_derive_tokens(
                 return Err(syn::Error::new(
                     path.span(),
                     format!(
-                        "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead"
+                        "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
                     ),
                 ));
             }
@@ -3490,6 +3490,8 @@ mod tests {
 
             for ok_attr in [
                 syn::parse_quote!(#[derive(Debug, Clone)]),
+                syn::parse_quote!(#[derive(self::Default, self::Deserialize)]),
+                syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize)]),
                 syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize)]),
                 syn::parse_quote!(#[derive(::Default, ::Deserialize)]),
                 syn::parse_quote!(#[derive(serde::Serialize, other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize)]),
@@ -4945,6 +4947,10 @@ mod proptests {
                     .unwrap_err()
                     .to_string();
                 prop_assert!(err.contains(&label));
+                prop_assert!(err.contains("rename its import, or use a `self::` path if the import is at module level"));
+                let local: Attribute =
+                    syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize)]);
+                prop_assert!(reject_forbidden_derive(&local, policy, &label).is_ok());
                 let derive_serde_deser: Attribute =
                     syn::parse_quote!(#[derive(::serde_derive::Deserialize)]);
                 prop_assert!(

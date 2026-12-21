@@ -15,6 +15,15 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     private fields (and a zero-sized `ModelSeal` field preventing
     unvalidated `#[derive(Default)]` / `#[derive(Deserialize)]` bypasses on
     models). `Refined<T, P>` remains the minimal Layer 0 kernel underneath.
+    Because macros and the source checker cannot resolve imports, they reject
+    these derives by their usual paths even when an import binds the name to
+    another derive. All three type macros reject `Deserialize`; models and
+    domains also reject `Default`, while closed sets accept it with a
+    `#[default]` variant. The checker flags derives placed above a Verin
+    attribute (`Deserialize` for all three, `Default` for models). Rename the
+    import of another derive that uses such a name; for a module-level import
+    outside a function, a `self::` path (`self::Default`,
+    `self::serde::Deserialize`) also works.
 1. **Single audited construction boundary enforced by Rust visibility.**
     `Refined::from_proven` is `pub(in crate::kernel)` inside `verin-core`.
     Neither Layer 1–2 modules, Layer 4 boundary adapters (`serde`, `schemars`,

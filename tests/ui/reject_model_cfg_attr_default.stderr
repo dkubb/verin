@@ -1,4 +1,4 @@
-error: `#[derive(Default)]` is forbidden on `#[verin::model]` because default field values can bypass model invariants
+error: `#[derive(Default)]` is forbidden on `#[verin::model]` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
  --> tests/ui/reject_model_cfg_attr_default.rs:2:26
   |
 2 | #[cfg_attr(all(), derive(Default))]
