@@ -105,7 +105,7 @@ pub struct Config {
 verin::verus! {
     /// Verified pure helper usable in `#![no_std]` with zero `vstd` dependency.
     #[must_use]
-    pub const fn clamp_add(a: Percent, b: u8) -> u16
+    pub const fn clamp_add(a: Percent, b: u8) -> (result: u16)
         ensures
             result <= 355,
     {
