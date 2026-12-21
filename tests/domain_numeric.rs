@@ -331,6 +331,24 @@ fn closed_set_error_and_err_variants_and_multi_widens_to_collisions() {
 }
 
 #[test]
+fn non_excluding_bounds_retain_their_error_variants() {
+    #[verin::domain(0..=255)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Octet(u8);
+
+    for raw in 0_u8..=255 {
+        assert_eq!(*Octet::try_new(raw).unwrap().as_inner(), raw);
+        assert_eq!(*NonNegByte::try_new(raw).unwrap().as_inner(), raw);
+        assert_eq!(*AnyByteAtMost::try_new(raw).unwrap().as_inner(), raw);
+    }
+    let _ = |error: OctetError| match error {
+        OctetError::BelowMin { value } | OctetError::AboveMax { value } => value,
+    };
+    let _ = |NonNegByteError::BelowMin { value }: NonNegByteError| value;
+    let _ = |AnyByteAtMostError::AboveMax { value }: AnyByteAtMostError| value;
+}
+
+#[test]
 fn canonical_error_enums_omit_unreachable_arms_across_carriers() {
     #[verin::domain(1..=255)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

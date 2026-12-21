@@ -70,12 +70,14 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(1..=MAX_PLACES)]`, `#[verin::domain(index_below(4))]`,
     `widens_to(Target)`, on primitive integers or `core::num::NonZero*` /
     `NonZero<T>` carriers (preserving `Option<Self>` niches and zero-excluding
-    signed schemas/proptests). Carrier-pinned ranges on direct primitive or
-    `NonZero*` spellings (`0..=100` or `1..=255` on `u8`, `1..=100` on
-    `NonZeroU8`, `-128..=0` on `i8`) auto-canonicalize into one-sided bounds
-    with zero dead error arms; when wrapping a type alias (such as
-    `type Octet = u8`), write explicit one-sided bounds (`..=100` or `1..`) so
-    the proc-macro knows no dead arm is needed.
+    signed schemas/proptests). When exactly one endpoint of a range is a literal
+    equal to the floor or ceiling of a direct primitive or `NonZero*` field
+    type, the macro drops that endpoint so no error variant is dead (e.g.,
+    `0..=100` on `u8` becomes `..=100`). Because proc macros cannot see through
+    type aliases (`type Octet = u8`), write explicit one-sided bounds (`..=100`
+    or `1..`) there. Bounds that exclude no values (`0..`, `..=255`, or
+    `0..=255` on `u8`) keep their error variants even though no value triggers
+    them.
 1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
     total, panic-free lookup tables over every enum variant.
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
