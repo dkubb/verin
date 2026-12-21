@@ -4369,6 +4369,59 @@ mod serde_imported_reader_isolation {
     }
 }
 
+/// `Self` in an attribute or field resolves to the owner type, even beside local items.
+mod self_of_the_owner {
+    mod union {
+        pub const N: usize = 1;
+    }
+
+    trait Width<const N: usize> {
+        const WIDTH: usize;
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Packet {
+        #[verin(1..=9)]
+        id: u8,
+        local: [u8; {
+            struct Local;
+            impl Local {
+                const SIZE: usize = 2;
+            }
+            impl Width<{ 1 + 1 }> for Local {
+                const WIDTH: usize = Self::SIZE;
+            }
+            <Local as Width<2>>::WIDTH + Self::SIZE
+        }],
+        module: [u8; union::N + Self::SIZE],
+        named: [u8; Packet::SIZE + Self::SIZE],
+    }
+
+    impl Packet {
+        const SIZE: usize = 3;
+    }
+
+    #[verin::domain(predicate(verin::LenBytes<{ Self::MIN }, 4>), borrowed = TagRef)]
+    #[derive(Debug)]
+    struct Tag(String);
+
+    impl Tag {
+        const MIN: usize = 2;
+    }
+
+    #[test]
+    fn selects_the_constants_of_the_owner() {
+        let packet = Packet::try_new(1, [0; 5], [0; 4], [0; 6]).unwrap();
+        assert_eq!((packet.local().len(), packet.module().len()), (5, 4));
+        assert_eq!(packet.named().len(), 6);
+        for (raw, valid) in [("x", false), ("xy", true), ("wxyz", true), ("vwxyz", false)] {
+            assert_eq!(Tag::try_new(raw.to_owned()).is_ok(), valid);
+            assert_eq!(TagRef::try_new(raw).is_ok(), valid);
+        }
+    }
+}
+
 /// Forwarded macro expressions retain their grouping as single operands, while
 /// forwarded types and attributes remain untouched.
 #[deny(unused_parens)]

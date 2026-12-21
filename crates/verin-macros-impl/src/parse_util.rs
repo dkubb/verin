@@ -467,16 +467,87 @@ pub(crate) fn emit_generic_self_alias(
     (decl, alias)
 }
 
+/// Rewrite outer `Self` tokens in `tokens` to `owner` for emission outside the
+/// type definition, refusing blocks that shadow `owner` with a local item.
+///
+/// An item behind `#[cfg(...)]` still counts as shadowing because a proc macro
+/// cannot know whether the cfg predicate is active.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] if a block that uses `Self` also declares a local
+/// item named `owner`.
+pub fn name_owner(tokens: TokenStream, owner: &syn::Ident) -> syn::Result<TokenStream> {
+    let written = tokens.to_string();
+    let resolved = replace_self_tokens(tokens.clone(), owner);
+    let hidden = declared_in_block(tokens, &resolved, owner, false)
+        .filter(|_| resolved.to_string() != written);
+    hidden.map_or(Ok(resolved), |item| {
+        Err(syn::Error::new(
+            item.span(),
+            format!("`{item}` hides the type of this name, so `Self` cannot be used beside it"),
+        ))
+    })
+}
+
+/// Find a local item named `owner` declared inside a scope where `Self` changed.
+fn declared_in_block(
+    tokens: TokenStream,
+    resolved: &TokenStream,
+    owner: &syn::Ident,
+    in_block: bool,
+) -> Option<syn::Ident> {
+    let mut declares = false;
+    let mut following = tokens.clone().into_iter().skip(1);
+    // Replacement preserves token-tree shape; only descend into groups where
+    // `Self` changed. `Delimiter::None` groups bind in the enclosing scope.
+    tokens.into_iter().zip(resolved.clone()).find_map(|(token, after)| {
+        let next = following.next();
+        match (token, after) {
+            (TokenTree::Group(group), TokenTree::Group(after)) => {
+                if group.delimiter() != Delimiter::None
+                    && group.stream().to_string() == after.stream().to_string()
+                {
+                    return None;
+                }
+                let in_block = in_block || group.delimiter() == Delimiter::Brace;
+                declared_in_block(group.stream(), &after.stream(), owner, in_block)
+            }
+            (TokenTree::Ident(id), _) => {
+                let named = declares && crate::unraw_ident(&id) == crate::unraw_ident(owner);
+                declares = in_block
+                    && matches!(next, Some(TokenTree::Ident(_)))
+                    && ["struct", "enum", "union", "trait", "type", "mod"].iter().any(|k| id == k);
+                named.then_some(id)
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Return `true` if `id` opens an item that rebinds `Self`. Contextual keyword
+/// `union` only opens an item when followed by a type identifier.
+fn starts_item_with_self(id: &syn::Ident, next: Option<&TokenTree>) -> bool {
+    match id.to_string().as_str() {
+        "impl" | "trait" | "struct" | "enum" => true,
+        "union" => next
+            .is_some_and(|next| syn::parse2::<syn::Ident>(TokenStream::from(next.clone())).is_ok()),
+        _ => false,
+    }
+}
+
 /// Replace outer `Self` keyword tokens inside `tokens` with `replacement` so
 /// model field types like `Option<Box<Self>>` and `[u8; Self::SIZE]` remain
 /// valid inside free const assertions and generated Serde/projection impls,
 /// while leaving macro invocation arguments (e.g. `stringify!(Self)`,
-/// `my_macro!(Self)`) and nested `impl`/`trait`/`struct`/`enum` bodies intact.
+/// `my_macro!(Self)`) and nested `impl`/`trait`/`struct`/`enum`/`union` bodies intact.
 pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> TokenStream {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = Vec::with_capacity(items.len());
     let mut i = 0;
-    let mut pending_self_rebind = false;
+    // Track open `<` depth inside an item header so const-generic braces like
+    // `impl Width<{ 1 + 1 }> for Local { ... }` do not terminate the header early.
+    let mut header: Option<usize> = None;
     while i < items.len() {
         let prev = i.checked_sub(1).and_then(|p| items.get(p));
         if matches!(
@@ -501,28 +572,27 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
             i += 3;
             continue;
         }
+        if let Some(depth) = header {
+            header = match &items[i] {
+                TokenTree::Punct(p) if p.as_char() == ';' => None,
+                TokenTree::Punct(p) if p.as_char() == '<' => Some(depth + 1),
+                TokenTree::Punct(p) if p.as_char() == '>' => {
+                    let arrow = matches!(prev, Some(TokenTree::Punct(p)) if p.as_char() == '-');
+                    Some(if arrow { depth } else { depth.saturating_sub(1) })
+                }
+                TokenTree::Group(g) if depth == 0 && g.delimiter() == Delimiter::Brace => None,
+                _ => header,
+            };
+            out.push(items[i].clone());
+            i += 1;
+            continue;
+        }
         match &items[i] {
-            TokenTree::Ident(id)
-                if matches!(
-                    id.to_string().as_str(),
-                    "impl" | "trait" | "struct" | "enum" | "union"
-                ) =>
-            {
-                pending_self_rebind = true;
+            TokenTree::Ident(id) if starts_item_with_self(id, items.get(i + 1)) => {
+                header = Some(0);
                 out.push(items[i].clone());
             }
-            TokenTree::Punct(p) if p.as_char() == ';' => {
-                pending_self_rebind = false;
-                out.push(items[i].clone());
-            }
-            TokenTree::Group(g) if pending_self_rebind && g.delimiter() == Delimiter::Brace => {
-                pending_self_rebind = false;
-                out.push(TokenTree::Group(g.clone()));
-            }
-            TokenTree::Group(g) if pending_self_rebind => {
-                out.push(TokenTree::Group(g.clone()));
-            }
-            TokenTree::Ident(id) if id == "Self" && !pending_self_rebind => {
+            TokenTree::Ident(id) if id == "Self" => {
                 let mut rep = replacement.clone();
                 rep.set_span(id.span());
                 out.push(TokenTree::Ident(rep));
@@ -1462,6 +1532,89 @@ mod tests {
         }
     }
 
+    mod name_owner {
+        use quote::{format_ident, quote};
+
+        use super::super::name_owner;
+
+        #[test]
+        fn refuses_self_beside_shadowing_local_item() {
+            let tag = format_ident!("Tag");
+            for item in [
+                quote!(
+                    struct Tag;
+                ),
+                quote!(
+                    enum r#Tag {}
+                ),
+                quote!(
+                    type Tag = u8;
+                ),
+                quote!(
+                    mod Tag {}
+                ),
+            ] {
+                let forwarded = proc_macro2::Group::new(proc_macro2::Delimiter::None, item.clone());
+                assert!(name_owner(quote!({ #forwarded Self::MIN }), &tag).is_err());
+                let error = name_owner(quote!([u8; { #item Self::MIN }]), &tag).unwrap_err();
+                assert!(error.to_string().contains("hides the type of this name"));
+                let alone = quote!([u8; { #item 1 }]);
+                assert_eq!(name_owner(alone.clone(), &tag).unwrap().to_string(), alone.to_string());
+            }
+        }
+
+        #[test]
+        fn names_owner_beside_non_shadowing_items_and_paths() {
+            let tag = format_ident!("Tag");
+            for (tokens, resolved) in [
+                (quote!([u8; { Tag::A + Self::B }]), "[u8 ; { Tag :: A + Tag :: B }]"),
+                (
+                    quote!(
+                        [u8; {
+                            struct Other;
+                            Self::B
+                        }]
+                    ),
+                    "[u8 ; { struct Other ; Tag :: B }]",
+                ),
+                (
+                    quote!(
+                        ({
+                            struct Tag;
+                            1
+                        }) + Self::B
+                    ),
+                    "({ struct Tag ; 1 }) + Tag :: B",
+                ),
+                (quote!({ Self::B + union::Tag::A }), "{ Tag :: B + union :: Tag :: A }"),
+                (
+                    quote!({
+                        stringify!(
+                            type Tag = Other;
+                        );
+                        Self::B
+                    }),
+                    "{ stringify ! (type Tag = Other ;) ; Tag :: B }",
+                ),
+                (quote!((Self, u8)), "(Tag , u8)"),
+            ] {
+                assert_eq!(name_owner(tokens, &tag).unwrap().to_string(), resolved);
+            }
+        }
+
+        #[test]
+        fn names_owner_after_item_header_with_nested_generics() {
+            let tag = format_ident!("Tag");
+            let item = quote!(
+                struct Other<T: Into<Option<u8>>> {
+                    x: T,
+                }
+            );
+            let resolved = name_owner(quote!([u8; { #item Self::B }]), &tag).unwrap();
+            assert_eq!(resolved.to_string(), quote!([u8; { #item Tag::B }]).to_string());
+        }
+    }
+
     mod replace_self_tokens {
         use quote::{format_ident, quote};
 
@@ -1570,6 +1723,27 @@ mod tests {
                     }]
                 )
                 .to_string()
+            );
+            let local = quote! {
+                impl<const K: usize> Width<fn() -> u8, { 1 + 1 }> for Local<{ K }>
+                where
+                    [u8; { K }]: Sized,
+                {
+                    const W: usize = Self::A;
+                }
+                union Pair { a: [u8; Self::A] }
+            };
+            assert_eq!(
+                replace_self_tokens(quote!({ #local union::N + Self::B }), &node).to_string(),
+                quote!({ #local union::N + Node::B }).to_string()
+            );
+            assert_eq!(
+                replace_self_tokens(quote!(union as usize + Self::B), &node).to_string(),
+                "union as usize + Node :: B"
+            );
+            assert_eq!(
+                replace_self_tokens(quote!(Self::B + union), &node).to_string(),
+                "Node :: B + union"
             );
             assert_eq!(replace_self_tokens(quote!(u8), &node).to_string(), "u8");
         }
@@ -1850,6 +2024,58 @@ mod proptests {
         }
     }
 
+    mod name_owner {
+        use proptest::test_runner::{Config, TestRunner};
+        use quote::{format_ident, quote};
+
+        use super::super::name_owner;
+
+        #[test]
+        fn refuses_only_shadowed_owner_in_self_scope() {
+            let config = Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let input = (0_usize..4, proptest::bool::ANY, proptest::bool::ANY, proptest::bool::ANY);
+            TestRunner::new(config)
+                .run(&input, |(depth, same, says_self, block)| {
+                    let owner = format_ident!("Tag");
+                    let item = format_ident!("{}", if same { "Tag" } else { "Other" });
+                    let start = format_ident!("{}", if says_self { "Self" } else { "Tag" });
+                    let item = quote!(struct #item;);
+                    let forwarded =
+                        proc_macro2::Group::new(proc_macro2::Delimiter::None, item.clone());
+                    let scope = quote!({ #forwarded (Self::MIN) });
+                    proptest::prop_assert_eq!(name_owner(scope, &owner).is_err(), same);
+                    let mut tokens = quote!(#item #start::MIN);
+                    for _ in 0..depth {
+                        tokens = quote!((#tokens));
+                    }
+                    let tokens = if block { quote!({ #tokens }) } else { quote!([#tokens]) };
+                    for sibling in
+                        [quote!(({ #item 1 })), quote!(union::Tag::A), quote!(stringify!(#item))]
+                    {
+                        let valid = quote!({ #sibling; Self::MIN });
+                        let expected = quote!({ #sibling; Tag::MIN });
+                        proptest::prop_assert_eq!(
+                            name_owner(valid, &owner).unwrap().to_string(),
+                            expected.to_string()
+                        );
+                    }
+                    let named = name_owner(tokens.clone(), &owner).map(|t| t.to_string());
+                    proptest::prop_assert_eq!(named.is_err(), same && says_self && block);
+                    if let Ok(named) = named {
+                        proptest::prop_assert_eq!(named, tokens.to_string().replace("Self", "Tag"));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
     mod replace_self_tokens {
         use proptest::prelude::*;
         use quote::{format_ident, quote};
@@ -1914,6 +2140,20 @@ mod proptests {
                 );
                 prop_assert_eq!(nested, expected_nested);
                 prop_assert_eq!(plain, "u16");
+                let local = quote! {
+                    impl Width<fn() -> u8, { #n }> for Local<{ #n }> { const W: usize = Self::A; }
+                    union Pair { a: [u8; Self::A] }
+                };
+                prop_assert_eq!(
+                    replace_self_tokens(quote!({ #local union::N + Self::B * #n }), &name)
+                        .to_string(),
+                    quote!({ #local union::N + #name::B * #n }).to_string()
+                );
+                prop_assert_eq!(
+                    replace_self_tokens(quote!(union as usize + Self::B + union), &name)
+                        .to_string(),
+                    quote!(union as usize + #name::B + union).to_string()
+                );
             }
         }
     }

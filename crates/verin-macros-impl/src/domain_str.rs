@@ -133,6 +133,17 @@ impl StrDomainArgs {
     fn predicates(&self) -> impl Iterator<Item = &StrPredSpec> {
         core::iter::once(&self.first_pred).chain(&self.rest_preds)
     }
+
+    /// Rewrite outer `Self` tokens in custom predicates to `owner`, because
+    /// the predicate type is also emitted outside `impl #owner`.
+    pub(crate) fn resolve_owner(&mut self, owner: &Ident) -> syn::Result<()> {
+        for pred in core::iter::once(&mut self.first_pred).chain(&mut self.rest_preds) {
+            if let StrPredSpec::Custom(_, ty) = pred {
+                **ty = Type::Verbatim(crate::name_owner(quote!(#ty), owner)?);
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn parse_normalizers(input: ParseStream<'_>) -> syn::Result<(StrNorm, Vec<StrNorm>)> {

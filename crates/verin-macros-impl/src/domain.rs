@@ -642,7 +642,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let inner_ty = crate::peel_type_group(&field.ty);
 
     let (raw_constraint, widens_to, no_proptest) = match args.kind {
-        DomainKind::String(str_args) => {
+        DomainKind::String(mut str_args) => {
+            str_args.resolve_owner(name)?;
             return Ok(expand_string_domain_with_emit(
                 vis, name, attrs, inner_ty, &str_args, &args.emit,
             ));
@@ -1772,6 +1773,34 @@ mod tests {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn refuses_self_beside_shadowing_item_in_string_predicate() {
+            for (item, refused) in [
+                (
+                    quote!(
+                        struct Tag;
+                    ),
+                    true,
+                ),
+                (
+                    quote!(
+                        struct Other;
+                    ),
+                    false,
+                ),
+            ] {
+                let min = quote!({ #item Self::MIN });
+                let attr = quote!(predicate(verin::LenBytes<#min, 4>));
+                let code = expand(
+                    attr,
+                    quote!(
+                        struct Tag(String);
+                    ),
+                );
+                assert_eq!(code.is_err(), refused);
+            }
+        }
 
         #[test]
         fn bounds_verified_clone_by_clone_eq_law_of_element_or_key_type() {

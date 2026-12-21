@@ -1036,7 +1036,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         let ty = crate::peel_type_group(&field.ty);
         let preserved_ty = crate::preserve_expr_none_groups(ty.to_token_stream());
-        let resolved_ty = crate::replace_self_tokens(preserved_ty, name);
+        let resolved_ty = crate::name_owner(preserved_ty, name)?;
         let arg_ident = crate::fresh_hygienic_ident(&format!("{arg_base}_{idx}"), &plain_reserved);
         let getter = quote! { |#model_var: &Self| &#model_var.#ident };
         let mut kept_attrs = Vec::new();
@@ -1287,7 +1287,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 });
             }
             CheckMode::FieldsExecOnly(exec_expr) => {
-                let resolved_exec = crate::replace_self_tokens(exec_expr.clone(), name);
+                let resolved_exec = crate::name_owner(exec_expr.clone(), name)?;
                 emit_check_impls(
                     quote! { (#(&#field_tys,)*) },
                     quote! { (#resolved_exec)(#(self.#field_indices),*) },
@@ -1310,7 +1310,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 });
             }
             CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
-                let resolved_exec = crate::replace_self_tokens(exec_expr.clone(), name);
+                let resolved_exec = crate::name_owner(exec_expr.clone(), name)?;
+                crate::name_owner(spec_expr.clone(), name)?;
                 emit_check_impls(
                     quote! { (#(&#field_tys,)*) },
                     quote! { (#resolved_exec)(#(self.#field_indices),*) },
@@ -2270,6 +2271,53 @@ mod tests {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn checks_owner_shadowing_in_spec_callback_alone() {
+            for (local, refused) in [(quote!(Packet), true), (quote!(Other), false)] {
+                let result = expand(
+                    &quote!(),
+                    quote! {
+                        #[verin::check(Bad, "bad", exec = Self::valid, spec = {
+                            struct #local;
+                            Self::valid_spec
+                        })]
+                        struct Packet { x: u8 }
+                    },
+                );
+                assert_eq!(result.is_err(), refused);
+            }
+        }
+
+        #[test]
+        fn refuses_self_beside_item_hiding_model() {
+            let hidden = quote!({
+                struct Packet;
+                Self::valid
+            });
+            for item in [
+                quote!(
+                    struct Packet {
+                        x: [u8; #hidden],
+                    }
+                ),
+                quote!(
+                    #[verin::check(Bad, "bad", exec = #hidden)]
+                    struct Packet {
+                        x: u8,
+                    }
+                ),
+                quote!(
+                    #[verin::check(Bad, "bad", exec = #hidden, spec = Self::valid_spec)]
+                    struct Packet {
+                        x: u8,
+                    }
+                ),
+            ] {
+                let error = expand(&quote!(), item).unwrap_err();
+                assert!(error.to_string().contains("hides the type of this name"));
+            }
+        }
 
         #[test]
         fn bounds_verified_model_clone_by_clone_eq_law_of_each_map_key() {
@@ -3793,6 +3841,36 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn checks_owner_shadowing_in_spec_callback_alone() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(0_u16..1000), |id| {
+                let owner = format_ident!("Packet{id}");
+                for (local, refused) in [(&owner, true), (&format_ident!("Other{id}"), false)] {
+                    let result = expand(
+                        &quote!(),
+                        quote! {
+                            #[verin::check(Bad, "bad", exec = Self::valid, spec = {
+                                type #local = Helper;
+                                Self::valid_spec
+                            })]
+                            struct #owner { x: u8 }
+                        },
+                    );
+                    prop_assert_eq!(result.is_err(), refused);
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
 
         #[test]
         fn isolates_callback_lints() {
