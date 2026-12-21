@@ -34,6 +34,11 @@ All notable changes to `verin` are documented in this file.
     TCB manifest in `docs/verification.md`) with zero `vstd` in plain and
     `no_std` builds, plus 16 Kani CBMC harnesses, `verus-mutants`, and
     `cargo-fuzz` differential harnesses.
+- `Schema::Float32Interval` and the `opaque` field of `Schema::ClosedSet`
+    (breaking for exhaustive `Schema` matches and `ClosedSet` patterns or
+    constructors: add a `Float32Interval` arm or `_`, add `..` to patterns, and
+    set `opaque: false` for exact variant lists or `true` when further
+    constrained).
 - Self-hosted `xtask` automation crate using `verin` (JSON 4-axis 100.00%
     coverage gate, `verus_syn`/`syn` AST verifier, shellcheck/shfmt linter,
     example runner, and `llms-full.txt` generator), 17 runnable examples,

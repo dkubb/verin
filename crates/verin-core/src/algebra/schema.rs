@@ -559,6 +559,25 @@ fn push_regex_char(out: &mut String, byte: u8) {
 }
 
 /// Canonical closed-form representation of a carried `verin` invariant.
+///
+/// Future releases may add variants and fields (such as `Float32Interval` and
+/// `ClosedSet::opaque`). End `match` arms with `_` and struct-variant patterns
+/// with `..` to stay forward-compatible:
+///
+/// ```
+/// use verin_core::Schema;
+///
+/// fn variant_count(schema: &Schema) -> Option<usize> {
+///     match schema {
+///         Schema::ClosedSet { variants, .. } => Some(variants.len()),
+///         _ => None,
+///     }
+/// }
+///
+/// let schema = Schema::ClosedSet { variants: vec!["a", "b"], opaque: false };
+/// assert_eq!(variant_count(&schema), Some(2));
+/// assert_eq!(variant_count(&Schema::Empty), None);
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub enum Schema {
     /// Unsatisfiable / contradictory domain (empty set).
