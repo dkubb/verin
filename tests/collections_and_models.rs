@@ -522,7 +522,7 @@ fn model_compact_sequence_and_named_serde_round_trips() {
 #[test]
 fn model_fields_named_like_generated_locals_compile_and_round_trip() {
     #[verin::model]
-    #[verin::check(ValidSum, "sum must stay <= 20", |m: &Self| *m.__map() + *m.__collector() <= 20)]
+    #[verin::check(ValidSum, "sum must stay <= 19", |m: &Self| *m.__map() + *m.__collector() <= 19)]
     #[derive(Debug, PartialEq, Eq)]
     struct HygienicModel {
         #[verin(1..=10)]
@@ -541,6 +541,15 @@ fn model_fields_named_like_generated_locals_compile_and_round_trip() {
         __verin_collector: u8,
     }
 
+    assert_eq!(
+        HygienicModel::try_new(10, 2, 3, 4, 10, 6, 7).unwrap_err(),
+        HygienicModelError::ValidSum
+    );
+    assert_eq!(
+        HygienicModel::try_new_all(10, 2, 3, 4, 10, 6, 7).unwrap_err().errors(),
+        &[HygienicModelError::ValidSum]
+    );
+    HygienicModel::try_new(9, 2, 3, 4, 10, 6, 7).unwrap();
     let ok = HygienicModel::try_new(1, 2, 3, 4, 5, 6, 7).unwrap();
     assert_eq!(*ok.__map(), 1);
     assert_eq!(*ok.__collector(), 5);
