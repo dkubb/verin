@@ -902,6 +902,17 @@ mod tests {
         use crate::boundary::float::rational_to_f64_exact;
 
         #[test]
+        fn divides_by_three_on_both_sides_of_significand_width() {
+            for shift in [40_u64, 60] {
+                let num = 1_i64 << shift;
+                assert_eq!(
+                    rational_to_f64_exact(num, NonZeroU64::new(3).unwrap()).to_bits(),
+                    (f64::from_bits((1023 + shift) << 52) / 3.0).to_bits()
+                );
+            }
+        }
+
+        #[test]
         fn converts_exact_dyadics_ties_extremes_and_non_dyadics_without_double_rounding() {
             let nz = |d| NonZeroU64::new(d).unwrap();
             assert_eq!(rational_to_f64_exact(0, nz(1)).to_bits(), 0.0_f64.to_bits());
@@ -1366,6 +1377,29 @@ mod proptests {
         use proptest::prelude::*;
 
         use crate::boundary::float::rational_to_f64_exact;
+
+        #[test]
+        fn divides_exact_powers_by_odd_denominators() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(30_u32..=62, 1_u32..=15), |(shift, k)| {
+                let den = 2 * k + 1;
+                let num = 1_i64 << shift;
+                let exact = f64::from_bits(u64::from(1023 + shift) << 52);
+                assert_eq!(
+                    rational_to_f64_exact(num, NonZeroU64::new(u64::from(den)).unwrap()).to_bits(),
+                    (exact / f64::from(den)).to_bits()
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
