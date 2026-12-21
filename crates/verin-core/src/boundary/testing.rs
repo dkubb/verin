@@ -3545,6 +3545,330 @@ where
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod test_support {
+    pub mod methods {
+        use alloc::{
+            boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec,
+        };
+        use core::marker::PhantomData;
+
+        use proptest::num::u8::BinarySearch;
+        use proptest::strategy::{BoxedStrategy, Just, Strategy, ValueTree};
+
+        use super::super::{
+            DistinctByVecStrategy, DistinctMapStrategy, DistinctMapTree, DistinctPredVecStrategy,
+            DistinctVecStrategy, DistinctVecTree, DpStringStrategy, DpStringTree,
+            EmptyPlanStrategy, Ranks, all_distinct_ord, rejecting_strategy, utf8_pools,
+        };
+        use super::scripted::{Probe, probe_key, scripted_child};
+        use super::{CharSet, sampler};
+        use crate::algebra::schema::StrTrimMode;
+
+        pub fn empty_plan(reason: &'static str) {
+            let plan = EmptyPlanStrategy::<u8> { reason, _marker: PhantomData };
+            assert_eq!(plan.new_tree(&mut sampler(0)).err().unwrap().message(), reason);
+        }
+
+        pub fn words(letter: char) {
+            let ascii = CharSet::literal(letter);
+            let both = ascii.union(CharSet::literal('é'));
+            // Enumerate the legal words for each tiny plan. A third width
+            // changes the sampling path even when it cannot fit.
+            for (chars, bytes, alphabet, wide, path, trim, expected) in [
+                (
+                    2,
+                    3,
+                    both,
+                    &['é'][..],
+                    false,
+                    StrTrimMode::None,
+                    vec![format!("{letter}é"), format!("é{letter}")],
+                ),
+                (
+                    2,
+                    3,
+                    both,
+                    &['é', '中'],
+                    false,
+                    StrTrimMode::None,
+                    vec![format!("{letter}é"), format!("é{letter}")],
+                ),
+                (
+                    2,
+                    3,
+                    both,
+                    &['é'],
+                    true,
+                    StrTrimMode::None,
+                    vec![format!("{letter}é"), format!("é{letter}")],
+                ),
+                (
+                    4,
+                    7,
+                    CharSet::literal(' ').union(CharSet::literal('é')),
+                    &['é'],
+                    false,
+                    StrTrimMode::Ascii,
+                    vec![String::from("é éé"), String::from("éé é")],
+                ),
+                (
+                    3,
+                    3,
+                    ascii.union(CharSet::literal('/')),
+                    &[],
+                    true,
+                    StrTrimMode::None,
+                    vec![format!("{letter}/{letter}"), format!("{letter}{letter}{letter}")],
+                ),
+                (
+                    3,
+                    3,
+                    CharSet::literal('.'),
+                    &[],
+                    false,
+                    StrTrimMode::None,
+                    vec![String::from("...")],
+                ),
+            ] {
+                let plan = Arc::new(utf8_pools(alphabet, Some(wide), path, trim));
+                let strategy = DpStringStrategy { nc: chars, nb: bytes, plan };
+                let mut seen = (0..16)
+                    .map(|seed| strategy.new_tree(&mut sampler(seed)).unwrap().current())
+                    .collect::<Vec<_>>();
+                seen.sort();
+                seen.dedup();
+                assert_eq!(seen, expected);
+            }
+        }
+
+        // Only the second character can shrink. Its offset follows a wide character.
+        fn word(letter: char) -> DpStringTree {
+            let set = CharSet::literal('é');
+            DpStringTree {
+                plan: Arc::new(utf8_pools(set, Some(&['é', letter]), false, StrTrimMode::None)),
+                ranks: vec![Ranks::default(), Ranks { drawn: [0, 1], visible: [0, 1] }],
+                word: format!("é{letter}"),
+                cursor: 0,
+                offset: 0,
+                search: None,
+            }
+        }
+
+        pub fn word_current(letter: char) {
+            let tree = word(letter);
+            assert_eq!(tree.current(), format!("é{letter}"));
+        }
+
+        pub fn word_simplify(letter: char) {
+            let mut tree = word(letter);
+            assert!(tree.simplify());
+            assert_eq!(tree.current(), "éé");
+            assert!(!tree.simplify());
+        }
+
+        pub fn word_complicate(letter: char) {
+            let mut tree = word(letter);
+            assert!(!tree.complicate());
+            assert!(tree.simplify());
+            assert!(tree.complicate());
+            assert_eq!(tree.current(), format!("é{letter}"));
+            assert!(!tree.complicate());
+        }
+
+        fn vector(first: u8) -> DistinctVecTree<u8> {
+            DistinctVecTree::new(
+                vec![Box::new(Just(first)), Box::new(BinarySearch::new(1))],
+                1,
+                Box::new(all_distinct_ord),
+            )
+        }
+
+        pub fn vec_current(first: u8) {
+            let mut tree = vector(first);
+            assert_eq!(tree.current(), [first, 1]);
+            assert!(tree.simplify());
+            assert_eq!(tree.current(), [1]);
+        }
+
+        pub fn vec_simplify(first: u8) {
+            let mut tree = vector(first);
+            for expected in [vec![1], vec![first]] {
+                assert!(tree.simplify());
+                assert_eq!(tree.current(), expected);
+                assert!(tree.complicate());
+            }
+            assert!(tree.simplify());
+            assert_eq!(tree.current(), [first, 0]);
+            assert!(!tree.simplify());
+        }
+
+        pub fn vec_complicate(first: u8) {
+            let mut tree = vector(first);
+            assert!(!tree.complicate());
+            for _ in 0..3 {
+                assert!(tree.simplify());
+                assert!(tree.complicate());
+                assert_eq!(tree.current(), [first, 1]);
+                assert!(!tree.complicate());
+            }
+        }
+
+        fn map(value: u8) -> DistinctMapTree<u8, u8> {
+            DistinctMapTree::new(
+                vec![
+                    (Box::new(Just(0)), Box::new(Just(value))),
+                    (Box::new(BinarySearch::new(1)), Box::new(BinarySearch::new(1))),
+                ],
+                1,
+            )
+        }
+
+        pub fn map_current(value: u8) {
+            let mut tree = map(value);
+            assert_eq!(tree.current(), BTreeMap::from([(0, value), (1, 1)]));
+            assert!(tree.simplify());
+            assert_eq!(tree.current(), BTreeMap::from([(1, 1)]));
+        }
+
+        pub fn map_simplify(value: u8) {
+            let mut tree = map(value);
+            assert!(tree.simplify());
+            for pair in [(0, 1), (0, 0)] {
+                assert!(tree.simplify());
+                assert_eq!(tree.current(), BTreeMap::from([pair]));
+            }
+            assert!(!tree.simplify());
+            // Keep both entries. Key 1 cannot move to 0, but its value can.
+            let mut tree = map(value);
+            for _ in 0..2 {
+                assert!(tree.simplify());
+                assert!(tree.complicate());
+            }
+            assert!(tree.simplify());
+            assert_eq!(tree.current(), BTreeMap::from([(0, value), (1, 1)]));
+            assert!(tree.simplify());
+            assert_eq!(tree.current(), BTreeMap::from([(0, value), (1, 0)]));
+            assert!(!tree.simplify());
+        }
+
+        pub fn map_complicate(value: u8) {
+            let mut tree = map(value);
+            assert!(!tree.complicate());
+            assert!(tree.simplify());
+            assert!(tree.complicate());
+            assert_eq!(tree.current(), BTreeMap::from([(0, value), (1, 1)]));
+            let mut tree = map(value);
+            assert!(tree.simplify());
+            for _ in 0..2 {
+                assert!(tree.simplify());
+                assert!(tree.complicate());
+                assert_eq!(tree.current(), BTreeMap::from([(1, 1)]));
+                assert!(!tree.complicate());
+            }
+        }
+
+        fn probe(key: u8, payload: u8) -> Probe {
+            Probe { axis: 0, cells: [key, payload, 0] }
+        }
+
+        // A two-item request gets 64 attempts. Leave a sentinel for the
+        // next draw to distinguish exhaustion from stopping early.
+        fn draw_errors<S: Strategy>(key: u8, build: impl Fn(BoxedStrategy<Probe>) -> S) {
+            let mut draws = vec![probe(key, 0); 64];
+            let sentinel = probe(!key, 1);
+            draws.push(sentinel);
+            let child = scripted_child(draws);
+            let mut runner = sampler(0);
+            let failed = build(rejecting_strategy("child failed"));
+            assert_eq!(failed.new_tree(&mut runner).err().unwrap().message(), "child failed");
+            let error = build(child.clone()).new_tree(&mut runner).err().unwrap();
+            assert_eq!(
+                error.message(),
+                "carrier exhausted before reaching minimum distinct cardinality"
+            );
+            assert_eq!(child.new_tree(&mut runner).unwrap().current(), sentinel);
+        }
+
+        pub fn distinct(key: u8) {
+            let build = |elem_strat| DistinctVecStrategy {
+                len_strat: Just(2).boxed(),
+                elem_strat,
+                min_len: 2,
+            };
+            draw_errors(key, build);
+            let (a, b) = (probe(key, 0), probe(!key, 0));
+            let tree = build(scripted_child(vec![a, a, b])).new_tree(&mut sampler(0)).unwrap();
+            assert_eq!(tree.current(), [a, b]);
+        }
+
+        pub fn by_key(key: u8) {
+            let build = |elem_strat| DistinctByVecStrategy {
+                len_strat: Just(2).boxed(),
+                elem_strat,
+                min_len: 2,
+                key_fn: probe_key,
+                _key: PhantomData,
+            };
+            draw_errors(key, build);
+            let (a, b, c) = (probe(key, 0), probe(key, 1), probe(!key, 0));
+            let tree = build(scripted_child(vec![a, b, c])).new_tree(&mut sampler(0)).unwrap();
+            assert_eq!(tree.current(), [a, c]);
+            assert!((tree.is_valid)(&vec![a, c]));
+            assert!(!(tree.is_valid)(&vec![a, b]));
+        }
+
+        pub fn entries(key: u8) {
+            let (a, b) = (probe(key, 0), probe(!key, 0));
+            let build = |key_strat| DistinctMapStrategy {
+                len_strat: Just(2).boxed(),
+                key_strat,
+                min_len: 2,
+                val_strat: scripted_child(vec![b, a]),
+            };
+            draw_errors(key, build);
+            let tree = build(scripted_child(vec![a, a, b])).new_tree(&mut sampler(0)).unwrap();
+            assert_eq!(tree.current(), BTreeMap::from([(a, b), (b, a)]));
+            let mut failed = build(scripted_child(vec![a]));
+            failed.val_strat = rejecting_strategy("value failed");
+            assert_eq!(failed.new_tree(&mut sampler(0)).err().unwrap().message(), "value failed");
+        }
+
+        pub fn partners(key: u8) {
+            // Both columns must differ. Each candidate conflicts with the
+            // initial draw, but the last two work together.
+            let unique = |rows: &Vec<Probe>| {
+                rows.iter().enumerate().all(|(i, a)| {
+                    rows[..i].iter().all(|b| a.cells[0] != b.cells[0] && a.cells[1] != b.cells[1])
+                })
+            };
+            let build = |elem_strat, target, min_len, multiple| DistinctPredVecStrategy::<Probe> {
+                len_strat: Just(target).boxed(),
+                elem_strat,
+                min_len,
+                multiple,
+                is_fresh: unique,
+                is_valid: unique,
+                order: <crate::LenItems<0, 1> as crate::PredicateSchema<_>>::__vec_order,
+            };
+            for (min, multiple) in [(2, true), (2, false)] {
+                draw_errors(key, |child| build(child, 2, min, multiple));
+            }
+            let (a, b, c) = (probe(key, 0), probe(key, 1), probe(!key, 0));
+            let tree =
+                build(scripted_child(vec![a, b, c]), 2, 2, true).new_tree(&mut sampler(0)).unwrap();
+            assert_eq!(tree.current(), [b, c]);
+            for (target, min) in [(2, 1), (3, 2)] {
+                let draws = vec![a, b, c, probe(!key, 1), probe(key.wrapping_add(2), 2)];
+                let tree = build(scripted_child(draws), target, min, true)
+                    .new_tree(&mut sampler(0))
+                    .unwrap();
+                assert_eq!(
+                    tree.current(),
+                    &[a, probe(!key, 1), probe(key.wrapping_add(2), 2)][..target]
+                );
+            }
+        }
+    }
+
     // Fixed tests replay the same draws. Properties vary the seed for each check.
     pub mod sampling {
         #[cfg(feature = "url")]
@@ -5585,6 +5909,89 @@ mod test_support {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod empty_plan_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                #[test]
+                fn reports_plan_reason() {
+                    super::super::super::super::test_support::methods::empty_plan("no lengths");
+                }
+            }
+        }
+    }
+
+    mod dp_string_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                #[test]
+                fn draws_only_feasible_words() {
+                    super::super::super::super::test_support::methods::words('m');
+                }
+            }
+        }
+    }
+
+    mod dp_string_tree {
+        pub mod value_tree {
+            pub mod current {
+                #[test]
+                fn returns_visible_word() {
+                    super::super::super::super::test_support::methods::word_current('ü');
+                }
+            }
+
+            pub mod simplify {
+                #[test]
+                fn shrinks_after_wide_prefix() {
+                    super::super::super::super::test_support::methods::word_simplify('ü');
+                }
+            }
+
+            pub mod complicate {
+                #[test]
+                fn restores_character_once() {
+                    super::super::super::super::test_support::methods::word_complicate('ü');
+                }
+            }
+        }
+    }
+
+    mod distinct_map_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                #[test]
+                fn draws_one_value_per_new_key() {
+                    super::super::super::super::test_support::methods::entries(7);
+                }
+            }
+        }
+    }
+
+    mod distinct_map_tree {
+        pub mod value_tree {
+            pub mod current {
+                #[test]
+                fn omits_removed_entries() {
+                    super::super::super::super::test_support::methods::map_current(7);
+                }
+            }
+
+            pub mod simplify {
+                #[test]
+                fn visits_values_even_after_key_collisions() {
+                    super::super::super::super::test_support::methods::map_simplify(7);
+                }
+            }
+
+            pub mod complicate {
+                #[test]
+                fn restores_removals_keys_and_values() {
+                    super::super::super::super::test_support::methods::map_complicate(7);
+                }
+            }
+        }
+    }
+
     mod int_domain_strategy {
         use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
@@ -10679,6 +11086,11 @@ mod tests {
                 };
 
                 #[test]
+                fn stops_at_draw_limit() {
+                    super::super::super::super::test_support::methods::distinct(7);
+                }
+
+                #[test]
                 fn starts_with_first_occurrence_of_each_value_in_encounter_order() {
                     let draws = regression_draws();
                     let strat = DistinctVecStrategy {
@@ -10708,6 +11120,11 @@ mod tests {
                 use super::super::super::super::test_support::scripted::{
                     probe_key, regression_draws, scripted_child,
                 };
+
+                #[test]
+                fn checks_projected_keys_and_draw_limit() {
+                    super::super::super::super::test_support::methods::by_key(7);
+                }
 
                 #[test]
                 fn starts_with_first_payload_of_each_key_in_encounter_order() {
@@ -10742,6 +11159,11 @@ mod tests {
                 use super::super::super::super::{DistinctPredVecStrategy, all_distinct_ord};
                 use crate::algebra::PredicateSchema;
                 use crate::primitive::Distinct;
+
+                #[test]
+                fn recovers_pair_from_rejected_draws() {
+                    super::super::super::super::test_support::methods::partners(7);
+                }
 
                 #[test]
                 fn distinct_starts_with_first_occurrence_of_each_value_in_encounter_order() {
@@ -10787,6 +11209,20 @@ mod tests {
 
     mod distinct_vec_tree {
         pub mod value_tree {
+            pub mod current {
+                #[test]
+                fn omits_removed_items() {
+                    super::super::super::super::test_support::methods::vec_current(7);
+                }
+            }
+
+            pub mod complicate {
+                #[test]
+                fn restores_removals_and_items() {
+                    super::super::super::super::test_support::methods::vec_complicate(7);
+                }
+            }
+
             pub mod simplify {
                 use alloc::boxed::Box;
 
@@ -10797,6 +11233,11 @@ mod tests {
                     StepsOnce, fixed_five_and, high_key_pair, shrink,
                 };
                 use super::super::super::super::{DistinctVecTree, all_distinct_ord};
+
+                #[test]
+                fn advances_past_fixed_item() {
+                    super::super::super::super::test_support::methods::vec_simplify(7);
+                }
 
                 #[test]
                 fn frees_key_before_larger_item_needs_it() {
@@ -11878,6 +12319,128 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod empty_plan_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                #[test]
+                fn reports_plan_reason() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(
+                        &proptest::sample::select(alloc::vec!["no lengths", "no keys", "empty"]),
+                        |input| {
+                            methods::empty_plan(input);
+                            Ok(())
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    mod dp_string_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                #[test]
+                fn draws_only_feasible_words() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&proptest::char::range('a', 'z'), |input| {
+                        methods::words(input);
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
+    mod dp_string_tree {
+        pub mod value_tree {
+            pub mod current {
+                #[test]
+                fn returns_visible_word() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&proptest::char::range('ê', 'ÿ'), |input| {
+                        methods::word_current(input);
+                        Ok(())
+                    });
+                }
+            }
+
+            pub mod simplify {
+                #[test]
+                fn shrinks_after_wide_prefix() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&proptest::char::range('ê', 'ÿ'), |input| {
+                        methods::word_simplify(input);
+                        Ok(())
+                    });
+                }
+            }
+
+            pub mod complicate {
+                #[test]
+                fn restores_character_once() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&proptest::char::range('ê', 'ÿ'), |input| {
+                        methods::word_complicate(input);
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
+    mod distinct_map_strategy {
+        pub mod strategy {
+            pub mod new_tree {
+                #[test]
+                fn draws_one_value_per_new_key() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(0..=u8::MAX), |input| {
+                        methods::entries(input);
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
+    mod distinct_map_tree {
+        pub mod value_tree {
+            pub mod current {
+                #[test]
+                fn omits_removed_entries() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(0..=u8::MAX), |input| {
+                        methods::map_current(input);
+                        Ok(())
+                    });
+                }
+            }
+
+            pub mod simplify {
+                #[test]
+                fn visits_values_even_after_key_collisions() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(0..=u8::MAX), |input| {
+                        methods::map_simplify(input);
+                        Ok(())
+                    });
+                }
+            }
+
+            pub mod complicate {
+                #[test]
+                fn restores_removals_keys_and_values() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(0..=u8::MAX), |input| {
+                        methods::map_complicate(input);
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
     mod refined_strategy {
         use proptest::prelude::*;
         use proptest::strategy::ValueTree;
@@ -14846,6 +15409,15 @@ mod proptests {
                     expected_start, scripted_child, scripted_draws,
                 };
 
+                #[test]
+                fn stops_at_draw_limit() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(2..=u8::MAX), |input| {
+                        methods::distinct(input);
+                        Ok(())
+                    });
+                }
+
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
                         cases: 16,
@@ -14887,6 +15459,15 @@ mod proptests {
                 use super::super::super::super::test_support::scripted::{
                     expected_start, probe_key, scripted_child, scripted_draws,
                 };
+
+                #[test]
+                fn checks_projected_keys_and_draw_limit() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(2..=u8::MAX), |input| {
+                        methods::by_key(input);
+                        Ok(())
+                    });
+                }
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -14936,6 +15517,15 @@ mod proptests {
                 use super::super::super::super::{DistinctPredVecStrategy, all_distinct_ord};
                 use crate::algebra::PredicateSchema;
                 use crate::primitive::Distinct;
+
+                #[test]
+                fn recovers_pair_from_rejected_draws() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(2..=u8::MAX), |input| {
+                        methods::partners(input);
+                        Ok(())
+                    });
+                }
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
@@ -14995,6 +15585,28 @@ mod proptests {
 
     mod distinct_vec_tree {
         pub mod value_tree {
+            pub mod current {
+                #[test]
+                fn omits_removed_items() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(2..=u8::MAX), |input| {
+                        methods::vec_current(input);
+                        Ok(())
+                    });
+                }
+            }
+
+            pub mod complicate {
+                #[test]
+                fn restores_removals_and_items() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(2..=u8::MAX), |input| {
+                        methods::vec_complicate(input);
+                        Ok(())
+                    });
+                }
+            }
+
             pub mod simplify {
                 use proptest::prelude::*;
                 use proptest::sample::Index;
@@ -15004,6 +15616,15 @@ mod proptests {
                     self, Route, legal, reductions, seeds,
                 };
                 use super::super::super::super::test_support::collision::{high_key_pair, shrink};
+
+                #[test]
+                fn advances_past_fixed_item() {
+                    use super::super::super::super::test_support::{check, methods};
+                    check(&(2..=u8::MAX), |input| {
+                        methods::vec_simplify(input);
+                        Ok(())
+                    });
+                }
 
                 proptest! {
                     #![proptest_config(proptest::test_runner::Config {
