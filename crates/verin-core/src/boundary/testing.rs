@@ -767,6 +767,11 @@ impl CountPlan {
 
     /// Shrinks the word contents first, then steps down through shorter feasible byte lengths.
     fn strings(&self, nc: usize) -> BoxedStrategy<String> {
+        // The count is already feasible; an exact byte bound leaves no
+        // alternative byte lengths to sample or shrink for this count.
+        if self.max_b == Some(self.min_b) {
+            return dp_fixed_len_strategy(nc, self.min_b, self.plan.clone());
+        }
         let lengths: Arc<[usize]> = self.byte_lens(nc).collect();
         let plan = self.plan.clone();
         select_with_edges((0..lengths.len()).collect())
@@ -3523,6 +3528,48 @@ mod test_support {
             );
         }
 
+        pub fn hex_words(seed: u64) {
+            use super::super::str_domain_strategy_from_pred;
+            use crate::{AsciiHexLower, LenBytesEither};
+
+            type Hex = TestDom<
+                String,
+                StrRule<And<LenBytesEither<40, 64>, EachChar<AsciiHexLower>>>,
+                PredSchema,
+            >;
+            let strategy = str_domain_strategy_from_pred::<Hex>(false);
+            let mut r = runner(seed);
+            let mut control = r.clone();
+            let mut lengths = BTreeSet::new();
+            let mut digits = BTreeSet::new();
+            for _ in 0..32 {
+                // One group choice, then one width and one digit per position.
+                let group = (0..2usize).new_tree(&mut control).unwrap().current();
+                let expected: String = (0..[40, 64][group])
+                    .map(|_| {
+                        let _width = (0..1usize).new_tree(&mut control).unwrap();
+                        let digit = (0..16usize).new_tree(&mut control).unwrap().current();
+                        char::from(b"0123456789abcdef"[digit])
+                    })
+                    .collect();
+                // Only the group selection needs a flat-map child runner.
+                let _child = control.new_rng();
+                let mut tree = strategy.new_tree(&mut r).unwrap();
+                let word = tree.current().into_inner();
+                assert_eq!(word, expected);
+                lengths.insert(word.len());
+                digits.extend(word.bytes());
+                while tree.simplify() {
+                    let smaller = tree.current().into_inner();
+                    assert!(matches!(smaller.len(), 40 | 64));
+                    assert!(smaller.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+                }
+                assert_eq!(tree.current().into_inner(), "0".repeat(40));
+            }
+            assert_eq!(lengths, BTreeSet::from([40, 64]));
+            assert_eq!(digits.len(), 16);
+        }
+
         pub fn finite_lengths(seed: u64) {
             type Atom = Refined<String, StrRule<And<LenBytes<0, 17>, EachChar<CharLiteral<'a'>>>>>;
             let mut r = runner(seed);
@@ -5434,6 +5481,11 @@ mod tests {
             for seed in 0..16 {
                 super::super::test_support::normalized_step(seed);
             }
+        }
+
+        #[test]
+        fn samples_hex_words() {
+            super::super::test_support::sampling::hex_words(818_491);
         }
         use super::super::{
             StrSampleHint, StrTrimMode, Utf8Pools, collect_dp_transitions, discrete_count_plans,
@@ -11508,6 +11560,12 @@ mod proptests {
                 super::super::test_support::normalized_step(seed);
                 Ok(())
             });
+        }
+
+        #[test]
+        fn samples_hex_words() {
+            use super::super::test_support::sampling;
+            sampling::vary(sampling::hex_words);
         }
         use super::super::{
             CountPlan, StrSampleHint, StrTrimMode, Utf8Pools, discrete_count_plans,
