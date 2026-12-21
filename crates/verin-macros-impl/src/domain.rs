@@ -1625,6 +1625,29 @@ mod tests {
             use super::super::super::test_support::summarize;
 
             #[test]
+            fn preserves_emission_controls_and_reports_conflicts() {
+                let args = syn::parse2::<DomainArgs>(quote!(
+                    1..=5,
+                    no_serde,
+                    schemars_cfg(feature = "schema")
+                ))
+                .unwrap();
+                assert!(args.emit.serde.apply(quote!(())).is_empty());
+                let expected = quote! { #[cfg(feature = "schema")] const _: () = { () }; };
+                assert_eq!(args.emit.schemars.apply(quote!(())).to_string(), expected.to_string());
+                let err = syn::parse2::<DomainArgs>(quote!(1..=5, no_serde, serde_cfg(true)))
+                    .err()
+                    .unwrap();
+                assert_eq!(
+                    err.to_string(),
+                    concat!(
+                        "duplicate or conflicting `no_serde` / `serde_cfg(...)` ",
+                        "clause in `#[verin::domain]`"
+                    )
+                );
+            }
+
+            #[test]
             #[allow(clippy::too_many_lines)]
             fn parses_all_valid_domain_argument_families() {
                 let parse = |ts| summarize(&syn::parse2::<DomainArgs>(ts).unwrap().kind);
@@ -2661,6 +2684,67 @@ mod proptests {
             use quote::{format_ident, quote};
 
             use super::super::super::DomainArgs;
+
+            #[test]
+            fn parses_qualified_bounds_and_clause_combinations() {
+                use proptest::test_runner::{Config, TestRunner};
+
+                let mut runner = TestRunner::new(Config {
+                    cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&("T[a-z]{1,8}", 0_u32..=28), |(name, scale)| {
+                        let ty = format_ident!("{name}");
+                        let args = syn::parse2::<DomainArgs>(
+                            quote!(#ty::MIN..=#ty::MAX, no_serde, schemars_cfg(feature = #name)),
+                        )
+                        .unwrap();
+                        prop_assert_eq!(
+                            super::super::super::test_support::summarize(&args.kind),
+                            format!("Num:Within({name} :: MIN,{name} :: MAX):w=0:np=false")
+                        );
+                        prop_assert!(args.emit.serde.apply(quote!(())).is_empty());
+                        let expected = quote! { #[cfg(feature = #name)] const _: () = { () }; };
+                        prop_assert_eq!(
+                            args.emit.schemars.apply(quote!(())).to_string(),
+                            expected.to_string()
+                        );
+                        let lit =
+                            format!("{scale}{name}").parse::<proc_macro2::TokenStream>().unwrap();
+                        for (bad, expected) in [
+                            (
+                                quote!(finite, no_serde, serde_cfg(feature = #name)),
+                                concat!(
+                                    "duplicate or conflicting `no_serde` / `serde_cfg(...)` ",
+                                    "clause in `#[verin::domain]`"
+                                )
+                                .to_owned(),
+                            ),
+                            (
+                                quote!(1..=5, widens_to(#ty), widens_to(#ty)),
+                                format!("duplicate `widens_to` target `{name}`"),
+                            ),
+                            (
+                                quote!(non_empty, borrowed = #ty, borrowed = Other),
+                                "duplicate `borrowed = ...` clause in `#[verin::domain]`"
+                                    .to_owned(),
+                            ),
+                            (
+                                quote!(max_scale = #lit),
+                                format!("unexpected literal suffix `{name}` in `max_scale`"),
+                            ),
+                        ] {
+                            let err = syn::parse2::<DomainArgs>(bad).err().unwrap();
+                            prop_assert_eq!(err.to_string(), expected);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
