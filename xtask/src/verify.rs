@@ -773,15 +773,20 @@ fn scan_attr_meta(
     scan_attr_head(file, &tokens, tcb_counts, errors);
 }
 
+fn is_punct(token: Option<&TokenTree>, ch: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ch)
+}
+
 fn is_comma(token: &TokenTree) -> bool {
     matches!(token, TokenTree::Punct(p) if p.as_char() == ',')
 }
 
 /// Splices the contents of each macro repetition `$( ... )` into an attribute
 /// token sequence, dropping the repetition operator (`*`, `+`, `?`) while
-/// preserving comma separators. Optional (`*`/`?`) path prefixes or suffixes
-/// are dropped so `$($tool::)? coverage(off)` and `coverage $(::$tool)?(off)`
-/// are still caught conservatively.
+/// preserving separators when kept. Optional (`*`/`?`) path prefixes or
+/// suffixes are omitted so `$($tool::)? coverage(off)`,
+/// `coverage $(::$tool)?(off)`, and `verifier $(::$segment)? ::external`
+/// remain visible to the audit.
 fn splice_repetitions(tokens: &[TokenTree]) -> Vec<TokenTree> {
     let mut out = Vec::with_capacity(tokens.len());
     let mut rest = tokens;
@@ -792,29 +797,20 @@ fn splice_repetitions(tokens: &[TokenTree]) -> Vec<TokenTree> {
             {
                 let inner: Vec<TokenTree> = repetition.stream().into_iter().collect();
                 let mut inner = splice_repetitions(&inner);
-                rest = match tail {
-                    [TokenTree::Punct(op), rest @ ..]
-                        if matches!(op.as_char(), '*' | '+' | '?') =>
-                    {
-                        if op.as_char() != '+' {
-                            if matches!(inner.last(), Some(TokenTree::Punct(p)) if p.as_char() == ':')
-                            {
-                                inner.truncate(
-                                    inner.iter().rposition(is_comma).map_or(0, |i| i + 1),
-                                );
-                            }
-                            if matches!(out.last(), Some(TokenTree::Ident(id)) if ident_name(id) == "coverage")
-                                && matches!(inner.first(), Some(TokenTree::Punct(p)) if p.as_char() == ':')
-                            {
-                                let end = inner.iter().position(is_comma).unwrap_or(inner.len());
-                                inner.drain(..end);
-                            }
-                        }
-                        rest
-                    }
-                    _ => tail,
+                // The repetition operator may follow a separator of up to 3 punct tokens.
+                let is_op = |token: &TokenTree| matches!(token, TokenTree::Punct(p) if matches!(p.as_char(), '*' | '+' | '?'));
+                let op = tail.iter().take(4).position(is_op);
+                let (separator, after_op) = match op {
+                    Some(at) => (&tail[..at], &tail[at + 1..]),
+                    None => (&tail[..0], tail),
                 };
+                let optional = op.is_some_and(|at| !is_punct(tail.get(at), '+'));
+                let omitted = optional && omit_optional_path(&out, &mut inner, after_op);
                 out.extend(inner);
+                if !omitted {
+                    out.extend_from_slice(separator);
+                }
+                rest = after_op;
             }
             _ => {
                 out.push(first.clone());
@@ -823,6 +819,44 @@ fn splice_repetitions(tokens: &[TokenTree]) -> Vec<TokenTree> {
         }
     }
     out
+}
+
+/// Rewrites `inner` for an optional repetition between `before` and `after` so
+/// the zero-repetition path is exposed while keeping complete attributes across
+/// commas intact. Returns `true` if `inner` was modified (so any repetition
+/// separator should also be omitted).
+fn omit_optional_path(
+    before: &[TokenTree],
+    inner: &mut Vec<TokenTree>,
+    after: &[TokenTree],
+) -> bool {
+    let is_prefix = is_punct(inner.last(), ':');
+    if is_prefix {
+        inner.truncate(inner.iter().rposition(is_comma).map_or(0, |i| i + 1));
+    }
+    let Some(TokenTree::Ident(head)) = before.last() else {
+        return is_prefix;
+    };
+    let is_suffix = is_punct(inner.first(), ':');
+    let path_follows = is_punct(after.first(), ':');
+    let omits_suffix = match ident_name(head).as_str() {
+        // `verifier $(::NAME, $tool)? ::OTHER` can activate either directive;
+        // duplicate the preceding path for the trailing directive.
+        "verifier" if path_follows && inner.iter().any(is_comma) => {
+            let start = before.iter().rposition(is_comma).map_or(0, |i| i + 1);
+            inner.push(TokenTree::Punct(proc_macro2::Punct::new(',', proc_macro2::Spacing::Alone)));
+            inner.extend_from_slice(&before[start..]);
+            return true;
+        }
+        // `verifier $(::NAME)?` keeps its suffix when it is the directive itself.
+        "verifier" => is_suffix && (path_follows || is_punct(inner.get(2), '$')),
+        "coverage" => is_suffix,
+        _ => false,
+    };
+    if omits_suffix {
+        inner.drain(..inner.iter().position(is_comma).unwrap_or(inner.len()));
+    }
+    is_prefix || omits_suffix
 }
 
 /// Classifies one attribute by its leading path (after optional leading
@@ -2001,6 +2035,36 @@ mod tests {
         }
 
         #[test]
+        fn optional_directive_paths() {
+            let repo = create_valid_fixture_repo("verin_optional_directive");
+            let rel = "src/item.rs";
+            for (attr, expected) in [
+                ("verifier $(::$tool)? ::external", 1),
+                ("cfg_attr(all(), verifier $(::$tool)* ::external)", 1),
+                ("verifier $(::$tool)? (external)", 1),
+                ("verifier $(::inline)? ::external", 1),
+                ("verifier $(::external)?", 1),
+                ("cfg_attr(all(), verifier $(::external, $tool)? ::tag)", 1),
+                ("verifier $(::$tool),* ::external", 1),
+                ("verifier $(::$tool)=>* ::external", 1),
+                ("verifier::$($tool::),* external", 1),
+                ("verifier $(::$tool),+ ::external", 0),
+                ("cfg_attr(all(), verifier $(::inline, $tool)? ::external)", 1),
+                ("cfg_attr(all(), verifier $(::inline, $tool),* ::external)", 1),
+                ("cfg_attr(all(), clippy::verifier $(::inline, $tool)? ::external)", 0),
+                ("verifier $(::$tool)+ ::external", 0),
+                ("clippy $(::$tool)? ::external", 0),
+            ] {
+                let source =
+                    format!("macro_rules! m {{ ($($tool:tt)*) => {{ #[{attr}] fn f() {{}} }}; }}");
+                write_file(repo.path(), rel, &source);
+                let errors = run(repo.path()).err().unwrap_or_default();
+                let diagnostic = "src/item.rs: forbidden Verus TCB/soundness directive";
+                assert_eq!(errors.matches(diagnostic).count(), expected, "{attr}");
+            }
+        }
+
+        #[test]
         fn forbids_only_leading_coverage_paths_not_tool_metadata() {
             let repo = create_valid_fixture_repo("verin_v_tool_cov");
             for (i, &(snippet, _)) in TOOL_COVERAGE_CASES.iter().enumerate() {
@@ -2514,6 +2578,20 @@ mod proptests {
                         ("$(::coverage($tool))?", 1),
                         ("$(coverage(off), $tool::)? coverage(off)", 2),
                         ("$($tool::)? cfg_attr(all(), coverage(off))", 1),
+                        ("verifier $(::$tool)? ::external", 1),
+                        ("verifier $(::$tool)* (external)", 1),
+                        ("verifier $(::inline)? ::external", 1),
+                        ("verifier $(::external)?", 1),
+                        ("verifier $(::external, $tool)? ::tag", 1),
+                        ("verifier $(::$tool),* ::external", 1),
+                        ("verifier $(::$tool)=>* ::external", 1),
+                        ("verifier::$($tool::),* external", 1),
+                        ("verifier $(::$tool),+ ::external", 0),
+                        ("cfg_attr(all(), verifier $(::inline, $tool)? ::external)", 1),
+                        ("cfg_attr(all(), verifier $(::inline, $tool),* ::external)", 1),
+                        ("cfg_attr(all(), clippy::verifier $(::inline, $tool)? ::external)", 0),
+                        ("verifier $(::$tool)+ ::external", 0),
+                        ("clippy $(::$tool)? ::external", 0),
                     ];
                     for (i, (attr, _)) in cases.iter().enumerate() {
                         let source = format!(
