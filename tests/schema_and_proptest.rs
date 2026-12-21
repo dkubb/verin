@@ -6170,3 +6170,52 @@ mod denotes_str {
         }
     }
 }
+
+mod model_map_schemars {
+    use serde_json::{Value, json};
+    use verin::{Schema, schema_to_schemars};
+
+    fn check(max: i128, span: i128) {
+        let min = max - span;
+        let keys = schema_to_schemars(&Schema::IntInterval { min, max });
+        let map = Value::from(verin::__private::model_map_schemars(
+            1,
+            1,
+            &keys,
+            &serde_json::Map::new(),
+            schemars::Schema::from(true),
+        ));
+        let names = &map["propertyNames"];
+        assert_eq!(names["enum"].is_array(), span <= 64);
+        assert_eq!(names["pattern"].is_string(), span > 64);
+        let validator = jsonschema::validator_for(&map).unwrap();
+        for key in [min - 1, min, min + 1, max - 1, max, max + 1] {
+            let accepted = validator.is_valid(&json!({(key.to_string()): 1}));
+            assert_eq!(accepted, (min..=max).contains(&key), "{min}..={max} key {key}");
+        }
+    }
+
+    #[test]
+    fn negative_keys_at_pattern_threshold() {
+        check(-100, 64);
+        check(-100, 65);
+    }
+
+    #[test]
+    fn negative_key_neighbors_match_interval() {
+        use proptest::test_runner::{Config, TestRunner};
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+        .run(&(-1000i128..=-2, 65i128..=512), |(max, span)| {
+            check(max, 64);
+            check(max, span);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
