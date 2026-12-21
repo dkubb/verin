@@ -509,7 +509,20 @@ impl Strategy for DpStringStrategy {
             let is_edge = idx == 0 || idx + 1 == self.nc;
             let (all, all_len) =
                 collect_dp_transitions(&self.plan, is_edge, (rem_c, rem_b), prev_was_slash, &out);
-            let t_tree = draw_bounded_index(runner, all_len);
+            // With two interchangeable widths the byte total determines
+            // how many wide slots remain. Draw a slot without replacement.
+            let t_tree = if all_len == 2
+                && self.plan.mid_mask.count_ones() == 2
+                && self.plan.edge_mask == self.plan.mid_mask
+                && !self.plan.is_path
+            {
+                let narrow = all[0].1;
+                let wide = (rem_b - (rem_c + 1) * narrow) / (all[1].1 - narrow);
+                let slot = draw_bounded_index(runner, rem_c + 1).current();
+                proptest::num::usize::BinarySearch::new(usize::from(slot < wide))
+            } else {
+                draw_bounded_index(runner, all_len)
+            };
             let (is_slash, w) = all[t_tree.current()];
             let c_tree = if is_slash {
                 out.push('/');
@@ -3479,6 +3492,44 @@ mod test_support {
             assert_eq!(
                 keys.keys().map(|k| k.as_inner().as_str()).collect::<BTreeSet<_>>(),
                 BTreeSet::from(["é", "Ω", "ü", "λ", "ñ"])
+            );
+        }
+
+        pub fn placements(seed: u64) {
+            type Trimmed = StrRule<
+                And<
+                    crate::IsTrimmed,
+                    And<
+                        LenChars<4, 4>,
+                        And<LenBytes<7, 7>, EachChar<CharOr<CharLiteral<' '>, CharLiteral<'é'>>>>,
+                    >,
+                >,
+            >;
+            type Path = StrRule<
+                And<crate::NormalRelativePath, And<LenChars<2, 2>, And<LenBytes<3, 3>, Letters>>>,
+            >;
+            type Letters = EachChar<CharOr<CharLiteral<'a'>, CharLiteral<'é'>>>;
+            type Key =
+                Refined<String, StrRule<And<LenChars<10, 10>, And<LenBytes<11, 11>, Letters>>>>;
+            let mut r = runner(seed);
+            let trimmed = String::refined_strategy::<Trimmed>().new_tree(&mut r).unwrap().current();
+            assert!(matches!(trimmed.as_inner().as_str(), "é éé" | "éé é"));
+            let path = String::refined_strategy::<Path>().new_tree(&mut r).unwrap().current();
+            assert!(matches!(path.as_inner().as_str(), "aé" | "éa"));
+            let expected: BTreeSet<_> =
+                (0..10).map(|i| "a".repeat(i) + "é" + &"a".repeat(9 - i)).collect();
+            let keys = bounded_map_strategy::<Key, u8>(10, 10).new_tree(&mut r).unwrap().current();
+            assert_eq!(
+                keys.into_keys().map(Refined::into_inner).collect::<BTreeSet<_>>(),
+                expected
+            );
+            let items = Vec::<Key>::refined_strategy::<And<LenItems<10, 10>, Distinct>>()
+                .new_tree(&mut r)
+                .unwrap()
+                .current();
+            assert_eq!(
+                items.into_inner().into_iter().map(Refined::into_inner).collect::<BTreeSet<_>>(),
+                expected
             );
         }
 
@@ -9836,6 +9887,13 @@ mod tests {
         }
 
         #[test]
+        fn samples_character_positions_in_trimmed_strings() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::placements(818_491);
+        }
+
+        #[test]
         fn samples_unicode_scalars_with_and_without_trimming() {
             use crate::boundary::testing::test_support::sampling;
 
@@ -13802,6 +13860,13 @@ mod proptests {
             use crate::boundary::testing::test_support::sampling;
 
             sampling::vary(sampling::finite_lengths);
+        }
+
+        #[test]
+        fn samples_character_positions_in_trimmed_strings() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::vary(sampling::placements);
         }
 
         #[test]
