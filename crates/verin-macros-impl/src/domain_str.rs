@@ -194,6 +194,9 @@ pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     Ok(StrPredSpec::Chars(exact.clone(), exact))
 }
 
+const BYTES_EITHER_LITERALS: &str =
+    "`bytes(A | B)` takes two integer literals; a `const` path is not supported here";
+
 pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
@@ -204,7 +207,8 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
         syn::parse::discouraged::Speculative::advance_to(&content, &fork);
         crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
         let a: usize = first.base10_parse()?;
-        let second: syn::LitInt = content.parse()?;
+        let second: syn::LitInt =
+            content.parse().map_err(|err| syn::Error::new(err.span(), BYTES_EITHER_LITERALS))?;
         crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
         let b: usize = second.base10_parse()?;
         if !content.is_empty() {
@@ -226,6 +230,9 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let exact_expr: Expr = content.parse()?;
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside `bytes(...)`"));
+    }
+    if matches!(&exact_expr, Expr::Binary(pair) if matches!(pair.op, syn::BinOp::BitOr(_))) {
+        return Err(syn::Error::new(exact_expr.span(), BYTES_EITHER_LITERALS));
     }
     let exact = parse_usize_bound_expr(&exact_expr, "`bytes(...)`")?;
     Ok(StrPredSpec::Bytes(exact.clone(), exact))
@@ -2409,6 +2416,16 @@ mod tests {
 
         use super::super::{StrPredSpec, parse_bytes_spec};
         use crate::bounds::DistinctPair;
+
+        #[test]
+        fn explains_that_two_lengths_have_to_be_literals() {
+            for named in [quote!((SHA1 | SHA256)), quote!((20 | SHA256)), quote!((SHA1 | 32))] {
+                let error = parse_bytes_spec.parse2(named).unwrap_err().to_string();
+                assert!(error.starts_with("`bytes(A | B)` takes two integer literals"), "{error}");
+            }
+            let error = parse_bytes_spec.parse2(quote!((SHA1 + 4))).unwrap_err().to_string();
+            assert!(error.contains("integer literal or `const` path"), "{error}");
+        }
 
         #[test]
         fn parses_exact_either_and_range_bytes_and_rejects_invalid_inputs() {
