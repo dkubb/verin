@@ -8,6 +8,11 @@ use crate::primitive::{
     AtLeast, AtLeastGate, AtMost, AtMostGate, IndexBelow, IndexGate, Numeric, Within, WithinGate,
 };
 
+// A valid NonZero interval starting or ending at zero begins at 1 or ends at -1.
+const fn endpoint(bound: i128, adjacent: i128, allows_zero: bool) -> i128 {
+    if bound == 0 && !allows_zero { adjacent } else { bound }
+}
+
 /// Compile-time gate proving `Within<A, B>` implies `Within<C, D>`.
 pub struct WithinImpliesGate<T: Numeric, const A: i128, const B: i128, const C: i128, const D: i128>(
     PhantomData<fn() -> T>,
@@ -25,12 +30,12 @@ impl<T: Numeric, const A: i128, const B: i128, const C: i128, const D: i128> Gat
         let () = WithinGate::<T, A, B>::VALID;
         let () = WithinGate::<T, C, D>::VALID;
         assert!(
-            C <= A,
-            "cannot weaken Within<A, B> to Within<C, D>: target minimum C must be <= A"
+            C <= endpoint(A, 1, T::ALLOWS_ZERO),
+            "cannot weaken Within<A, B> to Within<C, D>: target minimum C must be <= the first source value"
         );
         assert!(
-            B <= D,
-            "cannot weaken Within<A, B> to Within<C, D>: target maximum D must be >= B"
+            endpoint(B, -1, T::ALLOWS_ZERO) <= D,
+            "cannot weaken Within<A, B> to Within<C, D>: target maximum D must be >= the last source value"
         );
     };
 }
@@ -62,7 +67,10 @@ impl<T: Numeric, const A: i128, const B: i128, const C: i128> Gate
     const VALID: () = {
         let () = WithinGate::<T, A, B>::VALID;
         let () = AtLeastGate::<T, C>::VALID;
-        assert!(C <= A, "cannot weaken Within<A, B> to AtLeast<C>: target minimum C must be <= A");
+        assert!(
+            C <= endpoint(A, 1, T::ALLOWS_ZERO),
+            "cannot weaken Within<A, B> to AtLeast<C>: target minimum C must be <= the first source value"
+        );
     };
 }
 
@@ -93,7 +101,10 @@ impl<T: Numeric, const A: i128, const B: i128, const D: i128> Gate
     const VALID: () = {
         let () = WithinGate::<T, A, B>::VALID;
         let () = AtMostGate::<T, D>::VALID;
-        assert!(B <= D, "cannot weaken Within<A, B> to AtMost<D>: target maximum D must be >= B");
+        assert!(
+            endpoint(B, -1, T::ALLOWS_ZERO) <= D,
+            "cannot weaken Within<A, B> to AtMost<D>: target maximum D must be >= the last source value"
+        );
     };
 }
 
@@ -139,7 +150,10 @@ impl<T: Numeric, const A: i128, const C: i128> Gate for AtLeastImpliesGate<T, A,
     const VALID: () = {
         let () = AtLeastGate::<T, A>::VALID;
         let () = AtLeastGate::<T, C>::VALID;
-        assert!(C <= A, "cannot weaken AtLeast<A> to AtLeast<C>: target minimum C must be <= A");
+        assert!(
+            C <= endpoint(A, 1, T::ALLOWS_ZERO),
+            "cannot weaken AtLeast<A> to AtLeast<C>: target minimum C must be <= the first source value"
+        );
     };
 }
 
@@ -165,7 +179,10 @@ impl<T: Numeric, const A: i128, const C: i128, const D: i128> Gate
     const VALID: () = {
         let () = AtLeastGate::<T, A>::VALID;
         let () = WithinGate::<T, C, D>::VALID;
-        assert!(C <= A, "cannot weaken AtLeast<A> to Within<C, D>: target minimum C must be <= A");
+        assert!(
+            C <= endpoint(A, 1, T::ALLOWS_ZERO),
+            "cannot weaken AtLeast<A> to Within<C, D>: target minimum C must be <= the first source value"
+        );
         assert!(
             T::MAX_I128 <= D,
             "cannot weaken AtLeast<A> to Within<C, D>: target maximum D must cover T::MAX"
@@ -215,7 +232,10 @@ impl<T: Numeric, const B: i128, const D: i128> Gate for AtMostImpliesGate<T, B, 
     const VALID: () = {
         let () = AtMostGate::<T, B>::VALID;
         let () = AtMostGate::<T, D>::VALID;
-        assert!(B <= D, "cannot weaken AtMost<B> to AtMost<D>: target maximum D must be >= B");
+        assert!(
+            endpoint(B, -1, T::ALLOWS_ZERO) <= D,
+            "cannot weaken AtMost<B> to AtMost<D>: target maximum D must be >= the last source value"
+        );
     };
 }
 
@@ -267,7 +287,10 @@ impl<T: Numeric, const B: i128, const C: i128, const D: i128> Gate
             C <= T::MIN_I128,
             "cannot weaken AtMost<B> to Within<C, D>: target minimum C must cover T::MIN"
         );
-        assert!(B <= D, "cannot weaken AtMost<B> to Within<C, D>: target maximum D must be >= B");
+        assert!(
+            endpoint(B, -1, T::ALLOWS_ZERO) <= D,
+            "cannot weaken AtMost<B> to Within<C, D>: target maximum D must be >= the last source value"
+        );
     };
 }
 
@@ -388,4 +411,58 @@ impl<const N: usize, const C: i128, const D: i128> SealedImplies<usize, Within<C
 
 impl<const N: usize, const C: i128, const D: i128> Implies<usize, Within<C, D>> for IndexBelow<N> {
     type EdgeGate = IndexToWithinGate<N, C, D>;
+}
+
+#[cfg(test)]
+fn check_endpoints(bound: i8) {
+    use core::num::NonZeroI8;
+
+    let values = (i8::MIN..=i8::MAX).filter(|&v| NonZeroI8::new(v).is_some());
+    let n = i128::from(bound);
+    assert_eq!(
+        Some(endpoint(n, 1, NonZeroI8::ALLOWS_ZERO)),
+        values.clone().find(|&v| v >= bound).map(i128::from)
+    );
+    assert_eq!(
+        Some(endpoint(n, -1, NonZeroI8::ALLOWS_ZERO)),
+        values.rev().find(|&v| v <= bound).map(i128::from)
+    );
+    assert_eq!(endpoint(n, 1, i8::ALLOWS_ZERO), n);
+    assert_eq!(endpoint(n, -1, i8::ALLOWS_ZERO), n);
+}
+
+#[cfg(test)]
+mod tests {
+    mod weaken {
+        #[test]
+        fn includes_zero_only_for_plain_integers() {
+            (i8::MIN..=i8::MAX).for_each(super::super::check_endpoints);
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    mod weaken {
+        use proptest::test_runner::{Config, TestRunner};
+
+        #[test]
+        #[allow(clippy::unwrap_used)]
+        fn endpoints_match_carrier_values() {
+            let mut runner = TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&proptest::prelude::any::<i8>(), |bound| {
+                    super::super::check_endpoints(0);
+                    super::super::check_endpoints(bound);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
 }

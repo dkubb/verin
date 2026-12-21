@@ -1237,3 +1237,79 @@ mod hash {
             .unwrap();
     }
 }
+
+mod nonzero {
+    use core::num::NonZeroI8;
+    use verin::{AtLeast, AtMost, Refined, Within};
+
+    #[verin::domain(-4..=-1)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Target(NonZeroI8);
+
+    #[verin::domain(-3..=0, widens_to(Target))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Source(NonZeroI8);
+
+    fn check(raw: i8) {
+        let Some(value) = NonZeroI8::new(raw) else { return };
+        let source = Source::try_new(value);
+        assert_eq!(source.is_ok(), (-3..=-1).contains(&raw));
+        if let Ok(source) = source {
+            assert_eq!(source.widen(), Target::try_new(value).unwrap());
+        }
+
+        macro_rules! check_edge {
+            ($from:ty, $to:ty, $accepts:expr) => {{
+                let source = Refined::<NonZeroI8, $from>::try_new(value);
+                assert_eq!(source.is_ok(), $accepts);
+                if let Ok(source) = source {
+                    let wide: Refined<NonZeroI8, $to> = source.weaken();
+                    assert_eq!(wide.into_inner(), value);
+                    assert!(Refined::<NonZeroI8, $to>::try_new(value).is_ok());
+                }
+            }};
+        }
+        check_edge!(Within<0, 2>, Within<1, 3>, (1..=2).contains(&raw));
+        check_edge!(Within<-2, 0>, Within<-3, -1>, (-2..=-1).contains(&raw));
+        check_edge!(Within<0, 2>, AtLeast<1>, (1..=2).contains(&raw));
+        check_edge!(Within<-2, 0>, AtMost<-1>, (-2..=-1).contains(&raw));
+        check_edge!(AtLeast<0>, AtLeast<1>, raw > 0);
+        check_edge!(AtMost<0>, AtMost<-1>, raw < 0);
+        check_edge!(AtLeast<0>, Within<1, 127>, raw > 0);
+        check_edge!(AtMost<0>, Within<-128, -1>, raw < 0);
+    }
+
+    mod tests {
+        mod weaken {
+            #[test]
+            fn excludes_only_zero() {
+                (i8::MIN..=i8::MAX).for_each(super::super::check);
+            }
+        }
+    }
+
+    mod proptests {
+        mod weaken {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn preserves_value() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(1i8..=127), |raw| {
+                        for value in [raw, -raw, 1, -1] {
+                            super::super::check(value);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}

@@ -1,0 +1,18 @@
+error[E0080]: evaluation panicked: cannot weaken Within<A, B> to Within<C, D>: target maximum D must be >= the last source value
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin_core::implies::WithinImpliesGate<i8, -3, 0, -4, -1> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/implies.rs
+  |
+  | /         assert!(
+  | |             endpoint(B, -1, T::ALLOWS_ZERO) <= D,
+  | |             "cannot weaken Within<A, B> to Within<C, D>: target maximum D must be >= the last source value"
+  | |         );
+  | |_________- in this macro invocation
+
+note: erroneous constant encountered
+ --> crates/verin-core/src/kernel/traits.rs
+  |
+  |     let () = G::VALID;
+  |              ^^^^^^^^
