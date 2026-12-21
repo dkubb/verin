@@ -1229,3 +1229,49 @@ proptest! {
         assert_tree_id_order(&left, &right);
     }
 }
+
+mod try_from {
+    use super::{
+        adversarial_string,
+        standalone::{SourcePath, SourcePathError},
+    };
+
+    #[test]
+    fn owned_paths() {
+        for raw in ["MiX/file", "ß/中"] {
+            let path = SourcePath::try_from(raw.to_owned()).unwrap();
+            assert_eq!(String::from(path), raw);
+        }
+        for (raw, error) in [
+            ("", SourcePathError::Empty),
+            ("a/../b", SourcePathError::ParentSegment),
+            ("a/./b", SourcePathError::CurrentSegment),
+            ("a//b", SourcePathError::EmptySegment),
+            ("C:foo", SourcePathError::AbsoluteRoot),
+        ] {
+            assert_eq!(SourcePath::try_from(raw.to_owned()), Err(error));
+        }
+    }
+
+    #[test]
+    fn owned_path_round_trip() {
+        use proptest::test_runner::{Config, TestRunner};
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+        .run(&adversarial_string(), |raw| {
+            let path = SourcePath::try_from(raw.clone());
+            assert_eq!(path, SourcePath::try_new(raw.clone()));
+            if let Ok(value) = path {
+                assert_eq!(value.as_str(), raw);
+                assert_eq!(String::from(value), raw);
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
