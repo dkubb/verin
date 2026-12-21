@@ -2296,7 +2296,7 @@ pub fn emit_str_verus(
             quote! {
                 /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
                 #allow_dep
-                #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::cmp::PartialOrd, ::core::cmp::Ord, ::core::hash::Hash)]
+                #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::cmp::PartialOrd, ::core::cmp::Ord, ::core::hash::Hash)]
                 #[repr(transparent)]
                 #vis struct #ref_name<'a>(
                     ::verin::Refined<&'a ::core::primitive::str, ::verin::StrRule<#inner_pred_ty>>,

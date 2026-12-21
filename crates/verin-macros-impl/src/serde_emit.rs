@@ -152,7 +152,7 @@ fn emit_copy_dispatch_seed(
     dispatch_var: &Ident,
 ) -> TokenStream {
     quote! {
-        #[derive(::core::clone::Clone, ::core::marker::Copy)]
+        #[::core::derive(::core::clone::Clone, ::core::marker::Copy)]
         struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
         impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #seed_ident<'_> {
             type Value = #val_ty;

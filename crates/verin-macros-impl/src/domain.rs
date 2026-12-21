@@ -826,7 +826,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -881,7 +881,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value fell below the allowed inclusive minimum.
@@ -925,7 +925,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
-                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Value exceeded the allowed inclusive maximum.
@@ -969,7 +969,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 quote! { ::verin::__private::IndexGate<#n> },
                 quote! {
                     /// Domain validation error returned when constructing this index.
-                    #[derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+                    #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
                     #[allow(clippy::exhaustive_enums)]
                     #vis enum #err_name {
                         /// Index was greater than or equal to the upper bound.
@@ -2066,6 +2066,18 @@ mod tests {
 
             let len = expand(quote!(len(1..=4)), quote!(#[derive(Clone)] #set)).unwrap();
             assert!(!len.to_string().contains(LAW));
+        }
+
+        #[test]
+        fn emits_builtin_derive_by_full_path() {
+            let item = quote!(
+                #[derive(Debug)]
+                pub struct Count(u8);
+            );
+            let out = expand(quote!(1..=3), item).unwrap().to_string();
+            assert!(out.contains("# [derive (Debug)]"));
+            assert!(out.contains("# [:: core :: derive (:: core :: fmt :: Debug"));
+            assert!(!out.contains("# [derive (:: core"));
         }
 
         #[test]
@@ -3188,6 +3200,35 @@ mod proptests {
                 Ok(())
             })
             .unwrap();
+        }
+
+        #[test]
+        fn emits_builtin_derive_by_full_path_across_domain_kinds() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&any::<u16>(), |suffix| {
+                    let name = format_ident!("Count{suffix}");
+                    for (args, ty) in [
+                        (quote!(1..=3), quote!(u8)),
+                        (quote!(len(1..=3)), quote!(Vec<u8>)),
+                        (quote!(bytes(1..=3)), quote!(String)),
+                        (quote!(0.0..=1.0), quote!(f64)),
+                    ] {
+                        let out = expand(args, quote!(pub struct #name(#ty);)).unwrap().to_string();
+                        prop_assert!(out.contains("# [:: core :: derive ("));
+                        prop_assert!(!out.contains("# [derive ("));
+                    }
+                    Ok(())
+                })
+                .unwrap();
         }
 
         #[test]

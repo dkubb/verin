@@ -6096,3 +6096,42 @@ mod predicate_with_an_extension_method {
         assert!(Text::try_new(String::from("hello")).is_ok());
     }
 }
+
+mod generated_derives {
+    use ::verin::model as derive;
+
+    #[::core::derive(::core::fmt::Debug, ::core::clone::Clone)]
+    struct Plain;
+
+    #[verin::model(no_proptest, no_schemars)]
+    pub struct Entry {
+        #[verin(1..=2)]
+        count: u8,
+    }
+
+    #[verin::domain(bytes(1..=3), borrowed = TextRef, no_proptest, no_schemars)]
+    pub struct Text(String);
+
+    fn key(value: &u8) -> &u8 {
+        value
+    }
+
+    #[verin::domain(len(1..=2), distinct_by(key), no_proptest, no_schemars)]
+    pub struct Keys(Vec<u8>);
+
+    #[verin::domain(1..=3, no_proptest, no_schemars)]
+    pub struct Count(u8);
+
+    #[test]
+    fn caller_attribute_cannot_capture_error_or_helper_derives() {
+        fn check<T: ::core::fmt::Debug + ::core::clone::Clone>() {}
+        check::<Plain>();
+        check::<EntryError>();
+        check::<TextError>();
+        check::<KeysError>();
+        check::<CountError>();
+        assert!(Entry::try_new(0).is_err());
+        assert!(Text::try_new(String::from("ok")).is_ok());
+        assert!(Keys::try_new(vec![1, 1]).is_err());
+    }
+}
