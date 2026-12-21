@@ -617,11 +617,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     if matches!(args.kind, DomainKind::Collection(_)) {
         for param in &item_struct.generics.params {
-            if !matches!(param, syn::GenericParam::Type(_)) {
+            let syn::GenericParam::Type(ty) = param else {
                 return Err(syn::Error::new(
                     param.span(),
                     "generic collection domains only support type parameters",
                 ));
+            };
+            for attr in &ty.attrs {
+                crate::reject_conditional_member_attr(attr, "collection type parameters")?;
             }
         }
     } else {
@@ -1982,6 +1985,29 @@ mod tests {
         }
 
         #[test]
+        fn rejects_conditional_collection_parameters() {
+            for attr in [quote!(#[cfg(any())]), quote!(#[cfg_attr(all(), cfg(any()))])] {
+                for (args, item) in [
+                    (quote!(len(1..=2)), quote!(struct Items<T, #attr U>(Vec<(T, U)>);)),
+                    (
+                        quote!(len_entries(1..=2)),
+                        quote!(struct Entries<#attr K, V>(BTreeMap<K, V>);),
+                    ),
+                ] {
+                    let error = expand(args, item).unwrap_err();
+                    assert!(error.to_string().contains("on collection type parameters"));
+                }
+            }
+            expand(
+                quote!(len(1..=2)),
+                quote!(
+                    struct Items<#[allow(unused)] T>(Vec<T>);
+                ),
+            )
+            .unwrap();
+        }
+
+        #[test]
         fn refuses_self_beside_shadowing_item_in_string_predicate() {
             for (item, refused) in [
                 (
@@ -3091,6 +3117,41 @@ mod proptests {
                 Ok(())
             })
             .unwrap();
+        }
+
+        #[test]
+        fn checks_every_collection_parameter() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("T[a-z]{1,8}", 0..4usize), |(name, depth)| {
+                    let ty = format_ident!("{name}");
+                    for (leaf, refused) in
+                        [(quote!(r#cfg(all())), true), (quote!(allow(unused)), false)]
+                    {
+                        let attr =
+                            (0..depth).fold(leaf, |inner, _| quote!(cfg_attr(any(), #inner)));
+                        let result = expand(
+                            quote!(len(1..=2)),
+                            quote!(struct Items<T, #[#attr] #ty>(Vec<(T, #ty)>);),
+                        );
+                        prop_assert_eq!(result.is_err(), refused);
+                        let map = expand(
+                            quote!(len_entries(1..=2)),
+                            quote!(struct Entries<#[#attr] #ty, V>(BTreeMap<#ty, V>);),
+                        );
+                        prop_assert_eq!(map.is_err(), refused);
+                    }
+                    Ok(())
+                })
+                .unwrap();
         }
 
         #[test]
