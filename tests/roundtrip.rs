@@ -1417,3 +1417,126 @@ fn s15_2_string_from_str_and_validation_parity() {
     assert_eq!(err_65.received(), utf8_64);
     assert!(err_65.is_truncated());
 }
+
+/// JSON has no numeric encoding for NaN or infinity, so `serde_json` emits
+/// `null`. These tests pin that behavior across fields, vectors, maps, and
+/// `Option<f64>` alongside finite float domains.
+#[cfg(feature = "serde")]
+mod json_floats {
+    use std::collections::BTreeMap;
+
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, from_str, json, to_string};
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Invoice {
+        #[verin(1..=2)]
+        id: u8,
+        amount: f64,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Sample {
+        #[verin(1..=2)]
+        id: u8,
+        score: Option<f64>,
+    }
+
+    #[verin::domain(len(1..=2), no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Amounts(Vec<f64>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Prices(BTreeMap<u8, f64>);
+
+    #[verin::domain(finite, no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Money(f64);
+
+    fn decode<T: Serialize + DeserializeOwned>(
+        value: &T,
+        expected: &Value,
+    ) -> serde_json::Result<T> {
+        let wire = to_string(value).unwrap();
+        assert_eq!(&from_str::<Value>(&wire).unwrap(), expected);
+        from_str(&wire)
+    }
+
+    fn check_nonfinite(x: f64) {
+        let invoice = Invoice::try_new(1, x).unwrap();
+        let amounts = Amounts::try_new(vec![x]).unwrap();
+        let prices = Prices::try_new(BTreeMap::from([(1, x)])).unwrap();
+        let sample = Sample::try_new(1, Some(x)).unwrap();
+
+        assert!(decode(&invoice, &json!({"id": 1, "amount": null})).is_err());
+        assert!(decode(&amounts, &json!([null])).is_err());
+        assert!(decode(&prices, &json!({"1": null})).is_err());
+        assert_eq!(sample.score().map(f64::to_bits), Some(x.to_bits()));
+        let back = decode(&sample, &json!({"id": 1, "score": null})).unwrap();
+        assert_eq!(back.into_parts(), (1, None));
+        assert!(Money::try_new(x).is_err());
+        assert!(from_str::<Money>("null").is_err());
+    }
+
+    fn check_finite(x: f64) {
+        let invoice = Invoice::try_new(1, x).unwrap();
+        let amounts = Amounts::try_new(vec![x]).unwrap();
+        let prices = Prices::try_new(BTreeMap::from([(1, x)])).unwrap();
+        let sample = Sample::try_new(1, Some(x)).unwrap();
+        let money = Money::try_new(x).unwrap();
+
+        assert_eq!(decode(&invoice, &json!({"id": 1, "amount": x})).unwrap(), invoice);
+        assert_eq!(decode(&amounts, &json!([x])).unwrap(), amounts);
+        assert_eq!(decode(&prices, &json!({"1": x})).unwrap(), prices);
+        assert_eq!(decode(&sample, &json!({"id": 1, "score": x})).unwrap(), sample);
+        assert_eq!(decode(&money, &json!(x)).unwrap(), money);
+    }
+
+    #[test]
+    fn nonfinite_floats_write_null_and_lose_value() {
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            check_nonfinite(x);
+        }
+    }
+
+    #[test]
+    fn finite_floats_survive() {
+        check_finite(1.25);
+    }
+
+    #[test]
+    fn absent_score_is_null_and_missing_key_is_error() {
+        let absent = Sample::try_new(1, None).unwrap();
+
+        assert_eq!(decode(&absent, &json!({"id": 1, "score": null})).unwrap(), absent);
+        assert!(from_str::<Sample>(r#"{"id":1}"#).is_err());
+        assert!(from_str::<Invoice>(r#"{"id":1}"#).is_err());
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn quarters_survive_and_every_nan_becomes_null() {
+        use proptest::prelude::any;
+        use proptest::test_runner::{Config, TestRunner};
+
+        let config = Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+
+        TestRunner::new(config)
+            .run(&(any::<i16>(), any::<u32>()), |(quarters, payload)| {
+                check_finite(f64::from(quarters) / 4.0);
+                check_nonfinite(f64::from_bits(f64::NAN.to_bits() | u64::from(payload)));
+                Ok(())
+            })
+            .unwrap();
+    }
+}

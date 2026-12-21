@@ -151,6 +151,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
     when equal keys remain equal and distinct keys remain distinct across
     encoding and decoding under every supported format and feature set.
+    For JSON round trips, wrap raw `f32` and `f64` fields, vector elements, and
+    map values in a `#[verin::domain(finite)]` or bounded float newtype, using
+    `Option<Score>` with a finite `Score` for nullable fields (`serde_json`
+    writes NaN and infinities as `null`, which fails on required floats and
+    silently decodes as `None` on optional floats, while missing keys still
+    fail).
     Downstream crates round-tripping singleton or 1-ULP-tight `f64` domains
     through `serde_json` must enable `serde_json/float_roundtrip` so JSON float
     parsing does not shift a valid singleton by 1 ULP outside its bounds.
