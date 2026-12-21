@@ -393,6 +393,12 @@ All open work is externalized here and worked strictly in order.
 - [ ] **S18-25:** Project `exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`/
   `enum`/`const`/multi-`not` on integer/boolean map keys, `contentMediaType`+
   `contentSchema` pairing, and Draft-07 dead `$ref` siblings.
+- [ ] **S18-26:** Moving a referenced condition away from its branch widens
+  projected map keys.
+- [ ] **S18-27:** Recursive map keys with a string variant lose the name
+  constraint in projection.
+- [ ] **S18-28:** Generated string validation repeats implied checks and can
+  allocate before a conclusive length rejection.
 
 ### S19 — Constructive Generators, Shrinking & Numeric Bounds
 
