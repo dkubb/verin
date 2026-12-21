@@ -6199,3 +6199,48 @@ mod qualified_debug_aliases {
         assert!(format!("{:?}", Local::new(1)).contains("Local"));
     }
 }
+
+mod user_transparent_repr {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(1..=3)]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    struct Count(u8);
+
+    #[verin::domain(1ms..=3ms)]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    struct Pause(core::time::Duration);
+
+    #[verin::domain(finite)]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    struct Ratio(f64);
+
+    #[verin::domain(bytes(1..=3))]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    struct Text(String);
+
+    #[verin::domain(len(1..=3), distinct)]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    struct Items(Vec<u8>);
+
+    #[verin::domain(len_entries(1..=3))]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    struct Entries(BTreeMap<u8, u8>);
+
+    #[test]
+    fn is_the_layout_that_the_macro_gives() {
+        assert_eq!(size_of::<Count>(), size_of::<u8>());
+        assert_eq!(size_of::<Pause>(), size_of::<core::time::Duration>());
+        assert_eq!(size_of::<Ratio>(), size_of::<f64>());
+        assert_eq!(size_of::<Text>(), size_of::<String>());
+        assert_eq!(size_of::<Items>(), size_of::<Vec<u8>>());
+        assert_eq!(size_of::<Entries>(), size_of::<BTreeMap<u8, u8>>());
+        assert_eq!(Count::try_new(2).unwrap().into_inner(), 2);
+    }
+}

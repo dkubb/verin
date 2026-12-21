@@ -644,6 +644,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let args: DomainArgs = syn::parse2(attr)?;
     let mut item_struct: ItemStruct = syn::parse2(item)?;
     crate::ForwardedOperands.visit_item_struct_mut(&mut item_struct);
+    item_struct.attrs.retain(|attr| !crate::is_transparent_repr(attr));
 
     if matches!(args.kind, DomainKind::Collection(_)) {
         for param in &item_struct.generics.params {
@@ -2646,6 +2647,26 @@ mod tests {
             ] {
                 let output = expand(quote!(1..=9), quote! { struct Amount(#ty); }).unwrap();
                 assert!(!output.to_string().contains("DecimalInRange"));
+            }
+        }
+
+        #[test]
+        fn drops_only_a_lone_transparent_hint() {
+            for (attr, ty) in [
+                (quote!(1..=2), quote!(u8)),
+                (quote!(1ms..=2ms), quote!(Duration)),
+                (quote!(finite), quote!(f64)),
+                (quote!(non_empty), quote!(String)),
+                (quote!(distinct), quote!(Vec<u8>)),
+                (quote!(len_entries(1..=2)), quote!(BTreeMap<u8, u8>)),
+            ] {
+                let plain = expand(attr.clone(), quote! { struct Row(#ty); }).unwrap();
+                let item = quote! { #[repr(transparent)] struct Row(#ty); };
+                let written = expand(attr.clone(), item).unwrap();
+                assert_eq!(written.to_string(), plain.to_string());
+                let item = quote! { #[repr(C)] struct Row(#ty); };
+                let other = expand(attr, item).unwrap().to_string();
+                assert!(other.contains("# [repr (C)]"));
             }
         }
 

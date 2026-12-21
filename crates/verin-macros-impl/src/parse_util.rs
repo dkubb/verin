@@ -885,6 +885,21 @@ pub fn reject_conditional_member_attr(attr: &syn::Attribute, member_kind: &str) 
     reject_conditional_member_meta(&attr.meta, member_kind, false)
 }
 
+/// Returns whether `attr` is a lone `#[repr(transparent)]`.
+///
+/// Every generated `#[verin::domain]` already emits `#[repr(transparent)]`, and
+/// rustc rejects duplicate `repr(transparent)` attributes with E0692.
+pub(crate) fn is_transparent_repr(attr: &syn::Attribute) -> bool {
+    crate::path_is_unraw_ident(attr.path(), "repr")
+        && attr
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|hints| {
+                hints.len() == 1 && crate::path_is_unraw_ident(&hints[0], "transparent")
+            })
+}
+
 fn meta_is_deprecated(meta: &syn::Meta) -> bool {
     if crate::path_is_unraw_ident(meta.path(), "deprecated") {
         return true;
@@ -1986,6 +2001,26 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("where"));
+        }
+    }
+
+    mod is_transparent_repr {
+        use super::super::is_transparent_repr;
+
+        #[test]
+        fn accepts_only_the_lone_hint() {
+            for (attr, expected) in [
+                (syn::parse_quote!(#[repr(transparent)]), true),
+                (syn::parse_quote!(#[r#repr(transparent,)]), true),
+                (syn::parse_quote!(#[repr(C)]), false),
+                (syn::parse_quote!(#[repr(transparent, C)]), false),
+                (syn::parse_quote!(#[repr(transparent, align(8))]), false),
+                (syn::parse_quote!(#[repr]), false),
+                (syn::parse_quote!(#[derive(transparent)]), false),
+                (syn::parse_quote!(#[cfg_attr(all(), repr(transparent))]), false),
+            ] {
+                assert_eq!(is_transparent_repr(&attr), expected);
+            }
         }
     }
 
