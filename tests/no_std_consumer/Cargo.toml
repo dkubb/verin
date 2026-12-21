@@ -9,9 +9,15 @@ publish      = false
 description  = "Standalone #![no_std] + alloc downstream consumer fixture verifying zero std leakage across verin-core and all macro expansions."
 
 [dependencies]
-serde = { version = "1.0", default-features = false, features = ["alloc"] }
-uuid  = { version = "1.16", default-features = false }
-verin = { path = "../..", default-features = false, features = ["serde", "unicode", "uuid", "uuid-serde"] }
+chrono       = { version = "0.4", default-features = false }
+rust_decimal = { version = "1.37", default-features = false }
+serde        = { version = "1.0", default-features = false, features = ["alloc"] }
+uuid         = { version = "1.16", default-features = false }
+verin        = { path = "../..", default-features = false, features = ["chrono", "decimal", "serde", "unicode", "uuid", "uuid-serde"] }
+
+# Build dependencies can unify extra features onto `verin-macros` that the library above lacks.
+[build-dependencies]
+verin = { path = "../..", features = ["chrono-serde", "decimal-serde", "proptest", "schemars"] }
 
 [lints.rust]
 unsafe_code                   = "forbid"

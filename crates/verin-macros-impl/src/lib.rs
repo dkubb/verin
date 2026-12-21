@@ -83,17 +83,21 @@ pub(crate) enum EmitControl {
 }
 
 impl EmitControl {
-    pub(crate) fn apply(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    fn apply(
+        &self,
+        if_feature: &proc_macro2::TokenStream,
+        tokens: proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
         if tokens.is_empty() {
             return tokens;
         }
         match self {
-            Self::Default => tokens,
+            Self::Default => quote::quote! { #if_feature { #tokens } },
             Self::Never => proc_macro2::TokenStream::new(),
             Self::Cfg(meta) => quote::quote! {
                 #[cfg(#meta)]
                 const _: () = {
-                    #tokens
+                    #if_feature { #tokens }
                 };
             },
         }
@@ -128,6 +132,19 @@ fn parse_cfg_predicate(
 }
 
 impl EmitControls {
+    /// Emit `serde` impls gated by both this policy and the target `verin` crate's `serde` feature.
+    pub(crate) fn apply_serde(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+        self.serde.apply(&quote::quote!(::verin::__verin_if_serde!), tokens)
+    }
+
+    /// Emit `schemars` impls gated by both this policy and the target `verin` crate's `schemars` feature.
+    pub(crate) fn apply_schemars(
+        &self,
+        tokens: proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
+        self.schemars.apply(&quote::quote!(::verin::__verin_if_schemars!), tokens)
+    }
+
     pub(crate) fn parse_clause(
         &mut self,
         ident: &syn::Ident,
@@ -255,7 +272,15 @@ fn syntax_errors(tokens: &proc_macro2::TokenStream) -> Vec<syn::Error> {
 
         fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
             match mac.path.segments.last().unwrap().ident.to_string().as_str() {
-                "__verin_if_not_verus" | "__verin_if_verus" => {
+                "__verin_if_not_verus"
+                | "__verin_if_verus"
+                | "__verin_if_proptest"
+                | "__verin_if_schemars"
+                | "__verin_if_serde"
+                | "__verin_if_chrono_serde"
+                | "__verin_if_decimal_serde"
+                | "__verin_if_url_serde"
+                | "__verin_if_uuid_serde" => {
                     // Only Rust wrapper macros are parsed here; inner `verus!` uses Verus syntax.
                     let file = mac.parse_body::<syn::File>();
                     let result = file.map(|mut file| self.visit_file_mut(&mut file));
@@ -389,12 +414,27 @@ mod tests {
             let body = quote!(
                 const X: u8 = 1;
             );
-            assert_eq!(EmitControl::Default.apply(body.clone()).to_string(), body.to_string());
-            assert!(EmitControl::Never.apply(body.clone()).is_empty());
-            assert!(EmitControl::Cfg(quote!(feature = "serde")).apply(quote!()).is_empty());
-            let gated = EmitControl::Cfg(quote!(feature = "serde")).apply(body).to_string();
-            assert!(gated.contains("# [cfg (feature = \"serde\")]"));
-            assert!(gated.contains("const X : u8 = 1 ;"));
+            let controls = |serde: EmitControl| EmitControls { schemars: serde.clone(), serde };
+            let both = |controls: EmitControls, tokens: &proc_macro2::TokenStream| {
+                let serde = controls.apply_serde(tokens.clone()).to_string();
+                [serde, controls.apply_schemars(tokens.clone()).to_string()]
+            };
+            let cfg = || controls(EmitControl::Cfg(quote!(feature = "on")));
+            let serde = quote!(::verin::__verin_if_serde! { #body });
+            let schemars = quote!(::verin::__verin_if_schemars! { #body });
+
+            assert_eq!(
+                both(controls(EmitControl::Default), &body),
+                [serde.to_string(), schemars.to_string()]
+            );
+            assert_eq!(both(controls(EmitControl::Never), &body), ["", ""]);
+            assert_eq!(both(cfg(), &quote!()), ["", ""]);
+            assert_eq!(
+                both(cfg(), &body),
+                [serde, schemars].map(|item| {
+                    quote!(#[cfg(feature = "on")] const _: () = { #item };).to_string()
+                })
+            );
         }
 
         #[test]
@@ -453,12 +493,24 @@ mod tests {
                 struct X;
             );
             assert_eq!(
-                ec.serde.apply(item.clone()).to_string(),
-                quote!(#[cfg(all())] const _: () = { #item };).to_string()
+                ec.apply_serde(item.clone()).to_string(),
+                quote!(
+                    #[cfg(all())]
+                    const _: () = {
+                        ::verin::__verin_if_serde! { #item }
+                    };
+                )
+                .to_string()
             );
             assert_eq!(
-                ec.schemars.apply(item.clone()).to_string(),
-                quote!(#[cfg(any())] const _: () = { #item };).to_string()
+                ec.apply_schemars(item.clone()).to_string(),
+                quote!(
+                    #[cfg(any())]
+                    const _: () = {
+                        ::verin::__verin_if_schemars! { #item }
+                    };
+                )
+                .to_string()
             );
 
             for bad in [
@@ -539,12 +591,12 @@ mod proptests {
                 let marker = format_ident!("M{suffix}");
                 let body = quote!(const #marker: u8 = 0;);
                 if no_proptest {
-                    let s = ec.serde.apply(body.clone()).to_string();
+                    let s = ec.apply_serde(body.clone()).to_string();
                     prop_assert!(s.contains(&feat));
-                    prop_assert!(ec.schemars.apply(body).is_empty());
+                    prop_assert!(ec.apply_schemars(body).is_empty());
                 } else {
-                    prop_assert!(ec.serde.apply(body.clone()).is_empty());
-                    let sc = ec.schemars.apply(body).to_string();
+                    prop_assert!(ec.apply_serde(body.clone()).is_empty());
+                    let sc = ec.apply_schemars(body).to_string();
                     prop_assert!(sc.contains(&feat));
                 }
             }

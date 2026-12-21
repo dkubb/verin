@@ -624,7 +624,8 @@ pub fn emit_string_serde(
 /// from lossless string output to lossy `f64`.
 #[cfg(feature = "decimal-serde")]
 pub fn emit_decimal_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
-    emit_refined_serde(name, inner_ty, pred_ty)
+    let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
+    quote! { ::verin::__verin_if_decimal_serde! { #serde_impls } }
 }
 
 #[cfg(not(feature = "decimal-serde"))]
@@ -646,7 +647,7 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
     let map_path = emit_map_value_path(name);
     let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
     let wire_impls = emit_wire_injective(name);
-    quote! {
+    quote! { ::verin::__verin_if_url_serde! {
         #wire_impls
 
         const _: () = {
@@ -697,7 +698,7 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
                 }
             }
         };
-    }
+    } }
 }
 
 #[cfg(not(feature = "url-serde"))]
@@ -713,7 +714,7 @@ pub fn emit_url_serde(_name: &Ident) -> TokenStream {
 pub fn emit_uuid_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
     let wire_impls = emit_wire_injective(name);
     let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
-    quote! { #wire_impls #serde_impls }
+    quote! { ::verin::__verin_if_uuid_serde! { #wire_impls #serde_impls } }
 }
 
 #[cfg(not(feature = "uuid-serde"))]
@@ -816,8 +817,6 @@ pub fn emit_model_serde(
     if has_date_fields {
         return TokenStream::new();
     }
-    #[cfg(feature = "chrono-serde")]
-    let _ = has_date_fields;
 
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
@@ -1023,7 +1022,7 @@ pub fn emit_model_serde(
     let map_path = emit_map_value_path(name);
     let masks = crate::emit_local_masks(&mask_refs);
 
-    quote! {
+    let serde_impls = quote! {
         const _: () = {
             const _: () = {
                 #masks
@@ -1177,6 +1176,11 @@ pub fn emit_model_serde(
                 }
             };
         };
+    };
+    if has_date_fields {
+        quote! { ::verin::__verin_if_chrono_serde! { #serde_impls } }
+    } else {
+        serde_impls
     }
 }
 
@@ -1566,6 +1570,7 @@ mod tests {
             let rendered = emit_decimal_serde(&name, &ty, &pred).to_string();
             #[cfg(feature = "decimal-serde")]
             {
+                assert!(rendered.starts_with(":: verin :: __verin_if_decimal_serde ! {"));
                 assert!(rendered.contains("Serialize for Price"));
                 assert!(rendered.contains("Deserialize < 'de > for Price"));
                 assert!(!rendered.contains("WireInjective"));
@@ -1586,6 +1591,7 @@ mod tests {
             let rendered = emit_url_serde(&name).to_string();
             #[cfg(feature = "url-serde")]
             {
+                assert!(rendered.starts_with(":: verin :: __verin_if_url_serde ! {"));
                 assert!(rendered.contains("Serialize for WebhookUrl"));
                 assert!(rendered.contains("HTTP_URL_MAX_LEN"));
             }
@@ -1607,6 +1613,7 @@ mod tests {
             let rendered = emit_uuid_serde(&name, &ty, &pred).to_string();
             #[cfg(feature = "uuid-serde")]
             {
+                assert!(rendered.starts_with(":: verin :: __verin_if_uuid_serde ! {"));
                 assert!(rendered.contains("Serialize for OrderId"));
                 assert!(rendered.contains("Refined < < Self as :: verin :: DomainType > :: Raw , < Self as :: verin :: DomainType > :: Predicate >"));
             }
@@ -1718,8 +1725,12 @@ mod tests {
                 assert!(infallible_out.contains("Booking :: new"));
                 assert!(!infallible_out.contains("Booking :: try_new"));
                 assert!(empty_out.contains("Serialize for Booking"));
+                assert!(!plain_out.contains("__verin_if_chrono_serde"));
                 #[cfg(feature = "chrono-serde")]
-                assert!(date_out.contains("Serialize for Booking"));
+                {
+                    assert!(date_out.starts_with(":: verin :: __verin_if_chrono_serde ! {"));
+                    assert!(date_out.contains("Serialize for Booking"));
+                }
                 #[cfg(not(feature = "chrono-serde"))]
                 assert_eq!(date_out, "");
             }

@@ -240,8 +240,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         },
     );
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
-    let serde_impls = emit.serde.apply(emit_closed_set_serde(name, max_wire_bytes));
-    let schema_impls = emit.schemars.apply(emit_closed_set_json_schema(name));
+    let serde_impls = emit.apply_serde(emit_closed_set_serde(name, max_wire_bytes));
+    let schema_impls = emit.apply_schemars(emit_closed_set_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_closed_set_arbitrary(name) };
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();

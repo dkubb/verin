@@ -126,6 +126,137 @@ pub mod testing {
     };
 }
 
+// Cargo may unify extra features onto `verin-macros` (for example from a
+// `[build-dependencies]` entry) that this library build of `verin` does not
+// enable. Gate emitted feature-specific items through these helper macros so
+// the target `verin` library's enabled features govern what compiles.
+
+/// Emits `proptest` macro output when this `verin` build enables `proptest`.
+#[cfg(feature = "proptest")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_proptest {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `proptest` macro output when this `verin` build lacks `proptest`.
+#[cfg(not(feature = "proptest"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_proptest {
+    ($($tt:tt)*) => {};
+}
+
+/// Emits `schemars` macro output when this `verin` build enables `schemars`.
+#[cfg(feature = "schemars")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_schemars {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `schemars` macro output when this `verin` build lacks `schemars`.
+#[cfg(not(feature = "schemars"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_schemars {
+    ($($tt:tt)*) => {};
+}
+
+/// Emits `serde` macro output when this `verin` build enables `serde`.
+#[cfg(feature = "serde")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_serde {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `serde` macro output when this `verin` build lacks `serde`.
+#[cfg(not(feature = "serde"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_serde {
+    ($($tt:tt)*) => {};
+}
+
+/// Emits `chrono-serde` macro output when this `verin` build enables `chrono-serde`.
+#[cfg(feature = "chrono-serde")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_chrono_serde {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `chrono-serde` macro output when this `verin` build lacks `chrono-serde`.
+#[cfg(not(feature = "chrono-serde"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_chrono_serde {
+    ($($tt:tt)*) => {};
+}
+
+/// Emits `decimal-serde` macro output when this `verin` build enables `decimal-serde`.
+#[cfg(feature = "decimal-serde")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_decimal_serde {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `decimal-serde` macro output when this `verin` build lacks `decimal-serde`.
+#[cfg(not(feature = "decimal-serde"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_decimal_serde {
+    ($($tt:tt)*) => {};
+}
+
+/// Emits `url-serde` macro output when this `verin` build enables `url-serde`.
+#[cfg(feature = "url-serde")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_url_serde {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `url-serde` macro output when this `verin` build lacks `url-serde`.
+#[cfg(not(feature = "url-serde"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_url_serde {
+    ($($tt:tt)*) => {};
+}
+
+/// Emits `uuid-serde` macro output when this `verin` build enables `uuid-serde`.
+#[cfg(feature = "uuid-serde")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_uuid_serde {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `uuid-serde` macro output when this `verin` build lacks `uuid-serde`.
+#[cfg(not(feature = "uuid-serde"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_uuid_serde {
+    ($($tt:tt)*) => {};
+}
+
 #[doc(hidden)]
 pub use verin_core::{__verin_if_not_verus, __verin_if_verus};
 

@@ -1396,7 +1396,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
     });
     let wrap_impls = |tokens| crate::parse_util::wrap_with_attrs(&allow_dep, tokens);
-    let serde_impls = wrap_impls(emit.serde.apply(emit_model_serde(
+    let serde_impls = wrap_impls(emit.apply_serde(emit_model_serde(
         name,
         &serde_fields,
         has_date_fields,
@@ -1407,7 +1407,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let schema_impls = {
         let raw_schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
         let model_mask = crate::emit_local_masks(&[&model_var]);
-        wrap_impls(emit.schemars.apply(quote! {
+        wrap_impls(emit.apply_schemars(quote! {
             #field_allow
             const _: () = {
                 #model_mask
@@ -1418,7 +1418,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     #[cfg(not(feature = "schemars"))]
     let schema_impls = {
         let _ = (&schema_fields, &gen_param);
-        wrap_impls(emit.schemars.apply(emit_model_json_schema(name, &gen_param, &schema_fields)))
+        wrap_impls(emit.apply_schemars(emit_model_json_schema(name, &gen_param, &schema_fields)))
     };
     let arb_impls = if no_proptest {
         TokenStream::new()

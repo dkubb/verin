@@ -93,6 +93,19 @@ impl Window {
     }
 }
 
+/// Decimal domain compiled without `decimal-serde` despite `[build-dependencies]` unifying it.
+#[verin::domain(0.00..=99.99)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Price(rust_decimal::Decimal);
+
+/// Date-range model compiled without `chrono-serde` despite `[build-dependencies]` unifying it.
+#[verin::model]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    #[verin(2025-01-01..=2030-12-31)]
+    on: chrono::NaiveDate,
+}
+
 /// Derived immutable value carrier in `#![no_std]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Value)]
 pub struct Config {
@@ -150,6 +163,9 @@ pub fn smoke_no_std() -> bool {
     let total = TotalMap::try_new([(Mode::Fast, 1_u8), (Mode::Safe, 2_u8)]);
     let cfg = Config { pct, slot };
 
+    let price = Price::try_new(rust_decimal::Decimal::new(1250, 2));
+    let arrival = Arrival::try_new(chrono::NaiveDate::MIN);
+
     clamp_add(cfg.pct, 5) == 30
         && *backoff.as_inner() == Duration::from_millis(250)
         && code.is_ok()
@@ -164,6 +180,8 @@ pub fn smoke_no_std() -> bool {
         && nfc_norm == "\u{00e9}"
         && win.is_ok()
         && total.is_ok()
+        && price.is_ok()
+        && arrival.is_err()
 }
 
 #[cfg(test)]

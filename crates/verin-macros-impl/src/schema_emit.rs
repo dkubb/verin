@@ -406,7 +406,7 @@ fn emit_arbitrary_impl_with_generics(
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let where_clause = crate::extend_where_clause(base_where, extra_where);
     if generics.params.is_empty() {
-        return quote! {
+        return quote! { ::verin::__verin_if_proptest! {
             impl ::verin::__private::proptest::arbitrary::Arbitrary for #name
             #where_clause
             {
@@ -419,13 +419,13 @@ fn emit_arbitrary_impl_with_generics(
                     #body
                 }
             }
-        };
+        } };
     }
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::collect_generics_idents(generics, &mut reserved);
     let (self_alias_def, self_ref) = crate::emit_generic_self_alias(name, generics, &reserved);
-    quote! {
+    quote! { ::verin::__verin_if_proptest! {
         const _: () = {
             #self_alias_def
 
@@ -442,7 +442,7 @@ fn emit_arbitrary_impl_with_generics(
                 }
             }
         };
-    }
+    } }
 }
 
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for integer domains.
@@ -928,6 +928,7 @@ mod tests {
             let rendered = emit_int_arbitrary(&name).to_string();
             #[cfg(feature = "proptest")]
             {
+                assert!(rendered.starts_with(":: verin :: __verin_if_proptest ! {"));
                 assert!(rendered.contains("Arbitrary for Percent"));
                 assert!(rendered.contains("int_domain_strategy"));
             }

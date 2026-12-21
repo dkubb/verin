@@ -1189,8 +1189,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
     let wire_impls = emit_wire_injective(name);
     let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let serde_impls = args.emit.serde.apply(quote! { #wire_impls #serde_impls });
-    let schema_impls = args.emit.schemars.apply(emit_domain_json_schema(name));
+    let serde_impls = args.emit.apply_serde(quote! { #wire_impls #serde_impls });
+    let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
         Some(0 | 1) => (
@@ -1523,8 +1523,10 @@ mod test_support {
         pub(super) bindings: BTreeSet<String>,
     }
 
-    /// The deserializer lifetime and the trait method name (only reachable via path).
-    pub(super) const EXPECTED: [&str; 2] = ["'__verin_de", "__verin_check_fields"];
+    /// The deserializer lifetime, the trait method name (only reachable via path),
+    /// and the feature-gating macro path `::verin::__verin_if_proptest!`.
+    pub(super) const EXPECTED: [&str; 3] =
+        ["'__verin_de", "__verin_check_fields", "__verin_if_proptest"];
 
     fn meet(attr: TokenStream, item: TokenStream) -> Met {
         let code = super::expand(attr, item).unwrap();
@@ -1720,9 +1722,9 @@ mod tests {
                     schemars_cfg(feature = "schema")
                 ))
                 .unwrap();
-                assert!(args.emit.serde.apply(quote!(())).is_empty());
-                let expected = quote! { #[cfg(feature = "schema")] const _: () = { () }; };
-                assert_eq!(args.emit.schemars.apply(quote!(())).to_string(), expected.to_string());
+                assert!(args.emit.apply_serde(quote!(())).is_empty());
+                let expected = quote! { #[cfg(feature = "schema")] const _: () = { ::verin::__verin_if_schemars! { () } }; };
+                assert_eq!(args.emit.apply_schemars(quote!(())).to_string(), expected.to_string());
                 let err = syn::parse2::<DomainArgs>(quote!(1..=5, no_serde, serde_cfg(true)))
                     .err()
                     .unwrap();
@@ -2971,10 +2973,10 @@ mod proptests {
                             super::super::super::test_support::summarize(&args.kind),
                             format!("Num:Within({name} :: MIN,{name} :: MAX):w=0:np=false")
                         );
-                        prop_assert!(args.emit.serde.apply(quote!(())).is_empty());
-                        let expected = quote! { #[cfg(feature = #name)] const _: () = { () }; };
+                        prop_assert!(args.emit.apply_serde(quote!(())).is_empty());
+                        let expected = quote! { #[cfg(feature = #name)] const _: () = { ::verin::__verin_if_schemars! { () } }; };
                         prop_assert_eq!(
-                            args.emit.schemars.apply(quote!(())).to_string(),
+                            args.emit.apply_schemars(quote!(())).to_string(),
                             expected.to_string()
                         );
                         let lit =

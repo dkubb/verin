@@ -277,8 +277,8 @@ pub fn expand_collection_domain_with_emit(
                 &struct_extra,
                 None,
             );
-            let serde_impls = emit.serde.apply(quote! { #wire_impls #refined_serde });
-            let schema_impls = emit.schemars.apply(emit_map_json_schema(
+            let serde_impls = emit.apply_serde(quote! { #wire_impls #refined_serde });
+            let schema_impls = emit.apply_schemars(emit_map_json_schema(
                 name,
                 generics,
                 &struct_extra,
@@ -570,7 +570,7 @@ fn build_distinct_tokens(
             let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
             let where_clause = crate::extend_where_clause(base_where, struct_extra);
             let wire_key_impl = if *wire_key_preserving {
-                emit.serde.apply(emit_wire_key_preserving(&checker_ident))
+                emit.apply_serde(emit_wire_key_preserving(&checker_ident))
             } else {
                 TokenStream::new()
             };
@@ -853,7 +853,7 @@ fn expand_vec_domain(
             &struct_extra,
             require_elem_wire_injective,
         );
-        emit.serde.apply(quote! { #wire_impls #refined_serde })
+        emit.apply_serde(quote! { #wire_impls #refined_serde })
     } else {
         TokenStream::new()
     };
@@ -867,7 +867,7 @@ fn expand_vec_domain(
             (quote!(0usize), None, matches!(distinct, VecDistinct::Ord))
         }
     };
-    let schema_impls = emit.schemars.apply(emit_vec_json_schema(
+    let schema_impls = emit.apply_schemars(emit_vec_json_schema(
         name,
         generics,
         &struct_extra,

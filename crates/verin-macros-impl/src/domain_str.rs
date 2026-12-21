@@ -1436,7 +1436,7 @@ pub fn expand_string_domain_with_emit(
     #[cfg(not(feature = "serde"))]
     let cap_expr = TokenStream::new();
     let serde_impls =
-        emit.serde.apply(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
+        emit.apply_serde(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
     let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
         StrPredSpec::BytesEither(pair) => {
             let pair_lens = [pair.first(), pair.second()];
@@ -1499,7 +1499,7 @@ pub fn expand_string_domain_with_emit(
                 .collect()
         })
     };
-    let schema_impls = emit.schemars.apply(match discrete_ascii_lens.as_deref() {
+    let schema_impls = emit.apply_schemars(match discrete_ascii_lens.as_deref() {
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
     });
@@ -1942,18 +1942,18 @@ pub fn expand_string_domain_with_emit(
             .into_iter()
             .reduce(|acc, next| quote!(::verin::__private::intersect_str_sample_hints(#acc, #next)))
             .map_or_default(|hint_body| {
-                quote! {
+                quote! { ::verin::__verin_if_proptest! {
                     #[inline]
                     fn __str_sample_hint() -> ::verin::__private::StrSampleHint { #hint_body }
-                }
+                } }
             })
     } else {
-        quote! {
+        quote! { ::verin::__verin_if_proptest! {
             #[inline]
             fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
                 <Self::Predicate as ::verin::PredicateSchema<::verin::__private::String>>::__str_sample_hint()
             }
-        }
+        } }
     };
     #[cfg(not(feature = "proptest"))]
     let sample_hint_method = TokenStream::new();
