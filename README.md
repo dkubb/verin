@@ -98,8 +98,9 @@ Reach for the smallest tool that expresses your invariant:
     controls isolate workspace feature unification across `domain`,
     `closed_set`, and `model`.
 1. **Quarantined boundary carriers:** `finite`, float/decimal ranges,
-    `max_scale = N`, `http_url`, RFC 9562 `uuid_v1`..`uuid_v8`, `chrono` date
-    ranges, `regex`, `unicode` NFC.
+    `max_scale = N`, `http_url`, RFC 9562 `uuid_v1`, `uuid_v3`, `uuid_v4`,
+    `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`, `chrono` date ranges, `regex`,
+    `unicode` NFC.
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
     `struct`, `enum`, `const`, `ghost struct`, and loop specification clauses)
     with carried `#[verifier::type_invariant]` bounds and zero `vstd` in plain
@@ -130,7 +131,7 @@ Reach for the smallest tool that expresses your invariant:
 | `chrono` / `chrono-serde` | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`) |
 | `decimal` / `decimal-serde` | `rust_decimal::Decimal` range and `max_scale` predicates |
 | `url` / `url-serde` | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs |
-| `uuid` / `uuid-serde` | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `v3`, `v4`, `v5`, `v6`, `v7`, `v8`) validating variant + version |
+| `uuid` / `uuid-serde` | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `uuid_v3`, `uuid_v4`, `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`) validating variant + version |
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
 | `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
