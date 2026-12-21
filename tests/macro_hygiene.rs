@@ -5728,3 +5728,90 @@ mod raw_parameters {
         );
     }
 }
+
+mod hidden_bounds {
+    // A generated alias named `__VerinPred` would shadow the type used by `cap!()`.
+    struct __VerinPred;
+    impl __VerinPred {
+        const MAX: usize = 4;
+    }
+
+    macro_rules! cap {
+        () => {
+            __VerinPred::MAX
+        };
+    }
+
+    struct Limit<const WIDTH: usize>;
+    impl<const WIDTH: usize> Limit<WIDTH> {
+        const MAX: usize = WIDTH;
+    }
+
+    macro_rules! qualified_cap {
+        () => {
+            self::__VerinPred::MAX
+        };
+    }
+
+    #[verin::domain(1..=Limit::<{ cap!() }>::MAX)]
+    #[derive(Debug)]
+    struct Band(usize);
+
+    // Check that the domain macro accepts a caller-supplied lint allowance.
+    #[allow(clippy::cast_lossless)]
+    #[verin::domain(1..=Limit::<{ qualified_cap!() }>::MAX)]
+    #[derive(Debug)]
+    struct Qualified(usize);
+
+    fn check(n: usize) {
+        let expected = (1..=4).contains(&n);
+        assert_eq!((1..=Limit::<{ cap!() }>::MAX).contains(&n), expected);
+        assert_eq!((1..=Limit::<{ qualified_cap!() }>::MAX).contains(&n), expected);
+        assert_eq!(Band::try_new(n).is_ok(), expected);
+        assert_eq!(Qualified::try_new(n).is_ok(), expected);
+        #[cfg(feature = "serde")]
+        {
+            let input = n.to_string();
+            assert_eq!(serde_json::from_str::<Band>(&input).is_ok(), expected);
+            assert_eq!(serde_json::from_str::<Qualified>(&input).is_ok(), expected);
+        }
+    }
+
+    mod tests {
+        mod try_new {
+            use super::super::*;
+
+            #[test]
+            fn resolves_callers_maximum() {
+                assert_eq!(Band::const_new::<4>().into_inner(), 4);
+                assert_eq!(Qualified::const_new::<4>().into_inner(), 4);
+                for n in [0, 1, 4, 5] {
+                    check(n);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod try_new {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn agrees_with_plain_rust() {
+                TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(0usize..32), |n| {
+                    super::super::check(n);
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+    }
+}
