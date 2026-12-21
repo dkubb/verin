@@ -2708,6 +2708,7 @@ struct DistinctPredVecStrategy<T> {
     len_strat: BoxedStrategy<usize>,
     elem_strat: BoxedStrategy<T>,
     min_len: usize,
+    multiple: bool,
     is_fresh: fn(&Vec<T>) -> bool,
     is_valid: fn(&Vec<T>) -> bool,
 }
@@ -2729,6 +2730,7 @@ where
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
             let budget = distinct_attempt_budget(target_len);
+            let mut rejected: Vec<Box<dyn ValueTree<Value = T>>> = Vec::new();
             let mut vals: Vec<T> = Vec::with_capacity(target_len);
             let mut trees: Vec<Box<dyn ValueTree<Value = T>>> = Vec::with_capacity(target_len);
             let mut attempts = 0_usize;
@@ -2736,9 +2738,26 @@ where
                 let tree = self.elem_strat.new_tree(runner)?;
                 vals.push(tree.current());
                 let fresh = (self.is_fresh)(&vals);
-                vals.truncate(vals.len() - usize::from(!fresh));
-                trees.extend(fresh.then_some(tree));
                 attempts += 1;
+                // Only a required pair with intersecting checks can benefit.
+                // Replacing the prefix of a longer vector may block its suffix.
+                if !fresh && target_len == 2 && self.min_len == 2 && self.multiple {
+                    let partner = rejected.iter().position(|prior| {
+                        vals[0] = prior.current();
+                        (self.is_fresh)(&vals)
+                    });
+                    if let Some(index) = partner {
+                        trees[0] = rejected.swap_remove(index);
+                        trees.push(tree);
+                    } else {
+                        vals[0] = trees[0].current();
+                        vals.truncate(1);
+                        rejected.push(tree);
+                    }
+                } else {
+                    vals.truncate(vals.len() - usize::from(!fresh));
+                    trees.extend(fresh.then_some(tree));
+                }
             }
             check_min_cardinality(trees.len(), self.min_len)
                 .map(|()| DistinctVecTree::new(trees, self.min_len, Box::new(self.is_valid)))
@@ -2749,6 +2768,7 @@ where
 fn raw_vec_schema_strategy<T>(
     schema: &Schema,
     requires_distinct: bool,
+    multiple: bool,
     is_fresh: fn(&Vec<T>) -> bool,
     is_valid: fn(&Vec<T>) -> bool,
 ) -> BoxedStrategy<Vec<T>>
@@ -2769,6 +2789,7 @@ where
                     len_strat,
                     elem_strat: items.boxed(),
                     min_len,
+                    multiple,
                     is_fresh,
                     is_valid,
                 }
@@ -2793,6 +2814,7 @@ where
         raw_vec_schema_strategy::<T>(
             schema,
             P::__VEC_REQUIRES_DISTINCT,
+            P::__VEC_PROJECTIONS > 1,
             P::__vec_last_is_fresh,
             |v| P::check(v).is_ok(),
         )
@@ -3210,10 +3232,11 @@ mod test_support {
         };
         use super::{PredSchema, TestDom};
         use crate::{
-            And, CharLiteral, CharOr, Distinct, DomainType, EachChar, LenBytes, LenChars, LenItems,
-            Refined, StrRule,
+            And, CharLiteral, CharOr, Distinct, DistinctBy, DistinctChecker, DomainType,
+            DuplicateError, EachChar, LenBytes, LenChars, LenItems, Refined, StrRule,
+            check_distinct_by,
         };
-        use alloc::{collections::BTreeSet, string::String, vec::Vec};
+        use alloc::{collections::BTreeSet, string::String, vec, vec::Vec};
         use proptest::{
             arbitrary::any,
             strategy::{Strategy, ValueTree},
@@ -3531,6 +3554,112 @@ mod test_support {
                 items.into_inner().into_iter().map(Refined::into_inner).collect::<BTreeSet<_>>(),
                 expected
             );
+        }
+
+        struct Projection<const N: u8>;
+        impl<const N: u8> DistinctChecker<u8> for Projection<N> {
+            fn check_distinct(xs: &[u8]) -> Result<(), DuplicateError> {
+                check_distinct_by(xs, |x| if x % 3 == N { &true } else { &false })
+            }
+        }
+        type Pair<const A: u8, const B: u8> =
+            And<LenItems<2, 2>, And<DistinctBy<Projection<A>>, DistinctBy<Projection<B>>>>;
+        fn legal(a: u8, b: u8) -> bool {
+            matches!((a % 3, b % 3), (1, 2) | (2, 1))
+        }
+
+        pub fn pairs() {
+            let mut count = 0;
+            for a in 0..=255 {
+                for b in 0..=255 {
+                    assert_eq!(
+                        Refined::<Vec<u8>, Pair<1, 2>>::try_new(vec![a, b]).is_ok(),
+                        legal(a, b)
+                    );
+                    count += usize::from(legal(a, b));
+                }
+            }
+            assert_eq!(count, 14_450);
+        }
+
+        pub fn single(seed: u64) {
+            type Constant = DistinctBy<Projection<3>>;
+            type Redundant = And<LenItems<2, 2>, And<Distinct, Constant>>;
+
+            let calls = alloc::rc::Rc::new(core::cell::Cell::new(0));
+            let counter = calls.clone();
+            let single = super::super::DistinctPredVecStrategy {
+                len_strat: proptest::strategy::Just(2).boxed(),
+                elem_strat: proptest::strategy::Just(0_u8)
+                    .prop_map(move |x| {
+                        counter.set(counter.get() + 1);
+                        x
+                    })
+                    .boxed(),
+                min_len: 2,
+                multiple: <Constant as crate::PredicateSchema<Vec<u8>>>::__VEC_PROJECTIONS > 1,
+                is_fresh: |xs| xs.len() == 1,
+                is_valid: super::super::all_distinct_ord,
+            };
+            assert!(single.new_tree(&mut runner(seed)).is_err());
+            assert_eq!(calls.get(), 64);
+            calls.set(0);
+            let redundant = super::super::DistinctPredVecStrategy {
+                multiple: <Redundant as crate::PredicateSchema<Vec<u8>>>::__VEC_PROJECTIONS > 1,
+                ..single
+            };
+            assert!(redundant.new_tree(&mut runner(seed)).is_err());
+            assert_eq!(calls.get(), 64);
+        }
+
+        pub fn prefix(seed: u64) {
+            use super::super::DistinctPredVecStrategy;
+            use super::scripted::{Probe, scripted_child};
+            type Impossible = And<LenItems<3, 3>, DistinctBy<Projection<1>>>;
+            type Constant = And<LenItems<3, 3>, DistinctBy<Projection<3>>>;
+            type Optional = And<LenItems<1, 2>, DistinctBy<Projection<3>>>;
+            let draws = [[0, 0], [0, 1], [1, 0], [1, 2], [2, 1]]
+                .into_iter()
+                .cycle()
+                .take(96)
+                .map(|[x, y]| Probe { axis: 0, cells: [x, y, 0] })
+                .collect::<Vec<_>>();
+            let triple = DistinctPredVecStrategy {
+                len_strat: proptest::strategy::Just(3).boxed(),
+                elem_strat: scripted_child(draws.clone()),
+                min_len: 3,
+                multiple: <Pair<1, 2> as crate::PredicateSchema<Vec<u8>>>::__VEC_PROJECTIONS > 1,
+                is_fresh: |xs| {
+                    (0..2).all(|i| {
+                        xs.iter().map(|p| p.cells[i]).collect::<BTreeSet<_>>().len() == xs.len()
+                    })
+                },
+                is_valid: super::scripted::probe_keys_distinct,
+            };
+            assert_eq!(
+                triple.new_tree(&mut runner(seed)).unwrap().current(),
+                [draws[0], draws[3], draws[4]]
+            );
+
+            assert!(Vec::<u8>::refined_strategy::<Constant>().new_tree(&mut runner(seed)).is_err());
+            let optional = Vec::<u8>::refined_strategy::<Optional>();
+            let mut r = runner(seed);
+            for _ in 0..16 {
+                assert_eq!(optional.new_tree(&mut r).unwrap().current().as_inner().len(), 1);
+            }
+            assert!(
+                Vec::<u8>::refined_strategy::<Impossible>().new_tree(&mut runner(seed)).is_err()
+            );
+            for pair in [
+                Vec::<u8>::refined_strategy::<Pair<1, 2>>().prop_map(Refined::into_inner).boxed(),
+                Vec::<u8>::refined_strategy::<Pair<2, 1>>().prop_map(Refined::into_inner).boxed(),
+            ] {
+                let mut r = runner(seed);
+                for _ in 0..16 {
+                    let v = pair.new_tree(&mut r).unwrap().current();
+                    assert!(legal(v[0], v[1]));
+                }
+            }
         }
 
         #[cfg(feature = "unicode")]
@@ -9745,6 +9874,7 @@ mod tests {
                         len_strat: Just(5_usize).boxed(),
                         elem_strat: scripted_child(draws.clone()),
                         min_len: 5,
+                        multiple: false,
                         is_fresh: <Distinct as PredicateSchema<Vec<Probe>>>::__vec_last_is_fresh,
                         is_valid: all_distinct_ord,
                     };
@@ -9764,6 +9894,7 @@ mod tests {
                         len_strat: Just(4_usize).boxed(),
                         elem_strat: scripted_child(draws.clone()),
                         min_len: 4,
+                        multiple: false,
                         is_fresh: probe_keys_distinct,
                         is_valid: probe_keys_distinct,
                     };
@@ -10309,6 +10440,25 @@ mod tests {
                     check_distinct_by,
                 };
 
+                #[test]
+                fn rejects_unattainable_distinct_counts() {
+                    use crate::boundary::testing::test_support::sampling;
+
+                    sampling::single(818_492);
+                    sampling::single(818_493);
+                    sampling::single(818_491);
+                }
+
+                #[test]
+                fn checks_distinct_projections_across_prefixes() {
+                    use crate::boundary::testing::test_support::sampling;
+
+                    sampling::pairs();
+                    sampling::prefix(818_492);
+                    sampling::prefix(818_493);
+                    sampling::prefix(818_491);
+                }
+
                 struct U8Key;
                 impl DistinctChecker<u8> for U8Key {
                     fn check_distinct(items: &[u8]) -> Result<(), DuplicateError> {
@@ -10450,6 +10600,7 @@ mod tests {
                                     unique_items: true,
                                 },
                                 true,
+                                false,
                                 super::super::super::super::all_distinct_ord,
                                 super::super::super::super::all_distinct_ord,
                             ),
@@ -10467,6 +10618,7 @@ mod tests {
                                     proptest::strategy::Just(0_u8),
                                 ),
                                 min_len: 0,
+                                multiple: false,
                                 is_fresh: |items| items.len() <= 1,
                                 is_valid: super::super::super::super::all_distinct_ord,
                             },
@@ -10484,6 +10636,7 @@ mod tests {
                                     "fail pred child",
                                 ),
                                 min_len: 0,
+                                multiple: false,
                                 is_fresh: super::super::super::super::all_distinct_ord,
                                 is_valid: super::super::super::super::all_distinct_ord,
                             },
@@ -13749,6 +13902,7 @@ mod proptests {
                             len_strat: Just(target).boxed(),
                             elem_strat: scripted_child(draws),
                             min_len: target,
+                            multiple: false,
                             is_fresh: <Distinct as PredicateSchema<Vec<Probe>>>::__vec_last_is_fresh,
                             is_valid: all_distinct_ord,
                         };
@@ -13769,6 +13923,7 @@ mod proptests {
                             len_strat: Just(target).boxed(),
                             elem_strat: scripted_child(draws),
                             min_len: target,
+                            multiple: false,
                             is_fresh: probe_keys_distinct,
                             is_valid: probe_keys_distinct,
                         };
@@ -14044,6 +14199,20 @@ mod proptests {
                     Distinct, DistinctBy, DistinctChecker, DuplicateError, LenItems,
                     check_distinct_by,
                 };
+
+                #[test]
+                fn rejects_unattainable_distinct_counts() {
+                    use crate::boundary::testing::test_support::sampling;
+
+                    sampling::vary(sampling::single);
+                }
+
+                #[test]
+                fn checks_distinct_projections_across_prefixes() {
+                    use crate::boundary::testing::test_support::sampling;
+
+                    sampling::vary(sampling::prefix);
+                }
 
                 struct U8Key;
                 impl DistinctChecker<u8> for U8Key {

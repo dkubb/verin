@@ -1762,6 +1762,11 @@ pub trait PredicateSchema<T: ?Sized> {
     #[doc(hidden)]
     const __VEC_REQUIRES_DISTINCT: bool = false;
 
+    /// Number of key projections. Ordinary distinctness adds no projection.
+    #[cfg(any(test, feature = "proptest"))]
+    #[doc(hidden)]
+    const __VEC_PROJECTIONS: u8 = 0;
+
     /// Incremental uniqueness check for [`crate::boundary::testing::RefinedSample`]
     /// on `Vec<T>` predicates: returns `true` when appending the last item to an
     /// already-distinct prefix preserves the predicate's uniqueness invariant.
@@ -1904,6 +1909,8 @@ impl<T, C: DistinctChecker<T>> PredicateSchema<Vec<T>> for DistinctBy<C> {
 
     #[cfg(any(test, feature = "proptest"))]
     const __VEC_REQUIRES_DISTINCT: bool = true;
+    #[cfg(any(test, feature = "proptest"))]
+    const __VEC_PROJECTIONS: u8 = 1;
 
     #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &Vec<T>) -> bool {
@@ -2038,6 +2045,8 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
 
     #[cfg(any(test, feature = "proptest"))]
     const __VEC_REQUIRES_DISTINCT: bool = L::__VEC_REQUIRES_DISTINCT || R::__VEC_REQUIRES_DISTINCT;
+    #[cfg(any(test, feature = "proptest"))]
+    const __VEC_PROJECTIONS: u8 = L::__VEC_PROJECTIONS.saturating_add(R::__VEC_PROJECTIONS);
 
     #[cfg(any(test, feature = "proptest"))]
     fn __vec_last_is_fresh(items: &T) -> bool {
