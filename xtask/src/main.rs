@@ -250,6 +250,14 @@ fn parse_justfile_recipe_docs(src: &str) -> Result<Vec<(String, String)>, String
             continue;
         }
         if raw_line.starts_with('[') {
+            let names = shell_lint::attribute_names(trimmed)
+                .map_err(|err| format!("justfile: `{trimmed}`: {err}"))?;
+            // `just` displays the `doc` attribute instead of the preceding `#` comment.
+            if names.contains(&"doc") {
+                return Err(format!(
+                    "justfile: forbidden `doc` attribute `{trimmed}` (describe the recipe in its `# <summary>` comment)"
+                ));
+            }
             continue;
         }
         if raw_line.starts_with("set ") {
@@ -674,6 +682,28 @@ mod tests {
                     .contains("missing a `# <summary>` doc comment")
             );
 
+            // Reject `doc` attributes (which override `# <summary>`) and unreadable headers.
+            for (attr, needle) in [
+                ("[doc(\"Wrong summary\")]", "forbidden `doc` attribute"),
+                ("[private, doc: 'Wrong summary']", "forbidden `doc` attribute"),
+                ("[group('''a'b'''), doc('Wrong'), group('''c'd''')]", "triple quotes"),
+                ("[doc(\"Wrong\")] # CI", "forbidden `doc` attribute"),
+                ("[doc]", "forbidden `doc` attribute"),
+                ("[group('a]", "unbalanced quote or bracket"),
+            ] {
+                let source =
+                    valid_justfile_text().replacen("check:\n", &format!("{attr}\ncheck:\n"), 1);
+                fs::write(repo.path().join("justfile"), source).unwrap();
+                assert!(verify_justfile_parity(repo.path()).unwrap_err().contains(needle));
+            }
+            let grouped = valid_justfile_text().replacen(
+                "check:\n",
+                "[group('doc, doc')] # doc\ncheck:\n",
+                1,
+            );
+            fs::write(repo.path().join("justfile"), grouped).unwrap();
+            verify_justfile_parity(repo.path()).unwrap();
+
             // Drifted summary at index 1 while index 0 matches.
             let drifted = valid_justfile_text().replacen(
                 "Check rustfmt formatting across workspace and xtask",
@@ -1043,6 +1073,28 @@ mod proptests {
                 )
                 .unwrap();
                 prop_assert!(verify_justfile_parity(repo.path()).unwrap_err().contains("missing a `# <summary>`"));
+
+                let commented = valid_justfile_text().replacen(
+                    "check:\n",
+                    &format!("[group(\"{bad_summary}\")] # {bad_summary}\ncheck:\n"),
+                    1,
+                );
+                fs::write(repo.path().join("justfile"), commented).unwrap();
+                prop_assert_eq!(verify_justfile_parity(repo.path()), Ok(()));
+
+                for (attr, needle) in [
+                    (format!("[doc('{bad_summary}')]"), "forbidden `doc` attribute"),
+                    (
+                        format!("[group('''a'b'''), doc('{bad_summary}'), group('''c'd''')]"),
+                        "triple quotes",
+                    ),
+                    (format!("[group('{bad_summary}]"), "unbalanced quote or bracket"),
+                ] {
+                    let source = valid_justfile_text()
+                        .replacen("check:\n", &format!("{attr}\ncheck:\n"), 1);
+                    fs::write(repo.path().join("justfile"), source).unwrap();
+                    prop_assert!(verify_justfile_parity(repo.path()).unwrap_err().contains(needle));
+                }
 
                 let drifted = valid_justfile_text().replacen(
                     "Check rustfmt formatting across workspace and xtask",

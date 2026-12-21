@@ -417,7 +417,7 @@ fn extract_justfile_recipes_json(
 /// Recognizes all three `just` quote styles (`'...'`, `"..."` with `\` escapes,
 /// and `` `...` ``), rejecting unclosed/unbalanced delimiters, trailing text,
 /// and triple-quoted strings fail-closed.
-fn attribute_names(attr_line: &str) -> Result<Vec<&str>, &'static str> {
+pub fn attribute_names(attr_line: &str) -> Result<Vec<&str>, &'static str> {
     let unclosed = "unclosed or multi-line attribute";
     let inner = attr_line.strip_prefix('[').ok_or(unclosed)?;
     let unbalanced = "unbalanced quote or bracket in attribute";
@@ -1329,7 +1329,7 @@ mod tests {
                 "justfile",
                 &crate::valid_justfile_text().replacen(
                     "check:\n",
-                    "[doc(\"a, script \"), doc(x, script, y), doc(\")\", y, script, z)]\ncheck:\n",
+                    "[group(\"a, script \"), group(x, script, y), group(\")\", y, script, z)]\ncheck:\n",
                     1,
                 ),
             );
