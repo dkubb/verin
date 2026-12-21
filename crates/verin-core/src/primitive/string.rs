@@ -477,15 +477,49 @@ impl Predicate<str> for IsAsciiLowercase {
 /// Sealed compile-time witness that every character accepted by `Self`
 /// satisfies normalization postcondition `Post`, proving that `EachChar<Self>`
 /// implies `Post` for all strings.
+///
+/// The `(Self, Post)` pair itself is sealed so downstream crates cannot forge
+/// an implication for a built-in character predicate and a local predicate:
+///
+/// ```compile_fail,E0277
+/// use verin_core::AsciiUppercase;
+/// use verin_core::kernel::Predicate;
+/// use verin_core::primitive::CharImplies;
+///
+/// struct NotEmpty;
+///
+/// impl Predicate<str> for NotEmpty {
+///     type Error = ();
+///     fn check(value: &str) -> Result<(), ()> {
+///         if value.is_empty() { Err(()) } else { Ok(()) }
+///     }
+/// }
+///
+/// impl CharImplies<NotEmpty> for AsciiUppercase {}
+/// ```
+///
+/// Generic callers bounding on `CharImplies` need no extra bounds:
+///
+/// ```
+/// use verin_core::AsciiUppercase;
+/// use verin_core::primitive::{CharImplies, IsAsciiUppercase};
+///
+/// fn assert_implies<C: CharImplies<Post>, Post>() {}
+///
+/// assert_implies::<AsciiUppercase, IsAsciiUppercase>();
+/// ```
 #[doc(hidden)]
-pub trait CharImplies<Post>: CharPredicate + Sealed {
+pub trait CharImplies<Post>: CharPredicate + sealed_implies::SealedPair<Post> {
     /// Compile-time assertion anchor checked by [`Refined::try_new_implied_post`].
     const GATE: () = ();
 }
 
 macro_rules! impl_char_implies {
     ($post:ty => $($atom:ty),* $(,)?) => {
-        $(impl CharImplies<$post> for $atom {})*
+        $(
+            impl sealed_implies::SealedPair<$post> for $atom {}
+            impl CharImplies<$post> for $atom {}
+        )*
     };
 }
 
@@ -604,8 +638,15 @@ vstd::prelude::verus! {
 
 mod sealed_implies {
     use super::{
-        CharImplies, EachChar, StrImpliesHere, StrImpliesLeft, StrImpliesPair, StrImpliesRight,
+        AsciiByte, CharImplies, CharLiteral, CharOr, EachChar, Sealed, StrImpliesHere,
+        StrImpliesLeft, StrImpliesPair, StrImpliesRight,
     };
+
+    pub trait SealedPair<Post> {}
+
+    impl<const B: u8, Post: Sealed> SealedPair<Post> for AsciiByte<B> {}
+    impl<const C: char, Post: Sealed> SealedPair<Post> for CharLiteral<C> {}
+    impl<A: SealedPair<Post>, B: SealedPair<Post>, Post> SealedPair<Post> for CharOr<A, B> {}
 
     pub trait SealedImplies<Post, W> {}
 

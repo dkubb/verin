@@ -609,8 +609,52 @@ impl<T: Value + Hash, P> Hash for Refined<T, P> {
 }
 
 #[cfg(test)]
+fn compare_implied_posts(raw: &str) {
+    use crate::composition::Either;
+    use crate::primitive::{
+        AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiDigit, AsciiHexDigit, AsciiHexLower,
+        AsciiHexUpper, AsciiLowercase, AsciiUppercase, CharLiteral, CharOr, EachChar,
+        IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, StrImpliesHere,
+    };
+
+    macro_rules! compare {
+        ($atom:ty, $($post:ty),+) => {$({
+            type Word<'a> = Refined<&'a str, StrRule<And<EachChar<$atom>, $post>>>;
+            let implied = Word::try_new_implied_post::<StrImpliesHere>(raw);
+            assert_eq!(implied.map_err(Either::Left), Word::try_new(raw));
+        })+};
+    }
+
+    type EitherPrintable = CharOr<AsciiDigit, CharLiteral<'!'>>;
+    type EitherChar = CharOr<AsciiDigit, CharLiteral<'é'>>;
+    compare!(AsciiAlphabetic, IsTrimmed, IsAsciiTrimmed);
+    compare!(AsciiAlphanumeric, IsTrimmed, IsAsciiTrimmed);
+    compare!(AsciiHexDigit, IsTrimmed, IsAsciiTrimmed);
+    compare!(AsciiUppercase, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase);
+    compare!(AsciiHexUpper, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase);
+    compare!(AsciiLowercase, IsTrimmed, IsAsciiTrimmed, IsAsciiLowercase);
+    compare!(AsciiHexLower, IsTrimmed, IsAsciiTrimmed, IsAsciiLowercase);
+    compare!(AsciiDigit, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
+    compare!(AsciiByte<b'-'>, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
+    compare!(CharLiteral<'!'>, IsTrimmed);
+    compare!(CharLiteral<'é'>, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
+    compare!(EitherPrintable, IsTrimmed);
+    compare!(EitherChar, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod try_new_implied_post {
+        #[test]
+        fn agrees_with_ordinary_construction() {
+            for raw in ["", "F", "f", "Z", "z", "7", "-", "!", "7!", "é", "7é", "é!", "F\n", " "]
+            {
+                super::super::compare_implied_posts(raw);
+            }
+        }
+    }
+
     mod pred_marker {
         pub(super) mod clone {
             use crate::kernel::carrier::PredMarker;
@@ -1305,6 +1349,27 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod try_new_implied_post {
+        use proptest::test_runner::{Config, TestRunner};
+
+        #[test]
+        fn agrees_with_ordinary_construction() {
+            let mut runner = TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&"[FfZz7é! \n-]{0,8}", |text| {
+                    super::super::compare_implied_posts(&text);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
     mod pred_marker {
         pub(super) mod clone {
             use proptest::prelude::*;
