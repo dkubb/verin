@@ -2661,6 +2661,18 @@ mod tests {
         }
 
         #[test]
+        fn documents_an_invalid_character_for_every_character_rule() {
+            for attr in [
+                quote!(printable_line, each_char(ascii_digit)),
+                quote!(each_char(ascii_digit), printable_line),
+            ] {
+                let output = expand(attr, quote! { struct Digits(String); }).unwrap().to_string();
+                assert!(output.contains("Character violated the allowed character class."));
+                assert!(!output.contains("single-line printable ASCII"));
+            }
+        }
+
+        #[test]
         fn checks_an_index_bound_against_the_target() {
             let item = quote!(
                 struct Index(usize);

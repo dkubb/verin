@@ -805,7 +805,7 @@ fn compile_single_pred(
                 variants: vec![ErrorVariantSpec {
                     key: VariantKey::Builtin(BuiltinVariantKey::InvalidChar),
                     def: quote! {
-                        /// Character was not single-line printable ASCII.
+                        /// Character violated the allowed character class.
                         InvalidChar {
                             /// UTF-8 byte offset of the offending character.
                             byte_offset: ::core::primitive::usize,
