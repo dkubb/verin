@@ -255,15 +255,21 @@ fn parse_coverage_json(json_str: &str) -> Result<PassingCoverageTotals, String> 
 
 /// Runs `cargo llvm-cov` and enforces 100.00% coverage across all 4 axes.
 pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    TempFileGuard::in_system_temp_pid_json(TempFilePrefix::LlvmCov)
+        .and_then(|guard| run_into(repo_root, runner, &guard))
+}
+
+fn run_into(
+    repo_root: &Path,
+    runner: &mut impl CommandRunner,
+    guard: &TempFileGuard,
+) -> Result<(), String> {
     let toolchain_arg = match runner.read_env(EnvVar::VerinCoverageToolchain)? {
         Some(value) => ToolchainName::try_new(value.into_inner())
             .map(EnvArg::Toolchain)
             .map_err(|_| "invalid VERIN_COVERAGE_TOOLCHAIN".to_owned())?,
         None => EnvArg::Static(StaticEnvValue::NightlyToolchain),
     };
-
-    let guard = TempFileGuard::in_system_temp_pid_json(TempFilePrefix::LlvmCov);
-    let output_path = guard.path().display().to_string();
 
     runner.run_status(
         &Program::Tool(Tool::Cargo),
@@ -273,7 +279,7 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
             "--branch",
             "--json",
             "--output-path",
-            &output_path,
+            guard.as_str(),
             "--summary-only",
             "--workspace",
             "--",
@@ -287,7 +293,10 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
     )?;
 
     let json = fs::read_to_string(guard.path())
-        .map_err(|e| format!("failed to read coverage report {}: {e}", guard.path().display()))?;
+        .and_then(|json| {
+            if json.is_empty() { Err(std::io::Error::other("empty report")) } else { Ok(json) }
+        })
+        .map_err(|e| format!("failed to read coverage report {}: {e}", guard.as_str()))?;
     let totals = parse_coverage_json(&json)?;
 
     println!(
@@ -298,6 +307,24 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
         totals.branches.count().as_inner(),
     );
     Ok(())
+}
+
+#[cfg(test)]
+fn check_stale_report(stem: &str, passing: &str) {
+    use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
+    let dir = create_valid_fixture_repo("stale");
+    let old = dir.path().join(format!("{stem}.json"));
+    fs::write(&old, passing).unwrap();
+    let guard = TempFileGuard::create(dir.path(), stem, ".json").unwrap();
+
+    let mut silent = FakeRunner::default();
+    assert!(run_into(dir.path(), &mut silent, &guard).unwrap_err().contains("empty report"));
+    assert!(silent.status_calls[0].args.iter().any(|arg| arg == guard.as_str()));
+
+    let mut fresh =
+        FakeRunner { write_output_path: Some(passing.to_owned()), ..FakeRunner::default() };
+    run_into(dir.path(), &mut fresh, &guard).unwrap();
+    assert_eq!(fs::read_to_string(&old).unwrap(), passing);
 }
 
 #[cfg(test)]
@@ -338,6 +365,11 @@ mod tests {
         }
 
         #[test]
+        fn stale_report() {
+            crate::coverage::check_stale_report("report", PASSING_JSON);
+        }
+
+        #[test]
         fn invokes_llvm_cov_with_default_or_override_toolchain_and_handles_io_errors() {
             let mut runner = FakeRunner {
                 write_output_path: Some(PASSING_JSON.to_owned()),
@@ -374,7 +406,7 @@ mod tests {
             env_err.set_env_err(EnvVar::VerinCoverageToolchain, "env boom");
             assert_eq!(run(Path::new("/repo"), &mut env_err).unwrap_err(), "env boom");
 
-            // Subprocess failure & missing JSON report file.
+            // Subprocess failure & a report that was never written.
             let mut cmd_fail = FakeRunner::default();
             cmd_fail.push_status(Err("cov failed".to_owned()));
             assert_eq!(run(Path::new("/repo"), &mut cmd_fail).unwrap_err(), "cov failed");
@@ -660,6 +692,27 @@ mod proptests {
         fn run_json(json: String) -> Result<(), String> {
             let mut runner = FakeRunner { write_output_path: Some(json), ..FakeRunner::default() };
             run(Path::new("/repo"), &mut runner)
+        }
+
+        #[test]
+        fn stale_report() {
+            use proptest::test_runner::{Config, TestRunner};
+            let mut runner = TestRunner::new(Config {
+                cases: 12,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("[a-z]{1,10}", 1u64..=10_000), |(stem, count)| {
+                    let tracked = (count, count, 0, 100.0);
+                    let plain = (count, count, 100.0);
+                    let sum = (tracked, plain, plain, tracked);
+                    crate::coverage::check_stale_report(&stem, &make_json(sum, sum));
+                    Ok(())
+                })
+                .unwrap();
         }
 
         proptest! {

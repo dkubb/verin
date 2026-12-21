@@ -397,28 +397,66 @@ pub enum TempDirPrefix {
     MutantsTmp,
 }
 
+// Only exclusive creation transfers cleanup ownership to the guard. The path is
+// absolute UTF-8 text so subprocesses in another working directory open the
+// same file.
+fn reserve_temp(
+    base: &Path,
+    stem: &str,
+    suffix: &str,
+    create: fn(&str) -> std::io::Result<()>,
+) -> Result<String, String> {
+    let base = std::path::absolute(base)
+        .map_err(|e| format!("invalid temp dir {}: {e}", base.display()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|raw| format!("temp dir {} is not valid UTF-8", raw.display()))?;
+    let mut path = format!("{base}/{stem}{suffix}");
+    loop {
+        match create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                path = format!("{base}/{stem}-{seq}{suffix}");
+            }
+            Err(e) => return Err(format!("failed to create temp entry {path}: {e}")),
+        }
+    }
+}
+
 /// RAII cleanup guard for a single temporary file inside `std::env::temp_dir()`.
 pub struct TempFileGuard {
-    path: PathBuf,
+    path: String,
 }
 
 impl TempFileGuard {
     /// Creates a guard for a validated single-segment entry inside `std::env::temp_dir()`.
     #[cfg(test)]
-    pub fn in_system_temp(name: &TempEntryName) -> Self {
-        Self { path: env::temp_dir().join(name.as_inner()) }
+    pub fn in_system_temp(name: &TempEntryName) -> Result<Self, String> {
+        Self::create(&env::temp_dir(), name.as_inner(), "")
     }
 
-    /// Creates a PID-scoped `.json` temp file guard from a closed prefix set.
-    pub fn in_system_temp_pid_json(prefix: TempFilePrefix) -> Self {
+    /// Reserves a fresh PID-scoped report without adopting a prior run's file.
+    pub fn in_system_temp_pid_json(prefix: TempFilePrefix) -> Result<Self, String> {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let filename = format!("{}-{}-{seq}.json", prefix.as_str(), std::process::id());
-        Self { path: env::temp_dir().join(filename) }
+        let stem = format!("{}-{}-{seq}", prefix.as_str(), std::process::id());
+        Self::create(&env::temp_dir(), &stem, ".json")
+    }
+
+    /// Reserves a new file under `base`, retrying with a suffix on collision.
+    pub fn create(base: &Path, stem: &str, suffix: &str) -> Result<Self, String> {
+        reserve_temp(base, stem, suffix, |path| fs::File::create_new(path).map(drop))
+            .map(|path| Self { path })
+    }
+
+    /// Returns the guarded path as absolute UTF-8 text.
+    pub fn as_str(&self) -> &str {
+        &self.path
     }
 
     /// Returns the guarded path.
     pub fn path(&self) -> &Path {
-        &self.path
+        Path::new(&self.path)
     }
 }
 
@@ -430,31 +468,31 @@ impl Drop for TempFileGuard {
 
 /// RAII cleanup guard for a single temporary directory anchored under a parent directory.
 pub struct TempDirGuard {
-    path: PathBuf,
+    path: String,
 }
 
 impl TempDirGuard {
-    /// Creates `base/<name>` and removes only that child directory on drop.
+    /// Creates a fresh child directory, retrying with a suffix on collision.
     #[cfg(test)]
     pub fn create_under(base: &Path, name: &TempEntryName) -> Result<Self, String> {
-        let path = base.join(name.as_inner());
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("failed to create temp dir {}: {e}", path.display()))?;
-        Ok(Self { path })
+        Self::create(base, name.as_inner())
     }
 
-    /// Creates a PID-scoped temp directory `base/<prefix>-<pid>-<seq>` from a closed prefix set.
+    /// Creates a fresh PID-scoped temp directory under the given parent.
     pub fn create_under_pid(base: &Path, prefix: TempDirPrefix) -> Result<Self, String> {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = base.join(format!("{}-{}-{seq}", prefix.as_str(), std::process::id()));
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("failed to create temp dir {}: {e}", path.display()))?;
-        Ok(Self { path })
+        Self::create(base, &format!("{}-{}-{seq}", prefix.as_str(), std::process::id()))
+    }
+
+    fn create(base: &Path, stem: &str) -> Result<Self, String> {
+        fs::create_dir_all(base)
+            .map_err(|e| format!("failed to create temp dir parent {}: {e}", base.display()))?;
+        reserve_temp(base, stem, "", |path| fs::create_dir(path)).map(|path| Self { path })
     }
 
     /// Returns the guarded directory path.
     pub fn path(&self) -> &Path {
-        &self.path
+        Path::new(&self.path)
     }
 }
 
@@ -1207,8 +1245,9 @@ mod tests {
                 ))
                 .unwrap();
                 let path = {
-                    let guard = TempFileGuard::in_system_temp(&name);
-                    assert_eq!(guard.path().parent(), Some(std::env::temp_dir().as_path()));
+                    let guard = TempFileGuard::in_system_temp(&name).unwrap();
+                    let parent = std::path::absolute(std::env::temp_dir()).unwrap();
+                    assert_eq!(guard.path().parent(), Some(parent.as_path()));
                     std::fs::write(guard.path(), "ok").unwrap();
                     assert!(guard.path().exists());
                     guard.path().to_path_buf()
@@ -1222,8 +1261,10 @@ mod tests {
             #[test]
             fn anchors_pid_json_under_system_temp_and_cleans_up() {
                 let path = {
-                    let guard = TempFileGuard::in_system_temp_pid_json(TempFilePrefix::LlvmCov);
-                    assert_eq!(guard.path().parent(), Some(std::env::temp_dir().as_path()));
+                    let guard =
+                        TempFileGuard::in_system_temp_pid_json(TempFilePrefix::LlvmCov).unwrap();
+                    let parent = std::path::absolute(std::env::temp_dir()).unwrap();
+                    assert_eq!(guard.path().parent(), Some(parent.as_path()));
                     assert!(guard.path().to_string_lossy().ends_with(".json"));
                     std::fs::write(guard.path(), "{}").unwrap();
                     guard.path().to_path_buf()
@@ -1264,13 +1305,19 @@ mod tests {
             use super::super::super::{TempDirGuard, TempEntryName};
 
             #[test]
+            fn scratch_ownership() {
+                crate::cmd::check_scratch_ownership("scratch");
+            }
+
+            #[test]
             fn creates_directory_under_parent_removes_on_drop_and_fails_on_file_parent() {
                 let name =
                     TempEntryName::try_new(format!("verin_cmd_test_dir_{}", std::process::id()))
                         .unwrap();
                 let path = {
                     let guard = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
-                    assert_eq!(guard.path().parent(), Some(std::env::temp_dir().as_path()));
+                    let parent = std::path::absolute(std::env::temp_dir()).unwrap();
+                    assert_eq!(guard.path().parent(), Some(parent.as_path()));
                     assert!(guard.path().is_dir());
                     guard.path().to_path_buf()
                 };
@@ -1285,6 +1332,48 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn check_scratch_ownership(value: &str) {
+    let root = crate::cmd::test_support::create_valid_fixture_repo("owner");
+    let base = root.path().join("new-parent");
+    let name = TempEntryName::try_new(value.to_string()).unwrap();
+    let first = TempDirGuard::create_under(&base, &name).unwrap();
+    let marker = first.path().join("old.rs");
+    fs::write(&marker, "old").unwrap();
+    let second = TempDirGuard::create_under(&base, &name).unwrap();
+    assert_ne!(first.path(), second.path());
+    assert!(!second.path().join("old.rs").exists());
+    let fresh = second.path().to_owned();
+    drop(second);
+    assert!(!fresh.exists());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "old");
+    let report = base.join(format!("{value}.json"));
+    fs::write(&report, "prior").unwrap();
+    let guard = TempFileGuard::create(&base, value, ".json").unwrap();
+    assert_ne!(guard.path(), report);
+    assert_eq!(guard.path().extension().unwrap(), "json");
+    assert_eq!(fs::read(guard.path()).unwrap(), b"");
+    let reserved = guard.path().to_owned();
+    let failed_read = |owned: TempFileGuard| fs::read(owned.path().join("not-a-directory"));
+    assert!(failed_read(guard).is_err());
+    assert!(!reserved.exists());
+    assert_eq!(fs::read_to_string(&report).unwrap(), "prior");
+    assert!(TempFileGuard::create(&report, "blocked", ".json").is_err());
+
+    // Subprocesses may run in another working directory, so relative paths are resolved.
+    let to_root: PathBuf = env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+    let relative = to_root.join(base.strip_prefix("/").unwrap());
+    let guard = TempFileGuard::create(&relative, value, ".json").unwrap();
+    assert!(guard.path().is_absolute());
+    assert_eq!(guard.as_str(), guard.path().to_str().unwrap());
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 3);
+    let empty = TempFileGuard::create(Path::new(""), value, ".json").map(drop).unwrap_err();
+    assert!(empty.contains("invalid temp dir"));
+    let raw = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"/bad\xff");
+    let lossy = TempFileGuard::create(Path::new(raw), value, ".json").map(drop).unwrap_err();
+    assert!(lossy.contains("not valid UTF-8"));
 }
 
 #[cfg(test)]
@@ -1849,9 +1938,9 @@ mod proptests {
                         std::process::id()
                     ))
                     .unwrap();
-                    let temp_dir = std::env::temp_dir();
+                    let temp_dir = std::path::absolute(std::env::temp_dir()).unwrap();
                     let path = {
-                        let guard = TempFileGuard::in_system_temp(&name);
+                        let guard = TempFileGuard::in_system_temp(&name).unwrap();
                         prop_assert_eq!(guard.path().parent(), Some(temp_dir.as_path()));
                         std::fs::write(guard.path(), "ok").unwrap();
                         guard.path().to_path_buf()
@@ -1875,9 +1964,9 @@ mod proptests {
 
                 #[test]
                 fn anchors_pid_json_for_any_prefix(prefix in any::<TempFilePrefix>()) {
-                    let temp_dir = std::env::temp_dir();
+                    let temp_dir = std::path::absolute(std::env::temp_dir()).unwrap();
                     let path = {
-                        let guard = TempFileGuard::in_system_temp_pid_json(prefix);
+                        let guard = TempFileGuard::in_system_temp_pid_json(prefix).unwrap();
                         prop_assert_eq!(guard.path().parent(), Some(temp_dir.as_path()));
                         std::fs::write(guard.path(), "{}").unwrap();
                         guard.path().to_path_buf()
@@ -1927,6 +2016,24 @@ mod proptests {
             use proptest::prelude::*;
 
             use super::super::super::{TempDirGuard, TempEntryName};
+
+            #[test]
+            fn scratch_ownership() {
+                use proptest::test_runner::{Config, TestRunner};
+                let mut runner = TestRunner::new(Config {
+                    cases: 12,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&("[a-z]{1,10}"), |value| {
+                        crate::cmd::check_scratch_ownership(&value);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
 
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
