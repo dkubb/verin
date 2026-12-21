@@ -134,6 +134,14 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for Or<A, B> {
             },
         }
     }
+
+    // Reject before pushing only when both alternatives refuse `existing_len`.
+    #[inline]
+    fn __check_vec_len_before_push(existing_len: usize) -> Result<(), Self::Error> {
+        A::__check_vec_len_before_push(existing_len).or_else(|err_a| {
+            B::__check_vec_len_before_push(existing_len).map_err(|err_b| OrError(err_a, err_b))
+        })
+    }
 }
 
 /// Marker trait certifying that sequentially composing ingress normalizer
@@ -208,7 +216,8 @@ impl<T, A: IdempotentChain<T, B>, B: Normalize<T>> Normalize<T> for Chain<A, B> 
 mod tests {
     mod try_push {
         use crate::{
-            And, Distinct, DuplicateError, Either, LenError, LenItems, Predicate, Refined,
+            And, Distinct, DuplicateError, Either, LenError, LenItems, Or, OrError, Predicate,
+            Refined,
         };
         use alloc::vec;
         use alloc::vec::Vec;
@@ -234,6 +243,47 @@ mod tests {
             assert_eq!(room.as_inner(), &[7]);
             room.try_push(8).unwrap();
             assert_eq!(room.as_inner(), &[7, 8]);
+        }
+
+        #[test]
+        fn pushes_unless_both_alternatives_refuse_the_length() {
+            type Pairs = Or<LenItems<1, 2>, LenItems<4, 4>>;
+            type Swapped = Or<LenItems<4, 4>, LenItems<1, 2>>;
+            let mut items = Refined::<Vec<u8>, Pairs>::try_new(vec![7]).unwrap();
+            let mut swapped = Refined::<Vec<u8>, Swapped>::try_new(vec![7]).unwrap();
+            let mut four = Refined::<Vec<u8>, Pairs>::try_new(vec![7; 4]).unwrap();
+            let error = |actual| Err(OrError(LenError { actual }, LenError { actual }));
+
+            assert_eq!((items.try_push(8), swapped.try_push(8)), (Ok(()), Ok(())));
+            assert_eq!((items.try_push(9), swapped.try_push(9)), (error(3), error(3)));
+            assert_eq!(four.try_push(9), error(5));
+
+            assert_eq!((items.as_inner(), swapped.as_inner()), (&vec![7, 8], &vec![7, 8]));
+            assert_eq!(four.as_inner(), &[7; 4]);
+        }
+
+        #[test]
+        fn pushes_past_the_greatest_length_of_one_alternative() {
+            type Grows = Or<LenItems<1, 2>, LenItems<3, 4>>;
+            type Swapped = Or<LenItems<3, 4>, LenItems<1, 2>>;
+            let mut items = Refined::<Vec<u8>, Grows>::try_new(vec![7, 8]).unwrap();
+            let mut swapped = Refined::<Vec<u8>, Swapped>::try_new(vec![7, 8]).unwrap();
+
+            assert_eq!((items.try_push(9), swapped.try_push(9)), (Ok(()), Ok(())));
+
+            assert_eq!(items.as_inner(), &[7, 8, 9]);
+            assert_eq!(swapped.as_inner(), &[7, 8, 9]);
+        }
+
+        #[test]
+        fn refuses_a_push_onto_a_vector_of_the_greatest_length() {
+            type Full = LenItems<0, { usize::MAX }>;
+            let mut items =
+                Refined::<Vec<()>, Or<Full, Full>>::try_new(vec![(); usize::MAX]).unwrap();
+            let error = LenError { actual: usize::MAX };
+
+            assert_eq!(items.try_push(()), Err(OrError(error, error)));
+            assert_eq!(items.as_inner().len(), usize::MAX);
         }
     }
 
