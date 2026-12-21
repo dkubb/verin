@@ -2418,3 +2418,30 @@ mod path_error_order {
         .unwrap();
     }
 }
+
+mod closed_set {
+    #[cfg(not(feature = "serde"))]
+    use serde::Deserialize as Decode;
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(not(feature = "serde"), derive(Decode))]
+    pub enum Fruit {
+        #[verin(wire = "Berry")]
+        Apple,
+        #[verin(wire = "Apple")]
+        Berry,
+    }
+
+    #[test]
+    fn crossed_wire_names_distinguish_the_two_readers() {
+        for (wire, parsed, rust_name) in
+            [("Apple", Fruit::Berry, Fruit::Apple), ("Berry", Fruit::Apple, Fruit::Berry)]
+        {
+            assert_eq!(Fruit::parse(wire).unwrap(), parsed);
+            let json = serde_json::to_string(wire).unwrap();
+            let decoded: Fruit = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, if cfg!(feature = "serde") { parsed } else { rust_name });
+        }
+    }
+}

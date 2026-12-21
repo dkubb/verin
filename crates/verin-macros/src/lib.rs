@@ -27,7 +27,10 @@ pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Place `#[verin::closed_set]` as the outermost attribute (above any
 /// `#[derive(...)]`) so it can reject `#[derive(Deserialize)]` even when the
-/// `serde` feature is disabled.
+/// `serde` feature is disabled. The macro checks derive names and cannot resolve
+/// aliases; a renamed `Deserialize` can read Rust variant names instead of the
+/// wire strings accepted by `parse`. Enable Verin's `serde` feature and let it
+/// provide the only deserializer.
 #[proc_macro_attribute]
 pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::closed_set::expand(&attr.into(), item.into())
