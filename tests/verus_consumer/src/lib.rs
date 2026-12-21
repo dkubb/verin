@@ -4325,7 +4325,8 @@ pub mod s16_e3 {
     }
 
     /// L70: plain `#[verin::closed_set]` omits inherent `spec_wire_bytes` so user callbacks
-    /// and local traits never collide, while `verin::VerusClosedSet::spec_wire_bytes` works.
+    /// and local traits never collide, while
+    /// `<T as verin::verus_spec::VerusClosedSet>::spec_wire_bytes` works, as in the proof below.
     pub mod closed_set_wire_route {
         #[verin::closed_set]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
