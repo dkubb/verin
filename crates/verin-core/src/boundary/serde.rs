@@ -107,6 +107,10 @@ impl StrCap {
     /// Expand a string cap with bounded headroom for ingress normalizers
     /// (such as `trim`), preventing whitespace bombs while allowing reasonable
     /// leading/trailing padding.
+    ///
+    /// The headroom is 64 bytes or characters. The raw input before the
+    /// normalizer runs must fit within the cap plus this headroom, even if the
+    /// normalized text would be valid.
     #[must_use]
     pub const fn with_normalization_slack(self) -> Self {
         match self {
@@ -291,7 +295,9 @@ mod verus_cap_policy {
             }
 
             /// Expand a string cap with 64-unit saturating headroom for normalizers
-            /// (verified monotone).
+            /// (verified monotone). The raw input before normalization must fit
+            /// within the cap plus this headroom, even if the normalized text would
+            /// be valid.
             #[must_use]
             pub const fn with_normalization_slack(self) -> (out: Self)
                 ensures
@@ -1459,6 +1465,14 @@ impl<'de, P: StrCapPolicy> DeserializeRule<'de, String> for StrRule<P> {
 
 /// Deserialize a normalized `Refined<String, StrRule<P>>` applying bounded
 /// pre-allocation capping (with normalization slack) before running `N` and `P`.
+///
+/// The text before `N` runs can be at most 64 bytes or characters longer than
+/// the cap of `P`. This function rejects longer input even if
+/// [`Refined::try_new_normalized`] accepts it — both excessive padding and
+/// dense combining-mark sequences can hit this limit (for example, 100 copies
+/// of `"e\u{301}"` normalize to 100 NFC characters, which `LenChars<1, 100>`
+/// allows, but take 200 characters before NFC against a 164-character ingress
+/// cap). Normalize such text before serializing it.
 ///
 /// # Errors
 ///
@@ -5491,6 +5505,33 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+
+        #[cfg(feature = "unicode")]
+        #[test]
+        fn limits_the_length_before_nfc_to_the_cap_and_the_slack() {
+            use crate::boundary::unicode::NormalizeNfc;
+            use crate::kernel::Refined;
+            use crate::primitive::StrRule;
+
+            // Cap is 65 chars and slack is 64 chars, so pre-NFC ingress stops at 129 chars.
+            for (letters, tail, chars, accepted) in
+                [(64, "", 128, true), (64, "a", 129, true), (65, "", 130, false)]
+            {
+                let raw = alloc::format!("{}{tail}", "e\u{301}".repeat(letters));
+                assert_eq!(raw.chars().count(), chars);
+
+                let built = Refined::<_, StrRule<LenChars<1, 65>>>::try_new_normalized::<
+                    NormalizeNfc,
+                >(raw.clone());
+                let read = deserialize_normalized_str::<NormalizeNfc, LenChars<1, 65>, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(raw.as_str()),
+                );
+
+                let normalized = alloc::format!("{}{tail}", "é".repeat(letters));
+                assert_eq!(built.unwrap().as_inner(), &normalized);
+                assert_eq!(read.is_ok(), accepted);
+            }
         }
     }
 
