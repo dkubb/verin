@@ -455,14 +455,21 @@ impl core::fmt::Debug for DpStringStrategy {
     }
 }
 
+// A prefix change can shorten either menu. Keep the original ranks for
+// rollback until the cursor reaches them, then shrink from what is visible.
+#[derive(Default)]
+struct Ranks {
+    drawn: [usize; 2],
+    visible: [usize; 2],
+}
+
 struct DpStringTree {
-    nc: usize,
-    nb: usize,
     plan: Arc<Utf8Pools>,
-    t_trees: Vec<proptest::num::usize::BinarySearch>,
-    c_trees: Vec<proptest::num::usize::BinarySearch>,
+    ranks: Vec<Ranks>,
+    word: String,
     cursor: usize,
-    last_step: Option<usize>,
+    offset: usize,
+    search: Option<proptest::num::usize::BinarySearch>,
 }
 
 impl Strategy for DpStringStrategy {
@@ -475,8 +482,7 @@ impl Strategy for DpStringStrategy {
         let mut rem_b = self.nb;
         let mut prev_was_slash = false;
         let edge_w1_only_dot = !self.plan.edge_pools[0].iter().any(|&c| c != '.');
-        let mut t_trees = Vec::with_capacity(self.nc);
-        let mut c_trees = Vec::with_capacity(self.nc);
+        let mut ranks = Vec::with_capacity(self.nc);
         for idx in 0..self.nc {
             rem_c -= 1;
             let is_edge = idx == 0 || idx + 1 == self.nc;
@@ -518,105 +524,111 @@ impl Strategy for DpStringStrategy {
                 prev_was_slash = false;
                 ct
             };
-            t_trees.push(t_tree);
-            c_trees.push(c_tree);
+            let drawn = [t_tree.current(), c_tree.current()];
+            ranks.push(Ranks { drawn, visible: drawn });
             rem_b -= w;
         }
         Ok(DpStringTree {
-            nc: self.nc,
-            nb: self.nb,
             plan: self.plan.clone(),
-            t_trees,
-            c_trees,
+            ranks,
+            word: out,
             cursor: 0,
-            last_step: None,
+            offset: 0,
+            search: None,
         })
     }
 }
 
-fn render_string(
-    mut out: String,
+fn render_suffix(
+    out: &mut String,
     plan: &Utf8Pools,
     nc: usize,
     nb: usize,
-    ranks: impl Fn(usize) -> (usize, usize),
-) -> String {
-    out.clear();
-    let mut rem_c = nc;
-    let mut rem_b = nb;
-    let mut prev_was_slash = false;
+    start: usize,
+    ranks: &mut [Ranks],
+) {
+    let mut rem_b = nb - out.len();
+    let mut prev_was_slash = out.ends_with('/');
     let edge_w1_only_dot = !plan.edge_pools[0].iter().any(|&c| c != '.');
-    for idx in 0..nc {
-        let (transition, character) = ranks(idx);
-        rem_c -= 1;
+    for idx in start..nc {
+        let mut least = Ranks::default();
+        let rank = ranks.get_mut(idx).unwrap_or(&mut least);
+        let [transition, character] = rank.drawn;
+        let rem_c = nc - idx - 1;
         let is_edge = idx == 0 || idx + 1 == nc;
         let (all, all_len) =
-            collect_dp_transitions(plan, is_edge, (rem_c, rem_b), prev_was_slash, &out);
-        let (is_slash, w) = all[transition.min(all_len - 1)];
+            collect_dp_transitions(plan, is_edge, (rem_c, rem_b), prev_was_slash, out);
+        rank.visible = [transition.min(all_len - 1), 0];
+        let (is_slash, w) = all[rank.visible[0]];
         if is_slash {
             out.push('/');
             prev_was_slash = true;
         } else {
             let pool = if is_edge { &plan.edge_pools[w - 1] } else { &plan.mid_pools[w - 1] };
             let next_forced_dot = rem_c == 1 && rem_b == w + 1 && edge_w1_only_dot;
-            let (ch, _) = pick_pool_char_clamped(
+            let (ch, count) = pick_pool_char_clamped(
                 pool,
                 character,
                 plan.is_path,
                 nc,
                 idx,
-                &out,
+                out,
                 next_forced_dot,
             );
+            rank.visible[1] = character.min(count - 1);
             out.push(ch);
             prev_was_slash = false;
         }
         rem_b -= w;
     }
-    out
+}
+
+impl DpStringTree {
+    fn apply_rank(&mut self, rank: usize) {
+        let idx = self.cursor / 2;
+        self.ranks[idx].drawn[self.cursor % 2] = rank;
+        let nb = self.word.len();
+        self.word.truncate(self.offset);
+        render_suffix(&mut self.word, &self.plan, self.ranks.len(), nb, idx, &mut self.ranks);
+    }
 }
 
 impl ValueTree for DpStringTree {
     type Value = String;
 
-    fn current(&self) -> Self::Value {
-        render_string(String::with_capacity(self.nb), &self.plan, self.nc, self.nb, |idx| {
-            (self.t_trees[idx].current(), self.c_trees[idx].current())
-        })
+    fn current(&self) -> String {
+        self.word.clone()
     }
 
     fn simplify(&mut self) -> bool {
-        let total = self.nc * 2;
-        while self.cursor < total {
-            let slot = self.cursor;
-            let changed = if slot.is_multiple_of(2) {
-                self.t_trees[slot / 2].simplify()
-            } else {
-                self.c_trees[slot / 2].simplify()
-            };
-            if changed {
-                self.last_step = Some(slot);
+        while let Some(ranks) = self.ranks.get(self.cursor / 2) {
+            let visible = ranks.visible[self.cursor % 2];
+            let search =
+                self.search.get_or_insert_with(|| proptest::num::usize::BinarySearch::new(visible));
+            if search.simplify() {
+                let rank = search.current();
+                self.apply_rank(rank);
                 return true;
             }
+            self.search = None;
             self.cursor += 1;
+            if self.cursor.is_multiple_of(2) {
+                self.offset += self.word[self.offset..].chars().next().map_or(0, char::len_utf8);
+            }
         }
-        self.last_step = None;
         false
     }
 
     fn complicate(&mut self) -> bool {
-        let Some(slot) = self.last_step else {
+        let Some(search) = &mut self.search else {
             return false;
         };
-        let changed = if slot % 2 == 0 {
-            self.t_trees[slot / 2].complicate()
-        } else {
-            self.c_trees[slot / 2].complicate()
-        };
-        if !changed {
-            self.last_step = None;
+        if !search.complicate() {
+            return false;
         }
-        changed
+        let rank = search.current();
+        self.apply_rank(rank);
+        true
     }
 }
 
@@ -816,7 +828,9 @@ impl ValueTree for WordTree {
             Self::Contents(tree, _, _) => tree.current(),
             Self::Lengths { plan, original, sizes, rank } => match sizes.get(rank.current()) {
                 Some(&(nc, nb)) => {
-                    render_string(String::with_capacity(nb), plan, nc, nb, |_| (0, 0))
+                    let mut word = String::with_capacity(nb);
+                    render_suffix(&mut word, plan, nc, nb, 0, &mut []);
+                    word
                 }
                 None => original.clone(),
             },
@@ -1135,15 +1149,72 @@ pub fn bounded_str_strategy(
         .boxed()
 }
 
+// Compare after domain construction: different raw strings can normalize
+// to the same value. Keep the original tree for both draws and rollback.
+#[derive(Debug)]
+struct VisibleString<T>(T);
+
+impl<S: Strategy> Strategy for VisibleString<S>
+where
+    S::Value: DomainType<Raw = String>,
+{
+    type Tree = VisibleString<S::Tree>;
+    type Value = S::Value;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.0.new_tree(runner).map(VisibleString)
+    }
+}
+
+impl<T: ValueTree> VisibleString<T>
+where
+    T::Value: DomainType<Raw = String>,
+{
+    fn advance(&mut self, step: fn(&mut T) -> bool) -> bool {
+        let previous = self.current();
+        while step(&mut self.0) {
+            if self.current().as_inner() != previous.as_inner() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl<T: ValueTree> ValueTree for VisibleString<T>
+where
+    T::Value: DomainType<Raw = String>,
+{
+    type Value = T::Value;
+
+    fn current(&self) -> T::Value {
+        self.0.current()
+    }
+
+    fn simplify(&mut self) -> bool {
+        self.advance(T::simplify)
+    }
+
+    fn complicate(&mut self) -> bool {
+        self.advance(T::complicate)
+    }
+}
+
+fn string_samples<D>(hint: &StrSampleHint, reason: &'static str) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = String> + core::fmt::Debug + 'static,
+{
+    let raw = raw_str_strategy_with_hint(&D::schema(), hint);
+    VisibleString(raw.prop_filter_map(reason, |s| D::try_new(s).ok())).boxed()
+}
+
 /// Boundary-biased constructive `proptest` strategy for any string
 /// [`DomainType`] whose [`Schema`] is a non-opaque `Schema::Str`.
 pub fn str_domain_strategy<D>() -> BoxedStrategy<D>
 where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
-    raw_str_strategy_with_hint(&D::schema(), &D::__str_sample_hint())
-        .prop_filter_map("admissible string", |s| D::try_new(s).ok())
-        .boxed()
+    string_samples::<D>(&D::__str_sample_hint(), "admissible string")
 }
 
 fn ensure_trimmed(mut hint: StrSampleHint, trimmed: bool) -> StrSampleHint {
@@ -1162,9 +1233,7 @@ where
     D: DomainType<Raw = String> + core::fmt::Debug + 'static,
 {
     let hint = ensure_trimmed(D::__str_sample_hint(), true);
-    raw_str_strategy_with_hint(&D::schema(), &hint)
-        .prop_filter_map("admissible trimmed string", |s| D::try_new(s).ok())
-        .boxed()
+    string_samples::<D>(&hint, "admissible trimmed string")
 }
 
 /// Boundary-biased constructive `proptest` strategy for any string
@@ -1179,9 +1248,7 @@ where
 {
     let hint =
         ensure_trimmed(<D::Predicate as PredicateSchema<String>>::__str_sample_hint(), trimmed);
-    raw_str_strategy_with_hint(&D::schema(), &hint)
-        .prop_filter_map("admissible string", |s| D::try_new(s).ok())
-        .boxed()
+    string_samples::<D>(&hint, "admissible string")
 }
 
 fn intersect_discrete_lens(pred_lens: Option<Vec<usize>>, caller_lens: &[usize]) -> Vec<usize> {
@@ -1202,9 +1269,7 @@ where
 {
     let mut hint = <D::Predicate as PredicateSchema<String>>::__str_sample_hint();
     hint.discrete_byte_lens = Some(intersect_discrete_lens(hint.discrete_byte_lens, lens));
-    raw_str_strategy_with_hint(&D::schema(), &hint)
-        .prop_filter_map("admissible discrete-length string", |s| D::try_new(s).ok())
-        .boxed()
+    string_samples::<D>(&hint, "admissible discrete-length string")
 }
 
 /// Boundary-biased constructive `proptest` strategy for
@@ -1218,9 +1283,7 @@ where
 {
     let mut hint = <D::Predicate as PredicateSchema<String>>::__str_sample_hint();
     hint.is_normal_relative_path = true;
-    raw_str_strategy_with_hint(&D::schema(), &hint)
-        .prop_filter_map("admissible normal relative path", |path| D::try_new(path).ok())
-        .boxed()
+    string_samples::<D>(&hint, "admissible normal relative path")
 }
 
 /// Constructive `proptest` strategy for
@@ -1235,11 +1298,7 @@ where
     let mut hint = <D::Predicate as PredicateSchema<String>>::__str_sample_hint();
     hint.is_normal_relative_path = true;
     hint.discrete_byte_lens = Some(intersect_discrete_lens(hint.discrete_byte_lens, lens));
-    raw_str_strategy_with_hint(&D::schema(), &hint)
-        .prop_filter_map("admissible discrete-length normal relative path", |path| {
-            D::try_new(path).ok()
-        })
-        .boxed()
+    string_samples::<D>(&hint, "admissible discrete-length normal relative path")
 }
 
 /// Constructive `proptest` strategy for any [`ClosedSet`] enum.
@@ -3111,6 +3170,105 @@ mod test_support {
         assert_eq!(pair.current().keys().last().unwrap().as_os_str(), "b///");
     }
 
+    struct Lowercase;
+
+    impl<P: Predicate<String> + PredicateSchema<String>> DomainType for TestDom<String, P, Lowercase> {
+        type Raw = String;
+        type Predicate = P;
+        type Error = P::Error;
+
+        fn try_new(raw: String) -> Result<Self, Self::Error> {
+            Refined::try_new(raw.to_ascii_lowercase()).map(Self::from_refined)
+        }
+        fn from_refined(value: Refined<String, P>) -> Self {
+            Self(value, PhantomData)
+        }
+        fn as_inner(&self) -> &String {
+            self.as_refined().as_inner()
+        }
+        fn as_refined(&self) -> &Refined<String, P> {
+            &self.0
+        }
+        fn into_inner(self) -> String {
+            self.into_refined().into_inner()
+        }
+        fn into_refined(self) -> Refined<String, P> {
+            self.0
+        }
+        fn schema() -> Schema {
+            P::schema()
+        }
+    }
+
+    pub fn normalized_step(seed: u8) {
+        type A = CharOr<CharLiteral<'A'>, CharLiteral<'a'>>;
+        type B = CharOr<CharLiteral<'B'>, CharLiteral<'b'>>;
+        type Letter<C> = StrRule<And<LenChars<1, 1>, EachChar<C>>>;
+        type Lower<C> = TestDom<String, Letter<C>, Lowercase>;
+        type Both = CharOr<A, B>;
+        type Raw = TestDom<String, Letter<Both>, PredSchema>;
+
+        let domain = super::str_domain_strategy_from_pred::<Lower<A>>(false);
+        let bit = super::FromTree(proptest::num::u8::BinarySearch::new(1));
+        let mut pair = (domain, bit).new_tree(&mut sampler(seed)).unwrap();
+        assert_eq!(pair.current().0.into_inner(), "a");
+        assert!(pair.simplify());
+        let (word, payload) = pair.current();
+        assert_eq!(word.as_inner(), "a");
+        assert_eq!(payload, 0);
+        assert!(pair.complicate());
+        assert_eq!(pair.current().1, 1);
+
+        // Compare with plain Rust on the same draw. In A B a b order,
+        // b -> B is invisible but the following B -> A is real.
+        let raw = super::str_domain_strategy_from_pred::<Raw>(false);
+        let start = raw.new_tree(&mut sampler(seed)).unwrap().current().into_inner();
+        let strategy = super::str_domain_strategy_from_pred::<Lower<Both>>(false);
+        let mut tree = strategy.new_tree(&mut sampler(seed)).unwrap();
+        assert_eq!(tree.current().into_inner(), start.to_ascii_lowercase());
+        assert_eq!(tree.simplify(), start != "A");
+        if start != "A" {
+            assert_eq!(tree.current().as_inner(), if start == "a" { "b" } else { "a" });
+            while tree.complicate() {}
+            assert_eq!(tree.current().into_inner(), start.to_ascii_lowercase());
+        }
+    }
+
+    pub fn word_steps(seed: u8) -> Vec<String> {
+        use crate::algebra::schema::StrTrimMode;
+
+        let letters = CharSet::literal('a').union(CharSet::literal('b'));
+        let mut words = Vec::new();
+        for (chars, bytes, alphabet, path) in [
+            (2, 3, letters.union(CharSet::literal('é')), false),
+            (3, 5, CharSet::literal('a').union(CharSet::literal('é')), true),
+            (2, 2, letters.union(CharSet::literal('.')), true),
+            (3, 3, letters.union(CharSet::literal('/')), true),
+        ] {
+            let pools = super::utf8_pools(alphabet, Some(&['é']), path, StrTrimMode::None);
+            let strategy = super::dp_fixed_len_strategy(chars, bytes, alloc::sync::Arc::new(pools));
+            let mut tree = strategy.new_tree(&mut sampler(seed)).unwrap();
+            let start = tree.current();
+            if tree.simplify() {
+                while tree.complicate() {}
+                assert_eq!(tree.current(), start);
+            }
+            let mut tree = strategy.new_tree(&mut sampler(seed)).unwrap();
+            let mut before = start;
+            while tree.simplify() {
+                let after = tree.current();
+                assert_ne!(before, after);
+                assert_eq!(after.len(), bytes);
+                assert_eq!(after.chars().count(), chars);
+                assert_ne!(after, "..");
+                before = after;
+            }
+            assert!(!tree.complicate());
+            words.push(before);
+        }
+        words
+    }
+
     pub fn map_shrinks(seed: u8, len: usize) {
         use alloc::boxed::Box;
         use proptest::strategy::Just;
@@ -4248,6 +4406,13 @@ mod tests {
         };
 
         use super::super::test_support::{PredSchema, TestDom, first_moved_start, lost_minima};
+
+        #[test]
+        fn sampler_skips_normalized_repeats() {
+            for seed in 0..16 {
+                super::super::test_support::normalized_step(seed);
+            }
+        }
         use super::super::{
             StrSampleHint, StrTrimMode, Utf8Pools, collect_dp_transitions, discrete_count_plans,
             dp_str_strategy, is_path_bad_char, raw_str_strategy_with_hint, str_count_plan,
@@ -6873,6 +7038,15 @@ mod tests {
 
         use super::super::test_support::{first_moved_start, lost_minima, returned_failures};
         use super::super::{bounded_str_strategy, len_window, start_choices, tail_choices};
+
+        #[test]
+        fn sampler_skips_stale_suffix_choices() {
+            use super::super::test_support::word_steps;
+
+            for seed in 0..=15 {
+                assert_eq!(word_steps(seed), ["aé", "aéé", ".a", "aaa"]);
+            }
+        }
 
         fn drawn_lens(strategy: &impl Strategy<Value = usize>) -> BTreeSet<usize> {
             let mut runner = TestRunner::new(Config {
@@ -10162,6 +10336,14 @@ mod proptests {
         use proptest::test_runner::{Config, RngSeed, TestError, TestRunner};
 
         use super::super::test_support::{PredSchema, TestDom, check, witnessed_minimum};
+
+        #[test]
+        fn sampler_preserves_payload_budget() {
+            check(&any::<u8>(), |seed| {
+                super::super::test_support::normalized_step(seed);
+                Ok(())
+            });
+        }
         use super::super::{
             CountPlan, StrSampleHint, StrTrimMode, Utf8Pools, discrete_count_plans,
             dp_str_strategy, raw_str_strategy_with_hint, str_count_plan,
@@ -11470,6 +11652,16 @@ mod proptests {
 
         use super::super::bounded_str_strategy;
         use super::super::test_support::{check, failures};
+
+        #[test]
+        fn sampler_makes_visible_progress() {
+            use super::super::test_support::word_steps;
+
+            check(&any::<u8>(), |seed| {
+                prop_assert_eq!(word_steps(seed), ["aé", "aéé", ".a", "aaa"]);
+                Ok(())
+            });
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
