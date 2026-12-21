@@ -1740,8 +1740,13 @@ mod tests {
             ci(root, &mut r).unwrap();
             assert_eq!(r.status_calls.len(), 20);
 
-            // Propagates failures across fmt_check, lint, feature_matrix, test, examples, doc_build, and docs.
-            for fail_status in [0usize, 2, 5, 9, 12, 15, 17, 18, 19] {
+            // The fixture has one example. The last check is mado.
+            let commands = [
+                "fmt", "fmt", "clippy", "clippy", "clippy", "check", "check", "check", "check",
+                "check", "check", "check", "test", "test", "test", "run", "run", "doc", "doc",
+                "check",
+            ];
+            for fail_status in 0..20 {
                 let mut f = FakeRunner::default();
                 f.push_output(Ok(CommandOutput {
                     success: false,
@@ -1758,6 +1763,9 @@ mod tests {
                 }
                 f.push_status(Err("ci_err".to_owned()));
                 assert_eq!(ci(root, &mut f).unwrap_err(), "ci_err");
+                let attempted: Vec<_> =
+                    f.status_calls.iter().map(|call| call.args[0].as_str()).collect();
+                assert_eq!(attempted, commands[..=fail_status]);
             }
             // Also propagates verify, shell_lint, and llms_full failures.
             let mut bad = FakeRunner::default();
@@ -2699,56 +2707,45 @@ mod proptests {
     }
 
     mod ci {
-        use std::fs;
-        use std::path::Path;
-
-        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
 
         use super::super::ci;
         use crate::cmd::CommandOutput;
         use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn stops_at_the_first_failed_command() {
+            let repo = create_valid_fixture_repo("verin_ci_prop");
+            TestRunner::new(Config {
                 cases: 4,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn runs_all_ci_stages_and_propagates_failures(_seed in 0u8..4u8) {
-                let repo = create_valid_fixture_repo("verin_ci_prop");
-                let root = repo.path();
-                let mut r = FakeRunner::default();
-                r.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                r.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
-                ci(root, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls.len(), 20);
-
-                for fail_status in [0usize, 2, 5, 9, 12, 15, 17, 18, 19] {
-                    let mut f = FakeRunner::default();
-                    f.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                    f.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
-                    for _ in 0..fail_status {
-                        f.push_status(Ok(()));
-                    }
-                    f.push_status(Err("ci_err".to_owned()));
-                    prop_assert!(ci(root, &mut f).is_err());
+                ..Config::default()
+            })
+            .run(&(0usize..20, 0u16..=u16::MAX), |(index, id)| {
+                let mut runner = FakeRunner::default();
+                runner.push_output(Ok(CommandOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
+                runner.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: "README.md\0".to_owned(),
+                    stderr: String::new(),
+                }));
+                for _ in 0..index {
+                    runner.push_status(Ok(()));
                 }
-                let mut bad = FakeRunner::default();
-                prop_assert!(ci(Path::new("/nonexistent/verin-ci-root"), &mut bad).is_err());
-
-                let mut sl_fail = FakeRunner::default();
-                sl_fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                sl_fail.push_stdin(Err("sc".to_owned()));
-                prop_assert!(ci(root, &mut sl_fail).is_err());
-
-                fs::write(root.join("llms-full.txt"), "stale\n").unwrap();
-                let mut llms_fail = FakeRunner::default();
-                llms_fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                llms_fail.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
-                prop_assert!(ci(root, &mut llms_fail).is_err());
-            }
+                let message = format!("failure {id}");
+                runner.push_status(Err(message.clone()));
+                runner.push_status(Err("later error".to_owned()));
+                proptest::prop_assert_eq!(ci(repo.path(), &mut runner), Err(message));
+                proptest::prop_assert_eq!(runner.status_calls.len(), index + 1);
+                Ok(())
+            })
+            .unwrap();
         }
     }
 

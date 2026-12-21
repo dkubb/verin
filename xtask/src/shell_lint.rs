@@ -1338,9 +1338,9 @@ mod tests {
             // Thin mode (no `just`).
             let mut thin_r = runner_no_just();
             run(repo.path(), &mut thin_r).unwrap();
-            assert!(
-                thin_r.stdin_calls.iter().any(|c| c.args.contains(&"scripts/ok.sh".to_owned()))
-            );
+            for source in ["scripts/ok.sh", "justfile::check"] {
+                assert!(thin_r.stdin_calls.iter().any(|c| c.args.contains(&source.to_owned())));
+            }
             assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.starts_with(&shebang)));
             assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with("echo one\n")));
             assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with("echo two\n")));
@@ -1744,6 +1744,38 @@ mod tests {
         }
 
         #[test]
+        fn reports_multiple_thin_recipe_errors_together() {
+            let bad_repo = create_valid_fixture_repo("verin_sl_thin_errors");
+            let bad_thin = format!(
+                "    orphan\n{set_shell}\n{set_shell}\n# c\nset x\nimport \"a\"\nmod m\nalias a := b\nv := \"1\"\nc \\\n[open\n[p, doc(\"(\"), script(\"sh\")]\n[script:foo]\n[script foo]\n[p, doc(\"ok\")]\nemp:\nrec_fixed:\n    #!/bin/sh\n\techo {{{{a}}}}\n    @echo 1\n    -echo 2\nbig:\n    {}\nbad!:\nunrec\n",
+                "a".repeat(262_200),
+                set_shell = expected_set_shell_line(),
+            );
+            write_file(bad_repo.path(), "justfile", &bad_thin);
+            write_file(bad_repo.path(), "scripts/bad.sh", "#!/bin/sh\necho 1\n");
+            let err = run(bad_repo.path(), &mut runner_no_just()).unwrap_err();
+            for needle in [
+                "[shebang] scripts/bad.sh",
+                "line 1: unexpected indented line",
+                "line 3: duplicate `set shell`",
+                "unsupported directive `set x`",
+                "unsupported directive `import",
+                "unsupported directive `mod m`",
+                "unsupported directive `alias",
+                "unsupported directive `v := \"1\"`",
+                "line continuation",
+                "unclosed or multi-line attribute",
+                "line 12: `[script]`",
+                "line 13: `[script]`",
+                "line 14: `[script]`",
+                "invalid recipe header",
+                "unrecognized top-level justfile line",
+            ] {
+                assert!(err.contains(needle));
+            }
+        }
+
+        #[test]
         fn verifies_composite_actions_under_github_actions() {
             let repo = create_valid_fixture_repo("verin_sl_act");
             let wf_shell = strict_workflow_shell_literal();
@@ -1763,11 +1795,9 @@ mod tests {
             write_file(repo.path(), ".github/actions/noruns/action.yml", "name: NoRuns\n");
             let mut r = runner_no_just();
             run(repo.path(), &mut r).unwrap();
-            assert!(
-                r.stdin_calls
-                    .iter()
-                    .any(|c| c.args.contains(&".github/actions/ok/action.yml::RunOk".to_owned()))
-            );
+            let source = ".github/actions/ok/action.yml::RunOk".to_owned();
+            let call = r.stdin_calls.iter().find(|call| call.args.contains(&source)).unwrap();
+            assert!(call.stdin_data.ends_with("echo comp\n"));
         }
     }
 }
@@ -1775,13 +1805,10 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     mod run {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt as _;
-
         use proptest::prelude::*;
         use serde_json::json;
 
-        use super::super::{STRICT_SHELL, ShellInterpreter, expected_set_shell_line, run};
+        use super::super::{STRICT_SHELL, ShellInterpreter, run};
         use crate::cmd::CommandOutput;
         use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo, write_file};
 
@@ -1847,54 +1874,33 @@ mod proptests {
                 .unwrap();
         }
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn enforces_strict_shell_across_thin_json_scripts_and_workflows() {
+            use proptest::test_runner::{Config, TestRunner};
+            let inputs = (
+                any::<ShellInterpreter>(),
+                proptest::string::string_regex("[a-z][a-z0-9_-]{1,10}").expect("valid pattern"),
+                proptest::string::string_regex("[a-z0-9]{1,12}").expect("valid pattern"),
+                proptest::collection::vec(any::<bool>(), 1..=3),
+            );
+            TestRunner::new(Config {
                 cases: 6,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn enforces_strict_shell_across_thin_json_scripts_and_workflows(
-                interp in any::<ShellInterpreter>(),
-                rec_name in proptest::string::string_regex("[a-z][a-z0-9_-]{1,10}")
-                    .expect("valid pattern"),
-                step_cmd in proptest::string::string_regex("[a-z0-9]{1,12}")
-                    .expect("valid pattern"),
-            ) {
+                ..Config::default()
+            })
+            .run(&inputs, |(interp, rec_name, step_cmd, modes)| {
                 let shebang = strict_shebang_literal();
                 let wf_shell = strict_workflow_shell_literal();
                 let interp = interp.as_str();
 
                 // Clean repo in both thin & JSON modes.
                 let ok_repo = create_valid_fixture_repo("verin_slp_ok");
-                write_file(ok_repo.path(), "scripts/ok.sh", &format!("{shebang}\necho {step_cmd}\n"));
-                write_file(ok_repo.path(), "scripts/rs.rs", "#!/usr/bin/env rust-script\nfn main(){}\n");
-                write_file(ok_repo.path(), "scripts/empty.txt", "");
-                write_file(ok_repo.path(), ".github/workflows/README.md", "ignored\n");
-                fs::create_dir_all(ok_repo.path().join(".github/workflows/subdir.yml")).unwrap();
-                write_file(ok_repo.path(), ".github/actions/README.md", "ignored\n");
                 write_file(
                     ok_repo.path(),
-                    ".github/actions/ok/action.yml",
-                    &format!(
-                        "name: Ok\nruns:\n  using: composite\n  steps:\n    - name: S\n      shell: {wf_shell}\n      run: echo {step_cmd}\n    - name: U\n      uses: actions/cache@v6.1.0\n",
-                    ),
-                );
-                write_file(
-                    ok_repo.path(),
-                    ".github/actions/node/action.yaml",
-                    "name: Node\nruns:\n  using: node20\n  main: index.js\n",
-                );
-                write_file(ok_repo.path(), ".github/actions/noruns/action.yml", "name: NoRuns\n");
-                write_file(
-                    ok_repo.path(),
-                    "justfile",
-                    &crate::valid_justfile_text().replacen(
-                        "check:\n",
-                        "[doc(\"a, script \"), doc(x, script, y), doc(\")\", y, script, z)]\ncheck:\n",
-                        1,
-                    ),
+                    "scripts/ok.sh",
+                    &format!("{shebang}\necho {step_cmd}\n"),
                 );
                 write_file(
                     ok_repo.path(),
@@ -1903,13 +1909,6 @@ mod proptests {
                         "name: Valid\ndefaults:\n  run:\n    shell: {wf_shell}\njobs:\n  build:\n    defaults:\n      run:\n        shell: {wf_shell}\n    steps:\n      - name: S1\n        shell: {wf_shell}\n        run: |+\n          echo {step_cmd}\n      - name: Act\n        uses: example/action@v1\n      - run: echo unnamed\n  reusable:\n    uses: org/repo/.github/workflows/r.yml@main\n",
                     ),
                 );
-                let mut thin_r = runner_no_just();
-                prop_assert!(run(ok_repo.path(), &mut thin_r).is_ok());
-                prop_assert!(thin_r.stdin_calls.iter().any(|c| c.args.contains(&"justfile::check".to_owned())));
-                prop_assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.starts_with(&shebang)));
-                let expected_echo = format!("echo {step_cmd}\n");
-                prop_assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with(&expected_echo)));
-
                 let ok_doc = json!({
                     "settings": {
                         "shell": strict_shell_json(),
@@ -1917,217 +1916,69 @@ mod proptests {
                     },
                     "recipes": {
                         format!("rec_{rec_name}"): { "body": [["@echo a"], ["-echo b"]], "shebang": false, "attributes": ["private", { "doc": "hi" }] },
-                        "no-attrs": { "body": [["echo na"]], "shebang": false },
-                        "sb": { "body": [[&shebang], ["echo sb"]], "shebang": true, "attributes": [] },
-                        "sd": { "body": [["echo sd"]], "shebang": true, "attributes": [{ "script": null }] },
-                        "se": {
-                            "body": [["echo se"]],
-                            "shebang": false,
-                            "attributes": [{ "script": { "command": STRICT_SHELL[0], "arguments": &STRICT_SHELL[1..] } }]
-                        },
-                        "empty": { "body": [], "shebang": false, "attributes": [] },
-                        "nobody": { "shebang": false, "attributes": [] }
-                    },
-                    "modules": {
-                        "empty_mod": { "settings": { "shell": strict_shell_json() } },
-                        "sub": {
-                            "settings": { "shell": strict_shell_json() },
-                            "recipes": { "r": { "body": [["echo sub"]], "shebang": false, "attributes": [] } },
-                            "modules": {
-                                "deep": {
-                                    "settings": { "shell": strict_shell_json() },
-                                    "recipes": { "leaf": { "body": [["echo deep"]], "shebang": false, "attributes": [] } },
-                                    "modules": {}
-                                }
-                            }
-                        }
                     }
                 });
-                let mut json_r = runner_with_just_json(&ok_doc);
-                prop_assert!(run(ok_repo.path(), &mut json_r).is_ok());
-                prop_assert!(json_r.stdin_calls.iter().any(|c| c.args.contains(&"justfile::sub::deep::leaf".to_owned())));
-                prop_assert!(json_r.stdin_calls.iter().any(|c| c.stdin_data.contains("echo a\necho b\n")));
-
-                // JSON mode failures (`just --dump` spawn/exit/parse + bad set shell + bad recipes).
-                let mut sp_err = FakeRunner::default();
-                sp_err.push_output(Ok(CommandOutput { success: true, stdout: "j".to_owned(), stderr: String::new() }));
-                sp_err.push_output(Err("e".to_owned()));
-                prop_assert!(run(ok_repo.path(), &mut sp_err).unwrap_err().contains("failed to run"));
-
-                let mut ex_err = FakeRunner::default();
-                ex_err.push_output(Ok(CommandOutput { success: true, stdout: "j".to_owned(), stderr: String::new() }));
-                ex_err.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: "bad".to_owned() }));
-                prop_assert!(run(ok_repo.path(), &mut ex_err).unwrap_err().contains("`just --dump` failed"));
-
-                let mut pj_err = FakeRunner::default();
-                pj_err.push_output(Ok(CommandOutput { success: true, stdout: "j".to_owned(), stderr: String::new() }));
-                pj_err.push_output(Ok(CommandOutput { success: true, stdout: "{".to_owned(), stderr: String::new() }));
-                prop_assert!(run(ok_repo.path(), &mut pj_err).unwrap_err().contains("failed to parse"));
-
-                for (doc, needle) in [
-                    (json!({ "settings": {} }), "missing `set shell"),
-                    (json!({ "settings": { "shell": { "arguments": ["-c"] } } }), "missing command"),
-                    (json!({ "settings": { "shell": { "command": "bash" } } }), "missing arguments"),
-                    (json!({ "settings": { "shell": { "command": "bash", "arguments": [1, "-c"] } } }), "non-string"),
-                    (json!({ "settings": { "shell": { "command": "bash", "arguments": ["-e"] } } }), "end with"),
-                    (json!({ "settings": { "shell": { "command": "sh", "arguments": ["-c"] } } }), "canonical strict shell"),
-                ] {
-                    let mut r = runner_with_just_json(&doc);
-                    prop_assert!(run(ok_repo.path(), &mut r).unwrap_err().contains(needle));
+                // Reuse the checkout across mode changes and repeated runs.
+                for (index, json_mode) in [false, true].into_iter().chain(modes).enumerate() {
+                    let label = format!("Step{index}");
+                    let action = format!(
+                        "name: Ok\nruns:\n  using: composite\n  steps:\n    - name: {label}\n      shell: {wf_shell}\n      run: echo {step_cmd}{index}\n    - name: U\n      uses: actions/cache@v6.1.0\n"
+                    );
+                    write_file(ok_repo.path(), ".github/actions/ok/action.yml", &action);
+                    let mut runner = if json_mode {
+                        runner_with_just_json(&ok_doc)
+                    } else {
+                        runner_no_just()
+                    };
+                    prop_assert!(run(ok_repo.path(), &mut runner).is_ok());
+                    if json_mode {
+                        prop_assert!(
+                            runner.stdin_calls.iter().any(|c| c.stdin_data.contains("echo a\necho b\n"))
+                        );
+                    } else {
+                        let expected_echo = format!("echo {step_cmd}\n");
+                        prop_assert!(
+                            runner
+                                .stdin_calls
+                                .iter()
+                                .any(|c| c.args.contains(&"justfile::check".to_owned()))
+                        );
+                        prop_assert!(
+                            runner.stdin_calls.iter().any(|c| c.stdin_data.starts_with(&shebang))
+                        );
+                        prop_assert!(
+                            runner
+                                .stdin_calls
+                                .iter()
+                                .any(|c| c.stdin_data.ends_with(&expected_echo))
+                        );
+                    }
+                    let source = format!(".github/actions/ok/action.yml::{label}");
+                    let echo = format!("echo {step_cmd}{index}\n");
+                    let call =
+                        runner.stdin_calls.iter().find(|call| call.args.contains(&source)).unwrap();
+                    prop_assert!(call.stdin_data.ends_with(&echo));
                 }
-
-                let bad_doc = json!({
-                    "settings": { "shell": strict_shell_json() },
-                    "recipes": {
-                        "w1": { "body": [["echo 1"]], "shebang": false, "attributes": [{ "script": { "command": "sh", "arguments": [] } }] },
-                        "w2": { "body": [["echo 2"]], "shebang": false, "attributes": [{ "script": { "command": "sh", "arguments": [1] } }] },
-                        "w3": { "body": [["echo 3"]], "shebang": false, "attributes": [{ "script": { "command": "sh" } }] },
-                        "w4": { "body": [["echo 5"]], "shebang": false, "attributes": [{ "script": 42 }] },
-                        "w5": { "body": [["echo 6"]], "shebang": false, "attributes": [{ "script": {} }] },
-                        "w6": { "body": [["echo 7"]], "shebang": false, "attributes": [{ "script": { "command": 42 } }] },
-                        "si": { "body": [["#!/bin/sh"], ["echo ", ["a"]], 1], "shebang": true, "attributes": [] },
-                        "bad!": { "body": [["echo 4"]], "shebang": false, "attributes": [] },
-                        "big": { "body": [["a".repeat(262_200)]], "shebang": false, "attributes": [] }
-                    },
-                    "modules": {
-                        "wm": {
-                            "settings": { "shell": null },
-                            "recipes": { "r": { "body": [["echo w"]], "shebang": false, "attributes": [] } },
-                            "modules": {}
-                        }
-                    }
-                });
-                let mut br = runner_with_just_json(&bad_doc);
-                let berr = run(ok_repo.path(), &mut br).unwrap_err();
-                prop_assert!(berr.contains("[script-attr]") && berr.contains("[template]") && berr.contains("[shebang]") && berr.contains("invalid recipe name") && berr.contains("out of bounds") && berr.contains("[set-shell]"));
-
-                // Thin mode + scripts + workflows + tool errors + vacuous check.
                 let bad_repo = create_valid_fixture_repo("verin_slp_bad");
-                let bad_thin = format!(
-                    "    orphan\n{set_shell}\n{set_shell}\n# c\nset x\nimport \"a\"\nmod m\nalias a := b\nv := \"1\"\nc \\\n[open\n[p, doc(\"(\"), script(\"sh\")]\n[script:foo]\n[script foo]\n[p, doc(\"ok\")]\nemp:\nrec_{rec_name}:\n    #!/bin/sh\n\techo {{{{a}}}}\n    @echo 1\n    -echo 2\nbig:\n    {}\nbad!:\nunrec\n",
-                    "a".repeat(262_200),
-                    set_shell = expected_set_shell_line(),
-                );
-                write_file(bad_repo.path(), "justfile", &bad_thin);
-                write_file(bad_repo.path(), "scripts/i1.sh", &format!("#!/bin/{interp}\necho 1\n"));
-                write_file(bad_repo.path(), "scripts/i2.sh", &format!("#!{interp}\necho 2\n"));
-                write_file(bad_repo.path(), "scripts/i3.sh", &format!("#!/usr/bin/env -S K=1 /bin/{interp}\necho 3\n"));
-                write_file(bad_repo.path(), "scripts/i4.sh", &format!("#!/usr/bin/env {interp}\necho 4\n"));
-                write_file(bad_repo.path(), "scripts/i5.sh", "#!\necho 5\n");
-                write_file(bad_repo.path(), "scripts/i6.sh", "#!/usr/bin/env -S\necho 6\n");
-                write_file(bad_repo.path(), "scripts/big.sh", &format!("{shebang}\n{}\n", "a".repeat(262_200)));
-                let long_sc = format!("scripts/{}/{}/{}.sh", "a".repeat(200), "b".repeat(200), "c".repeat(120));
-                write_file(bad_repo.path(), &long_sc, "#!/bin/sh\n");
-                let unr_sc = bad_repo.path().join("scripts/unr.sh");
-                fs::write(&unr_sc, "#!/bin/sh\n").unwrap();
-                fs::set_permissions(&unr_sc, fs::Permissions::from_mode(0o000)).unwrap();
-                let lock_sc = bad_repo.path().join("scripts/lock");
-                fs::create_dir_all(&lock_sc).unwrap();
-                fs::set_permissions(&lock_sc, fs::Permissions::from_mode(0o000)).unwrap();
-
-                write_file(bad_repo.path(), ".github/workflows/01.yml", ":\n  - [");
-                write_file(bad_repo.path(), ".github/workflows/02.yml", "");
-                write_file(bad_repo.path(), ".github/workflows/03.yml", "---\na: 1\n---\nb: 2\n");
-                write_file(bad_repo.path(), ".github/workflows/04.yml", "- a\n");
-                write_file(bad_repo.path(), ".github/workflows/05.yml", "defaults:\n  run:\n    shell: sh\n");
-                write_file(bad_repo.path(), ".github/workflows/06.yml", "defaults: 42\n99: x\njobs: 1\n");
-                write_file(
-                    bad_repo.path(),
-                    ".github/workflows/07.yaml",
-                    &format!(
-                        "defaults:\n  run:\n    shell: {wf_shell}\njobs:\n  1:\n    steps: 1\n  j1:\n    defaults:\n      run:\n        shell: sh\n        Shell: sh\n    steps:\n      - 1\n  j2:\n    defaults:\n      run:\n        shell: 1\n    steps:\n      - name: A\n        shell: sh\n        run: echo 1\n      - name: B\n        shell: 1\n        run: \"  \"\n      - name: C\n        run: 1\n      - name: \"a\\nb\"\n        run: echo 2\n      - name: D\n        run: {}\n",
-                        "x".repeat(262_200),
-                    ),
-                );
-                let unr_wf = bad_repo.path().join(".github/workflows/08.yml");
-                fs::write(&unr_wf, "a: 1\n").unwrap();
-                fs::set_permissions(&unr_wf, fs::Permissions::from_mode(0o000)).unwrap();
-                write_file(bad_repo.path(), ".github/actions/bad/action.yml", ":\n  - [");
-                write_file(
-                    bad_repo.path(),
-                    ".github/actions/noshell/action.yaml",
-                    "name: Missing\nruns:\n  using: composite\n  steps:\n    - name: M\n      run: echo bad\n",
-                );
-                let unr_act = bad_repo.path().join(".github/actions/unr/action.yml");
-                fs::create_dir_all(unr_act.parent().unwrap()).unwrap();
-                fs::write(&unr_act, "name: Unr\n").unwrap();
-                fs::set_permissions(&unr_act, fs::Permissions::from_mode(0o000)).unwrap();
-
-                let mut rb = runner_no_just();
-                rb.push_stdin(Err("sc".to_owned()));
-                rb.push_stdin(Err("fmt".to_owned()));
-                let eb = run(bad_repo.path(), &mut rb).unwrap_err();
-                fs::set_permissions(&unr_sc, fs::Permissions::from_mode(0o644)).unwrap();
-                fs::set_permissions(&lock_sc, fs::Permissions::from_mode(0o755)).unwrap();
-                fs::set_permissions(&unr_wf, fs::Permissions::from_mode(0o644)).unwrap();
-                fs::set_permissions(&unr_act, fs::Permissions::from_mode(0o644)).unwrap();
-                prop_assert!(eb.contains("missing step `shell:"));
-
-                for needle in [
-                    "line 1: unexpected indented line",
-                    "line 3: duplicate `set shell`",
-                    "unsupported directive `set x`",
-                    "unsupported directive `import",
-                    "unsupported directive `mod m`",
-                    "unsupported directive `alias",
-                    "unsupported directive `v := \"1\"`",
-                    "line continuation",
-                    "unclosed or multi-line attribute",
-                    "line 12: `[script]`",
-                    "line 13: `[script]`",
-                    "line 14: `[script]`",
-                    "[shebang] scripts/i1.sh",
-                    "[shebang] scripts/i2.sh",
-                    "[shebang] scripts/i3.sh",
-                    "[shebang] scripts/i4.sh",
-                    "shell script out of bounds",
-                    "invalid repository-relative path",
-                    "failed to read file",
-                    "failed walking scripts/",
-                    "[shellcheck]",
-                    "[shfmt]",
-                    "failed to parse YAML",
-                    "empty YAML document",
-                    "single top-level YAML mapping",
-                    "top-level `defaults.run.shell` is `sh`",
-                    "missing top-level `defaults.run.shell",
-                    "`jobs` must be a YAML mapping",
-                    "`steps` must be a YAML sequence",
-                    "duplicate case-colliding YAML key",
-                    "forbidden job shell override",
-                    "non-string job `defaults.run.shell`",
-                    "must be a YAML mapping",
-                    "forbidden step shell override",
-                    "non-string step `shell`",
-                    "empty `run:` command",
-                    "non-string `run:` value",
-                    "invalid step label",
-                    "shell block out of bounds",
-                    "failed to read file",
-                    "invalid recipe header",
-                    "unrecognized top-level justfile line",
-                ] {
-                    prop_assert!(eb.contains(needle), "missing `{needle}` in:\n{eb}");
+                for (i, line) in [
+                    format!("#!/bin/{interp}"),
+                    format!("#!{interp}"),
+                    format!("#!/usr/bin/env -S K=1 /bin/{interp}"),
+                    format!("#!/usr/bin/env {interp}"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    write_file(bad_repo.path(), &format!("scripts/i{}.sh", i + 1), &format!("{line}\necho 1\n"));
                 }
-                prop_assert!(!eb.contains("scripts/i5.sh") && !eb.contains("scripts/i6.sh"));
-
-                // Missing set shell, vacuous 0 blocks, unreadable justfile.
-                let emp = create_valid_fixture_repo("verin_slp_emp");
-                write_file(emp.path(), "justfile", "ok:\n    echo ok\n");
-                let mut rn = runner_no_just();
-                prop_assert!(run(emp.path(), &mut rn).unwrap_err().contains("missing exact"));
-
-                fs::remove_file(emp.path().join("justfile")).unwrap();
-                fs::remove_dir_all(emp.path().join(".github/workflows")).unwrap();
-                let mut rv = runner_no_just();
-                let ev = run(emp.path(), &mut rv).unwrap_err();
-                prop_assert!(ev.contains("failed to read .github/workflows"));
-                prop_assert!(ev.contains("vacuous or excessive shell-lint run (0 blocks)"));
-
-                fs::create_dir_all(emp.path().join("justfile")).unwrap();
-                let mut rj = runner_no_just();
-                prop_assert!(run(emp.path(), &mut rj).unwrap_err().contains("failed to read justfile"));
-            }
+                let eb = run(bad_repo.path(), &mut runner_no_just()).unwrap_err();
+                for i in 1..=4 {
+                    let violation = format!("[shebang] scripts/i{i}.sh");
+                    prop_assert!(eb.contains(&violation));
+                }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 }

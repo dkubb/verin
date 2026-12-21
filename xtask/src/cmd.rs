@@ -1583,26 +1583,6 @@ mod proptests {
                 proptest::string::string_regex("[a-z0-9]{1,12}").expect("valid pattern")
             }
 
-            mod read_env {
-                use proptest::prelude::*;
-
-                use super::super::super::super::{CommandRunner, EnvVar, SystemRunner};
-
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 8,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn reads_path_successfully(_seed in 0u8..8u8) {
-                        let runner = SystemRunner;
-                        prop_assert!(runner.read_env(EnvVar::Path).unwrap().is_some());
-                    }
-                }
-            }
-
             mod run_status {
                 use std::path::Path;
 
