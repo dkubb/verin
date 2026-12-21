@@ -1810,178 +1810,203 @@ tasks:
 - id: NH-201
   title: '1abda293: Fix Self beside an imported name of the type'
   description: 'Reference: 1abda293 [WIP] Fix Self beside an imported name of the type'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-200
+  evidence: 'Commit 2489a919 (ref 1abda293): Fix Self beside an imported name of the type; all 10 xtask gates pass (100.00% 4-axis coverage)'
 - id: NH-202
   title: 'b8dde94d: Add const_param to set the input type of const_new'
   description: 'Reference: b8dde94d [WIP] Add const_param to set the input type of const_new'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-201
+  evidence: 'Commit 95dc8142 (ref b8dde94d): Add const_param to set the input type of const_new; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-203
   title: '576be2d3: Add tests for range bounds whose macro expands to __VerinPred'
   description: 'Reference: 576be2d3 [WIP] Add tests for range bounds whose macro expands to __VerinPred'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-202
+  evidence: 'Commit 4659f8be (ref 576be2d3): Add tests for range bounds whose macro expands to __VerinPred; all 10 xtask gates pass'
 - id: NH-204
   title: 'b5e0fdc0: Fix distinct_by keys that depend on Self'
   description: 'Reference: b5e0fdc0 [WIP] Fix distinct_by keys that depend on Self'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-203
+  evidence: 'Commit f909e585 (ref b5e0fdc0): Fix distinct_by keys that depend on Self; all 10 xtask gates pass'
 - id: NH-205
   title: 'ed89266c: Fix collection domains over an alias called Vec or BTreeMap'
   description: 'Reference: ed89266c [WIP] Fix collection domains over an alias called Vec or BTreeMap'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-204
+  evidence: 'Commit 5ff3efa2 (ref ed89266c): Fix collection domains over an alias called Vec or BTreeMap; all 10 xtask gates pass'
 - id: NH-206
   title: '10529927: Fix Self in collection lengths using the default type'
   description: 'Reference: 10529927 [WIP] Fix Self in collection lengths using the default type'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-205
+  evidence: 'Commit c975cb58 (ref 10529927): Fix Self in collection lengths using the default type; all 10 xtask gates pass'
 - id: NH-207
   title: '38518597: Fix the JSON precision advice for f32 relays'
   description: 'Reference: 38518597 [WIP] Fix the JSON precision advice for f32 relays'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-206
+  evidence: 'Commit 2ab65393 (ref 38518597): Fix JSON precision advice for f32 relays; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-208
   title: 'e0fb71ea: Fix the claim that schemas accept all collection values'
   description: 'Reference: e0fb71ea [WIP] Fix the claim that schemas accept all collection values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-207
+  evidence: 'Commit 3d9b45ce (ref e0fb71ea): Fix claim that schemas accept all collection values; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-209
   title: 'fbf241be: Fix which integers the guide allows for ranges and indices'
   description: 'Reference: fbf241be [WIP] Fix which integers the guide allows for ranges and indices'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-208
+  evidence: 'Commit 5d6468b3 (ref fbf241be): Fix documented integer carriers for numeric domains; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-210
   title: 'bffda40d: Fix the guide''s promise of Arbitrary for every string domain'
   description: 'Reference: bffda40d [WIP] Fix the guide''s promise of Arbitrary for every string domain'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-209
+  evidence: 'Commit a47d87ac (ref bffda40d): Fix promise of Arbitrary for every string domain; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-211
   title: '7dd6106b: Fix the scope of the runnable example guides'
   description: 'Reference: 7dd6106b [WIP] Fix the scope of the runnable example guides'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-210
+  evidence: 'Commit 1623dffd (ref 7dd6106b): Fix scope of runnable example guides; llms-full regenerated, all 10 xtask gates pass'
 - id: NH-212
   title: 'b43c5fdb: Fix recursive map keys with string alternatives'
   description: 'Reference: b43c5fdb [WIP] Fix recursive map keys with string alternatives'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-211
+  evidence: 'Commit 4c07eb67 (ref b43c5fdb): Fix recursive map keys with string alternatives; all 10 xtask gates pass'
 - id: NH-213
   title: '9cefa51b: Fix schemas admitting zero for wide nonzero map keys'
   description: 'Reference: 9cefa51b [WIP] Fix schemas admitting zero for wide nonzero map keys'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-212
+  evidence: 'Commit cd69e44d (ref 9cefa51b): Fix schemas admitting zero for wide nonzero map keys; all 10 xtask gates pass'
 - id: NH-214
   title: '96090420: Fix recursive references in directly embedded inline models'
   description: 'Reference: 96090420 [WIP] Fix recursive references in directly embedded inline models'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-213
+  evidence: 'Commit c77a6ad7 (ref 96090420): Fix recursive references in directly embedded inline models; all 10 xtask gates pass'
 - id: NH-215
   title: 'adb22e45: Fix discrete ASCII lengths with named bounds'
   description: 'Reference: adb22e45 [WIP] Fix discrete ASCII lengths with named bounds'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-214
+  evidence: 'Commit 78203ffc (ref adb22e45): Fix discrete ASCII lengths with named bounds; all 10 xtask gates pass'
 - id: NH-216
   title: '9d884fd6: Add docs that unannotated map fields lose key limits'
   description: 'Reference: 9d884fd6 [WIP] Add docs that unannotated map fields lose key limits'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-215
+  evidence: 'Commit 845b4c5e (ref 9d884fd6): Add docs that unannotated map fields lose key limits; all 10 xtask gates pass'
 - id: NH-217
   title: '255f85c0: Add literal intersection tests for both hex cases'
   description: 'Reference: 255f85c0 [WIP] Add literal intersection tests for both hex cases'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-216
+  evidence: 'Commit 1b8d0f88 (ref 255f85c0): Add literal intersection tests for both hex cases; all 10 xtask gates pass'
 - id: NH-218
   title: '3951599b: Add tests for the first repeated total map key'
   description: 'Reference: 3951599b [WIP] Add tests for the first repeated total map key'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-217
+  evidence: 'Commit c0451511 (ref 3951599b): Add tests for the first repeated total map key; all 10 xtask gates pass'
 - id: NH-219
   title: 'a0c4d6d7: Add URL length precedence tests'
   description: 'Reference: a0c4d6d7 [WIP] Add URL length precedence tests'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-218
+  evidence: 'Commit 28e0a41c (ref a0c4d6d7): Add URL length precedence tests; all 10 xtask gates pass'
 - id: NH-220
   title: '00c0824c: Add refined value hash input tests'
   description: 'Reference: 00c0824c [WIP] Add refined value hash input tests'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-219
+  evidence: 'Commit dc9946d0 (ref 00c0824c): Add refined value hash input tests; all 10 xtask gates pass'
 - id: NH-221
   title: 'f6fe6a6a: Add total map hash input tests in declaration order'
   description: 'Reference: f6fe6a6a [WIP] Add total map hash input tests in declaration order'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-220
+  evidence: 'Commit 72169cc8 (ref f6fe6a6a): Add total map hash input tests in declaration order; all 10 xtask gates pass'
 - id: NH-222
   title: '51b0f7bf: Fix span serializer tests that ignore the written values'
   description: 'Reference: 51b0f7bf [WIP] Fix span serializer tests that ignore the written values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-221
+  evidence: 'Commit a765388d (ref 51b0f7bf): Fix span serializer tests that ignore written values; all 10 xtask gates pass'
 - id: NH-223
   title: 'e9482881: Add order line sequence serialization tests'
   description: 'Reference: e9482881 [WIP] Add order line sequence serialization tests'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-222
+  evidence: 'Commit 8db13a43 (ref e9482881): Add order line sequence serialization tests; all 10 xtask gates pass'
 - id: NH-224
   title: '2421d544: Add negative map key tests across the regex threshold'
   description: 'Reference: 2421d544 [WIP] Add negative map key tests across the regex threshold'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-223
+  evidence: 'Commit a46a3c6c (ref 2421d544): Add negative map key tests across the regex threshold; all 10 xtask gates pass'
 - id: NH-225
   title: '15661977: Fix conditional collection parameter diagnostics'
   description: 'Reference: 15661977 [WIP] Fix conditional collection parameter diagnostics'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-224
+  evidence: 'Commit 9342aefd (ref 15661977): Fix conditional collection parameter diagnostics; all 10 xtask gates pass'
 - id: NH-226
   title: 'c2b9d182: Add guidance on renamed closed set derives'
   description: 'Reference: c2b9d182 [WIP] Add guidance on renamed closed set derives'
