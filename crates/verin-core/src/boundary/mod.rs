@@ -6,6 +6,8 @@
 pub mod date;
 #[cfg(feature = "decimal")]
 pub mod decimal;
+#[cfg(feature = "serde")]
+pub(crate) mod field_label;
 pub mod float;
 #[cfg(feature = "regex")]
 pub mod pattern;

@@ -1,0 +1,305 @@
+//! Field-path labels prefixed onto Verin's Serde validation errors.
+
+use core::fmt::{self, Display, Formatter};
+
+use serde::de;
+
+/// Stack-allocated field-path label threaded through Verin's generated Serde
+/// readers so nominal domains, custom [`crate::DeserializeRule`]s, and nested
+/// `#[verin::model]` fields report their enclosing field identity without heap
+/// allocation or altering native Serde syntax/EOF error categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldLabel<'a> {
+    /// Unlabeled root deserialization.
+    None,
+    /// Single top-level model field label.
+    Single(&'static str),
+    /// Nested field label under an enclosing model field path.
+    Nested(&'a FieldLabel<'a>, &'static str),
+}
+
+impl<'a> FieldLabel<'a> {
+    /// Convert an optional single field label into a [`FieldLabel`].
+    #[must_use]
+    #[inline]
+    pub const fn from_opt(label: Option<&'static str>) -> FieldLabel<'static> {
+        match label {
+            Some(field) => FieldLabel::Single(field),
+            None => FieldLabel::None,
+        }
+    }
+
+    /// Extend `self` with a child field name.
+    #[must_use]
+    #[inline]
+    pub const fn child(&'a self, field: &'static str) -> Self {
+        match self {
+            Self::None => Self::Single(field),
+            Self::Single(_) | Self::Nested(_, _) => Self::Nested(self, field),
+        }
+    }
+
+    /// Return the innermost field name, if any.
+    #[must_use]
+    #[inline]
+    pub const fn leaf(&self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Single(field) | Self::Nested(_, field) => Some(field),
+        }
+    }
+
+    /// Format a custom Serde error prefixed with `self` when present.
+    #[inline]
+    pub fn format_err<E: de::Error>(self, err: impl Display) -> E {
+        match self {
+            Self::None => E::custom(err),
+            Self::Single(_) | Self::Nested(_, _) => E::custom(format_args!("{self}{err}")),
+        }
+    }
+}
+
+impl Display for FieldLabel<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => Ok(()),
+            Self::Single(field) => write!(f, "field `{field}`: "),
+            Self::Nested(parent, field) => write!(f, "{parent}field `{field}`: "),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    mod field_label {
+        mod from_opt {
+            use super::super::super::FieldLabel;
+
+            #[test]
+            fn converts_option_into_field_label() {
+                assert_eq!(FieldLabel::from_opt(None), FieldLabel::None);
+                assert_eq!(FieldLabel::from_opt(Some("a")), FieldLabel::Single("a"));
+            }
+        }
+
+        mod child {
+            use super::super::super::FieldLabel;
+
+            #[test]
+            fn extends_none_single_and_nested_labels() {
+                let root = FieldLabel::None;
+                let first = root.child("outer");
+                assert_eq!(first, FieldLabel::Single("outer"));
+                let second = first.child("inner");
+                assert_eq!(second, FieldLabel::Nested(&first, "inner"));
+                let third = second.child("leaf");
+                assert_eq!(third, FieldLabel::Nested(&second, "leaf"));
+            }
+        }
+
+        mod leaf {
+            use super::super::super::FieldLabel;
+
+            #[test]
+            fn returns_innermost_field_name() {
+                let root = FieldLabel::None;
+                let first = root.child("outer");
+                let second = first.child("inner");
+                assert_eq!(root.leaf(), None);
+                assert_eq!(first.leaf(), Some("outer"));
+                assert_eq!(second.leaf(), Some("inner"));
+            }
+        }
+
+        mod format_err {
+            use super::super::super::FieldLabel;
+            use crate::boundary::serde::test_support::TestErr;
+
+            #[test]
+            fn prefixes_custom_error_only_when_labeled() {
+                let plain: TestErr = FieldLabel::None.format_err("boom");
+                assert_eq!(plain.0, "boom");
+                let single: TestErr = FieldLabel::Single("a").format_err("boom");
+                assert_eq!(single.0, "field `a`: boom");
+                let parent = FieldLabel::Single("a");
+                let nested: TestErr = parent.child("b").format_err("boom");
+                assert_eq!(nested.0, "field `a`: field `b`: boom");
+            }
+        }
+
+        pub mod display {
+            pub mod fmt {
+                use alloc::format;
+
+                use super::super::super::super::FieldLabel;
+
+                #[test]
+                fn formats_none_single_and_nested_paths() {
+                    let root = FieldLabel::None;
+                    let first = root.child("outer");
+                    let second = first.child("inner");
+                    assert_eq!(format!("{root}"), "");
+                    assert_eq!(format!("{first}"), "field `outer`: ");
+                    assert_eq!(format!("{second}"), "field `outer`: field `inner`: ");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod field_label {
+        mod from_opt {
+            use proptest::prelude::*;
+
+            use super::super::super::FieldLabel;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn round_trips_leaf_from_opt(idx in 0usize..=3usize) {
+                    let opt = [None, Some("a"), Some("b"), Some("c")][idx];
+                    prop_assert_eq!(FieldLabel::from_opt(opt).leaf(), opt);
+                }
+            }
+        }
+
+        mod child {
+            use alloc::format;
+
+            use proptest::prelude::*;
+
+            use super::super::super::FieldLabel;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn chains_arbitrary_depth_labels(a in 0usize..3usize, b in 0usize..3usize) {
+                    let names = ["left", "right", "leaf"];
+                    let root = FieldLabel::None;
+                    let first = root.child(names[a]);
+                    let second = first.child(names[b]);
+                    let third = second.child("end");
+                    prop_assert_eq!(first.leaf(), Some(names[a]));
+                    prop_assert_eq!(second.leaf(), Some(names[b]));
+                    let expected = format!(
+                        "field `{}`: field `{}`: field `end`: ",
+                        names[a], names[b]
+                    );
+                    prop_assert_eq!(format!("{third}"), expected);
+                }
+            }
+        }
+
+        mod leaf {
+            use proptest::prelude::*;
+
+            use super::super::super::FieldLabel;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn extracts_innermost_label(depth in 0usize..=2usize) {
+                    let root = FieldLabel::None;
+                    let one = root.child("a");
+                    let two = one.child("b");
+                    let got = match depth {
+                        0 => root.leaf(),
+                        1 => one.leaf(),
+                        _ => two.leaf(),
+                    };
+                    let want = [None, Some("a"), Some("b")][depth];
+                    prop_assert_eq!(got, want);
+                }
+            }
+        }
+
+        mod format_err {
+            use alloc::format;
+
+            use proptest::prelude::*;
+            use proptest::string::string_regex;
+
+            use super::super::super::FieldLabel;
+            use crate::boundary::serde::test_support::TestErr;
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn formats_error_with_prefix_iff_labeled(
+                    msg in string_regex("[a-z]{1,8}").expect("valid pattern"),
+                    depth in 0usize..=2usize,
+                ) {
+                    let root = FieldLabel::None;
+                    let one = root.child("x");
+                    let two = one.child("y");
+                    let err: TestErr = match depth {
+                        0 => root.format_err(&msg),
+                        1 => one.format_err(&msg),
+                        _ => two.format_err(&msg),
+                    };
+                    let expected = match depth {
+                        0 => msg,
+                        1 => format!("field `x`: {msg}"),
+                        _ => format!("field `x`: field `y`: {msg}"),
+                    };
+                    prop_assert_eq!(err.0, expected);
+                }
+            }
+        }
+
+        pub mod display {
+            pub mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+
+                use super::super::super::super::FieldLabel;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn displays_exact_path(depth in 0usize..=2usize) {
+                        let root = FieldLabel::None;
+                        let one = root.child("p");
+                        let two = one.child("q");
+                        let rendered = match depth {
+                            0 => format!("{root}"),
+                            1 => format!("{one}"),
+                            _ => format!("{two}"),
+                        };
+                        let expected = ["", "field `p`: ", "field `p`: field `q`: "][depth];
+                        prop_assert_eq!(rendered, expected);
+                    }
+                }
+            }
+        }
+    }
+}
