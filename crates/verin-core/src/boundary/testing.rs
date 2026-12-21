@@ -1292,6 +1292,10 @@ impl FloatSample for f32 {
             ]),
             6 => normal,
         ]
+        .prop_ind_flat_map(|start| {
+            FromTree(proptest::num::u32::BinarySearch::new_above(0, start.abs().to_bits()))
+                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+        })
         .boxed()
     }
 
@@ -1302,7 +1306,9 @@ impl FloatSample for f32 {
         }
         if hi <= lo {
             if lo.to_bits().trailing_zeros() >= 31 {
-                return proptest::sample::select(alloc::vec![0.0_f32, -0.0_f32]).boxed();
+                return proptest::sample::select(alloc::vec![0.0_f32, -0.0_f32])
+                    .no_shrink()
+                    .boxed();
             }
             return proptest::strategy::Just(lo).boxed();
         }
@@ -1313,10 +1319,16 @@ impl FloatSample for f32 {
                 edges.push(special);
             }
         }
+        // Finite magnitudes are ordered identically to their unsigned bit patterns.
+        let least = 0.0_f32.clamp(lo, hi).abs().to_bits();
         proptest::prop_oneof![
             2 => proptest::sample::select(edges),
             6 => lo..=hi,
         ]
+        .prop_ind_flat_map(move |start| {
+            FromTree(proptest::num::u32::BinarySearch::new_above(least, start.abs().to_bits()))
+                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+        })
         .boxed()
     }
 }
@@ -1341,6 +1353,10 @@ impl FloatSample for f64 {
             ]),
             6 => normal,
         ]
+        .prop_ind_flat_map(|start| {
+            FromTree(proptest::num::u64::BinarySearch::new_above(0, start.abs().to_bits()))
+                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+        })
         .boxed()
     }
 
@@ -1355,7 +1371,9 @@ impl FloatSample for f64 {
         }
         if hi <= lo {
             if lo.to_bits().trailing_zeros() >= 63 {
-                return proptest::sample::select(alloc::vec![0.0_f64, -0.0_f64]).boxed();
+                return proptest::sample::select(alloc::vec![0.0_f64, -0.0_f64])
+                    .no_shrink()
+                    .boxed();
             }
             return proptest::strategy::Just(lo).boxed();
         }
@@ -1368,10 +1386,16 @@ impl FloatSample for f64 {
                 edges.push(special);
             }
         }
+        // Finite magnitudes are ordered identically to their unsigned bit patterns.
+        let least = 0.0_f64.clamp(lo, hi).abs().to_bits();
         proptest::prop_oneof![
             2 => proptest::sample::select(edges),
             6 => lo..=hi,
         ]
+        .prop_ind_flat_map(move |start| {
+            FromTree(proptest::num::u64::BinarySearch::new_above(least, start.abs().to_bits()))
+                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+        })
         .boxed()
     }
 }
@@ -2782,6 +2806,7 @@ mod test_support {
         Config, RngAlgorithm, RngSeed, TestCaseError, TestError, TestRunner,
     };
 
+    use super::FloatSample;
     use crate::algebra::{CharSet, PredicateSchema, Schema};
     use crate::boundary::float::{Finite, FloatInRange};
     use crate::composition::And;
@@ -2858,6 +2883,16 @@ mod test_support {
             (0..64).map(|seed| failures(seed, strategy, &measure, &passes).1).collect();
         returned.dedup();
         returned
+    }
+
+    /// Bits of the `f64` magnitudes that 64 fixed seeds end at when every value
+    /// in `min..=max` fails, deduplicated consecutively.
+    pub fn least_magnitudes<F>(min: f64, max: f64) -> Vec<u64>
+    where
+        F: FloatSample + Copy + Into<f64>,
+    {
+        let strategy = F::range_strategy(min, max);
+        returned_failures(&strategy, |&x| x.into().abs().to_bits(), |_| false)
     }
 
     /// Reports the first upward step between tried failures or a return above the minimum.
@@ -6537,12 +6572,114 @@ mod tests {
                         );
                     }
                 }
+
+                #[test]
+                fn negative_starts_stay_negative_through_zero() {
+                    let strategy = f32::finite_strategy();
+                    let mut saw_negative = false;
+                    for seed in 0..64 {
+                        let (tried, end) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |x| *x,
+                            |_| false,
+                        );
+                        let negative = tried[0].is_sign_negative();
+                        saw_negative |= tried[0] < 0.0;
+                        assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
+                        assert_eq!(end.abs().to_bits(), 0);
+                        assert_eq!(end.is_sign_negative(), negative);
+                    }
+                    assert!(saw_negative);
+                }
+
+                #[test]
+                fn shrink_finds_least_failing_magnitude() {
+                    let limit = 1000.0_f32.to_bits();
+                    let strategy = f32::finite_strategy();
+
+                    let returned = super::super::super::super::test_support::returned_failures(
+                        &strategy,
+                        |x: &f32| x.abs().to_bits(),
+                        |&bits| bits < limit,
+                    );
+
+                    assert_eq!(returned, [limit]);
+                }
+
+                #[test]
+                fn shrink_keeps_failure_seen_nearest_zero() {
+                    let strategy = f32::finite_strategy();
+
+                    // Zero and the greatest magnitude fail; the rest pass.
+                    let lost = super::super::super::super::test_support::lost_minima(
+                        &strategy,
+                        |x| usize::from(x.abs() > 0.0) + usize::from(x.abs() >= f32::MAX),
+                        |class| class == 1,
+                    );
+
+                    assert_eq!(lost, []);
+                }
+
+                #[test]
+                fn starts_keep_their_weights() {
+                    use proptest::num::f32::{NEGATIVE, NORMAL, POSITIVE, SUBNORMAL, ZERO};
+
+                    let weighted = proptest::prop_oneof![
+                        2 => proptest::sample::select(alloc::vec![
+                            0.0,
+                            -0.0,
+                            1.0,
+                            -1.0,
+                            f32::MIN_POSITIVE,
+                            -f32::MIN_POSITIVE,
+                            f32::MIN,
+                            f32::MAX,
+                        ]),
+                        6 => POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO,
+                    ];
+
+                    let moved = super::super::super::super::test_support::first_moved_start(
+                        &f32::finite_strategy().prop_map(f32::to_bits),
+                        &weighted.prop_map(f32::to_bits),
+                    );
+
+                    assert_eq!(moved, None);
+                }
             }
 
             pub mod range_strategy {
                 use proptest::test_runner::{Config, TestRunner};
 
                 use super::super::super::super::FloatSample;
+
+                #[test]
+                fn singleton_zero_keeps_drawn_sign() {
+                    let strategy = f32::range_strategy(-0.0, 0.0);
+                    let mut starts = alloc::vec::Vec::new();
+                    for seed in 0..32 {
+                        let (tried, returned) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |x| x.to_bits(),
+                            |_| false,
+                        );
+                        assert_eq!(returned, tried[0]);
+                        starts.push(tried[0]);
+                    }
+                    starts.sort_unstable();
+                    starts.dedup();
+                    assert_eq!(starts, [0, (-0.0_f32).to_bits()]);
+                }
+
+                #[test]
+                fn shrink_ends_at_zero_when_range_holds_zero() {
+                    let least = super::super::super::super::test_support::least_magnitudes::<f32>(
+                        -2.0, 3.0,
+                    );
+
+                    assert_eq!(least, [0]);
+                }
 
                 #[test]
                 fn generates_ranged_f32_samples() {
@@ -6581,6 +6718,79 @@ mod tests {
                         )
                         .is_err()
                     );
+                }
+
+                #[test]
+                fn shrink_finds_least_failing_magnitude() {
+                    let limit = 0.3_f32.to_bits();
+                    let strategy = f32::range_strategy(0.0, 1.0);
+
+                    let returned = super::super::super::super::test_support::returned_failures(
+                        &strategy,
+                        |x: &f32| x.abs().to_bits(),
+                        |&bits| bits < limit,
+                    );
+
+                    assert_eq!(returned, [limit]);
+                }
+
+                #[test]
+                fn shrink_keeps_failure_seen_nearest_zero() {
+                    let strategy = f32::range_strategy(0.0, 1.0);
+
+                    // Only one passes.
+                    let lost = super::super::super::super::test_support::lost_minima(
+                        &strategy,
+                        |&x| usize::from(x > 0.0) + usize::from(x >= 1.0),
+                        |class| class == 2,
+                    );
+
+                    assert_eq!(lost, []);
+                }
+
+                #[test]
+                fn shrink_below_zero_keeps_failure_seen_nearest_zero() {
+                    let strategy = f32::range_strategy(-3.0, -2.0);
+                    for seed in 0..64 {
+                        let (tried, returned) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |&x| x,
+                            |_| false,
+                        );
+                        assert!(tried.iter().all(|x| (-3.0..=-2.0).contains(x)));
+                        assert_eq!(returned.to_bits(), (-2.0_f32).to_bits());
+                    }
+                }
+
+                #[test]
+                fn shrink_stays_in_range() {
+                    let strategy = f32::range_strategy(2.0, 3.0);
+
+                    let returned = super::super::super::super::test_support::returned_failures(
+                        &strategy,
+                        |x: &f32| x.to_bits(),
+                        |_| false,
+                    );
+
+                    assert_eq!(returned, [2.0_f32.to_bits()]);
+                }
+
+                #[test]
+                fn starts_keep_their_weights() {
+                    use proptest::strategy::Strategy;
+
+                    let weighted = proptest::prop_oneof![
+                        2 => proptest::sample::select(alloc::vec![2.0, 3.0, 2.5]),
+                        6 => 2.0_f32..=3.0,
+                    ];
+
+                    let moved = super::super::super::super::test_support::first_moved_start(
+                        &f32::range_strategy(2.0, 3.0).prop_map(f32::to_bits),
+                        &weighted.prop_map(f32::to_bits),
+                    );
+
+                    assert_eq!(moved, None);
                 }
             }
         }
@@ -6696,6 +6906,80 @@ mod tests {
                         );
                     }
                 }
+
+                #[test]
+                fn negative_starts_stay_negative_through_zero() {
+                    let strategy = f64::finite_strategy();
+                    let mut saw_negative = false;
+                    for seed in 0..64 {
+                        let (tried, end) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |x| *x,
+                            |_| false,
+                        );
+                        let negative = tried[0].is_sign_negative();
+                        saw_negative |= tried[0] < 0.0;
+                        assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
+                        assert_eq!(end.abs().to_bits(), 0);
+                        assert_eq!(end.is_sign_negative(), negative);
+                    }
+                    assert!(saw_negative);
+                }
+
+                #[test]
+                fn shrink_finds_least_failing_magnitude() {
+                    let limit = 1000.0_f64.to_bits();
+                    let strategy = f64::finite_strategy();
+
+                    let returned = super::super::super::super::test_support::returned_failures(
+                        &strategy,
+                        |x: &f64| x.abs().to_bits(),
+                        |&bits| bits < limit,
+                    );
+
+                    assert_eq!(returned, [limit]);
+                }
+
+                #[test]
+                fn shrink_keeps_failure_seen_nearest_zero() {
+                    let strategy = f64::finite_strategy();
+
+                    // Zero and the greatest magnitude fail; the rest pass.
+                    let lost = super::super::super::super::test_support::lost_minima(
+                        &strategy,
+                        |x| usize::from(x.abs() > 0.0) + usize::from(x.abs() >= f64::MAX),
+                        |class| class == 1,
+                    );
+
+                    assert_eq!(lost, []);
+                }
+
+                #[test]
+                fn starts_keep_their_weights() {
+                    use proptest::num::f64::{NEGATIVE, NORMAL, POSITIVE, SUBNORMAL, ZERO};
+
+                    let weighted = proptest::prop_oneof![
+                        2 => proptest::sample::select(alloc::vec![
+                            0.0,
+                            -0.0,
+                            1.0,
+                            -1.0,
+                            f64::MIN_POSITIVE,
+                            -f64::MIN_POSITIVE,
+                            f64::MIN,
+                            f64::MAX,
+                        ]),
+                        6 => POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO,
+                    ];
+
+                    let moved = super::super::super::super::test_support::first_moved_start(
+                        &f64::finite_strategy().prop_map(f64::to_bits),
+                        &weighted.prop_map(f64::to_bits),
+                    );
+
+                    assert_eq!(moved, None);
+                }
             }
 
             pub mod range_strategy {
@@ -6703,6 +6987,34 @@ mod tests {
                 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
                 use super::super::super::super::FloatSample;
+
+                #[test]
+                fn singleton_zero_keeps_drawn_sign() {
+                    let strategy = f64::range_strategy(-0.0, 0.0);
+                    let mut starts = alloc::vec::Vec::new();
+                    for seed in 0..32 {
+                        let (tried, returned) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |x| x.to_bits(),
+                            |_| false,
+                        );
+                        assert_eq!(returned, tried[0]);
+                        starts.push(tried[0]);
+                    }
+                    starts.sort_unstable();
+                    starts.dedup();
+                    assert_eq!(starts, [0, (-0.0_f64).to_bits()]);
+                }
+
+                #[test]
+                fn shrink_ends_at_zero_when_range_holds_zero() {
+                    let least = super::super::super::super::test_support::least_magnitudes::<f64>(
+                        -2.0, 3.0,
+                    );
+
+                    assert_eq!(least, [0]);
+                }
 
                 #[test]
                 fn reaches_negative_zero_between_smallest_normal_magnitudes() {
@@ -6768,6 +7080,77 @@ mod tests {
                             .is_err()
                         );
                     }
+                }
+
+                #[test]
+                fn shrink_finds_least_failing_magnitude() {
+                    let limit = 0.3_f64.to_bits();
+                    let strategy = f64::range_strategy(0.0, 1.0);
+
+                    let returned = super::super::super::super::test_support::returned_failures(
+                        &strategy,
+                        |x: &f64| x.abs().to_bits(),
+                        |&bits| bits < limit,
+                    );
+
+                    assert_eq!(returned, [limit]);
+                }
+
+                #[test]
+                fn shrink_keeps_failure_seen_nearest_zero() {
+                    let strategy = f64::range_strategy(0.0, 1.0);
+
+                    // Only one passes.
+                    let lost = super::super::super::super::test_support::lost_minima(
+                        &strategy,
+                        |&x| usize::from(x > 0.0) + usize::from(x >= 1.0),
+                        |class| class == 2,
+                    );
+
+                    assert_eq!(lost, []);
+                }
+
+                #[test]
+                fn shrink_below_zero_keeps_failure_seen_nearest_zero() {
+                    let strategy = f64::range_strategy(-3.0, -2.0);
+                    for seed in 0..64 {
+                        let (tried, returned) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |&x| x,
+                            |_| false,
+                        );
+                        assert!(tried.iter().all(|x| (-3.0..=-2.0).contains(x)));
+                        assert_eq!(returned.to_bits(), (-2.0_f64).to_bits());
+                    }
+                }
+
+                #[test]
+                fn shrink_stays_in_range() {
+                    let strategy = f64::range_strategy(2.0, 3.0);
+
+                    let returned = super::super::super::super::test_support::returned_failures(
+                        &strategy,
+                        |x: &f64| x.to_bits(),
+                        |_| false,
+                    );
+
+                    assert_eq!(returned, [2.0_f64.to_bits()]);
+                }
+
+                #[test]
+                fn starts_keep_their_weights() {
+                    let weighted = proptest::prop_oneof![
+                        2 => proptest::sample::select(alloc::vec![2.0, 3.0, 2.5]),
+                        6 => 2.0_f64..=3.0,
+                    ];
+
+                    let moved = super::super::super::super::test_support::first_moved_start(
+                        &f64::range_strategy(2.0, 3.0).prop_map(f64::to_bits),
+                        &weighted.prop_map(f64::to_bits),
+                    );
+
+                    assert_eq!(moved, None);
                 }
             }
         }
@@ -10481,11 +10864,40 @@ mod proptests {
                         })?;
                     }
                 }
+
+                #[test]
+                fn shrink_never_loses_failure_seen_nearest_zero() {
+                    super::super::super::super::test_support::check(
+                        &(any::<u64>(), 0_usize..=2),
+                        |(seed, passing)| {
+                            let (tried, end) = super::super::super::super::test_support::failures(
+                                seed,
+                                &f32::finite_strategy(),
+                                |x| *x,
+                                |_| false,
+                            );
+                            let negative = tried[0].is_sign_negative();
+                            prop_assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
+                            prop_assert_eq!(end.abs().to_bits(), 0);
+                            prop_assert_eq!(end.is_sign_negative(), negative);
+                            let lost = super::super::super::super::test_support::witnessed_minimum(
+                                seed,
+                                &f32::finite_strategy(),
+                                |x| usize::from(x.abs() > 0.0) + usize::from(x.abs() >= f32::MAX),
+                                |class| class != 0 && class == passing,
+                            );
+
+                            prop_assert_eq!(lost, None);
+                            Ok(())
+                        },
+                    );
+                }
             }
 
             pub mod range_strategy {
                 use proptest::prelude::*;
 
+                use super::super::super::super::FloatSample;
                 use super::super::super::check_float_ranges;
 
                 proptest! {
@@ -10520,6 +10932,67 @@ mod proptests {
                             "empty finite f32 interval",
                         )?;
                     }
+                }
+
+                #[test]
+                fn singleton_zero_keeps_drawn_bits() {
+                    super::super::super::super::test_support::check(&any::<u64>(), |seed| {
+                        let strategy = f32::range_strategy(-0.0, 0.0);
+                        let (tried, returned) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |x| x.to_bits(),
+                            |_| false,
+                        );
+                        prop_assert_eq!(returned, tried[0]);
+                        Ok(())
+                    });
+                }
+
+                #[test]
+                fn shrink_ends_nearest_zero_when_every_value_fails() {
+                    super::super::super::super::test_support::check(
+                        &(any::<u64>(), -4_i8..=3),
+                        |(seed, lo)| {
+                            let (lo, hi) = (f32::from(lo), f32::from(lo) + 1.0);
+                            let strategy = f32::range_strategy(lo.into(), hi.into());
+                            let (tried, returned) =
+                                super::super::super::super::test_support::failures(
+                                    seed,
+                                    &strategy,
+                                    |&x| x,
+                                    |_| false,
+                                );
+
+                            prop_assert!(tried.iter().all(|x| (lo..=hi).contains(x)));
+                            let expected = 0.0_f32.clamp(lo, hi).copysign(tried[0]);
+                            prop_assert_eq!(returned.to_bits(), expected.to_bits());
+                            Ok(())
+                        },
+                    );
+                }
+
+                #[test]
+                fn shrink_never_loses_failure_seen_nearest_zero() {
+                    let inputs = (any::<u64>(), -4_i8..=3, 0_usize..=2);
+                    super::super::super::super::test_support::check(
+                        &inputs,
+                        |(seed, lo, passing)| {
+                            // One unit wide, so each end is the nearest to zero in turn.
+                            let (lo, hi) = (f32::from(lo), f32::from(lo) + 1.0);
+                            let (near, far) = (lo.abs().min(hi.abs()), lo.abs().max(hi.abs()));
+
+                            let lost = super::super::super::super::test_support::witnessed_minimum(
+                                seed,
+                                &f32::range_strategy(lo.into(), hi.into()),
+                                |x| usize::from(x.abs() > near) + usize::from(x.abs() >= far),
+                                |class| class != 0 && class == passing,
+                            );
+
+                            prop_assert_eq!(lost, None);
+                            Ok(())
+                        },
+                    );
                 }
             }
         }
@@ -10602,11 +11075,40 @@ mod proptests {
                         })?;
                     }
                 }
+
+                #[test]
+                fn shrink_never_loses_failure_seen_nearest_zero() {
+                    super::super::super::super::test_support::check(
+                        &(any::<u64>(), 0_usize..=2),
+                        |(seed, passing)| {
+                            let (tried, end) = super::super::super::super::test_support::failures(
+                                seed,
+                                &f64::finite_strategy(),
+                                |x| *x,
+                                |_| false,
+                            );
+                            let negative = tried[0].is_sign_negative();
+                            prop_assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
+                            prop_assert_eq!(end.abs().to_bits(), 0);
+                            prop_assert_eq!(end.is_sign_negative(), negative);
+                            let lost = super::super::super::super::test_support::witnessed_minimum(
+                                seed,
+                                &f64::finite_strategy(),
+                                |x| usize::from(x.abs() > 0.0) + usize::from(x.abs() >= f64::MAX),
+                                |class| class != 0 && class == passing,
+                            );
+
+                            prop_assert_eq!(lost, None);
+                            Ok(())
+                        },
+                    );
+                }
             }
 
             pub mod range_strategy {
                 use proptest::prelude::*;
 
+                use super::super::super::super::FloatSample;
                 use super::super::super::check_float_ranges;
 
                 proptest! {
@@ -10637,6 +11139,67 @@ mod proptests {
                             "empty finite f64 interval",
                         )?;
                     }
+                }
+
+                #[test]
+                fn singleton_zero_keeps_drawn_bits() {
+                    super::super::super::super::test_support::check(&any::<u64>(), |seed| {
+                        let strategy = f64::range_strategy(-0.0, 0.0);
+                        let (tried, returned) = super::super::super::super::test_support::failures(
+                            seed,
+                            &strategy,
+                            |x| x.to_bits(),
+                            |_| false,
+                        );
+                        prop_assert_eq!(returned, tried[0]);
+                        Ok(())
+                    });
+                }
+
+                #[test]
+                fn shrink_ends_nearest_zero_when_every_value_fails() {
+                    super::super::super::super::test_support::check(
+                        &(any::<u64>(), -4_i8..=3),
+                        |(seed, lo)| {
+                            let (lo, hi) = (f64::from(lo), f64::from(lo) + 1.0);
+                            let strategy = f64::range_strategy(lo, hi);
+                            let (tried, returned) =
+                                super::super::super::super::test_support::failures(
+                                    seed,
+                                    &strategy,
+                                    |&x| x,
+                                    |_| false,
+                                );
+
+                            prop_assert!(tried.iter().all(|x| (lo..=hi).contains(x)));
+                            let expected = 0.0_f64.clamp(lo, hi).copysign(tried[0]);
+                            prop_assert_eq!(returned.to_bits(), expected.to_bits());
+                            Ok(())
+                        },
+                    );
+                }
+
+                #[test]
+                fn shrink_never_loses_failure_seen_nearest_zero() {
+                    let inputs = (any::<u64>(), -4_i8..=3, 0_usize..=2);
+                    super::super::super::super::test_support::check(
+                        &inputs,
+                        |(seed, lo, passing)| {
+                            // One unit wide, so each end is the nearest to zero in turn.
+                            let (lo, hi) = (f64::from(lo), f64::from(lo) + 1.0);
+                            let (near, far) = (lo.abs().min(hi.abs()), lo.abs().max(hi.abs()));
+
+                            let lost = super::super::super::super::test_support::witnessed_minimum(
+                                seed,
+                                &f64::range_strategy(lo, hi),
+                                |x| usize::from(x.abs() > near) + usize::from(x.abs() >= far),
+                                |class| class != 0 && class == passing,
+                            );
+
+                            prop_assert_eq!(lost, None);
+                            Ok(())
+                        },
+                    );
                 }
             }
         }
