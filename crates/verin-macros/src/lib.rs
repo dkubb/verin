@@ -98,9 +98,10 @@ pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// For self-referential types, the derive bounds each largest stored sub-type
 /// off the recursive path (`Self`, `Name`, or `self::Name`) that mentions a
-/// type parameter. Cycles hidden behind `crate::Name`, type aliases, or mutual
-/// recursion are not automatically detected; override the inferred bounds with
-/// `#[verin_value_bounds(...)]`:
+/// type parameter (including macro invocations in a field type, which may
+/// expand to a parameter). Cycles hidden behind `crate::Name`, type aliases,
+/// macro calls, or mutual recursion are not automatically detected; override
+/// the inferred bounds with `#[verin_value_bounds(...)]`:
 ///
 /// ```ignore
 /// type Children<T> = Vec<Tree<T>>;

@@ -163,7 +163,8 @@ fn inferred_bounds(input: &DeriveInput, fields: &[&Type]) -> Vec<Type> {
         .filter(|ty| {
             let mut idents = BTreeSet::new();
             crate::verus_emit::collect_token_idents(quote!(#ty), &mut idents);
-            !idents.is_disjoint(&params)
+            // A macro invocation in a field type can expand to a type parameter.
+            !idents.is_disjoint(&params) || crate::model::has_macro_call(quote!(#ty))
         })
         .cloned()
         .collect()
@@ -293,6 +294,16 @@ mod tests {
                 quote!(crate::Tree<F, P>),
             ];
             assert_eq!(bounded_types(output), expected.map(|ty| ty.to_string()).into());
+        }
+
+        #[test]
+        fn bounds_a_macro_call_only_if_there_is_a_type_parameter() {
+            let fields = quote!((hidden!(), u8, Vec<(m::hidden!(), Self)>););
+            let generic = expand(quote!(struct Tree<T> #fields)).unwrap();
+            let expected = [quote!(hidden!()), quote!(m::hidden!())];
+            assert_eq!(bounded_types(generic), expected.map(|ty| ty.to_string()).into());
+            let plain = expand(quote!(struct Tree<'a, const N: usize> #fields)).unwrap();
+            assert!(bounded_types(plain).is_empty());
         }
 
         #[test]

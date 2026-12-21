@@ -6286,3 +6286,33 @@ mod value_parameter_called_like_the_type {
         needs_value::<Tagged<Cell<u8>>>();
     }
 }
+
+mod value_bound_behind_a_macro {
+    macro_rules! payload {
+        () => {
+            T
+        };
+    }
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+
+    #[derive(verin::Value)]
+    struct Envelope<T>(payload!());
+
+    #[derive(verin::Value)]
+    struct Labelled<T>(payload!(), byte!());
+
+    #[derive(verin::Value)]
+    struct Chain<T>(Vec<(payload!(), Self)>);
+
+    #[test]
+    fn is_inferred() {
+        fn needs_value<T: verin::Value>() {}
+        needs_value::<Envelope<u8>>();
+        needs_value::<Labelled<u8>>();
+        needs_value::<Chain<u8>>();
+    }
+}
