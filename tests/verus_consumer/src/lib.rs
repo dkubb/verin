@@ -4642,6 +4642,88 @@ pub mod strict_proof {
     }
 }
 
+/// Carrier aliases must not change the values accepted by verified constructors.
+pub mod carrier_aliases {
+    type NonZeroU8 = u8;
+    type NonZeroI8 = i8;
+    type Byte = core::num::NonZeroI8;
+    type Slot = usize;
+    type Count = u8;
+
+    /// An unsigned primitive aliased to a NonZero name.
+    #[verin::domain(..=100)]
+    #[derive(Debug)]
+    pub struct Percent(NonZeroU8);
+
+    /// A signed primitive aliased to a NonZero name.
+    #[verin::domain(..=0)]
+    #[derive(Debug)]
+    pub struct Offset(NonZeroI8);
+
+    /// A nonzero carrier even though the range includes zero.
+    #[verin::domain(-5..=5)]
+    #[derive(Debug)]
+    pub struct Delta(Byte);
+
+    /// An aliased index.
+    #[verin::domain(index_below(4))]
+    #[derive(Debug)]
+    pub struct Bucket(Slot);
+
+    /// An aliased primitive.
+    #[verin::domain(2..=100)]
+    #[derive(Debug)]
+    pub struct Rate(Count);
+
+    verin::verus! {
+        /// Check both directions of conversion, including zero and a negative value.
+        pub fn constants() -> (out: (u8, i8, i8, usize, u8))
+            ensures out == (0u8, 0i8, -3i8, 3usize, 50u8),
+        {
+            (
+                Percent::const_new::<0>().into_inner(),
+                Offset::const_new::<0>().into_inner(),
+                Delta::const_new::<-3>().into_inner().get(),
+                Bucket::const_new::<3>().into_inner(),
+                Rate::const_new::<50>().into_inner(),
+            )
+        }
+
+        /// The carrier excludes zero even when the bounds do not.
+        pub fn nonzero(delta: Delta) -> (out: i8)
+            ensures out != 0i8,
+        {
+            delta.as_inner().get()
+        }
+    }
+
+    /// A primitive spelling can also alias a nonzero carrier.
+    pub mod reverse {
+        #[allow(non_camel_case_types)]
+        type u8 = core::num::NonZeroU8;
+
+        /// The constant parameter still takes a primitive.
+        #[verin::domain(2..=100)]
+        #[derive(Debug)]
+        pub struct Rate(u8);
+
+        verin::verus! {
+            /// Check the result against the primitive constant.
+            pub fn half() -> (out: core::primitive::u8)
+                ensures out == 50,
+            {
+                Rate::const_new::<50>().into_inner().get()
+            }
+        }
+    }
+
+    #[test]
+    fn matches_plain_rust() {
+        assert_eq!(constants(), (0, 0, -3, 3, 50));
+        assert_eq!(reverse::half(), 50);
+    }
+}
+
 /// Generated references to deprecated members verify when `deprecated` is denied.
 #[deny(deprecated)]
 pub mod deprecated_members {
