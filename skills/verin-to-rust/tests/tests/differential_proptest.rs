@@ -763,6 +763,8 @@ struct ModeCheckingSerializer {
 
 #[derive(Debug, PartialEq)]
 enum Token {
+    Seq(Option<usize>),
+    Element(serde_json::Value),
     Map(Option<usize>),
     Struct(&'static str, usize),
     Key(serde_json::Value),
@@ -824,7 +826,7 @@ impl serde::ser::SerializeStruct for StructRec<'_> {
 impl<'a> serde::Serializer for &'a mut ModeCheckingSerializer {
     type Ok = ();
     type Error = SerErr;
-    type SerializeSeq = serde::ser::Impossible<(), SerErr>;
+    type SerializeSeq = Self;
     type SerializeTuple = serde::ser::Impossible<(), SerErr>;
     type SerializeTupleStruct = serde::ser::Impossible<(), SerErr>;
     type SerializeTupleVariant = serde::ser::Impossible<(), SerErr>;
@@ -925,8 +927,9 @@ impl<'a> serde::Serializer for &'a mut ModeCheckingSerializer {
     ) -> Result<(), SerErr> {
         Err(SerErr("unexpected".to_owned()))
     }
-    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, SerErr> {
-        Err(SerErr("unexpected".to_owned()))
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, SerErr> {
+        self.tokens.push(Token::Seq(len));
+        Ok(self)
     }
     fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, SerErr> {
         Err(SerErr("unexpected".to_owned()))
@@ -955,6 +958,19 @@ impl<'a> serde::Serializer for &'a mut ModeCheckingSerializer {
         _: usize,
     ) -> Result<Self::SerializeStructVariant, SerErr> {
         Err(SerErr("unexpected".to_owned()))
+    }
+}
+
+impl serde::ser::SerializeSeq for &mut ModeCheckingSerializer {
+    type Ok = ();
+    type Error = SerErr;
+    fn serialize_element<T: ?Sized + serde::Serialize>(&mut self, value: &T) -> Result<(), SerErr> {
+        self.tokens.push(Token::Element(serde_json::to_value(value).unwrap()));
+        Ok(())
+    }
+    fn end(self) -> Result<(), SerErr> {
+        self.tokens.push(Token::End);
+        Ok(())
     }
 }
 
@@ -1015,6 +1031,47 @@ mod serialize {
                 span(start, start + width);
                 Ok(())
             })
+            .unwrap();
+    }
+
+    fn lines(sku: u16, quantities: &[u16]) {
+        let mut expected = vec![Token::Seq(Some(quantities.len()))];
+        let mut reference_items = Vec::new();
+        let mut items = Vec::new();
+        for (offset, &qty) in (0u16..).zip(quantities) {
+            let sku = sku.wrapping_add(offset);
+            expected.push(Token::Element(json!({"sku": sku, "qty": qty})));
+            items.push(standalone::LineItem { sku, qty });
+            reference_items.push(verin_ref::LineItem { sku, qty });
+        }
+        expected.push(Token::End);
+        let reference = verin_ref::OrderLines::try_new(reference_items).unwrap();
+        let order = standalone::OrderLines::try_new(items).unwrap();
+        for human_readable in [false, true] {
+            assert_eq!(record(&reference, human_readable), expected);
+            assert_eq!(record(&order, human_readable), expected);
+        }
+    }
+
+    #[test]
+    fn order_lines_header_and_items() {
+        let quantities = [10, 20, 30, 40, 50, 60, 70, 80];
+        for n in 1..=8 {
+            lines(1, &quantities[..n]);
+        }
+    }
+
+    #[test]
+    fn order_lines_preserve_quantities() {
+        use proptest::prelude::*;
+        runner()
+            .run(
+                &(any::<u16>(), prop::collection::vec(any::<u16>(), 1..=8)),
+                |(sku, quantities)| {
+                    lines(sku, &quantities);
+                    Ok(())
+                },
+            )
             .unwrap();
     }
 }
