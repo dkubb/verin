@@ -1,0 +1,15 @@
+error[E0080]: evaluation panicked: cannot weaken AtMost<B> to IndexBelow<M>: B must be < M
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin_core::implies::AtMostToIndexGate<5, 4> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/implies.rs
+  |
+  |         assert!(B < M as i128, "cannot weaken AtMost<B> to IndexBelow<M>: B must be < M");
+  |         --------------------------------------------------------------------------------- in this macro invocation
+
+note: erroneous constant encountered
+ --> crates/verin-core/src/kernel/traits.rs
+  |
+  |     let () = G::VALID;
+  |              ^^^^^^^^
