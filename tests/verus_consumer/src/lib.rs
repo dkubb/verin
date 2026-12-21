@@ -4663,4 +4663,15 @@ pub mod deprecated_members {
         legacy: u8,
         live: u8,
     }
+
+    /// Closed set with a deprecated variant.
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Choice {
+        /// The current choice.
+        Live,
+        /// The old choice.
+        #[cfg_attr(all(), deprecated(note = "old"))]
+        Legacy,
+    }
 }
