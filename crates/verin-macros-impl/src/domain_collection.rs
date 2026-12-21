@@ -534,6 +534,7 @@ fn build_distinct_tokens(
     generics: &syn::Generics,
     struct_extra: &[TokenStream],
     elem_ty: &Type,
+    reserved: &std::collections::BTreeSet<String>,
     distinct: &VecDistinct,
     emit: &crate::EmitControls,
     allow_dep: &TokenStream,
@@ -558,19 +559,14 @@ fn build_distinct_tokens(
     match distinct {
         VecDistinct::Ord => quote! { ::verin::Distinct },
         VecDistinct::By { key_fn, wire_key_preserving } => {
-            let mut key_reserved = std::collections::BTreeSet::new();
-            key_reserved.insert(crate::unraw_ident(name));
-            crate::collect_generics_idents(generics, &mut key_reserved);
-            crate::verus_emit::collect_token_idents(quote!(#elem_ty), &mut key_reserved);
-            crate::verus_emit::collect_token_idents(quote!(#key_fn), &mut key_reserved);
             let checker_ident = crate::fresh_hygienic_ident(
                 &format!("__VerinDistinct{}", crate::unraw_ident(name)),
-                &key_reserved,
+                reserved,
             );
             let owner = crate::owner_binding(name, Span::mixed_site());
             let owner_mask = crate::emit_local_masks(&[&owner]);
             let (self_alias_def, self_ref) =
-                crate::emit_generic_self_alias(name, generics, &key_reserved);
+                crate::emit_generic_self_alias(name, generics, reserved);
             let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
             let where_clause = crate::extend_where_clause(base_where, struct_extra);
             let wire_key_impl = if *wire_key_preserving {
@@ -754,6 +750,7 @@ fn expand_vec_domain(
                         generics,
                         &struct_extra,
                         elem_ty,
+                        &reserved,
                         d,
                         emit,
                         &allow_dep,
@@ -798,6 +795,7 @@ fn expand_vec_domain(
                 generics,
                 &struct_extra,
                 elem_ty,
+                &reserved,
                 d,
                 emit,
                 &allow_dep,

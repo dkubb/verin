@@ -6346,3 +6346,30 @@ mod trailing_commas {
         assert!(matches!(make(0, 3), Err(SpanError::Low(_))));
     }
 }
+
+mod distinct_limit_called_like_the_checker {
+    #[allow(non_snake_case)]
+    mod __VerinDistinctBatch {
+        pub const MIN: usize = 1;
+        pub const MAX: usize = 2;
+    }
+
+    const fn key(value: &u8) -> &u8 {
+        value
+    }
+
+    #[verin::domain(
+        len(__VerinDistinctBatch::MIN..=__VerinDistinctBatch::MAX),
+        distinct_by(key)
+    )]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Batch(Vec<u8>);
+
+    #[test]
+    fn keeps_its_value() {
+        assert!(Batch::try_new(vec![1, 2]).is_ok());
+        assert_eq!(Batch::try_new(vec![]), Err(BatchError::Len { actual: 0 }));
+        assert_eq!(Batch::try_new(vec![1, 2, 3]), Err(BatchError::Len { actual: 3 }));
+        assert_eq!(Batch::try_new(vec![1, 1]), Err(BatchError::Duplicate { index: 1 }));
+    }
+}
