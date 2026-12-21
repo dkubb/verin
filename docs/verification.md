@@ -150,6 +150,13 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       `<Alias>::method` for local, non-ASCII, or re-exported type aliases), and
       emit `<Model>Error::spec_err_tag` / `spec_expected_err_tags` unless a
       variant or callback on `<Model>Error` uses those names.
+    - On a `Vec<T>` domain with only a `len` bound, Verus-verified `try_push`
+      requires `T: Clone`, whereas plain Rust does not. Verus forbids mutating
+      in place while the invariant is open because `Vec::push` may unwind, so
+      the verified method checks the length, clones the vector (which may
+      allocate), and pushes onto the clone. Construction and reads require only
+      `T: Value`, so place the `T: Clone` bound on functions that push rather
+      than on the domain type itself.
     - Functions can rely on the type invariants of their arguments without extra
       `requires` clauses; other facts about arguments may still need `requires`.
       (`core::time::Duration` is an opaque `#[verifier::external_body]` type in
