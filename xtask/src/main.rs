@@ -277,7 +277,12 @@ fn parse_justfile_recipe_docs(src: &str) -> Result<Vec<(String, String)>, String
     Ok(recipes)
 }
 
-pub(crate) fn verify_justfile_parity(root: &Path) -> Result<(), String> {
+/// Check that the justfile declares every command recipe with its documented summary.
+///
+/// # Errors
+///
+/// Returns an error if the justfile cannot be read or parsed, or if any recipe differs.
+pub fn verify_justfile_parity(root: &Path) -> Result<(), String> {
     let path = root.join("justfile");
     let src = std::fs::read_to_string(&path)
         .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
@@ -576,7 +581,8 @@ fn dispatch(
     }
 }
 
-fn run_main(
+/// Run the CLI command described by `args`, writing output and diagnostics to `out` and `err_out`.
+pub fn run_main(
     manifest_dir: &Path,
     args: &[String],
     runner: &mut impl CommandRunner,
