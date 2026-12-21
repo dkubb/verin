@@ -6244,3 +6244,17 @@ mod user_transparent_repr {
         assert_eq!(Count::try_new(2).unwrap().into_inner(), 2);
     }
 }
+
+mod value_const_parameter {
+    /// A type sharing the name of the const parameter below.
+    type N = u8;
+
+    #[derive(verin::Value)]
+    struct Packet<'a, T, const N: usize>(&'a [T; N], Option<Box<Self>>);
+
+    #[test]
+    fn is_not_replaced_by_a_type() {
+        fn needs_value<T: verin::Value>() {}
+        needs_value::<Packet<'static, N, 4>>();
+    }
+}

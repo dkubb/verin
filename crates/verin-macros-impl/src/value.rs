@@ -3,12 +3,12 @@
 use std::collections::BTreeSet;
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{ToTokens as _, quote};
 use syn::spanned::Spanned;
 use syn::visit_mut::VisitMut;
 use syn::{
-    Data, DeriveInput, Fields, GenericArgument, PathArguments, Token, Type, parse_quote,
-    punctuated::Punctuated,
+    Data, DeriveInput, Fields, GenericArgument, GenericParam, PathArguments, Token, Type,
+    parse_quote, punctuated::Punctuated,
 };
 
 /// Expand `#[derive(verin::Value)]` for a struct or enum.
@@ -53,7 +53,8 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     }
 
-    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let ty_generics = generic_arguments(&generics);
     let field_checks = if field_tys.is_empty() {
         TokenStream::new()
     } else {
@@ -72,6 +73,21 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         impl #impl_generics ::verin::Value for #name #ty_generics #where_clause {}
         #field_checks
     })
+}
+
+/// Format type arguments for the `impl` target, wrapping const parameters in
+/// `{ N }` so a caller-scope type with the same name cannot shadow them.
+fn generic_arguments(generics: &syn::Generics) -> Option<TokenStream> {
+    let args = generics.params.iter().map(|param| match param {
+        GenericParam::Lifetime(param) => param.lifetime.to_token_stream(),
+        GenericParam::Type(param) => param.ident.to_token_stream(),
+        GenericParam::Const(param) => {
+            let ident = &param.ident;
+            quote!({ #ident })
+        }
+    });
+    let (lt, gt) = (&generics.lt_token, &generics.gt_token);
+    (!generics.params.is_empty()).then(|| quote!(#lt #(#args),* #gt))
 }
 
 fn collect_field_tys<'a>(
@@ -290,10 +306,10 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(named.contains(
-                "impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , N > where [T ; N] : :: verin :: Value { }"
+                "impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , { N } > where [T ; N] : :: verin :: Value { }"
             ));
             assert!(named.contains(
-                "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for S < 'a , T , N > where [T ; N] : :: verin :: Value"
+                "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for S < 'a , T , { N } > where [T ; N] : :: verin :: Value"
             ));
             assert!(named.contains("< & 'a u8 as :: verin :: __private :: AssertValue > :: CHECK"));
             assert!(named.contains("< [T ; N] as :: verin :: __private :: AssertValue > :: CHECK"));
@@ -651,10 +667,10 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 let expected_g = format!(
-                    "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , N > where & 'a [T ; N] : :: verin :: Value {{ }}"
+                    "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , {{ N }} > where & 'a [T ; N] : :: verin :: Value {{ }}"
                 );
                 let expected_check = format!(
-                    "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for {g_name} < 'a , T , N > where & 'a [T ; N] : :: verin :: Value"
+                    "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for {g_name} < 'a , T , {{ N }} > where & 'a [T ; N] : :: verin :: Value"
                 );
                 prop_assert!(g_out.contains(&expected_g));
                 prop_assert!(g_out.contains(&expected_check));
