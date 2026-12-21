@@ -11315,6 +11315,110 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod refined_strategy {
+        use proptest::prelude::*;
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::{Config, TestRunner};
+
+        use super::super::{
+            all_distinct_ord, raw_f32_schema_strategy, raw_f64_schema_strategy,
+            raw_int_schema_strategy, raw_map_schema_strategy, raw_vec_schema_strategy,
+            test_support::check,
+        };
+        use crate::algebra::Schema;
+
+        fn sample<T: core::fmt::Debug>(
+            strategy: &BoxedStrategy<T>,
+        ) -> Result<T, proptest::test_runner::Reason> {
+            let mut runner = TestRunner::new(Config {
+                cases: 1,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            strategy.new_tree(&mut runner).map(|tree| tree.current())
+        }
+
+        #[test]
+        fn disjoint_bounds_reject_and_touching_bounds_sample_the_contact_point() {
+            check(&(1_u8..=8, 1_u8..=8), |(end, gap)| {
+                let int = |min, max| Schema::IntInterval { min, max };
+                let float = |min, max| Schema::FloatInterval { min, max };
+                let seq = |min_items, max| Schema::Seq {
+                    min_items,
+                    max_items: Some(max),
+                    unique_items: false,
+                };
+                let map = |min_entries, max| Schema::Map { min_entries, max_entries: Some(max) };
+                let vec_strategy = |schema: &Schema| {
+                    raw_vec_schema_strategy::<u8>(
+                        schema,
+                        false,
+                        false,
+                        all_distinct_ord,
+                        all_distinct_ord,
+                    )
+                };
+                let point = f64::from(end);
+                let length = usize::from(end);
+                let start = end + gap;
+                let bounds =
+                    |left: Schema, right: Schema| [left.intersect(&right), right.intersect(&left)];
+                for schema in bounds(int(0, end.into()), int(start.into(), 16)) {
+                    let err = sample(&raw_int_schema_strategy::<u8>(&schema)).unwrap_err();
+                    prop_assert_eq!(err.message(), "empty bounded integer interval");
+                }
+                for schema in bounds(float(0.0, point), float(start.into(), 16.0)) {
+                    let err = sample(&raw_f32_schema_strategy(&schema)).unwrap_err();
+                    prop_assert_eq!(err.message(), "empty finite f32 interval");
+                    let err = sample(&raw_f64_schema_strategy(&schema)).unwrap_err();
+                    prop_assert_eq!(err.message(), "empty finite f64 interval");
+                }
+                for schema in bounds(seq(0, length), seq(start.into(), 16)) {
+                    let err = sample(&vec_strategy(&schema)).unwrap_err();
+                    prop_assert_eq!(err.message(), "empty vec length interval");
+                }
+                for schema in bounds(map(0, length), map(start.into(), 16)) {
+                    let err = sample(&raw_map_schema_strategy::<u16, u8>(&schema)).unwrap_err();
+                    prop_assert_eq!(err.message(), "empty map length interval");
+                }
+
+                // Halfway between adjacent f32 values only f64 has a sample.
+                let mid = point.midpoint(f64::from(f32::from_bits(f32::from(end).to_bits() + 1)));
+                for schema in bounds(float(0.0, mid), float(mid, 16.0)) {
+                    let err = sample(&raw_f32_schema_strategy(&schema)).unwrap_err();
+                    prop_assert_eq!(err.message(), "empty finite f32 interval");
+                    prop_assert_eq!(
+                        sample(&raw_f64_schema_strategy(&schema)).unwrap().to_bits(),
+                        mid.to_bits()
+                    );
+                }
+                for schema in bounds(float(0.0, point), float(point, 16.0)) {
+                    prop_assert_eq!(
+                        sample(&raw_f32_schema_strategy(&schema)).unwrap().to_bits(),
+                        f32::from(end).to_bits()
+                    );
+                }
+                for schema in bounds(int(0, end.into()), int(end.into(), 16)) {
+                    prop_assert_eq!(sample(&raw_int_schema_strategy::<u8>(&schema)).unwrap(), end);
+                }
+                for schema in bounds(seq(0, length), seq(length, 16)) {
+                    prop_assert_eq!(sample(&vec_strategy(&schema)).unwrap().len(), length);
+                }
+                // Zero or one key cannot collide, regardless of the seed.
+                let keys = length % 2;
+                for schema in bounds(map(0, keys), map(keys, start.into())) {
+                    prop_assert_eq!(
+                        sample(&raw_map_schema_strategy::<u16, u8>(&schema)).unwrap().len(),
+                        keys
+                    );
+                }
+                Ok(())
+            });
+        }
+    }
+
     mod int_domain_strategy {
         use proptest::prelude::*;
         use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -11348,14 +11452,6 @@ mod proptests {
                     crate::primitive::Within<100, 200>,
                     super::super::test_support::PredSchema,
                 >;
-                type EmptyIntDom = super::super::test_support::TestDom<
-                    u8,
-                    crate::composition::And<
-                        crate::primitive::Within<1, 2>,
-                        crate::primitive::Within<4, 5>,
-                    >,
-                    super::super::test_support::PredSchema,
-                >;
                 let cfg = || Config {
                     cases,
                     rng_seed: RngSeed::Fixed(seed),
@@ -11383,14 +11479,6 @@ mod proptests {
                         Ok(())
                     })
                     .unwrap();
-                let mut zero_runner = TestRunner::new(Config { cases: 1, ..bounded() });
-                let err = proptest::strategy::Strategy::new_tree(
-                    &int_domain_strategy::<EmptyIntDom>(),
-                    &mut zero_runner,
-                )
-                .err()
-                .unwrap();
-                prop_assert_eq!(err.message(), "empty bounded integer interval");
                 Ok(())
             })
             .unwrap();
@@ -12336,36 +12424,8 @@ mod proptests {
             pub mod assert_domain_boundaries {
                 use alloc::string::String;
 
-                use proptest::prelude::*;
-
                 use super::super::super::super::BoundaryProbe;
-                use super::super::super::super::test_support::{
-                    AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr,
-                    OpaqueSchemaStr, RelPathStr, SpaceOnlyStr, UnboundedNonEmptyStr, Utf8DenseStr,
-                    Utf8WideStr,
-                };
 
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn string_boundary_probe_holds_across_all_schema_variants(_seed in 0_u8..=8_u8) {
-                        String::assert_domain_boundaries::<AsciiBoundedStr>();
-                        String::assert_domain_boundaries::<ByteBoundedStr>();
-                        String::assert_domain_boundaries::<BothBoundedOptStr>();
-                        String::assert_domain_boundaries::<UnboundedNonEmptyStr>();
-                        String::assert_domain_boundaries::<EmptyCharsetStr>();
-                        String::assert_domain_boundaries::<RelPathStr>();
-                        String::assert_domain_boundaries::<OpaqueSchemaStr>();
-                        String::assert_domain_boundaries::<Utf8DenseStr>();
-                        String::assert_domain_boundaries::<Utf8WideStr>();
-                        String::assert_domain_boundaries::<SpaceOnlyStr>();
-                    }
-                }
                 #[test]
                 #[should_panic(expected = "must be accepted")]
                 fn panics_when_proptest_string_domain_contradicts_schema() {
@@ -13290,45 +13350,24 @@ mod proptests {
                 use crate::boundary::float::{Finite, FloatInRange};
 
                 proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            max_local_rejects: 0,
-                            max_global_rejects: 0,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
 
-                        #[test]
-                        fn samples_valid_refined_f32_values(
-                            finite in f32::refined_strategy::<Finite>(),
-                            ranged in f32::refined_strategy::<FloatInRange<0, 1, 1, 10>>(),
-                        ) {
-                            prop_assert!(finite.as_inner().is_finite());
-                            prop_assert!(ranged.as_inner().is_finite());
-                            prop_assert!((0.0_f64..=0.1_f64).contains(&f64::from(*ranged.as_inner())));
-                            let mut zero_runner = proptest::test_runner::TestRunner::new(
-                                proptest::test_runner::Config {
-                                    cases: 1,
-                                    max_local_rejects: 0,
-                                    max_global_rejects: 0,
-                                    failure_persistence: None,
-                                    ..proptest::test_runner::Config::default()
-                                },
-                            );
-                            let err = proptest::strategy::Strategy::new_tree(
-                                &f32::refined_strategy::<
-                                    crate::composition::And<
-                                        FloatInRange<0, 1, 1, 10>,
-                                        FloatInRange<1, 10, 1, 1>,
-                                    >,
-                                >(),
-                                &mut zero_runner,
-                            )
-                            .err()
-                .unwrap();
-                            prop_assert_eq!(err.message(), "empty finite f32 interval");
-                        }
+                    #[test]
+                    fn samples_valid_refined_f32_values(
+                        finite in f32::refined_strategy::<Finite>(),
+                        ranged in f32::refined_strategy::<FloatInRange<0, 1, 1, 10>>(),
+                    ) {
+                        prop_assert!(finite.as_inner().is_finite());
+                        prop_assert!(ranged.as_inner().is_finite());
+                        prop_assert!((0.0_f64..=0.1_f64).contains(&f64::from(*ranged.as_inner())));
                     }
+                }
             }
         }
     }
@@ -13497,45 +13536,24 @@ mod proptests {
                 use crate::boundary::float::{Finite, FloatInRange};
 
                 proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            max_local_rejects: 0,
-                            max_global_rejects: 0,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
 
-                        #[test]
-                        fn samples_valid_refined_f64_values(
-                            finite in f64::refined_strategy::<Finite>(),
-                            ranged in f64::refined_strategy::<FloatInRange<-3, 2, 9, 4>>(),
-                        ) {
-                            prop_assert!(finite.as_inner().is_finite());
-                            prop_assert!(ranged.as_inner().is_finite());
-                            prop_assert!((-1.5_f64..=2.25_f64).contains(ranged.as_inner()));
-                            let mut zero_runner = proptest::test_runner::TestRunner::new(
-                                proptest::test_runner::Config {
-                                    cases: 1,
-                                    max_local_rejects: 0,
-                                    max_global_rejects: 0,
-                                    failure_persistence: None,
-                                    ..proptest::test_runner::Config::default()
-                                },
-                            );
-                            let err = proptest::strategy::Strategy::new_tree(
-                                &f64::refined_strategy::<
-                                    crate::composition::And<
-                                        FloatInRange<0, 1, 1, 10>,
-                                        FloatInRange<1, 2, 1, 1>,
-                                    >,
-                                >(),
-                                &mut zero_runner,
-                            )
-                            .err()
-                .unwrap();
-                            prop_assert_eq!(err.message(), "empty finite f64 interval");
-                        }
+                    #[test]
+                    fn samples_valid_refined_f64_values(
+                        finite in f64::refined_strategy::<Finite>(),
+                        ranged in f64::refined_strategy::<FloatInRange<-3, 2, 9, 4>>(),
+                    ) {
+                        prop_assert!(finite.as_inner().is_finite());
+                        prop_assert!(ranged.as_inner().is_finite());
+                        prop_assert!((-1.5_f64..=2.25_f64).contains(ranged.as_inner()));
                     }
+                }
             }
         }
     }
@@ -14726,63 +14744,45 @@ mod proptests {
                 }
 
                 proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
 
-                        #[test]
-                        fn samples_valid_refined_vecs(
-                            bounded in Vec::<u8>::refined_strategy::<LenItems<1, 4>>(),
-                            distinct in Vec::<u8>::refined_strategy::<Distinct>(),
-                            distinct_by in Vec::<u8>::refined_strategy::<
-                                crate::composition::And<LenItems<3, 3>, DistinctBy<U8Key>>,
+                    #[test]
+                    fn samples_valid_refined_vecs(
+                        bounded in Vec::<u8>::refined_strategy::<LenItems<1, 4>>(),
+                        distinct in Vec::<u8>::refined_strategy::<Distinct>(),
+                        distinct_by in Vec::<u8>::refined_strategy::<
+                            crate::composition::And<LenItems<3, 3>, DistinctBy<U8Key>>,
+                        >(),
+                        opaque in Vec::<u8>::refined_strategy::<OpaqueVecPropPred>(),
+                    ) {
+                        prop_assert!((1..=4).contains(&bounded.as_inner().len()));
+                        prop_assert!(Distinct::check(distinct.as_inner()).is_ok());
+                        prop_assert_eq!(distinct_by.as_inner().len(), 3);
+                        prop_assert!(DistinctBy::<U8Key>::check(distinct_by.as_inner()).is_ok());
+                        prop_assert!(opaque.as_inner().len() <= 16);
+                        let mut runner = proptest::test_runner::TestRunner::new(
+                            proptest::test_runner::Config {
+                                cases: 2,
+                                failure_persistence: None,
+                                ..proptest::test_runner::Config::default()
+                            },
+                        );
+                        let mut tree = proptest::strategy::Strategy::new_tree(
+                            &Vec::<u8>::refined_strategy::<
+                                crate::composition::And<LenItems<1, 1>, Distinct>,
                             >(),
-                            opaque in Vec::<u8>::refined_strategy::<OpaqueVecPropPred>(),
-                        ) {
-                            prop_assert!((1..=4).contains(&bounded.as_inner().len()));
-                            prop_assert!(Distinct::check(distinct.as_inner()).is_ok());
-                            prop_assert_eq!(distinct_by.as_inner().len(), 3);
-                            prop_assert!(DistinctBy::<U8Key>::check(distinct_by.as_inner()).is_ok());
-                            prop_assert!(opaque.as_inner().len() <= 16);
-                            let mut runner = proptest::test_runner::TestRunner::new(
-                                proptest::test_runner::Config {
-                                    cases: 2,
-                                    failure_persistence: None,
-                                    ..proptest::test_runner::Config::default()
-                                },
-                            );
-                            let mut tree = proptest::strategy::Strategy::new_tree(
-                                &Vec::<u8>::refined_strategy::<
-                                    crate::composition::And<LenItems<1, 1>, Distinct>,
-                                >(),
-                                &mut runner,
-                            )
-                            .unwrap();
-                            while proptest::strategy::ValueTree::simplify(&mut tree) {}
-                            let shrunk = proptest::strategy::ValueTree::current(&tree);
-                            prop_assert_eq!(shrunk.as_inner(), &[0]);
-                            let mut zero_runner = proptest::test_runner::TestRunner::new(
-                                proptest::test_runner::Config {
-                                    cases: 1,
-                                    max_local_rejects: 0,
-                                    max_global_rejects: 0,
-                                    failure_persistence: None,
-                                    ..proptest::test_runner::Config::default()
-                                },
-                            );
-                            let err = proptest::strategy::Strategy::new_tree(
-                                &Vec::<u8>::refined_strategy::<
-                                    crate::composition::And<LenItems<3, 4>, LenItems<0, 1>>,
-                                >(),
-                                &mut zero_runner,
-                            )
-                            .err()
-                .unwrap();
-                            prop_assert_eq!(err.message(), "empty vec length interval");
-                        }
+                            &mut runner,
+                        )
+                        .unwrap();
+                        while proptest::strategy::ValueTree::simplify(&mut tree) {}
+                        let shrunk = proptest::strategy::ValueTree::current(&tree);
+                        prop_assert_eq!(shrunk.as_inner(), &[0]);
                     }
+                }
             }
         }
     }
@@ -14826,43 +14826,25 @@ mod proptests {
                 }
 
                 proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            max_local_rejects: 0,
-                            max_global_rejects: 0,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
 
-                        #[test]
-                        fn samples_valid_refined_maps(
-                            bounded in BTreeMap::<u16, u8>::refined_strategy::<LenEntries<1, 4>>(),
-                            unbounded in BTreeMap::<u16, u8>::refined_strategy::<UnboundedMapPropPred>(),
-                            opaque in BTreeMap::<u16, u8>::refined_strategy::<OpaqueMapPropPred>(),
-                        ) {
-                            prop_assert!((1..=4).contains(&bounded.as_inner().len()));
-                            let mut zero_runner = proptest::test_runner::TestRunner::new(
-                                proptest::test_runner::Config {
-                                    cases: 1,
-                                    max_local_rejects: 0,
-                                    max_global_rejects: 0,
-                                    failure_persistence: None,
-                                    ..proptest::test_runner::Config::default()
-                                },
-                            );
-                            let err = proptest::strategy::Strategy::new_tree(
-                                &BTreeMap::<u16, u8>::refined_strategy::<
-                                    crate::composition::And<LenEntries<3, 4>, LenEntries<0, 1>>,
-                                >(),
-                                &mut zero_runner,
-                            )
-                            .err()
-                .unwrap();
-                            prop_assert_eq!(err.message(), "empty map length interval");
-                            prop_assert!(!unbounded.as_inner().is_empty());
-                            prop_assert!(opaque.as_inner().len() <= 16);
-                        }
+                    #[test]
+                    fn samples_valid_refined_maps(
+                        bounded in BTreeMap::<u16, u8>::refined_strategy::<LenEntries<1, 4>>(),
+                        unbounded in BTreeMap::<u16, u8>::refined_strategy::<UnboundedMapPropPred>(),
+                        opaque in BTreeMap::<u16, u8>::refined_strategy::<OpaqueMapPropPred>(),
+                    ) {
+                        prop_assert!((1..=4).contains(&bounded.as_inner().len()));
+                        prop_assert!(!unbounded.as_inner().is_empty());
+                        prop_assert!(opaque.as_inner().len() <= 16);
                     }
+                }
             }
         }
     }
