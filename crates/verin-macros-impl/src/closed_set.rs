@@ -265,9 +265,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         quote! {}
     };
 
-    let is_deprecated = crate::has_deprecated_attr(&item_enum.attrs)
-        || item_enum.variants.iter().any(|v| crate::has_deprecated_attr(&v.attrs));
+    let is_deprecated = crate::has_deprecated_attr(&item_enum.attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let variant_allow: TokenStream = item_enum
+        .variants
+        .iter()
+        .map(|variant| crate::parse_util::member_allow(&variant.attrs))
+        .collect();
     let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
     let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
     let arb_impls = crate::wrap_deprecated_allow(is_deprecated, arb_impls);
@@ -282,6 +286,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
 
             #allow_dep
+            #variant_allow
             const _: () = {
                 #anon_traits
                 #verus_masks
@@ -489,6 +494,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         impl ::verin::Value for #name {}
 
         #allow_dep
+        #variant_allow
         const _: () = {
             #local_masks
 
@@ -755,6 +761,21 @@ mod tests {
             assert!(!pub_out.contains("pub open spec fn spec_wire_bytes"));
             assert_eq!(pub_out.matches("pub proof fn __verin_lemma_").count(), 2);
             assert!(pub_out.contains("pub const fn refined_index"));
+
+            let cond_dep = expand(
+                &quote!(),
+                quote!(
+                    pub enum Choice {
+                        Live,
+                        #[cfg_attr(any(), deprecated)]
+                        Old,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(!cond_dep.contains("# [allow (deprecated)]"));
+            assert_eq!(cond_dep.matches("# [cfg_attr (any () , allow (deprecated))]").count(), 2);
 
             let opt_in_out = expand(
                 &quote!(spec_wire_bytes),

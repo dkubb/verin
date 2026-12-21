@@ -15,6 +15,15 @@ pub struct Composite {
     legacy: u8,
 }
 
+#[verin::closed_set]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Live,
+    #[cfg_attr(any(), deprecated)]
+    Old,
+}
+
 fn main() {
     let _ = Composite::new(1).legacy();
+    let _ = Choice::Old;
 }
