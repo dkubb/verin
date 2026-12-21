@@ -1098,6 +1098,27 @@ pub trait VerusStrImpliesPost<Post: VerusStrPred, W>: VerusStrPred {
             Post::spec_str_holds(chars);
 }
 
+impl<const MIN: usize, Post: VerusBytePost>
+    VerusStrImpliesPost<Post, StrImpliesHere> for LenChars<MIN, 0>
+{
+    open spec fn spec_gate() -> bool { true }
+
+    proof fn lemma_implies(chars: Seq<char>) {
+        assert(encode_utf8(chars) =~= Seq::<u8>::empty());
+        Post::lemma_all_bytes_imply_str(chars);
+    }
+}
+
+impl<const MIN: usize, Post: VerusBytePost>
+    VerusStrImpliesPost<Post, StrImpliesHere> for LenBytes<MIN, 0>
+{
+    open spec fn spec_gate() -> bool { true }
+
+    proof fn lemma_implies(chars: Seq<char>) {
+        Post::lemma_all_bytes_imply_str(chars);
+    }
+}
+
 impl<C: VerusCharImplies<Post>, Post: VerusBytePost>
     VerusStrImpliesPost<Post, StrImpliesHere> for EachChar<C>
 {

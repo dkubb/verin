@@ -637,9 +637,9 @@ fn compare_implied_posts(raw: &str) {
     compare!(AsciiDigit, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
     compare!(AsciiByte<b'-'>, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
     compare!(CharLiteral<'!'>, IsTrimmed);
-    compare!(CharLiteral<'é'>, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
+    compare!(CharLiteral<'é'>, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
     compare!(EitherPrintable, IsTrimmed);
-    compare!(EitherChar, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
+    compare!(EitherChar, IsTrimmed, IsAsciiTrimmed, IsAsciiUppercase, IsAsciiLowercase);
 }
 
 #[cfg(test)]

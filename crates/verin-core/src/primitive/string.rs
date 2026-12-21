@@ -567,7 +567,7 @@ impl<const B: u8> CharImplies<IsAsciiLowercase> for AsciiByte<B> {
 }
 
 impl<const C: char> CharImplies<IsTrimmed> for CharLiteral<C> {
-    const GATE: () = assert!(C.is_ascii() && !C.is_ascii_whitespace() && C != '\x0b');
+    const GATE: () = assert!(!C.is_whitespace());
 }
 
 impl<const C: char> CharImplies<IsAsciiTrimmed> for CharLiteral<C> {
@@ -594,7 +594,7 @@ where
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-/// Witness marker selecting the root `EachChar<C>` predicate in [`StrImpliesPost`].
+/// Witness marker selecting the root predicate in [`StrImpliesPost`].
 #[doc(hidden)]
 pub struct StrImpliesHere;
 
@@ -615,7 +615,7 @@ pub struct StrImpliesPair<WL, WR>(PhantomData<fn() -> (WL, WR)>);
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
-    /// Witness marker selecting the root `EachChar<C>` predicate in [`StrImpliesPost`].
+    /// Witness marker selecting the root predicate in [`StrImpliesPost`].
     #[doc(hidden)]
     pub struct StrImpliesHere;
 
@@ -672,6 +672,20 @@ pub trait StrImpliesPost<Post, W>: sealed_implies::SealedImplies<Post, W> {
     /// Compile-time assertion anchor checked by [`Refined::try_new_implied_post`].
     const GATE: ();
 }
+
+// Only the built-in normalization postconditions hold unconditionally on "".
+macro_rules! empty_implies {
+    ($len:ident, $($post:ty),+) => {$(
+        impl<const MIN: usize> sealed_implies::SealedImplies<$post, StrImpliesHere>
+            for $len<MIN, 0> {}
+        impl<const MIN: usize> StrImpliesPost<$post, StrImpliesHere> for $len<MIN, 0> {
+            const GATE: () = ();
+        }
+    )+};
+}
+
+empty_implies!(LenChars, IsTrimmed, IsAsciiTrimmed, IsAsciiLowercase, IsAsciiUppercase);
+empty_implies!(LenBytes, IsTrimmed, IsAsciiTrimmed, IsAsciiLowercase, IsAsciiUppercase);
 
 impl<C, Post> StrImpliesPost<Post, StrImpliesHere> for EachChar<C>
 where
@@ -1363,6 +1377,36 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod try_new_implied_post {
+        use proptest::test_runner::{Config, TestRunner};
+
+        #[test]
+        #[allow(clippy::unwrap_used)]
+        fn trim_gate_agrees_with_str_trim() {
+            let mut runner = TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&proptest::prelude::any::<char>(), |c| {
+                    for ch in [
+                        c, 'é', ' ', '\u{b}', '\u{85}', '\u{a0}', '\u{1680}', '\u{2001}',
+                        '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}',
+                    ] {
+                        assert_eq!(
+                            ch.is_whitespace(),
+                            ch.encode_utf8(&mut [0; 4]).trim().is_empty()
+                        );
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
     mod str {
         mod str_carrier {
             mod as_str {

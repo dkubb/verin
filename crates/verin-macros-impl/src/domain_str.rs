@@ -993,7 +993,7 @@ fn char_atom_implies_post(atom: &CharAtom, post: PostAtomKind) -> bool {
             CharAtom::AsciiLowercase | CharAtom::AsciiDigit | CharAtom::AsciiHexLower,
             PostAtomKind::AsciiLower,
         ) => true,
-        (CharAtom::Literal(c), PostAtomKind::TrimUnicode) => c.is_ascii() && !c.is_whitespace(),
+        (CharAtom::Literal(c), PostAtomKind::TrimUnicode) => !c.is_whitespace(),
         (CharAtom::Literal(c), PostAtomKind::TrimAscii) => !c.is_ascii_whitespace(),
         (CharAtom::Literal(c), PostAtomKind::AsciiUpper) => !c.is_ascii_lowercase(),
         (CharAtom::Literal(c), PostAtomKind::AsciiLower) => !c.is_ascii_uppercase(),
@@ -1005,6 +1005,9 @@ fn single_pred_implies_post(pred: &StrPredSpec, post: PostAtomKind) -> bool {
     match pred {
         StrPredSpec::EachChar(first, rest) => {
             core::iter::once(first).chain(rest).all(|atom| char_atom_implies_post(atom, post))
+        }
+        StrPredSpec::Chars(_, UsizeBound::Lit(0)) | StrPredSpec::Bytes(_, UsizeBound::Lit(0)) => {
+            true
         }
         _ => false,
     }
@@ -1068,8 +1071,16 @@ impl StrPlan {
         let CharAtom::Literal(ch) = atom else {
             return true;
         };
+        let mut checks = core::iter::once(first).chain(&self.rest);
+        // With at most one scalar, its width must be the entire byte length.
+        let single = checks.clone().any(|p| matches!(p, StrPredSpec::Chars(_, UsizeBound::Lit(1))));
         ch.len_utf8() <= self.max_bytes
-            && core::iter::once(first).chain(&self.rest).all(|pred| match pred {
+            && checks.all(|pred| match pred {
+                StrPredSpec::PrintableLine => verin_core::CharSet::PRINTABLE_LINE.contains(*ch),
+                StrPredSpec::Bytes(lo, _) if single => ch.len_utf8() >= lo.lit_value().unwrap_or(0),
+                StrPredSpec::BytesEither(pair) if single => {
+                    [pair.first(), pair.second()].contains(&ch.len_utf8())
+                }
                 StrPredSpec::EachChar(head, tail) => {
                     core::iter::once(head).chain(tail).any(|allowed| match allowed {
                         CharAtom::Literal(c) => c == ch,
@@ -2153,6 +2164,16 @@ fn check_string_errors(n: usize, extra: char) {
         let post = plan_effective_normalizers(&[norm]);
         plan_implied_post_witness(&first, &plan.rest, post.as_ref()).is_some()
     };
+    for zero in [StrPredSpec::chars_lit(0, 0), StrPredSpec::bytes_lit(0, 0)] {
+        assert!(implied(zero, EachChar(Literal(' '), vec![]), StrNorm::Trim));
+    }
+    for ch in ['é', '\u{a0}', '\u{b}', extra] {
+        let only = EachChar(Literal(ch), vec![]);
+        assert_eq!(
+            implied(only, StrPredSpec::chars_lit(1, 1), StrNorm::Trim),
+            ch.encode_utf8(&mut [0; 4]).trim().len() == ch.len_utf8()
+        );
+    }
     for (x, y) in [('a', 'a'), ('a', 'b'), (extra, extra), ('a', extra)] {
         let left = EachChar(Literal('A'), vec![Literal(x)]);
         let right = EachChar(Literal(y), vec![Literal('A')]);
@@ -2172,6 +2193,29 @@ fn check_string_errors(n: usize, extra: char) {
                 .all(|s| s.trim() == s);
             assert_eq!(implied(first, second, StrNorm::Trim), canonical);
         }
+    }
+    for cap in [1, 2] {
+        let chars = StrPredSpec::chars_lit(1, cap);
+        for bytes in [
+            StrPredSpec::bytes_lit(2, 2),
+            StrPredSpec::BytesEither(crate::bounds::DistinctPair::try_new(2, 4).unwrap()),
+        ] {
+            let alphabet = EachChar(Literal('é'), vec![Literal('\u{3000}'), Literal(' ')]);
+            let plan = StrPlan::new(&chars, &[bytes, alphabet], true);
+            let norm = plan_effective_normalizers(&[StrNorm::Trim]);
+            let canonical = ["é", "  ", "éé"]
+                .iter()
+                .filter(|s| s.chars().count() <= cap)
+                .all(|s| s.trim() == *s);
+            assert_eq!(
+                plan_implied_post_witness(&chars, &plan.rest, norm.as_ref()).is_some(),
+                canonical
+            );
+        }
+    }
+    for ch in [' ', '\u{a0}'] {
+        let alphabet = EachChar(Literal('A'), vec![Literal(ch)]);
+        assert_eq!(implied(StrPredSpec::PrintableLine, alphabet, StrNorm::Trim), !ch.is_ascii());
     }
     let digits = EachChar(AsciiDigit, vec![Literal('é')]);
     let subset = EachChar(AsciiDigit, vec![Literal('0'), Literal('\u{a0}')]);
@@ -3083,7 +3127,7 @@ mod tests {
                     vec![StrNorm::Trim],
                     StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
                     vec![],
-                    false,
+                    true,
                 ),
                 (
                     vec![StrNorm::TrimAscii],
@@ -5288,7 +5332,7 @@ mod proptests {
                         vec![StrNorm::Trim],
                         StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
                         vec![],
-                        false,
+                        true,
                     ),
                     (
                         vec![StrNorm::TrimAscii],

@@ -93,8 +93,8 @@ Reach for the smallest tool that expresses your invariant:
     length before a path check drops `Empty`, and `chars(1), bytes(1..=4)` drops
     `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
     views omit `NotNormalized` whenever the macro proves the checks imply
-    normalization (some cases still keep it, such as Unicode `trim` on
-    `chars(0)` or `each_char('é')`).
+    normalization (some cases keep it even when unreachable, such as Unicode
+    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero).
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]`, including generic collection

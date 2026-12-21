@@ -5862,3 +5862,149 @@ mod hidden_bounds {
         }
     }
 }
+
+mod borrowed_normalization {
+    #[verin::domain(
+        normalize(ascii_uppercase),
+        chars(1),
+        each_char('A' | 'a'),
+        each_char('A' | 'b'),
+        borrowed = JointRef
+    )]
+    #[derive(Debug)]
+    struct Joint(String);
+    #[verin::domain(normalize(trim), chars(1), each_char('é'), borrowed = AccentRef)]
+    #[derive(Debug)]
+    struct Accent(String);
+    #[verin::domain(normalize(trim), chars(0), borrowed = ZeroRef)]
+    #[derive(Debug)]
+    struct Zero(String);
+    #[verin::domain(normalize(trim_ascii, ascii_lowercase), bytes(0), borrowed = EmptyRef)]
+    #[derive(Debug)]
+    struct Empty(String);
+    #[verin::domain(normalize(trim), bytes(1), each_char('A' | '\u{a0}'), borrowed = ByteRef)]
+    #[derive(Debug)]
+    struct Byte(String);
+    #[verin::domain(normalize(trim), bytes(1..=2), each_char('A' | '\u{a0}'), borrowed = TwoRef)]
+    #[derive(Debug)]
+    struct Two(String);
+    #[verin::domain(
+        normalize(ascii_uppercase),
+        chars(1),
+        each_char('A' | 'a'),
+        each_char('A' | 'a' | 'b'),
+        borrowed = WideRef
+    )]
+    #[derive(Debug)]
+    struct Wide(String);
+    #[verin::domain(normalize(trim), chars(1), each_char('é' | '\u{a0}'), borrowed = WhiteRef)]
+    #[derive(Debug)]
+    struct White(String);
+    #[verin::domain(normalize(trim), chars(1), bytes(2), each_char('é' | ' '), borrowed = SingleRef)]
+    #[derive(Debug)]
+    struct Single(String);
+    #[verin::domain(normalize(trim), chars(1..=2), bytes(2), each_char('é' | ' '), borrowed = PairRef)]
+    #[derive(Debug)]
+    struct Pair(String);
+    #[verin::domain(
+        normalize(trim),
+        predicate(super::implied_borrowed_normalization_error::StartsWithA),
+        borrowed = OpaqueRef
+    )]
+    #[derive(Debug)]
+    struct Opaque(String);
+    const LIMIT: usize = 1;
+    #[verin::domain(normalize(trim), chars(0..=LIMIT), borrowed = OneRef)]
+    #[derive(Debug)]
+    struct One(String);
+
+    fn check(s: &str) {
+        macro_rules! canonical {
+            ($view:ident, $error:ident, $valid:expr) => {
+                match $view::try_new(s) {
+                    Ok(value) => {
+                        assert!($valid);
+                        assert_eq!(value.as_str(), s);
+                    }
+                    Err($error::Domain(_)) => assert!(!($valid)),
+                }
+            };
+        }
+        canonical!(JointRef, JointRefError, s == "A");
+        canonical!(AccentRef, AccentRefError, s == "é");
+        canonical!(ZeroRef, ZeroRefError, s.is_empty());
+        canonical!(EmptyRef, EmptyRefError, s.is_empty());
+        canonical!(ByteRef, ByteRefError, s == "A");
+        canonical!(SingleRef, SingleRefError, s == "é");
+        assert_eq!(matches!(PairRef::try_new(s), Err(PairRefError::NotNormalized)), s == "  ");
+        assert_eq!(
+            matches!(OpaqueRef::try_new(s), Err(OpaqueRefError::NotNormalized)),
+            s.starts_with('A') && s.trim() != s
+        );
+        assert_eq!(matches!(TwoRef::try_new(s), Err(TwoRefError::NotNormalized)), s == "\u{a0}");
+        assert_eq!(
+            matches!(WhiteRef::try_new(s), Err(WhiteRefError::NotNormalized)),
+            s == "\u{a0}"
+        );
+        assert_eq!(matches!(WideRef::try_new(s), Err(WideRefError::NotNormalized)), s == "a");
+        assert_eq!(
+            matches!(OneRef::try_new(s), Err(OneRefError::NotNormalized)),
+            s.chars().count() <= LIMIT && s.trim() != s
+        );
+    }
+
+    mod tests {
+        mod try_new {
+            use super::super::check;
+
+            #[test]
+            fn every_scalar_and_short_strings() {
+                check("");
+                for c in char::MIN..=char::MAX {
+                    check(c.encode_utf8(&mut [0; 4]));
+                }
+                let alphabet = ['A', 'a', 'b', 'é', ' ', '\u{b}', '\u{a0}', '\u{3000}'];
+                for a in alphabet {
+                    for b in alphabet {
+                        check(&format!("{a}{b}"));
+                    }
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod try_new {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn agrees_with_rust_strings() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(
+                        &proptest::collection::vec(proptest::prelude::any::<char>(), 0..=3),
+                        |chars| {
+                            for s in [
+                                "",
+                                "A",
+                                "a",
+                                "é",
+                                "\u{a0}",
+                                &chars.into_iter().collect::<String>(),
+                            ] {
+                                super::super::check(s);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+    }
+}
