@@ -52,8 +52,14 @@ fn read_source_doc(path: &Path, label: &str) -> Result<SourceDocText, String> {
 }
 
 fn collect_rs_paths(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    collect_rs_entries(fs::read_dir(dir)?)
+}
+
+fn collect_rs_entries(
+    entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut paths = Vec::new();
-    for entry in fs::read_dir(dir)? {
+    for entry in entries {
         let path = entry?.path();
         if path.extension().is_some_and(|ext| ext == "rs") {
             paths.push(path);
@@ -128,6 +134,21 @@ pub fn run(repo_root: &Path, mode: LlmsFullMode) -> Result<(), String> {
 }
 
 #[cfg(test)]
+fn check_entry_error(value: &str) {
+    let dir = crate::cmd::test_support::create_valid_fixture_repo("entry");
+    let examples = dir.path().join("examples");
+    fs::write(examples.join(format!("{value}.txt")), "").unwrap();
+    let entries = fs::read_dir(&examples).unwrap().chain(None);
+    assert_eq!(collect_rs_entries(entries).unwrap(), [examples.join("demo.rs")]);
+    for missing in [examples.join("absent"), examples.join("demo.rs")] {
+        let err = fs::read_dir(&missing).unwrap_err();
+        let expected = err.raw_os_error();
+        let entries = fs::read_dir(&examples).unwrap().chain(Some(Err(err)));
+        assert_eq!(collect_rs_entries(entries).unwrap_err().raw_os_error(), expected);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     mod run {
         use std::fs;
@@ -147,6 +168,11 @@ mod tests {
             fs::write(dir.path().join("examples/01_a.rs"), "fn main() {}\n").unwrap();
             fs::write(dir.path().join("examples/notes.txt"), "ignored\n").unwrap();
             dir
+        }
+
+        #[test]
+        fn entry_error() {
+            crate::llms_full::check_entry_error("demo");
         }
 
         #[test]
@@ -226,6 +252,24 @@ mod proptests {
 
         use super::super::{LlmsFullMode, run};
         use crate::cmd::{TempDirGuard, TempEntryName};
+
+        #[test]
+        fn entry_error() {
+            use proptest::test_runner::{Config, TestRunner};
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("[a-z]{1,12}"), |value| {
+                    crate::llms_full::check_entry_error(&value);
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
