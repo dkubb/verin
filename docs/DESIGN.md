@@ -23,15 +23,17 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     `from_proven`—enforced directly by `rustc` and `xtask/src/verify.rs`.
 1. **Zero `#[coverage(off)]`, zero `unreachable` panic traps.**
     Every primitive predicate has an exact, minimal atomic error type with no
-    unrelated variants. Composed domain types flatten only the reachable
-    failure modes into a flat domain error enum: ranges pinned to a known
-    primitive integer or `Duration` floor/ceiling auto-canonicalize into
-    one-sided `AtMost`/`AtLeast` predicates, and redundant trailing `non_empty`
-    clauses after an earlier non-empty guarantee are pruned. Because proc
-    macros inspect written type syntax rather than resolved aliases, use
-    explicit one-sided bounds (`..=100` or `1..`) on integer type aliases such
-    as `type Octet = u8`. Plain-`rustc` consumers never list `unreachable`
-    error arms and never carry unverified runtime panic obligations.
+    unrelated variants. Domain error enums reflect the checks the macro emits:
+    two-sided ranges pinned at exactly one known primitive integer or `Duration`
+    limit auto-canonicalize into one-sided `AtMost`/`AtLeast` predicates, and
+    redundant trailing `non_empty` clauses after an earlier non-empty guarantee
+    are pruned. Because proc macros inspect written type syntax rather than
+    resolved aliases, use explicit one-sided bounds (`..=100` or `1..`) on
+    integer type aliases such as `type Octet = u8`. For pointer-sized carriers,
+    only the unsigned minimum (`0` for `usize`, `1` for `NonZeroUsize`) is
+    known, and only beside a literal, so write `..=CAP` rather than `0..=CAP`.
+    Error variants can remain for bounds covering the entire carrier,
+    target-dependent limits, and map lengths ruled out by the key type.
 1. **Strict separation of ingress normalization and pure invariants.**
     `Predicate<T>` (`fn check(&T) -> Result<(), Self::Error>`) is always pure,
     always idempotent (`carried == adm`), and order-independent under

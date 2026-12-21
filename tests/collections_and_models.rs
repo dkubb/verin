@@ -3787,3 +3787,72 @@ mod owned_strings {
         }
     }
 }
+
+mod map_length_limits {
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn aliased_map_can_swap_key_and_value_parameters() {
+        type BTreeMap<K, V> = std::collections::BTreeMap<V, K>;
+
+        #[verin::domain(len_entries(0..=2))]
+        #[derive(Debug)]
+        struct Swapped(BTreeMap<bool, u8>);
+
+        let map = BTreeMap::from([(0, true), (1, false), (2, true)]);
+        assert_eq!(map.len(), 3);
+        assert!(matches!(Swapped::try_new(map), Err(SwappedError::Len { actual: 3 })));
+    }
+
+    #[test]
+    fn map_length_errors_remain_when_key_cardinality_fits_range() {
+        #[verin::domain(len_entries(0..=2))]
+        #[derive(Debug)]
+        struct Flags(BTreeMap<bool, bool>);
+        #[verin::model]
+        #[derive(Debug)]
+        struct Record {
+            #[verin(len_entries(0..=2))]
+            flags: BTreeMap<bool, bool>,
+            #[verin(len_entries(0..=1))]
+            single: BTreeMap<bool, bool>,
+        }
+        #[verin::domain(len_entries(0..=1))]
+        #[derive(Debug)]
+        struct Slot(BTreeMap<(), u8>);
+        #[verin::domain(len_entries(0..=0))]
+        #[derive(Debug)]
+        struct Empty(BTreeMap<(), u8>);
+
+        let _ = FlagsError::Len { actual: 3 };
+        let _ = RecordError::Flags(verin::LenError { actual: 3 });
+        let _ = SlotError::Len { actual: 2 };
+        for first in [None, Some(false), Some(true)] {
+            for second in [None, Some(false), Some(true)] {
+                let map = BTreeMap::from_iter(
+                    first.map(|v| (false, v)).into_iter().chain(second.map(|v| (true, v))),
+                );
+                assert!(Flags::try_new(map.clone()).is_ok());
+                let result = Record::try_new(map.clone(), map);
+                if first.is_some() && second.is_some() {
+                    assert!(matches!(
+                        result,
+                        Err(RecordError::Single(verin::LenError { actual: 2 }))
+                    ));
+                } else {
+                    let record = result.unwrap();
+                    assert_eq!(record.flags(), record.single());
+                    assert_eq!(record.flags().get(&false).copied(), first);
+                    assert_eq!(record.flags().get(&true).copied(), second);
+                }
+            }
+        }
+        assert!(Slot::try_new(BTreeMap::new()).is_ok());
+        assert!(Empty::try_new(BTreeMap::new()).is_ok());
+        for value in u8::MIN..=u8::MAX {
+            let map = BTreeMap::from([((), value)]);
+            assert!(Slot::try_new(map.clone()).is_ok());
+            assert!(matches!(Empty::try_new(map), Err(EmptyError::Len { actual: 1 })));
+        }
+    }
+}

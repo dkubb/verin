@@ -909,3 +909,138 @@ fn widen_under_deny() {
     assert_eq!(Single::const_new::<1>().widen().into_inner(), 1);
     assert_eq!(Multi::const_new::<2>().widen::<WideB>().into_inner(), 2);
 }
+
+mod carrier_limits {
+    use core::time::Duration;
+
+    #[verin::domain(0ms..)]
+    #[derive(Debug)]
+    struct Wait(Duration);
+
+    #[verin::domain(..=18446744073709551615999999999ns)]
+    #[derive(Debug)]
+    struct Ceiling(Duration);
+
+    #[verin::domain(1ns..=18446744073709551615999999999ns)]
+    #[derive(Debug)]
+    struct Positive(Duration);
+
+    #[verin::domain(0ms..=18446744073709551615999999999ns)]
+    #[derive(Debug)]
+    struct Whole(Duration);
+
+    #[verin::domain(..=18446744073709551615999999998ns)]
+    #[derive(Debug)]
+    struct Short(Duration);
+
+    #[test]
+    fn duration_full_carrier_bounds_keep_error_variants() {
+        let _ = WaitError::BelowMin { value: Duration::ZERO };
+        let _ = CeilingError::AboveMax { value: Duration::MAX };
+        let _ = WholeError::BelowMin { value: Duration::ZERO };
+        let _ = WholeError::AboveMax { value: Duration::MAX };
+        let tick = Duration::from_nanos(1);
+        for raw in [Duration::ZERO, tick, Duration::MAX.checked_sub(tick).unwrap(), Duration::MAX] {
+            assert_eq!(Wait::try_new(raw).unwrap().into_inner(), raw);
+            assert_eq!(Ceiling::try_new(raw).unwrap().into_inner(), raw);
+            assert_eq!(Whole::try_new(raw).unwrap().into_inner(), raw);
+            assert_eq!(Positive::try_new(raw).is_ok(), raw >= tick);
+            assert_eq!(Short::try_new(raw).is_ok(), raw < Duration::MAX);
+        }
+        let PositiveError::BelowMin { value } = Positive::try_new(Duration::ZERO).unwrap_err();
+        assert_eq!(value, Duration::ZERO);
+        let ShortError::AboveMax { value } = Short::try_new(Duration::MAX).unwrap_err();
+        assert_eq!(value, Duration::MAX);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn pointer_sized_ranges_only_drop_unsigned_literal_floor() {
+        use verin::{AtMost, DomainType, RangeError, Within};
+
+        #[verin::domain(0..=18446744073709551615)]
+        #[derive(Debug)]
+        struct Full(usize);
+        #[verin::domain(1..=18446744073709551615)]
+        #[derive(Debug)]
+        struct Count(usize);
+        #[verin::domain(-9223372036854775808..=0)]
+        #[derive(Debug)]
+        struct NonPositive(isize);
+        #[verin::domain(0..=9223372036854775807)]
+        #[derive(Debug)]
+        struct NonNegative(isize);
+
+        #[verin::model]
+        #[derive(Debug)]
+        struct Limits {
+            #[verin(0..=18446744073709551615)]
+            all: usize,
+            #[verin(1..=18446744073709551615)]
+            count: usize,
+            #[verin(-9223372036854775808..=0)]
+            offset: isize,
+        }
+
+        const CAP: usize = 100;
+        #[verin::domain(0..=CAP)]
+        #[derive(Debug)]
+        struct Named(usize);
+        #[verin::domain(0..=100)]
+        #[derive(Debug)]
+        struct Written(usize);
+
+        fn assert_predicate<P, D: DomainType<Predicate = P>>() {}
+        assert_predicate::<AtMost<{ usize::MAX as i128 }>, Full>();
+        assert_predicate::<Within<0, 100>, Named>();
+        assert_predicate::<AtMost<100>, Written>();
+        assert_predicate::<Within<1, { usize::MAX as i128 }>, Count>();
+        assert_predicate::<Within<{ isize::MIN as i128 }, 0>, NonPositive>();
+        assert_predicate::<Within<0, { isize::MAX as i128 }>, NonNegative>();
+        let _ = LimitsError::All(verin::AboveMax { value: usize::MAX });
+        for n in [0, 1, usize::MAX] {
+            assert!(Full::try_new(n).is_ok());
+            assert_eq!(Count::try_new(n).is_ok(), n > 0);
+        }
+        for n in [isize::MIN, -1, 0, 1, isize::MAX] {
+            assert_eq!(NonPositive::try_new(n).is_ok(), n <= 0);
+            assert_eq!(NonNegative::try_new(n).is_ok(), n >= 0);
+        }
+        let limits = Limits::try_new(usize::MAX, usize::MAX, isize::MIN).unwrap();
+        assert_eq!(*limits.all(), usize::MAX);
+        assert_eq!(*limits.count(), usize::MAX);
+        assert_eq!(*limits.offset(), isize::MIN);
+        assert!(matches!(
+            Limits::try_new(0, 0, 0),
+            Err(LimitsError::Count(RangeError::BelowMin { value: 0 }))
+        ));
+        assert!(matches!(
+            Limits::try_new(0, 1, 1),
+            Err(LimitsError::Offset(RangeError::AboveMax { value: 1 }))
+        ));
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn duration_bounds_match_rust_comparisons() {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+        .run(&(any::<u64>(), 0..1_000_000_000u32), |(seconds, nanos)| {
+            let raw = Duration::new(seconds, nanos);
+            prop_assert_eq!(Wait::try_new(raw).unwrap().into_inner(), raw);
+            prop_assert_eq!(Ceiling::try_new(raw).unwrap().into_inner(), raw);
+            prop_assert_eq!(Positive::try_new(raw).is_ok(), !raw.is_zero());
+            prop_assert_eq!(Short::try_new(raw).is_ok(), raw != Duration::MAX);
+            Ok(())
+        })
+        .unwrap();
+    }
+}

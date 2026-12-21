@@ -6,10 +6,9 @@ A `verin` domain constructor normalizes untrusted input when requested and
 checks the resulting value once at ingress. The kernel wraps a value in
 `#[repr(transparent)]` `Refined<T, P>` once its predicate has been established
 — only the kernel can call `Refined::from_proven` (`pub(in crate::kernel)`).
-Downstream code receives zero-cost domain types with exact, zero-dead-error
-enums for supported predicates and direct primitive spellings, DoS-capped
-`serde`, OpenAPI `schemars` export, constructive `proptest` generators, and
-optional machine-checked Verus proofs.
+Downstream code receives zero-cost domain types with predicate-specific
+error enums, DoS-capped `serde`, OpenAPI `schemars` export, constructive
+`proptest` generators, and optional machine-checked Verus proofs.
 
 ## Design Guarantees
 
@@ -71,14 +70,17 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(1..=MAX_PLACES)]`, `#[verin::domain(index_below(4))]`,
     `widens_to(Target)`, on primitive integers or `core::num::NonZero*` /
     `NonZero<T>` carriers (preserving `Option<Self>` niches and zero-excluding
-    signed schemas/proptests). When exactly one endpoint of a range is a literal
-    equal to the floor or ceiling of a direct primitive or `NonZero*` field
-    type, the macro drops that endpoint so no error variant is dead (e.g.,
-    `0..=100` on `u8` becomes `..=100`). Because proc macros cannot see through
-    type aliases (`type Octet = u8`), write explicit one-sided bounds (`..=100`
-    or `1..`) there. Bounds that exclude no values (`0..`, `..=255`, or
-    `0..=255` on `u8`) keep their error variants even though no value triggers
-    them.
+    signed schemas/proptests). When exactly one endpoint of a two-sided range is
+    a literal equal to a known carrier limit, the macro drops that endpoint
+    (e.g., `0..=100` on `u8` becomes `..=100`). Because proc macros cannot see
+    through type aliases (`type Octet = u8`), write explicit one-sided bounds
+    (`..=100` or `1..`) there. Bounds that exclude no values (`0..`, `..=255`,
+    or `0..=255` on `u8`) keep their error variants even though no value
+    triggers them. For pointer-sized domains and model fields, only the unsigned
+    minimum (`0` for `usize`, `1` for `NonZeroUsize`) is known across targets,
+    and it is dropped only when the other endpoint is a literal; for a named
+    bound, write `..=CAP` rather than `0..=CAP`, and on 64-bit `usize` write
+    `1..` rather than `1..=18446744073709551615` to omit the upper error.
 1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
     total, panic-free lookup tables over every enum variant.
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
@@ -90,7 +92,11 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]`, including generic collection
     domains (`Vec<T>`, `BTreeMap<K, V>`), named `const` bounds, and public
-    `verin::serde_caps` helpers. In-memory `distinct_by` checks need no opt-in
+    `verin::serde_caps` helpers. Duration bounds that exclude no values (`0ms..`
+    or an inclusive ceiling at `Duration::MAX`) keep their error variants, and
+    map domains and model fields keep their length error even when the key type
+    makes failure impossible (e.g., `len_entries(0..=2)` on `bool` keys).
+    In-memory `distinct_by` checks need no opt-in
     even with `serde` enabled; generated codecs require `wire_key_preserving`,
     asserting that equal keys stay equal and distinct keys stay distinct across
     encode/decode under every supported format and feature set.

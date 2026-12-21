@@ -48,16 +48,20 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         domains (e.g., `1..=MAX_PLACES`, `len(0..=MAX_ITEMS)`). When the type
         is verified by Verus, declare referenced `const` bounds inside
         `verin::verus! { pub const MAX: u16 = 256; }` so Z3 can inspect them.
-    - On a direct primitive or `NonZero*` carrier, partial ranges pinning one
-        endpoint to the carrier minimum or maximum (such as `0..=MAX` on `u8`
-        or `1..=MAX` on `NonZeroU8`) auto-canonicalize to `AtMost<MAX>` /
+    - On fixed-width integers and their `NonZero*` forms, partial ranges pinning
+        one endpoint to the carrier limit (such as `0..=MAX` on `u8` or
+        `1..=MAX` on `NonZeroU8`) auto-canonicalize to `AtMost<MAX>` /
         `AtLeast<MIN>` (dropping the unreachable error arm). On `NonZero*`
         domains, `const_new<const N: prim>()` accepts the underlying primitive
         integer and rejects `0` and out-of-range constants at compile time;
         signed `NonZeroI*` ranges spanning `0` emit `not: { const: 0 }` in JSON
-        Schema and sample zero-free in `proptest`. Full-carrier ranges and
-        aliased/opaque carrier spellings keep both endpoints unless written
-        with one-sided syntax (`..=MAX` / `MIN..`).
+        Schema and sample zero-free in `proptest`. Full fixed-width ranges and
+        aliased/opaque carrier spellings keep both endpoints unless written with
+        one-sided syntax (`..=MAX` / `MIN..`). For pointer-sized domains and
+        model fields, the macro recognizes only the unsigned floor (`0` for
+        `usize`, `1` for `NonZeroUsize`), and only beside a literal; use
+        one-sided syntax to omit a target-dependent limit or the floor beside a
+        named bound (`..=CAP`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
         numeric and index `Implies` edges; invalid widenings fail to compile.
         For `Duration` domains (e.g. `RetryBackoff` -> `RequestTimeout` in
@@ -80,12 +84,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     impl, and `error_copy` when a custom predicate error implements
     `Copy + Hash`.
 1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`, `d`) such
-    as `#[verin::domain(250ms..=30s)]`.
+    as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
+    their errors, including `BelowMin` for `0ms..` and `AboveMax` for an
+    inclusive ceiling at `Duration::MAX`.
 1. **Collections:** Use `len(min..=max)` + optional `distinct` /
     `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(min..=max)` on
     `BTreeMap<K, V>`, including generic collection domains such as
     `pub struct BoundedItems<T>(Vec<T>);` and
-    `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. When `min >= 1`,
+    `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. Map domains and model
+    fields keep the length error even when the range covers every possible size
+    (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). When `min >= 1`,
     `.first()` and `.last()` return `&T` without `Option`.
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges

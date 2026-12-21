@@ -5,7 +5,8 @@
 use proc_macro::TokenStream;
 
 /// Define a nominal, zero-cost refined domain type with a private inner field
-/// and an exact, zero-dead-variant error enum.
+/// and a predicate-specific error enum. The macro omits a variant when it can
+/// prove no value triggers it; see the README for cases where a variant stays.
 ///
 /// Place `#[verin::domain(...)]` as the outermost attribute (above any
 /// `#[derive(...)]`) so it can reject invariant-bypassing derives such as
