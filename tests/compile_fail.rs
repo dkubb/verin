@@ -1,6 +1,7 @@
 //! Compile-fail UI tests verifying interior-mutability rejection, phase
 //! separation (`Normalize` vs `Predicate`), and custom diagnostics.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
@@ -56,8 +57,53 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
     paths
 }
 
+fn compiler(get: impl Fn(&'static str) -> Option<OsString>) -> OsString {
+    get("RUSTC").or_else(|| get("CARGO_BUILD_RUSTC")).unwrap_or_else(|| OsString::from("rustc"))
+}
+
 #[test]
-fn compile_fail_guards() {
+fn compiler_precedence() {
+    assert_eq!(compiler(|_| None), "rustc");
+    assert_eq!(
+        compiler(|key| (key == "CARGO_BUILD_RUSTC").then(|| OsString::from("configured"))),
+        "configured"
+    );
+    assert_eq!(compiler(|key| Some(OsString::from(key))), "RUSTC");
+}
+
+#[test]
+fn compile_fail_guards() -> Result<(), String> {
+    // Installed `rust-src` appends stdlib source excerpts to otherwise identical diagnostics.
+    let rustc = compiler(std::env::var_os);
+    let advice =
+        "Select the pinned Rust toolchain without rust-src. Check RUSTC and CARGO_BUILD_RUSTC.";
+    let output = std::process::Command::new(&rustc)
+        .args(["--print", "sysroot"])
+        .output()
+        .map_err(|err| format!("{rustc:?} --print sysroot failed: {err}. {advice}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{rustc:?} --print sysroot failed with {}: {}. {advice}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        ));
+    }
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|err| format!("{rustc:?} returned an invalid sysroot: {err}. {advice}"))?;
+    let sysroot = stdout.lines().next().unwrap_or_default();
+    if sysroot.is_empty() {
+        return Err(format!("{rustc:?} returned an empty sysroot. {advice}"));
+    }
+    let core = PathBuf::from(sysroot).join("lib/rustlib/src/rust/library/core/src/lib.rs");
+    if core.try_exists().map_err(|err| {
+        format!("{rustc:?} (sysroot {sysroot}): cannot inspect {}: {err}. {advice}", core.display())
+    })? {
+        return Err(format!(
+            "UI snapshots require a compiler without rust-src. Found sources for {rustc:?} \
+             in sysroot {sysroot}. Remove rust-src from that toolchain. {advice}"
+        ));
+    }
+
     let t = trybuild::TestCases::new();
     for path in collect_rs_fixtures("tests/ui") {
         t.compile_fail(path);
@@ -65,4 +111,5 @@ fn compile_fail_guards() {
     for path in collect_rs_fixtures("tests/ui/pass") {
         t.pass(path);
     }
+    Ok(())
 }
