@@ -5,7 +5,7 @@
 //! - `LenEntries<MIN, MAX>` reads at most `MAX + 1` entries and rejects duplicate
 //!   keys immediately without buffering tail entries.
 //! - `LenBytes` / `LenChars` / `HttpUrl` / `ClosedSet` reject oversized strings
-//!   before heap allocation.
+//!   handed to them by a deserializer before copying borrowed data.
 //! - `#[verin::model]` rejects unknown, duplicate, missing, and oversized-key fields.
 
 #![cfg(feature = "serde")]

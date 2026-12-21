@@ -28,7 +28,7 @@ Every example is self-contained and follows the same four-part flow:
 | Non-empty unique order line items | [09_order_line_items.rs](09_order_line_items.rs) | `len(1..=64)`, `distinct_by`, `.first()`, `try_push`, `#[verin::model]` |
 | Cross-field date window + form errors | [10_booking_window.rs](10_booking_window.rs) | `#[verin::model]`, `#[verin::check]`, `try_new` vs `try_new_all` |
 | Proof-preserving widening & array indexing | [11_rate_limit_widening.rs](11_rate_limit_widening.rs) | `widens_to(...)`, `index_below(N)`, `get_from` |
-| DoS-capped HTTP JSON ingress | [12_api_payload_dos_caps.rs](12_api_payload_dos_caps.rs) | Pre-alloc / streaming `serde` caps, strict fields |
+| DoS-capped HTTP JSON ingress | [12_api_payload_dos_caps.rs](12_api_payload_dos_caps.rs) | Limits on strings and collections, strict fields |
 | Verified `Schema` algebra & OpenAPI export | [13_schema_and_openapi.rs](13_schema_and_openapi.rs) | `Schema` intersection/empty check + `schemars` `JsonSchema` |
 | Constructive property & boundary testing | [14_proptest_boundaries.rs](14_proptest_boundaries.rs) | `Arbitrary` (works with `trim`), `assert_boundaries`, `prop_total` |
 | Custom domain checksum invariant | [15_custom_iban_check.rs](15_custom_iban_check.rs) | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |

@@ -23,9 +23,11 @@ optional machine-checked Verus proofs.
     and `Mutex` fail to compile.
 - **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
     with compile-time gate checks and zero runtime re-validation.
-- **DoS-capped `serde`:** Streaming caps abort at `MAX + 1` bytes or items
-    before allocating unbounded payloads, and `#[verin::model]` rejects unknown
-    or duplicate keys.
+- **DoS-capped `serde`:** `verin` checks borrowed string lengths before copying
+    and aborts collections at the first excess item or key, while
+    `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
+    as `serde_json` may read and buffer an entire string before handing it to
+    `verin`, enforce an outer request-size limit as well.
 - **Optional Verus formal verification:** Plain `cargo` builds pull zero `vstd`
     and pay zero runtime cost; `cargo verus verify` checks both `verin-core`
     and downstream `#[verin::domain]` + `verin::verus!` proofs.

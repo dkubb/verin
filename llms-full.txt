@@ -28,9 +28,11 @@ optional machine-checked Verus proofs.
     and `Mutex` fail to compile.
 - **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
     with compile-time gate checks and zero runtime re-validation.
-- **DoS-capped `serde`:** Streaming caps abort at `MAX + 1` bytes or items
-    before allocating unbounded payloads, and `#[verin::model]` rejects unknown
-    or duplicate keys.
+- **DoS-capped `serde`:** `verin` checks borrowed string lengths before copying
+    and aborts collections at the first excess item or key, while
+    `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
+    as `serde_json` may read and buffer an entire string before handing it to
+    `verin`, enforce an outer request-size limit as well.
 - **Optional Verus formal verification:** Plain `cargo` builds pull zero `vstd`
     and pay zero runtime cost; `cargo verus verify` checks both `verin-core`
     and downstream `#[verin::domain]` + `verin::verus!` proofs.
@@ -1135,13 +1137,15 @@ fn main() {
 ```rust
 //! `DoS`-capped HTTP JSON ingress (`CreateDeploymentRequest`).
 //!
-//! Least-power choice: bound every string, sequence, and map at the type level
-//! so `serde` enforces pre-allocation and streaming wire caps BEFORE buffering
-//! untrusted payloads — and rejects unknown or duplicate JSON keys by default.
+//! Least-power choice: bound every string, sequence, and map at the type level.
+//! `verin` checks borrowed strings before copying them, aborts collections at
+//! the first excess item or key, and rejects unknown and duplicate fields.
+//! Because `serde_json` can buffer a full string before passing it to `verin`,
+//! also enforce an outer request-size limit.
 
 use std::collections::BTreeMap;
 
-/// Short deployment tag (`1..=16` UTF-8 bytes, pre-allocation capped).
+/// Short deployment tag (`1..=16` UTF-8 bytes).
 #[verin::domain(bytes(1..=16), each_char(ascii_lowercase | ascii_digit | '-'))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReleaseTag(String);
@@ -1160,7 +1164,7 @@ pub struct EnvValue(String);
 ///
 /// With the `serde` feature enabled, `#[verin::model]` generates strict flat
 /// deserialization rejecting unknown, duplicate, and missing fields while
-/// enforcing every field's streaming cap before allocating tail items.
+/// enforcing declared string and collection bounds.
 #[verin::model]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateDeploymentRequest {
@@ -1183,13 +1187,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(req.tag().as_ref(), "v2-4-0");
     assert_eq!(req.regions().len(), 2);
 
-    // Oversized string rejected pre-allocation (> 16 bytes):
+    // Tag exceeds 16 bytes; the data error points to the closing quote of the string:
     let huge_tag = r#"{"tag":"this-release-tag-is-far-too-long","regions":["us-east-1"],"env":{}}"#;
-    assert!(serde_json::from_str::<CreateDeploymentRequest>(huge_tag).is_err());
+    let result = serde_json::from_str::<CreateDeploymentRequest>(huge_tag);
+    assert!(matches!(result, Err(e) if e.is_data() && e.column() == 41));
+
+    // `serde_json` scans the entire string before calling `verin`, so it reports the bad escape:
+    let bad_escape = r#"{"tag":"this-release-tag-is-far-too-long\q"}"#;
+    let result = serde_json::from_str::<CreateDeploymentRequest>(bad_escape);
+    assert!(matches!(result, Err(e) if e.is_syntax()));
 
     // Oversized array aborts immediately on the 4th item without decoding tail items:
     let too_many_regions = r#"{"tag":"v1","regions":["a","b","c","d","e","f"],"env":{}}"#;
     assert!(serde_json::from_str::<CreateDeploymentRequest>(too_many_regions).is_err());
+
+    // Sequence decoding stops at the 4th item, so the invalid escape in the 5th is never parsed:
+    let bad_tail = r#"{"tag":"v1","regions":["a","b","c","d","\q"]}"#;
+    let result = serde_json::from_str::<CreateDeploymentRequest>(bad_tail);
+    assert!(matches!(result, Err(e) if e.is_data() && e.column() == 39));
 
     // Unknown fields are rejected strictly by default:
     let unknown_field = r#"{"tag":"v1","regions":["us-east-1"],"env":{},"admin":true}"#;

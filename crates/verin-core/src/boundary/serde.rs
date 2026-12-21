@@ -1,10 +1,11 @@
 //! `DoS`-capped `serde` integration for [`Refined`] and `#[verin::model]`.
 //!
 //! Every [`DeserializeRule`] implementation **must** declare an explicit
-//! `const CAP_POLICY: CapPolicy` with no default value. String rules reject
-//! oversized payloads before heap allocation, and sequence/map rules abort
-//! streaming at `MAX + 1` items/entries (including duplicate map keys) without
-//! decoding tail input.
+//! `const CAP_POLICY: CapPolicy` with no default value. String rules check
+//! borrowed input length before copying it, though the underlying parser may
+//! already have buffered the string. Sequence and map rules abort streaming at
+//! the first excess item or key (including duplicate map keys) without decoding
+//! tail input.
 
 use alloc::borrow::{Cow, ToOwned};
 use alloc::boxed::Box;
