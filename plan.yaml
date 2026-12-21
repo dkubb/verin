@@ -2866,129 +2866,147 @@ tasks:
 - id: NH-333
   title: '56b7e62a: Fix schemas of `Option` map keys that lose their rules'
   description: 'Reference: 56b7e62a [WIP] Fix schemas of `Option` map keys that lose their rules'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-332
+  evidence: Implemented on main as 0320ad69 (ref 56b7e62a); passed all 10 xtask gates.
 - id: NH-334
   title: '5e3879a1: Fix key schema rules lost beside a `$ref` to `true`'
   description: 'Reference: 5e3879a1 [WIP] Fix key schema rules lost beside a `$ref` to `true`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-333
+  evidence: Implemented on main as 7df8b279 (ref 5e3879a1); passed all 10 xtask gates.
 - id: NH-335
   title: 'e465b73f: Fix panic of bounded_vec_strategy for the greatest length'
   description: 'Reference: e465b73f [WIP] Fix panic of bounded_vec_strategy for the greatest length'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-334
+  evidence: Implemented on main as 83a95264 (ref e465b73f); passed all 10 xtask gates.
 - id: NH-336
   title: '2561e804: Fix the path error that calls `C:notes.txt` absolute'
   description: 'Reference: 2561e804 [WIP] Fix the path error that calls `C:notes.txt` absolute'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-335
+  evidence: Implemented on main as 4ba525a2 (ref 2561e804); passed all 10 xtask gates.
 - id: NH-337
   title: 'bda059bd: Add the limit of the normalization slack to the docs'
   description: 'Reference: bda059bd [WIP] Add the limit of the normalization slack to the docs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-336
+  evidence: Implemented on main as 913a3b64 (ref bda059bd); passed all 10 xtask gates.
 - id: NH-338
   title: '24895fdb: Fix integer endpoints in the range of a `Decimal`'
   description: 'Reference: 24895fdb [WIP] Fix integer endpoints in the range of a `Decimal`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-337
+  evidence: Implemented on main as f3299a03 (ref 24895fdb); passed all 10 xtask gates.
 - id: NH-339
   title: '28cda53e: Fix `#[repr(transparent)]` written on a domain'
   description: 'Reference: 28cda53e [WIP] Fix `#[repr(transparent)]` written on a domain'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-338
+  evidence: Implemented on main as a4b24455 (ref 28cda53e); passed all 10 xtask gates.
 - id: NH-340
   title: 'c2ba5b19: Fix a type that replaces a const parameter in `Value`'
   description: 'Reference: c2ba5b19 [WIP] Fix a type that replaces a const parameter in `Value`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-339
+  evidence: Implemented on main as 3cab2b94 (ref c2ba5b19); passed all 10 xtask gates.
 - id: NH-341
   title: '6bb2885d: Fix `Value` for a type parameter named like its type'
   description: 'Reference: 6bb2885d [WIP] Fix `Value` for a type parameter named like its type'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-340
+  evidence: Implemented on main as 17f751e5 (ref 6bb2885d); passed all 10 xtask gates.
 - id: NH-342
   title: '09404a85: Fix `Value` bounds for a macro call in a field type'
   description: 'Reference: 09404a85 [WIP] Fix `Value` bounds for a macro call in a field type'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-341
+  evidence: Implemented on main as f4a24b24 (ref 09404a85); passed all 10 xtask gates.
 - id: NH-343
   title: '83c96f41: Fix the error for named constants in `bytes(A | B)`'
   description: 'Reference: 83c96f41 [WIP] Fix the error for named constants in `bytes(A | B)`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-342
+  evidence: Implemented on main as a69ffa3f (ref 83c96f41); passed all 10 xtask gates.
 - id: NH-344
   title: '7725f6bf: Fix trailing commas in `#[verin(..)]` and checks'
   description: 'Reference: 7725f6bf [WIP] Fix trailing commas in `#[verin(..)]` and checks'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-343
+  evidence: Implemented on main as fd7fb64b (ref 7725f6bf); passed all 10 xtask gates.
 - id: NH-345
   title: 'b1394581: Fix silently ignored attributes on literal options'
   description: 'Reference: b1394581 [WIP] Fix silently ignored attributes on literal options'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-344
+  evidence: Implemented on main as e3cf0c1d (ref b1394581); passed all 10 xtask gates.
 - id: NH-346
   title: '5d7d8d35: Fix a length limit hidden by the distinct checker'
   description: 'Reference: 5d7d8d35 [WIP] Fix a length limit hidden by the distinct checker'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-345
+  evidence: Implemented on main as 922d69e9 (ref 5d7d8d35); passed all 10 xtask gates.
 - id: NH-347
   title: 'cb5e15a5: Fix `index_below(..)` on a compiler with a narrower `usize`'
   description: 'Reference: cb5e15a5 [WIP] Fix `index_below(..)` on a compiler with a narrower `usize`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-346
+  evidence: Implemented on main as 9641cbc4 (ref cb5e15a5); passed all 10 xtask gates.
 - id: NH-348
   title: 'a9e2fa1a: Fix the docs of `InvalidChar` with two character rules'
   description: 'Reference: a9e2fa1a [WIP] Fix the docs of `InvalidChar` with two character rules'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-347
+  evidence: Implemented on main as 4b8351cb (ref a9e2fa1a); passed all 10 xtask gates.
 - id: NH-349
   title: 'f071eeca: Fix Verus directives hidden by an optional path segment'
   description: 'Reference: f071eeca [WIP] Fix Verus directives hidden by an optional path segment'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-348
+  evidence: Implemented on main as 6491a0ba (ref f071eeca); passed all 10 xtask gates.
 - id: NH-350
   title: '6a508521: Fix linked directories skipped by cargo xtask verify'
   description: 'Reference: 6a508521 [WIP] Fix linked directories skipped by cargo xtask verify'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-349
+  evidence: Implemented on main as 7e3a3bb7 (ref 6a508521); passed all 10 xtask gates.
 - id: NH-351
   title: 'dde11732: Fix coverage(off) accepted by cargo xtask coverage'
   description: 'Reference: dde11732 [WIP] Fix coverage(off) accepted by cargo xtask coverage'
