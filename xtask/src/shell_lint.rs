@@ -618,18 +618,55 @@ fn extract_thin_justfile_recipes(
     blocks
 }
 
+fn unquote(word: &str) -> &str {
+    ['\'', '"']
+        .into_iter()
+        .find_map(|quote| word.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(word)
+}
+
+// Plain `env` receives words verbatim; only tokens after `-S` strip paired quotes.
+fn env_command(args: &str) -> Option<&str> {
+    let mut words = args.split_whitespace();
+    let mut split = false;
+    let mut options = true;
+    loop {
+        let mut word = words.next()?;
+        if options
+            && !split
+            && let Some(attached) = word.strip_prefix("-S")
+        {
+            split = true;
+            if attached.is_empty() {
+                continue;
+            }
+            word = attached;
+        }
+        if split {
+            word = unquote(word);
+        }
+        if word.contains('=') || (options && word == "--") {
+            options = false;
+        } else if options && word == "-u" {
+            words.next()?;
+        } else if !options || !word.starts_with('-') {
+            return Some(word);
+        }
+    }
+}
+
 fn parse_shell_shebang(first_line: &str) -> Option<ShellInterpreter> {
-    let rest = first_line.strip_prefix("#!")?;
-    let mut tokens = rest.split_whitespace();
-    let first = tokens.next()?;
-    let first_base = first.rsplit_once('/').map_or(first, |(_, base)| base);
-    let interp = if first_base == "env" {
-        let cmd = tokens.find(|tok| !tok.starts_with('-') && !tok.contains('='))?;
-        cmd.rsplit_once('/').map_or(cmd, |(_, base)| base)
-    } else {
-        first_base
-    };
+    let rest = first_line.strip_prefix("#!")?.trim_start();
+    let (first, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let mut interp = basename(first);
+    if interp == "env" {
+        interp = basename(env_command(args)?);
+    }
     ShellInterpreter::parse(interp).ok()
+}
+
+fn basename(word: &str) -> &str {
+    word.rsplit_once('/').map_or(word, |(_, base)| base)
 }
 
 fn yaml_get_ci<'a>(
@@ -1147,6 +1184,59 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
 }
 
 #[cfg(test)]
+fn check_env_split(value: &str) {
+    let expected = ShellInterpreter::parse(value).unwrap();
+    for args in [
+        format!("-S {value}"),
+        format!("-S '{value}'"),
+        format!("-S \"{value}\""),
+        format!("-S{value}"),
+        format!("-S -u X {value}"),
+        format!("-S -uX {value}"),
+        format!("X=1 {value}"),
+        format!("-S X=1 Y=2 {value}"),
+        format!("-S X=1 /bin/{value}"),
+        format!("-S -u X '/bin/{value}' -e"),
+        format!("-S '-u' X {value}"),
+        format!("-- {value}"),
+        format!("-S -u X -- Y=1 {value}"),
+        format!("-S \"-uX\" 'X=1' \"{value}\""),
+        format!("-i -S '{value}'"),
+        format!("-u X {value}"),
+    ] {
+        assert_eq!(
+            parse_shell_shebang(&format!("#!/usr/bin/env {args}")),
+            Some(expected),
+            "{args}"
+        );
+    }
+    let quoted = format!("'{value}'");
+    let double_quoted = format!("\"{value}\"");
+    for args in [
+        "",
+        "ruby",
+        &quoted,
+        &double_quoted,
+        "-S '-u' bash ruby",
+        "-S -- -u X bash",
+        "-S X=1 -u NAME bash",
+        "-S X=1 -- bash",
+        "-S 'X=1' -i bash",
+        "X=1 -Sbash",
+        "-- -S bash",
+        "-S -u bash ruby",
+        "-S -u bash",
+        "-S 'bash",
+        "-S ''",
+        "-S ruby bash",
+        "-S -u",
+        "-S",
+    ] {
+        assert_eq!(parse_shell_shebang(&format!("#!/usr/bin/env {args}")), None, "{args}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     mod run {
         use std::fs;
@@ -1195,6 +1285,11 @@ mod tests {
                 stderr: String::new(),
             }));
             r
+        }
+
+        #[test]
+        fn env_split() {
+            crate::shell_lint::check_env_split("bash");
         }
 
         #[test]
@@ -1727,6 +1822,29 @@ mod proptests {
                 stderr: String::new(),
             }));
             r
+        }
+
+        #[test]
+        fn env_split() {
+            use proptest::test_runner::{Config, TestRunner};
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(
+                    &(proptest::sample::select(vec![
+                        "bash", "sh", "dash", "ash", "zsh", "mksh", "ksh",
+                    ])),
+                    |value| {
+                        crate::shell_lint::check_env_split(value);
+                        Ok(())
+                    },
+                )
+                .unwrap();
         }
 
         proptest! {
