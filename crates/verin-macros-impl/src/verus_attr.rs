@@ -2579,10 +2579,8 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
         }
 
         ::verin::__verin_if_verus! {
-            #[allow(unused_imports)]
             use ::verin::__private::vstd::array::ArrayAdditionalSpecFns as _;
 
-            #[allow(unused_imports)]
             use ::verin::__private::vstd::prelude::{
                 SpecAdd as _, SpecEuclideanMod as _, SpecEuclideanOrRealDiv as _, SpecMul as _,
                 SpecOrd as _, SpecSub as _, View as _,
@@ -2754,6 +2752,7 @@ mod tests {
                 }
             };
             let rendered = expand(&input).unwrap().to_string();
+            assert!(!rendered.contains("allow (unused_imports"));
             let (plain_part, verus_part) =
                 rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
             let expected_plain = quote! {
@@ -2874,6 +2873,7 @@ mod tests {
                 }
             };
             let rendered = expand(&input).unwrap().to_string();
+            assert!(!rendered.contains("allow (unused_imports"));
             let (plain_part, verus_part) =
                 rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
             let expected_plain = quote! {
@@ -2966,6 +2966,7 @@ mod tests {
                 fn ret_alias_mut(x: &mut no_unwind) -> &mut no_unwind { x }
             };
             let rendered = expand(&input).unwrap().to_string();
+            assert!(!rendered.contains("allow (unused_imports"));
             let (plain_part, verus_part) =
                 rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
             let expected_plain = quote! {
@@ -3478,6 +3479,7 @@ mod tests {
                 fn eof_for_expr() { for x in xs }
             };
             let rendered = expand(&input).unwrap().to_string();
+            assert!(!rendered.contains("allow (unused_imports"));
             let (plain_part, verus_part) =
                 rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain_part.contains("pub const MAX_ITEMS : usize = { 16 } ;"));
@@ -3648,6 +3650,7 @@ mod tests {
                 }
             };
             let rendered = expand(&input).unwrap().to_string();
+            assert!(!rendered.contains("allow (unused_imports"));
             let (plain_part, verus_part) =
                 rendered.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain_part.contains("pub const extern \"C\" fn abi_const"));
@@ -4675,6 +4678,7 @@ mod proptests {
                     extern fn ext_plain(x: u8) -> u8 { x }
                 };
                 let rendered = expand(&input).unwrap().to_string();
+                prop_assert!(!rendered.contains("allow (unused_imports"));
 
                 let (plain_part, verus_part) =
                     rendered.split_once(":: verin :: __verin_if_verus !").unwrap();

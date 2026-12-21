@@ -437,8 +437,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         }
                     }
 
+                    // Public only inside this anonymous const; Verus erases private free
+                    // proofs to stubs carrying caller-visible `allow(unused_imports)`.
                     /// Auto-generated bijection proof: `spec_member(v.spec_index()) == v`.
-                    proof fn __verin_lemma_index_bijection(#val_var: #name)
+                    pub proof fn __verin_lemma_index_bijection(#val_var: #name)
                         ensures
                             <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_index(#val_var)
                                 < <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_count(),
@@ -449,7 +451,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     }
 
                     /// Auto-generated injectivity proof: distinct variants have distinct wire bytes.
-                    proof fn __verin_lemma_wire_injective(#a_var: #name, #b_var: #name)
+                    pub proof fn __verin_lemma_wire_injective(#a_var: #name, #b_var: #name)
                         requires
                             <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#a_var)
                                 #ext_eq <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#b_var),
@@ -751,6 +753,7 @@ mod tests {
             assert!(pub_out.contains("\"Blue\""));
             assert!(pub_out.contains("open spec fn view"));
             assert!(!pub_out.contains("pub open spec fn spec_wire_bytes"));
+            assert_eq!(pub_out.matches("pub proof fn __verin_lemma_").count(), 2);
             assert!(pub_out.contains("pub const fn refined_index"));
 
             let opt_in_out = expand(
@@ -1500,6 +1503,7 @@ mod proptests {
                 );
                 prop_assert_eq!(same_len_out.matches("assert (__verin_sa [").count(), 1);
                 prop_assert!(same_len_out.contains(&needle));
+                prop_assert_eq!(same_len_out.matches("pub proof fn __verin_lemma_").count(), 2);
                 prop_assert!(!same_len_out.contains("mod __verin_verus_"));
 
                 // Variant literally named `spec_wire_bytes` keeps trait impl and omits inherent impl.
