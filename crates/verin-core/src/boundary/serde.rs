@@ -2534,7 +2534,43 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
                 write!(f, "an array of length {N}")
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                // Select the reader at compile time so large arrays never need
+                // a stack frame for the temporary slots.
+                let read: fn(Self, A) -> _ = const {
+                    if core::mem::size_of::<Option<T>>().saturating_mul(N) <= 256 {
+                        Self::read_inline::<A>
+                    } else {
+                        Self::read_vec::<A>
+                    }
+                };
+                read(self, seq)
+            }
+        }
+
+        impl<T, const N: usize> ArrayVisitor<'_, T, N> {
+            fn read_inline<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[T; N], A::Error>
+            where
+                T: DeserializeLabeled<'de>,
+            {
+                let mut items = [const { None }; N];
+                for (i, slot) in items.iter_mut().enumerate() {
+                    let Some(item) = seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))?
+                    else {
+                        return Err(de::Error::invalid_length(i, &self));
+                    };
+                    *slot = Some(item);
+                }
+                // Every slot was filled, or we returned the first error.
+                Ok(items.map(Option::unwrap))
+            }
+
+            fn read_vec<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[T; N], A::Error>
+            where
+                T: DeserializeLabeled<'de>,
+            {
+                #[cfg(test)]
+                ARRAY_BUFFERS.with(|n| n.set(n.get() + 1));
                 let mut out = Vec::with_capacity(N.min(64));
                 while out.len() < N {
                     match seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))? {
@@ -4310,8 +4346,57 @@ mod test_support {
 }
 
 #[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+std::thread_local! {
+    static ARRAY_BUFFERS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn check_array_buffers(rows: [[u8; 4]; 8]) {
+    use serde::de::value::SeqDeserializer;
+    use test_support::TestErr;
+
+    let label = FieldLabel::Single("rows");
+    let nested = rows.into_iter().map(|r| SeqDeserializer::<_, TestErr>::new(r.into_iter()));
+    ARRAY_BUFFERS.with(|n| n.set(0));
+    let got =
+        <[[u8; 4]; 8]>::deserialize_labeled(SeqDeserializer::<_, TestErr>::new(nested), label)
+            .unwrap();
+    assert_eq!(got, rows);
+    assert_eq!(ARRAY_BUFFERS.with(core::cell::Cell::get), 0);
+
+    let read = |range: core::ops::Range<u16>| SeqDeserializer::<_, TestErr>::new(range);
+    // No bytes in the array, but too many slots for an inline buffer.
+    let huge = <[(); usize::MAX]>::deserialize_labeled(read(0..0), label);
+    assert!(huge.unwrap_err().0.contains("length 0"));
+    assert_eq!(<[u8; 0]>::deserialize_labeled(read(0..0), label).unwrap(), [0u8; 0]);
+    assert!(<[u8; 0]>::deserialize_labeled(read(0..1), label).is_err());
+    assert!(<[u8; 4]>::deserialize_labeled(read(0..3), label).unwrap_err().0.contains("length 3"));
+    assert!(<[u8; 4]>::deserialize_labeled(read(0..5), label).is_err());
+
+    let invalid = SeqDeserializer::<_, TestErr>::new([1u8, 0].into_iter());
+    let error = <[Refined<u8, AtLeast<1>>; 2]>::deserialize_labeled(invalid, label).unwrap_err();
+    assert!(error.0.contains("field `rows`"));
+    assert_eq!(<[u8; 129]>::deserialize_labeled(read(0..129), label).unwrap()[128], 128);
+    assert!(<[u8; 129]>::deserialize_labeled(read(0..128), label).is_err());
+    assert!(<[u8; 4]>::deserialize_labeled(read(253..257), label).is_err());
+    assert!(<[u8; 129]>::deserialize_labeled(read(128..257), label).is_err());
+    assert_eq!(ARRAY_BUFFERS.with(core::cell::Cell::get), 4);
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod deserialize_labeled {
+        #[test]
+        fn avoids_nested_array_buffers() {
+            super::super::check_array_buffers([[1, 2, 3, 4]; 8]);
+        }
+    }
+
     mod str_cap {
         pub mod tightest {
             use super::super::super::StrCap;
@@ -7951,6 +8036,26 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod deserialize_labeled {
+        #[test]
+        fn avoids_nested_array_buffers() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::arbitrary::any::<[[u8; 4]; 8]>(), |rows| {
+                super::super::check_array_buffers(rows);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     mod str_cap {
         pub mod tightest {
             use proptest::prelude::*;
