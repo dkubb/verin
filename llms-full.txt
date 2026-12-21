@@ -161,6 +161,21 @@ Reach for the smallest tool that expresses your invariant:
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
 | `verus` | Optional `vstd` bridge for `cargo verus verify` |
 
+### Dependency Name
+
+Macro expansions emit paths starting with `::verin`, so each target that invokes
+the macros must resolve the crate under the name `verin`. A renamed dependency
+such as `validated = { package = "verin", version = "..." }` does not compile on
+its own; add the following alias to the crate root (and to any test, example, or
+other target that invokes the macros):
+
+```rust,ignore
+extern crate validated as verin;
+```
+
+If another crate re-exports `verin`, add a direct `verin` dependency to your
+crate using a Cargo-compatible version so both crates share the same types.
+
 ### Decimal Wire Formats
 
 With `decimal-serde`, `rust_decimal` owns serialization and its Cargo features
