@@ -849,6 +849,17 @@ mod tests {
         use crate::kernel::Refined;
         use crate::primitive::AtMost;
 
+        #[test]
+        fn numerator_error_precedes_denominator_error() {
+            let large = (1_i128 << 63) + 1;
+            for n in [-large, large] {
+                assert_eq!(
+                    reduce_decimal_to_rational(n, scale(20)),
+                    Err(DecimalRationalError::NumeratorOverflow)
+                );
+            }
+        }
+
         fn scale(n: u32) -> Refined<u32, AtMost<28>> {
             Refined::<u32, AtMost<28>>::const_try_new(n).unwrap()
         }
@@ -1278,6 +1289,29 @@ mod proptests {
         use crate::boundary::float::{DecimalRationalError, reduce_decimal_to_rational};
         use crate::kernel::Refined;
         use crate::primitive::{AtMost, Within};
+
+        #[test]
+        fn reports_numerator_overflow_first_for_coprime_mantissas() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(1_i128..=1_000_000, any::<bool>(), 19_u32..=28), |(k, negative, s)| {
+                let magnitude = (1_i128 << 63) + 10 * k + 1;
+                let n = if negative { -magnitude } else { magnitude };
+                let scale = Refined::<u32, AtMost<28>>::const_try_new(s).unwrap();
+                assert_eq!(
+                    reduce_decimal_to_rational(n, scale),
+                    Err(DecimalRationalError::NumeratorOverflow)
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
