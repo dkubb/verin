@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type, parse_quote};
+use syn::{
+    Data, DeriveInput, Fields, GenericArgument, PathArguments, Token, Type, parse_quote,
+    punctuated::Punctuated,
+};
 
 /// Expand `#[derive(verin::Value)]` for a struct or enum.
 ///
@@ -22,12 +25,13 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut field_tys = Vec::new();
     match &input.data {
         Data::Struct(data) => {
-            collect_field_tys(&data.fields, &mut field_tys, &mut allow_dep);
+            collect_field_tys(&data.fields, &mut field_tys, &mut allow_dep)?;
         }
         Data::Enum(data) => {
             for variant in &data.variants {
+                reject_misplaced_bounds(&variant.attrs)?;
                 allow_dep.extend(crate::parse_util::type_allow(&variant.attrs));
-                collect_field_tys(&variant.fields, &mut field_tys, &mut allow_dep);
+                collect_field_tys(&variant.fields, &mut field_tys, &mut allow_dep)?;
             }
         }
         Data::Union(data) => {
@@ -40,7 +44,8 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 
     let mut generics = input.generics.clone();
     let mut seen = BTreeSet::new();
-    for ty in inferred_bounds(&input, &field_tys) {
+    let bounds = explicit_bounds(&input)?.unwrap_or_else(|| inferred_bounds(&input, &field_tys));
+    for ty in bounds {
         if seen.insert(crate::canonical_type_key(&ty)) {
             generics.make_where_clause().predicates.push(parse_quote!(#ty: ::verin::Value));
         }
@@ -67,11 +72,43 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     })
 }
 
-fn collect_field_tys<'a>(fields: &'a Fields, out: &mut Vec<&'a Type>, allow_dep: &mut TokenStream) {
+fn collect_field_tys<'a>(
+    fields: &'a Fields,
+    out: &mut Vec<&'a Type>,
+    allow_dep: &mut TokenStream,
+) -> syn::Result<()> {
     for field in fields {
+        reject_misplaced_bounds(&field.attrs)?;
         allow_dep.extend(crate::parse_util::type_allow(&field.attrs));
         out.push(&field.ty);
     }
+    Ok(())
+}
+
+fn is_bounds_attr(attr: &syn::Attribute) -> bool {
+    crate::path_is_unraw_ident(attr.path(), "verin_value_bounds")
+}
+
+/// Reject `#[verin_value_bounds(...)]` on fields or enum variants where it has no effect.
+fn reject_misplaced_bounds(attrs: &[syn::Attribute]) -> syn::Result<()> {
+    attrs.iter().find(|attr| is_bounds_attr(attr)).map_or(Ok(()), |attr| {
+        Err(syn::Error::new(
+            attr.span(),
+            "`#[verin_value_bounds(...)]` belongs on the struct or enum, not on a field or variant",
+        ))
+    })
+}
+
+/// Parse explicit `#[verin_value_bounds(...)]` type bounds on the item, if present.
+fn explicit_bounds(input: &DeriveInput) -> syn::Result<Option<Vec<Type>>> {
+    let mut types = None;
+    for attr in &input.attrs {
+        if is_bounds_attr(attr) {
+            let listed = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
+            types.get_or_insert_with(Vec::new).extend(listed);
+        }
+    }
+    Ok(types)
 }
 
 fn inferred_bounds(input: &DeriveInput, fields: &[&Type]) -> Vec<Type> {
@@ -217,6 +254,23 @@ mod tests {
                 quote!(crate::Tree<F, P>),
             ];
             assert_eq!(bounded_types(output), expected.map(|ty| ty.to_string()).into());
+        }
+
+        #[test]
+        fn explicit_bounds_replace_inference_and_keep_field_checks() {
+            let output = expand(quote! {
+                #[verin_value_bounds(T)]
+                struct Tree<T, U>(T, Kids<T>, Tag<U>);
+            })
+            .unwrap();
+            let check = quote!(<Kids<T> as ::verin::__private::AssertValue>::CHECK);
+            assert!(output.to_string().contains(&check.to_string()));
+            assert_eq!(bounded_types(output), ["T".to_owned()].into());
+            let malformed = expand(quote!(
+                #[verin_value_bounds(=)]
+                struct Bad;
+            ));
+            assert!(malformed.is_err());
         }
 
         #[test]
@@ -375,6 +429,33 @@ mod tests {
         }
 
         #[test]
+        fn rejects_listed_bounds_on_fields_or_variants() {
+            for item in [
+                quote!(
+                    struct Token<T>(u8, #[verin_value_bounds(T)] PhantomData<T>);
+                ),
+                quote!(
+                    enum Token<T> {
+                        A,
+                        #[r#verin_value_bounds(T)]
+                        B(T),
+                    }
+                ),
+                quote!(
+                    enum Token<T> {
+                        A {
+                            #[verin_value_bounds()]
+                            value: T,
+                        },
+                    }
+                ),
+            ] {
+                let error = expand(item).unwrap_err().to_string();
+                assert!(error.contains("belongs on the struct or enum"), "{error}");
+            }
+        }
+
+        #[test]
         fn rejects_unions_and_non_type_items() {
             assert!(expand(quote!(union U { a: u8, b: i8 })).is_err());
             assert!(
@@ -473,6 +554,37 @@ mod proptests {
                 Ok(())
             })
             .unwrap();
+        }
+
+        #[test]
+        fn listed_bounds_are_the_only_ones() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let config = Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let picks = || proptest::collection::vec(0usize..4, 0..4);
+            TestRunner::new(config)
+                .run(&(1u16..1000, picks(), picks()), |(suffix, first, second)| {
+                    let name = format_ident!("Tree{suffix}");
+                    let all = [quote!(T), quote!(U::Key), quote!(Vec<U>), quote!(Option<T>)];
+                    let [first, second] =
+                        [first, second].map(|p| p.iter().map(|&i| &all[i]).collect::<Vec<_>>());
+                    let output = expand(quote! {
+                        #[verin_value_bounds(#(#first),*)]
+                        #[verin_value_bounds(#(#second,)*)]
+                        struct #name<T, U: Family>(Kids<T>, Box<(U, Self)>);
+                    })
+                    .unwrap();
+                    let expected = first.iter().chain(&second).map(ToString::to_string).collect();
+                    prop_assert_eq!(bounded_types(output), expected);
+                    Ok(())
+                })
+                .unwrap();
         }
 
         proptest! {

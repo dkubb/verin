@@ -71,8 +71,19 @@ pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// For self-referential types, the derive bounds each largest stored sub-type
 /// off the recursive path (`Self`, `Name`, or `self::Name`) that mentions a
 /// type parameter. Cycles hidden behind `crate::Name`, type aliases, or mutual
-/// recursion are not automatically detected.
-#[proc_macro_derive(Value)]
+/// recursion are not automatically detected; override the inferred bounds with
+/// `#[verin_value_bounds(...)]`:
+///
+/// ```ignore
+/// type Children<T> = Vec<Tree<T>>;
+///
+/// #[derive(verin::Value)]
+/// #[verin_value_bounds(T)]
+/// struct Tree<T>(T, Children<T>);
+/// ```
+///
+/// The list may be empty. Every field is still checked for `verin::Value`.
+#[proc_macro_derive(Value, attributes(verin_value_bounds))]
 pub fn derive_value(input: TokenStream) -> TokenStream {
     verin_macros_impl::value::expand(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)

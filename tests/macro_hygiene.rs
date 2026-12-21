@@ -4307,6 +4307,10 @@ mod serde_imported_reader_isolation {
 #[derive(verin::Value)]
 struct Qualified<T>(T, Vec<self::Qualified<T>>, Vec<Qualified<T>>);
 
+#[derive(verin::Value)]
+#[verin_value_bounds(T)]
+struct Rooted<T>(T, Vec<crate::Rooted<T>>);
+
 mod recursive_value_bounds {
     use core::{cell::Cell, marker::PhantomData as Tag, num::NonZeroU8};
 
@@ -4350,6 +4354,40 @@ mod recursive_value_bounds {
         pub struct Qualified<T>(pub crate::Qualified<T>, pub Vec<Self>);
     }
 
+    type Kids<T> = Vec<Tree<T>>;
+
+    macro_rules! kids {
+        ($ty:ty) => {
+            Vec<$ty>
+        };
+    }
+
+    #[derive(verin::Value)]
+    #[verin_value_bounds()]
+    struct Tagged<T>(Tag<T>, kids!(Tagged<T>));
+
+    #[derive(verin::Value)]
+    #[r#verin_value_bounds(T)]
+    struct Tree<T>(T, Kids<T>);
+
+    #[derive(verin::Value)]
+    #[verin_value_bounds(T)]
+    struct Left<T>(T, Vec<Right<T>>);
+
+    #[derive(verin::Value)]
+    #[verin_value_bounds(T)]
+    struct Right<T>(T, Vec<Left<T>>);
+
+    #[test]
+    fn accepts_listed_bounds_where_cycle_is_hidden() {
+        fn needs_value<T: verin::Value>() {}
+        needs_value::<super::Rooted<u8>>();
+        needs_value::<Tree<u8>>();
+        needs_value::<Tagged<Cell<u8>>>();
+        needs_value::<Left<u8>>();
+        needs_value::<Right<u8>>();
+    }
+
     #[test]
     fn accepts_immutable_recursive_clients() {
         fn needs_value<T: verin::Value>() {}
@@ -4376,10 +4414,15 @@ mod relative_storage {
     #[derive(verin::Value)]
     struct Node<T>(core::marker::PhantomData<(T, Self)>);
 
+    #[derive(verin::Value)]
+    #[verin_value_bounds()]
+    struct Marker<T>(std::marker::PhantomData<(T, Self)>);
+
     #[test]
     fn stored() {
         fn needs_value<T: verin::Value>() {}
         needs_value::<Node<u8>>();
+        needs_value::<Marker<std::cell::Cell<u8>>>();
     }
 }
 
