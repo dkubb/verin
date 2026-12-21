@@ -67,6 +67,14 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// only maps therefore rejects the map it serialized for a model. Requesting a
 /// struct provides `#[serde(flatten)]` with the field names it needs to forward
 /// only the model's own keys to its deserializer.
+///
+/// With `proptest`, length-constrained text mixes lowercase ASCII with
+/// representative UTF-8 widths. `non_empty` samples 1–65 characters.
+/// Explicit text limits use a 65-count window and a light tail through
+/// 65,536 characters when the window ends earlier. Collection maxima
+/// through 64 use the full interval; larger maxima use the first 17 counts.
+/// For selective checks, use `#[verin::model(no_proptest)]` and implement
+/// `Arbitrary` with a strategy that maps known inputs through `try_new`.
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::model::expand(&attr.into(), item.into())

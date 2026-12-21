@@ -1230,15 +1230,32 @@ where
         .boxed()
 }
 
-/// [`bounded_str_strategy`] lifted to any owned text field type (`String`,
-/// `Box<str>`, or `Cow<'static, str>`).
+/// Sample lowercase ASCII and representative UTF-8 for a model field stored as a
+/// `String`, `Box<str>`, or `Cow<str>`.
 pub fn text_field_strategy<T: From<String> + core::fmt::Debug + 'static>(
     min_c: usize,
     max_c: Option<usize>,
     min_b: usize,
     max_b: Option<usize>,
 ) -> BoxedStrategy<T> {
-    bounded_str_strategy(min_c, max_c, min_b, max_b).prop_map(T::from).boxed()
+    let ascii = bounded_str_strategy(min_c, max_c, min_b, max_b);
+    let ceiling = max_c.or(max_b).or(Some(1 + MAX_STR_SAMPLE_SPAN));
+    let charset = CharSet { allow_non_ascii: true, ..CharSet::ASCII_LOWERCASE };
+    let pools = Arc::new(utf8_pools(charset, None, false, StrTrimMode::None));
+    let Some(plan) = str_count_plan(min_c, ceiling, min_b, max_b, &pools) else {
+        return ascii.prop_map(T::from).boxed();
+    };
+
+    // Use the lowercase ASCII sampler for at least half the starts, including
+    // its non_empty upper edge, and shrink only the selected tree.
+    let mut starts = alloc::vec![ascii.clone(), ascii, plan.strategy()];
+    if max_c.is_none() && max_b.is_none() {
+        starts.push(bounded_str_strategy(min_c, ceiling, min_b, max_b));
+    }
+    proptest::sample::select(starts)
+        .prop_ind_flat_map(|strategy| strategy)
+        .prop_map(T::from)
+        .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for ASCII strings

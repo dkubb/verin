@@ -4290,3 +4290,170 @@ mod collection_lengths {
         }
     }
 }
+
+#[cfg(feature = "proptest")]
+mod model_fields {
+    use proptest::arbitrary::any;
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, TestRunner};
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Fields {
+        #[verin(chars(1..=1))]
+        letter: String,
+        #[verin(non_empty)]
+        name: String,
+        #[verin(bytes(4..=4))]
+        code: String,
+        #[verin(chars(0..=66))]
+        text: String,
+        #[verin(bytes(0..=66))]
+        bytes: String,
+    }
+
+    fn runner(cases: u32) -> TestRunner {
+        TestRunner::new(Config {
+            cases,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        widths: [bool; 4],
+        counts: [bool; 4],
+        lengths: [bool; 3],
+        lowercase_ascii_at_17: usize,
+    }
+
+    impl Seen {
+        fn observe(&mut self, value: &Fields) {
+            assert_eq!(value.letter().chars().count(), 1);
+            assert_eq!(value.code().len(), 4);
+            assert!((1..=65).contains(&value.name().chars().count()));
+            assert!(value.text().chars().count() <= 66);
+            assert!(value.bytes().len() <= 66);
+            self.lowercase_ascii_at_17 += usize::from(
+                value.name().len() == 17 && value.name().bytes().all(|b| b.is_ascii_lowercase()),
+            );
+            self.widths[value.letter().len() - 1] = true;
+            self.counts[value.code().chars().count() - 1] = true;
+            self.lengths[0] |= value.name().len() == 18 && value.name().is_ascii();
+            self.lengths[1] |= value.text().len() == 65;
+            self.lengths[2] |= value.bytes().len() == 65;
+        }
+
+        fn verify(&self) {
+            // Half the draws use the lowercase ASCII sampler over 1..=17.
+            assert!(self.lowercase_ascii_at_17 >= 128);
+            assert_eq!(self.widths, [true; 4]);
+            assert_eq!(self.counts, [true; 4]);
+            assert_eq!(self.lengths, [true; 3]);
+        }
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Long {
+        #[verin(chars(1048577..=1048577))]
+        text: String,
+    }
+
+    fn check_long(value: &Long) {
+        assert_eq!(value.text().len(), 1_048_577);
+        assert!(value.text().bytes().all(|b| b.is_ascii_lowercase()));
+    }
+
+    fn check_shrink(rng: &mut TestRunner) {
+        let letter = verin::__private::text_field_strategy::<String>(1, Some(1), 0, None);
+        for _ in 0..128 {
+            let mut tree = letter.new_tree(rng).unwrap();
+            let mut steps = 0;
+            while tree.simplify() {
+                steps += 1;
+            }
+            assert_eq!(tree.current(), "a");
+            assert!(steps <= 5, "{steps}");
+        }
+        let strategy = verin::__private::text_field_strategy::<String>(0, Some(16), 0, None);
+        for _ in 0..128 {
+            let mut tree = strategy.new_tree(rng).unwrap();
+            while !tree.current().is_empty() {
+                assert!(tree.simplify());
+            }
+            assert!(!tree.simplify());
+        }
+    }
+
+    mod tests {
+        mod arbitrary_with {
+            use super::super::*;
+
+            #[test]
+            fn keeps_ascii_only_lengths() {
+                check_long(&any::<Long>().new_tree(&mut runner(1)).unwrap().current());
+            }
+
+            #[test]
+            fn cannot_leave_the_empty_failure() {
+                check_shrink(&mut runner(128));
+            }
+
+            #[test]
+            fn reaches_accepted_fields() {
+                let model = any::<Fields>();
+                let mut rng = runner(4096);
+                let mut seen = Seen::default();
+                for _ in 0..4096 {
+                    seen.observe(&model.new_tree(&mut rng).unwrap().current());
+                }
+                seen.verify();
+            }
+        }
+    }
+
+    mod proptests {
+        mod arbitrary_with {
+            use super::super::*;
+            use std::cell::RefCell;
+
+            #[test]
+            fn samples_ascii_only_lengths() {
+                runner(1)
+                    .run(&any::<Long>(), |value| {
+                        check_long(&value);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+
+            #[test]
+            fn keeps_the_selected_shrink_tree() {
+                runner(4)
+                    .run(&any::<u64>(), |seed| {
+                        let mut config = runner(128).config().clone();
+                        config.rng_seed = proptest::test_runner::RngSeed::Fixed(seed);
+                        check_shrink(&mut TestRunner::new(config));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+
+            #[test]
+            fn samples_the_constructor_domain() {
+                let seen = RefCell::new(Seen::default());
+                runner(4096)
+                    .run(&any::<Fields>(), |value| {
+                        seen.borrow_mut().observe(&value);
+                        Ok(())
+                    })
+                    .unwrap();
+                seen.into_inner().verify();
+            }
+        }
+    }
+}
