@@ -886,6 +886,97 @@ fn boundary_probes_and_constructive_proptest_cover_all_carriers() {
     prop_total(str_domain_strategy::<AnyNonEmpty>(), |s| assert_ne!(s.as_inner(), ""));
 }
 
+#[cfg(feature = "serde")]
+mod discrete_lengths {
+    use serde_json::{Value, json};
+    const MIN: usize = 2;
+    const MAX: usize = 4;
+
+    macro_rules! word {
+        ($name:ident, $($range:tt)+) => {
+            #[verin::domain(bytes(2 | 4), each_char(ascii_lowercase), $($range)+)]
+            #[derive(Debug)]
+            struct $name(String);
+        };
+    }
+
+    word!(Literal, chars(2..=4));
+    word!(Lower, chars(MIN..=4));
+    word!(Upper, chars(2..=MAX));
+    word!(Both, chars(MIN..=MAX));
+    word!(Bytes, bytes(MIN..=MAX));
+    word!(Exact, chars(MAX));
+    word!(ExactBytes, bytes(MAX));
+
+    #[verin::domain(bytes(1 | 3), each_char(ascii_digit), chars(1..=MAX))]
+    #[derive(Debug)]
+    struct Digits(String);
+
+    fn check(n: usize) {
+        macro_rules! compare {
+            ($ty:ty, $letter:literal, $expected:expr) => {
+                let input = $letter.repeat(n);
+                let wire = json!(input);
+                let schema = Value::from(schemars::schema_for!($ty));
+                let typed = serde_json::from_str::<$ty>(&wire.to_string()).is_ok();
+                assert_eq!(typed, $expected);
+                assert_eq!(<$ty>::try_new(input).is_ok(), typed);
+                assert_eq!(
+                    jsonschema::validator_for(&schema).unwrap().is_valid(&wire),
+                    typed,
+                    "{schema}"
+                );
+            };
+        }
+        let allowed = matches!(n, 2 | 4);
+        compare!(Literal, "a", allowed);
+        compare!(Lower, "a", allowed);
+        compare!(Upper, "a", allowed);
+        compare!(Both, "a", allowed);
+        compare!(Bytes, "a", allowed);
+        compare!(Exact, "a", n == 4);
+        compare!(ExactBytes, "a", n == 4);
+        compare!(Digits, "1", matches!(n, 1 | 3));
+    }
+
+    mod tests {
+        mod json_schema {
+            use super::super::*;
+
+            #[test]
+            fn fixed_cases() {
+                for n in 0..=6 {
+                    check(n);
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod json_schema {
+            use super::super::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn generated_cases() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(0usize..=12), |case| {
+                        check(case);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 fn hex_discrete_lengths_path_proptest_and_opt_outs() {
     #[verin::domain(normal_relative_path)]

@@ -1324,6 +1324,7 @@ pub fn expand_string_domain_with_emit(
         }
     };
 
+    #[cfg(feature = "serde")]
     let has_const_len = args.predicates().any(|p| match p {
         StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
             lo.lit_value().is_none() || hi.lit_value().is_none()
@@ -1427,27 +1428,26 @@ pub fn expand_string_domain_with_emit(
         }),
         None => combined_charset,
     };
-    let discrete_ascii_lens: Option<Vec<usize>> =
-        if combined_charset.allow_non_ascii || has_const_len {
-            None
-        } else {
-            bytes_either_lens.as_ref().map(|lens| {
-                lens.iter()
-                    .copied()
-                    .filter(|&len| {
-                        (len == 0 || !combined_charset.is_empty())
-                            && args.predicates().all(|p| match p {
-                                StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
-                                    len >= lo.lit_value().unwrap_or(0)
-                                        && len <= hi.lit_value().unwrap_or(usize::MAX)
-                                }
-                                StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => len >= 1,
-                                _ => true,
-                            })
-                    })
-                    .collect()
-            })
-        };
+    let discrete_ascii_lens: Option<Vec<usize>> = if combined_charset.allow_non_ascii {
+        None
+    } else {
+        bytes_either_lens.as_ref().map(|lens| {
+            lens.iter()
+                .copied()
+                .filter(|&len| {
+                    (len == 0 || !combined_charset.is_empty())
+                        && args.predicates().all(|p| match p {
+                            StrPredSpec::Bytes(lo, hi) | StrPredSpec::Chars(lo, hi) => {
+                                len >= lo.lit_value().unwrap_or(0)
+                                    && len <= hi.lit_value().unwrap_or(usize::MAX)
+                            }
+                            StrPredSpec::NonEmpty | StrPredSpec::NormalRelativePath => len >= 1,
+                            _ => true,
+                        })
+                })
+                .collect()
+        })
+    };
     let schema_impls = emit.schemars.apply(match discrete_ascii_lens.as_deref() {
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
