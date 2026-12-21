@@ -10,8 +10,8 @@ use crate::kernel::{Normalize, Predicate};
 
 /// Disjoint error sum returned by heterogeneous [`And<A, B>`] conjunctions.
 ///
-/// Unlike monolithic error enums, `Either` contains strictly the two operand
-/// error types with zero unreachable variants.
+/// Holds the error of the operand that failed. See [`And`] for cases where one
+/// variant is unreachable because the left operand implies the right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Either<L, R> {
     /// Failure produced by the left predicate.
@@ -43,6 +43,35 @@ impl<L: Error + 'static, R: Error + 'static> Error for Either<L, R> {
 /// Evaluates `A` first, then `B` if `A` succeeds. Both operands must be pure as
 /// required by [`Predicate`]; operand order determines which error is returned
 /// when a value violates both.
+///
+/// When every value accepted by `A` is also accepted by `B`, `Either::Right` is
+/// unreachable. Placing the wider predicate first makes both error variants
+/// reachable:
+///
+/// ```
+/// use verin_core::kernel::Predicate;
+/// use verin_core::{And, AtMost, Either, Within};
+///
+/// fn counts<A: Predicate<u8>, B: Predicate<u8>>() -> (usize, usize, usize) {
+///     let (mut accepted, mut left, mut right) = (0, 0, 0);
+///     for value in 0..=u8::MAX {
+///         match And::<A, B>::check(&value) {
+///             Ok(()) => accepted += 1,
+///             Err(Either::Left(_)) => left += 1,
+///             Err(Either::Right(_)) => right += 1,
+///         }
+///     }
+///     (accepted, left, right)
+/// }
+///
+/// type Narrow = Within<10, 100>;
+/// type Wide = AtMost<150>;
+/// type Overlap = AtMost<80>;
+/// assert_eq!(counts::<Narrow, Wide>(), (91, 165, 0));
+/// assert_eq!(counts::<Wide, Narrow>(), (91, 105, 60));
+/// assert_eq!(counts::<Narrow, Overlap>(), (71, 165, 20));
+/// assert_eq!(counts::<Overlap, Narrow>(), (71, 175, 10));
+/// ```
 pub struct And<A, B>(PhantomData<fn() -> (A, B)>);
 
 impl<A, B> Sealed for And<A, B> {}
