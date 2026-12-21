@@ -1226,14 +1226,12 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #[must_use]
         #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
             Self(const {
-                #[allow(clippy::panic, clippy::cast_lossless)]
                 let #raw_var: #raw_alias = match ::verin::__private::ConstCtor::<#raw_alias>::try_from_i128(
                     #const_param as ::core::primitive::i128,
                 ) {
                     ::core::option::Option::Some(#val_var) => #val_var,
                     ::core::option::Option::None => ::core::panic!(#panic_msg),
                 };
-                #[allow(clippy::panic)]
                 match ::verin::Refined::<#raw_alias, #pred_alias>::const_try_new(#raw_var) {
                     ::core::result::Result::Ok(#val_var) => #val_var,
                     ::core::result::Result::Err(_) => ::core::panic!(#panic_msg),

@@ -368,7 +368,6 @@ pub fn expand_duration_domain_with_emit(
     let carrier_check = quote! {
         const _: () = {
             #allow_dep
-            #[allow(clippy::implicit_return)]
             const _: fn(::core::time::Duration) -> #inner_ty = {
                 #val_mask
                 #identity_closure
@@ -411,7 +410,6 @@ pub fn expand_duration_domain_with_emit(
                 #[must_use]
                 #vis const fn const_from_secs<const SECS: ::core::primitive::u64>() -> Self {
                     Self(const {
-                        #[allow(clippy::panic)]
                         match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
                             ::core::time::Duration::from_secs(SECS),
                         ) {
@@ -428,7 +426,6 @@ pub fn expand_duration_domain_with_emit(
                 #[must_use]
                 #vis const fn const_from_millis<const MS: ::core::primitive::u64>() -> Self {
                     Self(const {
-                        #[allow(clippy::panic)]
                         match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
                             ::core::time::Duration::from_millis(MS),
                         ) {
@@ -445,7 +442,6 @@ pub fn expand_duration_domain_with_emit(
                 #[must_use]
                 #vis const fn const_from_nanos<const NANOS: ::core::primitive::u64>() -> Self {
                     Self(const {
-                        #[allow(clippy::panic)]
                         match ::verin::Refined::<::core::time::Duration, #pred_ty>::const_try_new(
                             ::core::time::Duration::from_nanos(NANOS),
                         ) {

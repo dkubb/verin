@@ -6504,3 +6504,61 @@ mod domain_allows_deprecated_field_type {
         assert!(Entries::try_new(BTreeMap::from([(1, 2)])).is_ok());
     }
 }
+
+/// Rust rejects `#[allow(lint)]` inside a `#[forbid(lint)]` scope; Clippy
+/// verifies that none of these five lints are allowed by macro expansions.
+#[forbid(
+    clippy::cast_lossless,
+    clippy::cast_possible_wrap,
+    clippy::implicit_return,
+    clippy::new_without_default,
+    clippy::panic
+)]
+mod forbidden_clippy_lints {
+    const MAX_BYTE: u8 = 3;
+    const MAX_SIZE: usize = 3;
+    const MAX_SIGNED: i64 = 3;
+
+    #[verin::domain(1..=3, const_param(u8))]
+    #[derive(Debug)]
+    struct Level(u8);
+
+    #[verin::domain(..=MAX_BYTE)]
+    #[derive(Debug)]
+    struct NamedByte(u8);
+
+    #[verin::domain(1..=MAX_SIZE)]
+    #[derive(Debug)]
+    struct NamedSize(usize);
+
+    #[verin::domain(..=MAX_SIGNED)]
+    #[derive(Debug)]
+    struct NamedSigned(i64);
+
+    #[verin::domain(1ms..=3ms)]
+    #[derive(Debug)]
+    struct Delay(core::time::Duration);
+
+    #[verin::domain(bytes(1..=3), borrowed = TextRef)]
+    #[derive(Debug)]
+    struct Text(String);
+
+    #[verin::model]
+    #[derive(Debug)]
+    struct Pair {
+        level: Level,
+        delay: Delay,
+    }
+
+    #[test]
+    fn domains_and_models_compile() {
+        assert!(NamedByte::try_new(4).is_err());
+        assert!(NamedSize::try_new(4).is_err());
+        assert!(NamedSigned::try_new(4).is_err());
+        assert!(Text::try_new("a".to_owned()).is_ok());
+        assert!(TextRef::try_new("a").is_ok());
+        let pair = Pair::new(Level::const_new::<3>(), Delay::const_from_millis::<3>());
+        assert_eq!(*pair.level().as_inner(), 3);
+        assert_eq!(pair.delay().as_inner().as_millis(), 3);
+    }
+}

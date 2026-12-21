@@ -90,7 +90,6 @@ impl IntBound {
             Self::Const(path) => {
                 let resolved = crate::replace_self_tokens(quote!(#path), owner);
                 quote! {
-                    #[allow(clippy::cast_lossless, clippy::cast_possible_wrap)]
                     const _: () = ::verin::__private::assert_int_bound(
                         #resolved,
                         #resolved as ::core::primitive::i128,

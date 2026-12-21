@@ -1491,7 +1491,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                             /// already carry their own domain invariants.
                             #[inline]
                             #[must_use]
-                            #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+                            #[allow(clippy::too_many_arguments)]
                             #field_allow
                             #vis const fn new(#(#arg_idents: #field_tys),*) -> Self {
                                 Self {

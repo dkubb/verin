@@ -2003,7 +2003,6 @@ pub fn expand_string_domain_with_emit(
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_v| __verin_v };
     let carrier_check = quote! {
         #allow_dep
-        #[allow(clippy::implicit_return)]
         const _: fn(::verin::__private::String) -> #inner_ty = {
             #v_mask
             #identity_closure
