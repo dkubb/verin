@@ -5308,3 +5308,46 @@ mod string_error_reachability {
         }
     }
 }
+
+mod proptests {
+    mod str_domain_strategy {
+        use proptest::test_runner::{Config, TestRunner};
+        use verin::testing::str_domain_strategy;
+
+        #[verin::domain(chars(1), bytes(2), each_char('é'))]
+        #[derive(Debug)]
+        struct Accent(String);
+
+        #[verin::domain(normal_relative_path, chars(3), bytes(3), each_char('.'))]
+        #[derive(Debug)]
+        struct Dots(String);
+
+        #[verin::domain(normal_relative_path, chars(1), bytes(1), each_char(':'))]
+        #[derive(Debug)]
+        struct Colon(String);
+
+        #[test]
+        fn samples_singletons_without_automatic_arbitrary() {
+            let strategy = (
+                str_domain_strategy::<Accent>(),
+                str_domain_strategy::<Dots>(),
+                str_domain_strategy::<Colon>(),
+            );
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&strategy, |(accent, dots, colon)| {
+                    assert_eq!(accent.as_str(), "é");
+                    assert_eq!(dots.as_str(), "...");
+                    assert_eq!(colon.as_str(), ":");
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+}

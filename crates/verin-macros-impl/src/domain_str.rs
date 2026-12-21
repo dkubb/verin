@@ -2694,12 +2694,13 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::Literal(':'), vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: true,
+                    no_proptest: false,
                     error_copy: false,
                 },
             )
             .to_string();
             assert!(!colon_path.contains("compile_error"));
+            assert!(!colon_path.contains("Arbitrary for ColonPath"));
 
             let disjoint_either = expand_string_domain(
                 &vis,
