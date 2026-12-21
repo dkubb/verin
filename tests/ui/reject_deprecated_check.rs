@@ -47,4 +47,20 @@ impl Inactive {
     }
 }
 
+#[verin::model]
+#[verin::check(Order, "must rise", exec = Self::rises)]
+#[derive(Debug, Clone, Copy)]
+pub struct Allowed {
+    #[allow(deprecated)]
+    low: u8,
+    high: u8,
+}
+
+impl Allowed {
+    #[deprecated(note = "beside an allowance")]
+    const fn rises(low: &u8, high: &u8) -> bool {
+        *low < *high
+    }
+}
+
 fn main() {}

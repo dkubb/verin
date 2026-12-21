@@ -21,3 +21,9 @@ error: use of deprecated associated function `Inactive::rises`: beside an inacti
    |
 35 | #[verin::check(Order, "must rise", exec = Self::rises)]
    |                                                 ^^^^^
+
+error: use of deprecated associated function `Allowed::rises`: beside an allowance
+  --> tests/ui/reject_deprecated_check.rs:51:49
+   |
+51 | #[verin::check(Order, "must rise", exec = Self::rises)]
+   |                                                 ^^^^^

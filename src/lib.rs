@@ -158,8 +158,8 @@ pub mod __private {
     #[cfg(all(feature = "proptest", feature = "url"))]
     pub use verin_core::http_url_strategy;
     pub use verin_core::kernel::{
-        AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor, Gate, Implies, ModelSeal,
-        SelfRefModelSeal, force_gate, validate_candidate,
+        AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor, Gate, Implies, ModelCheck,
+        ModelSeal, SelfRefModelSeal, field_needs_drop, force_gate, validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,
@@ -177,9 +177,10 @@ pub mod __private {
     #[cfg(feature = "serde")]
     pub use verin_core::{
         CapPolicy, DeserializeLabeled, FieldLabel, Labeled, LabeledRefinedFieldSeed, MapValuePath,
-        Plain, PlainDispatch, RefinedFieldSeed, SpecDispatch, StrCap, StrLenCap, TupleElem,
-        TupleSeeds, deserialize_capped_map, deserialize_capped_map_with_seeds,
-        deserialize_capped_string, deserialize_capped_string_with_label, deserialize_capped_vec,
+        Plain, PlainDispatch, RefinedFieldSeed, RefinedMapSeed, RefinedSeqSeed, SpecDispatch,
+        StrCap, StrLenCap, TupleElem, TupleSeeds, deserialize_capped_map,
+        deserialize_capped_map_with_seeds, deserialize_capped_string,
+        deserialize_capped_string_with_label, deserialize_capped_vec,
         deserialize_capped_vec_with_seed, deserialize_map_with_policy_and_seeds,
         deserialize_normalized_str, deserialize_vec_with_policy_and_seed,
         deserialize_vec_with_seed,
@@ -201,7 +202,8 @@ pub mod __private {
     #[cfg(feature = "schemars")]
     pub use verin_core::{
         date_field_schemars, decimal_domain_schemars, domain_seq_schemars,
-        duration_domain_schemars, extended_date_field_schemars, float_domain_schemars,
+        duration_domain_schemars, extended_date_field_schemars, field_map_schemars,
+        field_rule_schemars, field_schemars, field_seq_schemars, float_domain_schemars,
         http_url_schemars, model_map_schemars, model_map_schemars_for, model_object_schemars,
         model_schema_guarded, model_seq_schemars, schema_to_schemars,
         singleton_date_field_schemars, str_discrete_lens_schemars, type_schema_id,

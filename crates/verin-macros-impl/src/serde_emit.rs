@@ -412,11 +412,11 @@ pub(crate) fn emit_refined_serde_with_generics(
     let pred_alias = crate::fresh_hygienic_ident("__VerinSerdePred", &reserved);
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let mut used_lifetimes = std::collections::BTreeSet::new();
-    crate::collect_lifetime_idents(
+    crate::parse_util::collect_lifetime_idents(
         quote!(#generics #base_where #inner_ty #pred_ty #(#struct_extra_where)*),
         &mut used_lifetimes,
     );
-    let de_lt = crate::fresh_lifetime("de", &used_lifetimes);
+    let de_lt = crate::parse_util::fresh_lifetime("de", &used_lifetimes);
     let mut de_generics = clean_impl_generics(generics);
     let mut de_params: syn::punctuated::Punctuated<syn::GenericParam, syn::Token![,]> =
         syn::punctuated::Punctuated::new();
@@ -848,7 +848,7 @@ pub fn emit_model_serde(
     let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
     let hr_var = crate::fresh_hygienic_ident("__verin_human_readable", &reserved);
     let label_var = crate::fresh_hygienic_ident("__verin_label", &reserved);
-    let dispatch_var = crate::fresh_hygienic_ident("__verin_dispatch", &reserved);
+    let model_var = crate::fresh_hygienic_ident("__verin_model", &reserved);
 
     let struct_name_str = crate::unraw_ident(name);
     let field_count = fields.len();
@@ -856,208 +856,49 @@ pub fn emit_model_serde(
     let local_idents: Vec<Ident> = (0..fields.len())
         .map(|idx| crate::fresh_hygienic_ident(&format!("__verin_field_{idx}"), &reserved))
         .collect();
-    let ty_aliases: Vec<Ident> = (0..fields.len())
-        .map(|idx| crate::fresh_hygienic_ident(&format!("__VerinFieldTy{idx}"), &reserved))
-        .collect();
-    let pred_aliases: Vec<Option<Ident>> = fields
+    // Infer every field type through a getter closure instead of repeating the
+    // written type so macro-expanded field types cannot resolve to generated names.
+    // All helper calls use UFCS paths or indexing so imported traits cannot shadow them.
+    let dispatch = quote! { ::verin::__private::SpecDispatch };
+    let seeds: Vec<TokenStream> = fields
         .iter()
-        .enumerate()
-        .map(|(idx, f)| {
-            f.reader
-                .map(|_| crate::fresh_hygienic_ident(&format!("__VerinFieldPred{idx}"), &reserved))
-        })
-        .collect();
-    let seed_idents: Vec<Option<Ident>> = fields
-        .iter()
-        .enumerate()
-        .map(|(idx, f)| {
-            (!matches!(f.reader, Some(RefinedReader::Rule(_))))
-                .then(|| crate::fresh_hygienic_ident(&format!("__VerinFieldSeed{idx}"), &reserved))
-        })
-        .collect();
-    let mut outer_type_defs = Vec::with_capacity(fields.len() * 2);
-    for (idx, f) in fields.iter().enumerate() {
-        let ty_alias = &ty_aliases[idx];
-        let ty = &f.ty;
-        outer_type_defs.push(quote! { type #ty_alias = #ty; });
-        if let (Some(pred_alias), Some(reader)) = (&pred_aliases[idx], f.reader) {
-            let pred_ty = reader.predicate();
-            outer_type_defs.push(quote! { type #pred_alias = #pred_ty; });
-        }
-    }
-    let item_de_ty = crate::fresh_hygienic_ident("__VerinItemDe", &reserved);
-    let field_seed_defs: Vec<TokenStream> = fields
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, f)| {
-            let seed_ident = seed_idents[idx].as_ref()?;
-            let ty = &ty_aliases[idx];
-            match (&pred_aliases[idx], f.reader) {
-                (Some(pred), Some(RefinedReader::Sequence(_))) => {
-                    let elem_alias =
-                        crate::fresh_hygienic_ident(&format!("__VerinFieldElem{idx}"), &reserved);
-                    let elem_seed =
-                        crate::fresh_hygienic_ident(&format!("__VerinElemSeed{idx}"), &reserved);
-                    let elem_seed_def = emit_copy_dispatch_seed(
-                        &elem_seed,
-                        &elem_alias,
-                        &item_de_ty,
-                        &deserializer,
-                        &dispatch_var,
-                    );
-                    Some(quote! {
-                        struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
-                        impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de>
-                            for #seed_ident<'_>
-                        {
-                            type Value = #ty;
-
-                            #[inline]
-                            fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
-                                self,
-                                #deserializer: #key_de_ty,
-                            ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
-                                type #elem_alias = <#ty as ::verin::__private::SeqCarrier>::Elem;
-                                #elem_seed_def
-                                let #val_var = ::verin::__private::deserialize_vec_with_policy_and_seed(
-                                    #deserializer,
-                                    <#pred as ::verin::DeserializeRule<'de, #ty>>::CAP_POLICY,
-                                    self.0,
-                                    #elem_seed(self.0),
-                                )?;
-                                ::core::result::Result::map_err(
-                                    ::core::result::Result::map(
-                                        ::verin::Refined::<#ty, #pred>::try_new(#val_var),
-                                        ::verin::Refined::into_inner,
-                                    ),
-                                    |#err_var| {
-                                        ::verin::__private::FieldLabel::format_err(
-                                            self.0,
-                                            ::core::format_args!("{:?}", #err_var),
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    })
-                }
-                (Some(pred), Some(RefinedReader::Map(_))) => {
-                    let k_alias =
-                        crate::fresh_hygienic_ident(&format!("__VerinFieldKey{idx}"), &reserved);
-                    let v_alias =
-                        crate::fresh_hygienic_ident(&format!("__VerinFieldVal{idx}"), &reserved);
-                    let k_seed =
-                        crate::fresh_hygienic_ident(&format!("__VerinKeySeed{idx}"), &reserved);
-                    let v_seed =
-                        crate::fresh_hygienic_ident(&format!("__VerinValSeed{idx}"), &reserved);
-                    let k_seed_def = emit_copy_dispatch_seed(
-                        &k_seed,
-                        &k_alias,
-                        &item_de_ty,
-                        &deserializer,
-                        &dispatch_var,
-                    );
-                    let v_seed_def = emit_copy_dispatch_seed(
-                        &v_seed,
-                        &v_alias,
-                        &item_de_ty,
-                        &deserializer,
-                        &dispatch_var,
-                    );
-                    Some(quote! {
-                        struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
-                        impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de>
-                            for #seed_ident<'_>
-                        {
-                            type Value = #ty;
-
-                            #[inline]
-                            fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
-                                self,
-                                #deserializer: #key_de_ty,
-                            ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
-                                type #k_alias = <#ty as ::verin::__private::MapCarrier>::Key;
-                                type #v_alias = <#ty as ::verin::__private::MapCarrier>::Value;
-                                #k_seed_def
-                                #v_seed_def
-                                let #val_var = ::verin::__private::deserialize_map_with_policy_and_seeds(
-                                    #deserializer,
-                                    <#pred as ::verin::DeserializeRule<'de, #ty>>::CAP_POLICY,
-                                    self.0,
-                                    #k_seed(self.0),
-                                    #v_seed(self.0),
-                                )?;
-                                ::core::result::Result::map_err(
-                                    ::core::result::Result::map(
-                                        ::verin::Refined::<#ty, #pred>::try_new(#val_var),
-                                        ::verin::Refined::into_inner,
-                                    ),
-                                    |#err_var| {
-                                        ::verin::__private::FieldLabel::format_err(
-                                            self.0,
-                                            ::core::format_args!("{:?}", #err_var),
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    })
-                }
-                _ => {
+        .map(|f| {
+            let ident = f.ident;
+            let key = crate::unraw_ident(ident);
+            let label = quote! { ::verin::__private::FieldLabel::child(&self.label, #key) };
+            let field = quote! {
+                #dispatch::<'de, _>::of_field(|#model_var: &#name| &#model_var.#ident)
+            };
+            match f.reader {
+                Some(RefinedReader::Rule(pred)) => quote! {
+                    ::verin::__private::LabeledRefinedFieldSeed::<_, #pred>::with_field_label(#label)
+                },
+                Some(RefinedReader::Sequence(pred)) => quote! {
+                    ::verin::__private::RefinedSeqSeed::<#pred, _>::new(
+                        #label,
+                        #dispatch::elem(&#field)[()](#label),
+                    )
+                },
+                Some(RefinedReader::Map(pred)) => quote! {
+                    ::verin::__private::RefinedMapSeed::<#pred, _, _>::new(
+                        #label,
+                        #dispatch::key(&#field)[()](#label),
+                        #dispatch::value(&#field)[()](#label),
+                    )
+                },
+                None => match tuple_width(&f.ty) {
+                    0 => quote! { #field[()](#label) },
                     // Dispatch each element of a written tuple individually so one plain
-                    // sibling cannot drop field labels for constrained elements, while
-                    // resolving element types through the field alias to stay macro-hygienic.
-                    let width = tuple_width(&f.ty);
-                    let body = if width == 0 {
-                        quote! {
-                            let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #ty>::new();
-                            ::verin::__private::serde::de::DeserializeSeed::deserialize(
-                                #dispatch_var[()](self.0),
-                                #deserializer,
-                            )
-                        }
-                    } else {
-                        let fresh = |prefix: &str, pos: usize| {
-                            crate::fresh_hygienic_ident(&format!("{prefix}{idx}_{pos}"), &reserved)
-                        };
-                        let elems: Vec<Ident> =
-                            (0..width).map(|pos| fresh("__VerinFieldElem", pos)).collect();
-                        let seeds: Vec<Ident> =
-                            (0..width).map(|pos| fresh("__VerinElemSeed", pos)).collect();
+                    // sibling cannot drop field labels for constrained elements.
+                    width => {
                         let slots = (0..width).map(proc_macro2::Literal::usize_unsuffixed);
-                        let seed_defs = seeds.iter().zip(&elems).map(|(seed, elem)| {
-                            emit_copy_dispatch_seed(
-                                seed,
-                                elem,
-                                &item_de_ty,
-                                &deserializer,
-                                &dispatch_var,
-                            )
-                        });
                         quote! {
-                            #(type #elems = <#ty as ::verin::__private::TupleElem<#slots>>::Elem;)*
-                            #(#seed_defs)*
-                            ::verin::__private::serde::de::DeserializeSeed::deserialize(
-                                ::verin::__private::TupleSeeds((#(#seeds(self.0),)*)),
-                                #deserializer,
-                            )
+                            ::verin::__private::TupleSeeds((
+                                #(#dispatch::tuple_elem::<#slots>(&#field)[()](#label),)*
+                            ))
                         }
-                    };
-                    Some(quote! {
-                        struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
-                        impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #seed_ident<'_> {
-                            type Value = #ty;
-
-                            #[inline]
-                            fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
-                                self,
-                                #deserializer: #key_de_ty,
-                            ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
-                                #body
-                            }
-                        }
-                    })
-                }
+                    }
+                },
             }
         })
         .collect();
@@ -1090,39 +931,18 @@ pub fn emit_model_serde(
         })
         .collect();
 
-    let opt_decls: Vec<TokenStream> = ty_aliases
+    let opt_decls: Vec<TokenStream> = local_idents
         .iter()
-        .zip(&local_idents)
-        .map(|(ty, local)| {
-            quote! { let mut #local: ::core::option::Option<#ty> = ::core::option::Option::None; }
-        })
+        .map(|local| quote! { let mut #local = ::core::option::Option::None; })
         .collect();
 
     let match_arms: Vec<TokenStream> = fields
         .iter()
         .enumerate()
         .map(|(idx, f)| {
-            let ty = &ty_aliases[idx];
             let local = &local_idents[idx];
             let key = crate::unraw_ident(f.ident);
-            let next_val = if let Some(seed_ident) = &seed_idents[idx] {
-                quote! {
-                    ::verin::__private::serde::de::MapAccess::next_value_seed(
-                        &mut #map,
-                        #seed_ident(::verin::__private::FieldLabel::child(&self.label, #key)),
-                    )?
-                }
-            } else {
-                let pred_ty = pred_aliases[idx].as_ref();
-                quote! {
-                    ::verin::__private::serde::de::MapAccess::next_value_seed(
-                        &mut #map,
-                        ::verin::__private::LabeledRefinedFieldSeed::<#ty, #pred_ty>::with_field_label(
-                            ::verin::__private::FieldLabel::child(&self.label, #key),
-                        ),
-                    )?
-                }
-            };
+            let seed = &seeds[idx];
             quote! {
                 #key => {
                     if ::core::option::Option::is_some(&#local) {
@@ -1130,7 +950,9 @@ pub fn emit_model_serde(
                             ::verin::__private::serde::de::Error::duplicate_field(#key),
                         );
                     }
-                    #local = ::core::option::Option::Some(#next_val);
+                    #local = ::core::option::Option::Some(
+                        ::verin::__private::serde::de::MapAccess::next_value_seed(&mut #map, #seed)?,
+                    );
                 }
             }
         })
@@ -1152,30 +974,11 @@ pub fn emit_model_serde(
     let seq_reads: Vec<TokenStream> = fields
         .iter()
         .enumerate()
-        .map(|(idx, f)| {
-            let ty = &ty_aliases[idx];
+        .map(|(idx, _)| {
             let local = &local_idents[idx];
-            let key = crate::unraw_ident(f.ident);
-            let next_elem = if let Some(seed_ident) = &seed_idents[idx] {
-                quote! {
-                    ::verin::__private::serde::de::SeqAccess::next_element_seed(
-                        &mut #seq,
-                        #seed_ident(::verin::__private::FieldLabel::child(&self.label, #key)),
-                    )?
-                }
-            } else {
-                let pred_ty = pred_aliases[idx].as_ref();
-                quote! {
-                    ::verin::__private::serde::de::SeqAccess::next_element_seed(
-                        &mut #seq,
-                        ::verin::__private::LabeledRefinedFieldSeed::<#ty, #pred_ty>::with_field_label(
-                            ::verin::__private::FieldLabel::child(&self.label, #key),
-                        ),
-                    )?
-                }
-            };
+            let seed = &seeds[idx];
             quote! {
-                let #local = match #next_elem {
+                let #local = match ::verin::__private::serde::de::SeqAccess::next_element_seed(&mut #seq, #seed)? {
                     ::core::option::Option::Some(#val_var) => #val_var,
                     ::core::option::Option::None => {
                         return ::core::result::Result::Err(
@@ -1212,7 +1015,7 @@ pub fn emit_model_serde(
         &fmt_var,
         &hr_var,
         &label_var,
-        &dispatch_var,
+        &model_var,
     ];
     mask_refs.extend(local_idents.iter());
     let map_path = emit_map_value_path(name);
@@ -1220,8 +1023,6 @@ pub fn emit_model_serde(
 
     quote! {
         const _: () = {
-            #(#outer_type_defs)*
-
             const _: () = {
                 #masks
 
@@ -1277,8 +1078,6 @@ pub fn emit_model_serde(
                             }
                         }
 
-                        #(#field_seed_defs)*
-
                         struct #visitor<'a> {
                             human_readable: ::core::primitive::bool,
                             label: ::verin::__private::FieldLabel<'a>,
@@ -1293,6 +1092,7 @@ pub fn emit_model_serde(
                                 ::core::fmt::Formatter::write_str(#fmt_var, #expecting_msg)
                             }
 
+                            #field_allow
                             fn visit_seq<#acc_ty: ::verin::__private::serde::de::SeqAccess<'de>>(
                                 self,
                                 mut #seq: #acc_ty,
@@ -1321,6 +1121,7 @@ pub fn emit_model_serde(
                                 #build_model
                             }
 
+                            #field_allow
                             fn visit_map<#acc_ty: ::verin::__private::serde::de::MapAccess<'de>>(
                                 self,
                                 mut #map: #acc_ty,
@@ -1454,21 +1255,16 @@ mod test_support {
         models.into_iter().chain(domains).collect()
     }
 
-    /// Compact representation (no whitespace) of one per-element seed reader:
-    /// `SEED` dispatches `ELEM` through `SpecDispatch` and forwards `self.0`.
-    const SEED_READER: &str = "structSEED<'a>(::verin::__private::FieldLabel<'a>);\
-        impl<'de>::verin::__private::serde::de::DeserializeSeed<'de>forSEED<'_>{\
-        typeValue=ELEM;#[inline]\
-        fndeserialize<__VerinItemDe:::verin::__private::serde::Deserializer<'de>>\
-        (self,__verin_deserializer:__VerinItemDe,)\
-        ->::core::result::Result<Self::Value,__VerinItemDe::Error>{\
-        let__verin_dispatch=::verin::__private::SpecDispatch::<'de,ELEM>::new();\
-        ::verin::__private::serde::de::DeserializeSeed::deserialize(\
-        __verin_dispatch[()](self.0),__verin_deserializer,)";
+    /// Compact representation (no whitespace) of one per-element seed:
+    /// projects tuple position `POS` from `FIELD` and passes its label along.
+    const ELEM_SEED: &str = "::verin::__private::SpecDispatch::tuple_elem::<POS>(\
+        &::verin::__private::SpecDispatch::<'de,_>::of_field(\
+        |__verin_model:&Picks|&__verin_model.FIELD))[()](\
+        ::verin::__private::FieldLabel::child(&self.label,\"FIELD\")),";
 
     /// Expands a model with `before` plain fields followed by a tuple field of
-    /// `width` elements, returning `(observed, expected)` snapshots for the
-    /// element type aliases, per-element seed structs, and `TupleSeeds` tuple.
+    /// `width` elements, returning `(observed, expected)` `TupleSeeds` entries
+    /// (one for `visit_seq` and one for `visit_map` when `width` is supported).
     pub fn tuple_readers(before: usize, width: usize) -> (Vec<String>, Vec<String>) {
         let idents: Vec<_> = (0..=before).map(|idx| format_ident!("f{idx}")).collect();
         let written = (0..width).map(|pos| format_ident!("T{pos}"));
@@ -1486,32 +1282,18 @@ mod test_support {
                 .to_string()
                 .split_whitespace()
                 .collect();
-        let found = [
-            ("type__VerinFieldElem", ";"),
-            ("struct__VerinElemSeed", "}}"),
-            ("TupleSeeds(", ",))"),
-        ]
-        .iter()
-        .flat_map(|&(start, end)| {
-            out.split(start)
-                .skip(1)
-                .map(move |rest| format!("{start}{}", rest.split(end).next().unwrap_or_default()))
-        })
-        .collect();
-        let supported = if (2..=8).contains(&width) { width } else { 0 };
-        let elem = |pos: usize| format!("__VerinFieldElem{before}_{pos}");
-        let seed = |pos: usize| format!("__VerinElemSeed{before}_{pos}");
-        let source = format!("<__VerinFieldTy{before}as::verin::__private::TupleElem");
-        let mut expected: Vec<String> =
-            (0..supported).map(|pos| format!("type{}={source}<{pos}>>::Elem", elem(pos))).collect();
-        expected.extend(
-            (0..supported)
-                .map(|pos| SEED_READER.replace("SEED", &seed(pos)).replace("ELEM", &elem(pos))),
-        );
-        let order: Vec<String> =
-            (0..supported).map(|pos| format!("{}(self.0)", seed(pos))).collect();
-        expected.extend((supported > 0).then(|| format!("TupleSeeds(({}", order.join(","))));
-        (found, expected)
+        let found = out
+            .split("TupleSeeds((")
+            .skip(1)
+            .map(|rest| format!("{},", rest.split(",))").next().unwrap_or_default()))
+            .collect();
+        let seeds: String = (0..width)
+            .map(|pos| {
+                ELEM_SEED.replace("FIELD", &format!("f{before}")).replace("POS", &pos.to_string())
+            })
+            .collect();
+        let supported = (2..=8).contains(&width);
+        (found, if supported { vec![seeds; 2] } else { Vec::new() })
     }
 }
 
@@ -1938,9 +1720,9 @@ mod tests {
                 assert!(plain_out.contains("Booking :: try_new"));
                 assert!(plain_out.contains("next_value_seed"));
                 assert!(plain_out.contains("SpecDispatch"));
-                assert!(plain_out.contains("DeserializeSeed :: deserialize"));
-                assert!(plain_out.contains("deserialize_vec_with_policy_and_seed"));
-                assert!(plain_out.contains("deserialize_map_with_policy_and_seeds"));
+                assert!(plain_out.contains("SpecDispatch :: < 'de , _ > :: of_field"));
+                assert!(plain_out.contains("RefinedSeqSeed"));
+                assert!(plain_out.contains("RefinedMapSeed"));
                 assert!(plain_out.contains("deserialize_capped_string_with_label"));
                 assert!(infallible_out.contains("Booking :: new"));
                 assert!(!infallible_out.contains("Booking :: try_new"));
@@ -2489,8 +2271,8 @@ mod proptests {
                         prop_assert!(rendered.contains("DeserializeLabeled"));
                         prop_assert!(rendered.contains("next_value_seed"));
                         prop_assert!(rendered.contains("SpecDispatch"));
-                        prop_assert!(rendered.contains("deserialize_vec_with_policy_and_seed"));
-                        prop_assert!(rendered.contains("deserialize_map_with_policy_and_seeds"));
+                        prop_assert!(rendered.contains("RefinedSeqSeed"));
+                        prop_assert!(rendered.contains("RefinedMapSeed"));
                         prop_assert!(rendered.contains("deserialize_capped_string_with_label"));
                         let expected_new = format!("{name} :: new");
                         prop_assert!(infallible_rendered.contains(&expected_new));

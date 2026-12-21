@@ -4346,3 +4346,396 @@ mod adjacent_distinct_vectors {
         assert_eq!(serde_json::to_string(&second).unwrap(), json);
     }
 }
+
+/// Model field types expanded from caller macros must keep resolving to the
+/// caller's types rather than any generated helper or alias names.
+mod model_field_types_behind_macros {
+    use std::collections::BTreeMap;
+
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    type __VerinFieldTy0 = u8;
+    type __VerinFieldTy1 = u8;
+    type __VerinFieldPred0 = u8;
+    type __VerinFieldPred1 = u8;
+    type __VerinCheckCall0 = u8;
+    #[allow(non_upper_case_globals)]
+    const __verin_assert_value: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_max_errors: usize = 2;
+    const fn width() -> usize {
+        2
+    }
+
+    macro_rules! ty0 {
+        () => {
+            __VerinFieldTy0
+        };
+    }
+    macro_rules! ty1 {
+        () => {
+            __VerinFieldTy1
+        };
+    }
+    macro_rules! pred0 {
+        () => {
+            __VerinFieldPred0
+        };
+    }
+    macro_rules! pred1 {
+        () => {
+            __VerinFieldPred1
+        };
+    }
+    macro_rules! call0 {
+        () => {
+            __VerinCheckCall0
+        };
+    }
+    macro_rules! qualified {
+        () => {
+            super::model_field_types_behind_macros::__VerinFieldTy1
+        };
+    }
+    macro_rules! sized {
+        ($len:ident) => {
+            [u8; $len]
+        };
+        () => {
+            [u8; width()]
+        };
+    }
+    macro_rules! hidden_sizes {
+        () => {
+            ([u8; __verin_assert_value], [u8; __verin_max_errors])
+        };
+    }
+
+    /// Plain macro-backed fields following a constrained field.
+    #[verin::model]
+    #[verin::check(Same, "id must differ from ty", exec = |id: &u8, ty: &u8, _: &u8, _: &u8| id != ty)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Ordinary {
+        #[verin(1..=5)]
+        id: u8,
+        ty: ty1!(),
+        pred: pred0!(),
+        call: call0!(),
+    }
+
+    /// Constrained macro-backed fields preceding a plain field.
+    #[verin::model]
+    #[verin::check(Same, "id must differ from ty", |row: &Self| row.id() != row.ty())]
+    #[derive(Debug)]
+    pub struct Constrained {
+        #[verin(0..=9)]
+        ty: ty0!(),
+        #[verin(0..=9)]
+        pred: pred1!(),
+        #[verin(0..=9)]
+        call: call0!(),
+        id: u8,
+    }
+
+    /// Composite model whose fields use macro-expanded tuple, path, and array types.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Composite {
+        pair: (ty0!(), pred1!()),
+        peer: qualified!(),
+        sizes: hidden_sizes!(),
+    }
+
+    /// Collection model whose element, key, and value types come from macros.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Collections {
+        #[verin(len(1..=2))]
+        items: Vec<ty0!()>,
+        #[verin(len_entries(1..=2))]
+        table: BTreeMap<ty1!(), pred0!()>,
+    }
+
+    /// A const fn used inside a macro-expanded length may share a field name.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SameNameAsField {
+        #[verin(1..=5)]
+        width: u8,
+        max_errors: sized!(),
+    }
+
+    /// A private macro-expanded field type inside a public model stays accepted.
+    #[allow(private_interfaces)]
+    mod narrow {
+        #[verin::domain(0..=9)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct Narrow(u8);
+        macro_rules! narrow {
+            () => {
+                Narrow
+            };
+        }
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct Holder {
+            #[verin(1..=5)]
+            id: u8,
+            inner: narrow!(),
+        }
+
+        #[test]
+        fn private_macro_field_in_public_model() {
+            let inner = Narrow::try_new(7).unwrap();
+
+            let holder = Holder::try_new(1, inner).unwrap();
+
+            assert_eq!(holder.inner(), &inner);
+            #[cfg(feature = "serde")]
+            assert_eq!(super::decode(&serde_json::json!({"id": 1, "inner": 7})), Some(holder));
+        }
+    }
+
+    /// Constants may share field names and `max_errors` even when field types use macros.
+    #[allow(non_upper_case_globals)]
+    mod constants_named_like_fields {
+        const max_errors: u8 = 2;
+        const value: usize = 3;
+
+        macro_rules! hidden {
+            () => {
+                u8
+            };
+        }
+        macro_rules! hidden_sizes {
+            () => {
+                ([u8; max_errors as usize], [u8; value])
+            };
+        }
+
+        #[verin::model]
+        #[derive(Debug)]
+        pub struct Row {
+            #[verin(1..=5)]
+            value: hidden!(),
+        }
+
+        #[verin::model]
+        #[derive(Debug)]
+        pub struct Both {
+            #[verin(1..=5)]
+            value: hidden!(),
+            max_errors: hidden_sizes!(),
+        }
+
+        #[verin::model]
+        #[derive(Debug)]
+        pub struct Composite {
+            value: hidden_sizes!(),
+        }
+
+        #[test]
+        fn fields_and_limit_keep_their_meaning() {
+            let sizes = ([1, 2], [3, 4, 5]);
+
+            assert_eq!(Row::try_new(5).unwrap().into_parts(), 5);
+            assert_eq!(Row::try_new_all_capped(1, 5).unwrap().into_parts(), 5);
+            assert!(Row::try_new_all_capped(1, 6).is_err());
+            assert_eq!(Both::try_new_all(5, sizes).unwrap().into_parts(), (5, sizes));
+            assert_eq!(Composite::new(sizes).into_parts(), sizes);
+        }
+    }
+
+    /// `!` and `!=` inside array lengths are operators, not macro invocations.
+    #[allow(
+        non_upper_case_globals,
+        clippy::identity_op,
+        clippy::if_not_else,
+        clippy::nonminimal_bool
+    )]
+    mod operators_in_array_length {
+        const a: u16 = 1;
+        const __verin_field_0: u16 = 1;
+        const __verin_error_limit: u16 = 1;
+
+        #[verin::model]
+        #[derive(Debug)]
+        pub struct Row {
+            #[verin(1..=5)]
+            a: u8,
+            bytes: [u8; !0usize & 2],
+            more: [u8; if super::width() != 1 { 2 } else { 3 }],
+            last: [u8; if !(super::width() == 1) {
+                2
+            } else {
+                {}
+                !(0usize) & 3
+            }],
+        }
+
+        #[test]
+        fn fields_keep_their_meaning() {
+            let row = Row::try_new_all_capped(1, 5, [1, 2], [3, 4], [5, 6]).unwrap();
+
+            assert_eq!(row.into_parts(), (5, [1, 2], [3, 4], [5, 6]));
+            assert!(Row::try_new(6, [1, 2], [3, 4], [5, 6]).is_err());
+            assert_eq!(a + __verin_field_0 + __verin_error_limit, 3);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    fn decode<T: serde::de::DeserializeOwned>(json: &serde_json::Value) -> Option<T> {
+        serde_json::from_str(&json.to_string()).ok()
+    }
+
+    #[test]
+    fn hidden_names_resolve_to_caller_types() {
+        let ordinary = Ordinary::try_new(1, 200, 201, 202).unwrap();
+        assert_eq!(ordinary.into_parts(), (1, 200, 201, 202));
+        assert!(Ordinary::try_new(6, 200, 201, 202).is_err());
+        assert!(Ordinary::try_new(3, 3, 0, 0).is_err());
+
+        let constrained = Constrained::try_new(1, 2, 3, 200).unwrap();
+        assert_eq!(constrained.into_parts(), (1, 2, 3, 200));
+        assert!(Constrained::try_new(1, 10, 3, 200).is_err());
+        assert!(Constrained::try_new(1, 2, 3, 1).is_err());
+
+        let composite = Composite::new((1, 2), 3, ([4, 5], [6, 7]));
+        assert_eq!(composite.into_parts(), ((1, 2), 3, ([4, 5], [6, 7])));
+
+        assert!(Collections::try_new(vec![1], BTreeMap::from([(1, 2)])).is_ok());
+        assert!(Collections::try_new(vec![], BTreeMap::from([(1, 2)])).is_err());
+        assert!(Collections::try_new(vec![1], BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn hidden_length_calls_const_fn_matching_field_name() {
+        let visible: sized!(__verin_max_errors) = [1, 2];
+
+        let row = SameNameAsField::try_new_all_capped(1, 5, visible).unwrap();
+
+        assert_eq!(row.into_parts(), (5, [1, 2]));
+    }
+
+    #[test]
+    fn function_local_model_keeps_local_types() {
+        type __VerinFieldTy1 = u16;
+        macro_rules! local {
+            () => {
+                __VerinFieldTy1
+            };
+        }
+        #[verin::model]
+        #[derive(Debug)]
+        struct Local {
+            #[verin(1..=5)]
+            id: u8,
+            value: local!(),
+        }
+
+        assert_eq!(Local::try_new(1, 300).unwrap().into_parts(), (1, 300));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn hidden_names_decode_as_caller_types() {
+        use serde_json::json;
+
+        let pair = json!({"pair": [1, 2], "peer": 3, "sizes": [[4, 5], [6, 7]]});
+        assert_eq!(decode(&pair), Some(Composite::new((1, 2), 3, ([4, 5], [6, 7]))));
+        let lists = json!({"items": [1], "table": {"1": 2}});
+        let expected = Collections::try_new(vec![1], BTreeMap::from([(1, 2)])).ok();
+        assert_eq!(decode(&lists), expected);
+        assert_eq!(decode::<Collections>(&json!({"items": [1, 2, 3], "table": {"1": 2}})), None);
+    }
+
+    #[cfg(feature = "schemars")]
+    #[test]
+    fn hidden_names_describe_caller_types() {
+        let schema = serde_json::to_value(schemars::schema_for!(Ordinary)).unwrap();
+
+        assert_eq!(schema["properties"]["id"]["maximum"], 5);
+        for field in ["ty", "pred", "call"] {
+            assert_eq!(schema["properties"][field]["maximum"], 255);
+        }
+    }
+
+    #[test]
+    fn construction_and_decoding_agree_for_hidden_types() {
+        let config = Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+
+        TestRunner::new(config)
+            .run(&(0_u8..=7, 0_u8..=12, 0_u8..=12, 0_u8..=12), |(id, ty, pred, call)| {
+                let parts = (id, ty, pred, call);
+                let ordinary = ((1..=5).contains(&id) && id != ty).then_some(parts);
+                let in_range = ty <= 9 && pred <= 9 && call <= 9;
+                let constrained = (in_range && id != ty).then_some((ty, pred, call, id));
+
+                let built = Ordinary::try_new(id, ty, pred, call).ok();
+                prop_assert_eq!(built.clone().map(Ordinary::into_parts), ordinary);
+                prop_assert_eq!(Ordinary::try_new_all(id, ty, pred, call).ok(), built);
+                let built = Constrained::try_new(ty, pred, call, id).ok();
+                prop_assert_eq!(built.map(Constrained::into_parts), constrained);
+                let built = Constrained::try_new_all(ty, pred, call, id).ok();
+                prop_assert_eq!(built.map(Constrained::into_parts), constrained);
+
+                #[cfg(feature = "serde")]
+                {
+                    let json = serde_json::json!({"id": id, "ty": ty, "pred": pred, "call": call});
+                    prop_assert_eq!(decode(&json).map(Ordinary::into_parts), ordinary);
+                    prop_assert_eq!(decode(&json).map(Constrained::into_parts), constrained);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+mod allowed_model_field {
+    type __VerinField0 = u8;
+    macro_rules! hidden {
+        () => {
+            __VerinField0
+        };
+    }
+
+    struct Plain {
+        #[allow(deprecated)]
+        x: hidden!(),
+    }
+
+    #[verin::model]
+    #[verin::check(Bad, "bad", exec = |x: &u8| *x != 1)]
+    #[derive(Debug)]
+    struct Row {
+        #[allow(deprecated)]
+        x: hidden!(),
+    }
+
+    mod tests {
+        mod try_new {
+            use super::super::{Plain, Row};
+
+            #[test]
+            fn reads_caller_type() {
+                for x in 0..=2 {
+                    let expected = (Plain { x }).x != 1;
+                    assert_eq!(Row::try_new(x).is_ok(), expected);
+                    assert_eq!(Row::try_new_all(x).is_ok(), expected);
+                    #[cfg(feature = "serde")]
+                    assert_eq!(
+                        serde_json::from_value::<Row>(serde_json::json!({ "x": x })).is_ok(),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+}

@@ -14,7 +14,8 @@ use schemars::Schema as JsonSchemaVal;
 pub use schemars::SchemaGenerator as SchemarsGenerator;
 use serde_json::{Map, Value};
 
-use crate::algebra::Schema;
+use crate::algebra::{PredicateSchema, Schema};
+use crate::primitive::{MapCarrier, SeqCarrier};
 
 /// Step a non-zero finite `f64` down by one ULP toward `-∞` (MSRV 1.85.0 safe).
 fn f64_step_down_nonzero(x: f64) -> f64 {
@@ -1432,6 +1433,49 @@ pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
     )
 }
 
+/// Build the subschema for a model field inferred from its getter closure so
+/// macro-generated schema impls never need to repeat the field's written type.
+#[must_use]
+pub fn field_schemars<M, T: schemars::JsonSchema>(
+    _field: fn(&M) -> &T,
+    generator: &mut SchemarsGenerator,
+) -> JsonSchemaVal {
+    generator.subschema_for::<T>()
+}
+
+/// Build the JSON Schema for a constrained model field inferred from its getter.
+#[must_use]
+pub fn field_rule_schemars<P: PredicateSchema<T>, M, T>(_field: fn(&M) -> &T) -> JsonSchemaVal {
+    schema_to_schemars(&P::schema())
+}
+
+/// Build the bounded array JSON Schema for a sequence model field inferred from
+/// its getter.
+#[must_use]
+pub fn field_seq_schemars<M, T: SeqCarrier<Elem: schemars::JsonSchema>>(
+    _field: fn(&M) -> &T,
+    min_items: usize,
+    max_items: usize,
+    generator: &mut SchemarsGenerator,
+) -> JsonSchemaVal {
+    model_seq_schemars(min_items, max_items, generator.subschema_for::<T::Elem>())
+}
+
+/// Build the bounded object JSON Schema for a map model field inferred from its
+/// getter.
+#[must_use]
+pub fn field_map_schemars<M, T>(
+    _field: fn(&M) -> &T,
+    min_entries: usize,
+    max_entries: usize,
+    generator: &mut SchemarsGenerator,
+) -> JsonSchemaVal
+where
+    T: MapCarrier<Key: schemars::JsonSchema, Value: schemars::JsonSchema>,
+{
+    model_map_schemars_for::<T::Key, T::Value>(min_entries, max_entries, generator)
+}
+
 /// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
 /// carrying `minProperties`, `maxProperties`, `additionalProperties` for the
 /// value schema, and `propertyNames` derived from the recursion-safe key schema.
@@ -2138,6 +2182,82 @@ mod tests {
             drop(iso_gen.subschema_for::<NestedProbeNode>());
             assert_eq!(iso_gen.definitions()["DirectSubNode"], Value::Bool(false));
             assert_eq!(iso_gen.definitions()["DirectSubNode2"]["type"], Value::from("object"));
+        }
+    }
+
+    mod field_schemars {
+        use serde_json::json;
+
+        use super::super::{SchemarsGenerator, field_schemars};
+
+        #[test]
+        fn describes_borrowed_field_type() {
+            let own: fn(&bool) -> &bool = <bool as core::borrow::Borrow<bool>>::borrow;
+
+            let schema = field_schemars(own, &mut SchemarsGenerator::default());
+
+            assert_eq!(schema.as_value(), &json!({"type": "boolean"}));
+        }
+    }
+
+    mod field_rule_schemars {
+        use serde_json::json;
+
+        use super::super::field_rule_schemars;
+        use crate::primitive::Within;
+
+        #[test]
+        fn describes_rule_for_borrowed_field_type() {
+            let own: fn(&u8) -> &u8 = <u8 as core::borrow::Borrow<u8>>::borrow;
+
+            let schema = field_rule_schemars::<Within<2, 5>, _, _>(own);
+
+            assert_eq!(schema.as_value(), &json!({"type": "integer", "minimum": 2, "maximum": 5}));
+        }
+    }
+
+    mod field_seq_schemars {
+        use alloc::vec::Vec;
+
+        use serde_json::json;
+
+        use super::super::{SchemarsGenerator, field_seq_schemars};
+
+        #[test]
+        fn describes_items_and_bounds() {
+            type Row = Vec<bool>;
+            let own: fn(&Row) -> &Row = <Row as core::borrow::Borrow<Row>>::borrow;
+
+            let schema = field_seq_schemars(own, 1, 3, &mut SchemarsGenerator::default());
+
+            assert_eq!(
+                schema.as_value(),
+                &json!({"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "boolean"}})
+            );
+        }
+    }
+
+    mod field_map_schemars {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+
+        use serde_json::json;
+
+        use super::super::{SchemarsGenerator, field_map_schemars};
+
+        #[test]
+        fn describes_values_and_bounds() {
+            type Row = BTreeMap<String, bool>;
+            let own: fn(&Row) -> &Row = <Row as core::borrow::Borrow<Row>>::borrow;
+
+            let schema = field_map_schemars(own, 1, 3, &mut SchemarsGenerator::default());
+
+            let schema = schema.as_value();
+            assert_eq!(schema["additionalProperties"], json!({"type": "boolean"}));
+            assert_eq!(
+                (&schema["minProperties"], &schema["maxProperties"]),
+                (&json!(1), &json!(3))
+            );
         }
     }
 
@@ -4694,6 +4814,61 @@ mod proptests {
                     }
                 }
             }
+        }
+    }
+
+    mod field_schemars {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::borrow::Borrow;
+
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+        use serde_json::json;
+
+        use super::super::{
+            SchemarsGenerator, field_map_schemars, field_rule_schemars, field_schemars,
+            field_seq_schemars,
+        };
+        use crate::primitive::Within;
+
+        type Row = Vec<bool>;
+        type Table = BTreeMap<String, bool>;
+
+        #[test]
+        fn preserves_field_types_and_bounds() {
+            let config = Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+            let item: fn(&bool) -> &bool = <bool as Borrow<bool>>::borrow;
+            let rule: fn(&u8) -> &u8 = <u8 as Borrow<u8>>::borrow;
+            let row: fn(&Row) -> &Row = <Row as Borrow<Row>>::borrow;
+            let table: fn(&Table) -> &Table = <Table as Borrow<Table>>::borrow;
+
+            TestRunner::new(config)
+                .run(&(0_usize..9, 0_usize..9), |(min, extra)| {
+                    let max = min + extra;
+                    let generator = &mut SchemarsGenerator::default();
+                    let boolean = json!({"type": "boolean"});
+
+                    let plain = field_schemars(item, generator);
+                    prop_assert_eq!(plain.as_value(), &boolean);
+                    let ruled = field_rule_schemars::<Within<2, 5>, _, _>(rule);
+                    prop_assert_eq!(&ruled.as_value()["maximum"], &json!(5));
+                    let seq = field_seq_schemars(row, min, max, generator);
+                    prop_assert_eq!(&seq.as_value()["items"], &boolean);
+                    prop_assert_eq!(&seq.as_value()["maxItems"], &json!(max));
+                    let map = field_map_schemars(table, min, max, generator);
+                    prop_assert_eq!(&map.as_value()["additionalProperties"], &boolean);
+                    prop_assert_eq!(&map.as_value()["maxProperties"], &json!(max));
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 

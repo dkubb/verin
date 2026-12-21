@@ -22,6 +22,6 @@ pub use traits::{
 pub use value::Value;
 #[doc(hidden)]
 pub use value::{
-    AssertValue, CheckValueFields, CheckedModelSeal, ModelSeal, SelfRefModelSeal,
-    validate_candidate,
+    AssertValue, CheckValueFields, CheckedModelSeal, ModelCheck, ModelSeal, SelfRefModelSeal,
+    field_needs_drop, validate_candidate,
 };
