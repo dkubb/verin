@@ -283,7 +283,7 @@ All open work is externalized here and worked strictly in order.
 - [x] **S17-1 (L13):** A generic distinct vector with a singleton cap still
   permits a lossy writer.
 - [x] **S17-2 (L19):** Serde names can still capture types from macros.
-- [ ] **S17-3 (L23):** Nested and nominal model errors can still omit field
+- [x] **S17-3 (L23):** Nested and nominal model errors can still omit field
   identity.
 - [x] **S17-4 (L46):** A collection parameter can shadow its generated error
   type.
@@ -294,18 +294,18 @@ All open work is externalized here and worked strictly in order.
 - [x] **S17-7 (L51):** Local macro matchers change duplicate classification.
 - [x] **S17-8 (L52):** Generated local functions can change a user predicate.
 - [x] **S17-9 (L53):** Optional integrations can still hide const lengths.
-- [ ] **S17-10 (L54):** Generated lint overrides conflict with consumer policy.
+- [x] **S17-10 (L54):** Generated lint overrides conflict with consumer policy.
 - [x] **S17-11 (L66):** A generated const parameter can still capture a constant
   hidden in a macro.
-- [ ] **S17-12 (L67):** Borrowed string errors include NotNormalized when the
+- [x] **S17-12 (L67):** Borrowed string errors include NotNormalized when the
   alphabet already guarantees normalization.
-- [ ] **S17-13 (L68):** Deriving Value can require an unstored type to be a
+- [x] **S17-13 (L68):** Deriving Value can require an unstored type to be a
   Value.
-- [ ] **S17-14 (L69):** A pruned error can still reserve a custom predicate’s
+- [x] **S17-14 (L69):** A pruned error can still reserve a custom predicate’s
   name.
-- [ ] **S17-15 (L70):** Generated references make unused deprecated declarations
+- [x] **S17-15 (L70):** Generated references make unused deprecated declarations
   fail under deny(deprecated).
-- [ ] **S17-16 (L71):** Aliasing a NonZero carrier prevents runtime
+- [x] **S17-16 (L71):** Aliasing a NonZero carrier prevents runtime
   construction, and an ordinary integer with that name also fails.
 - [ ] **S17-17 (L73):** Model field constraints reject named bounds that domains
   accept.
@@ -341,9 +341,9 @@ All open work is externalized here and worked strictly in order.
 - [ ] **S17-35 (L100):** Equivalent string type spellings change verified model
   eligibility.
 - [ ] **S17-36 (L101):** Optional features narrow string field support.
-- [ ] **S17-37 (L120):** The wire key proof omits the generic element Value
+- [x] **S17-37 (L120):** The wire key proof omits the generic element Value
   bound.
-- [ ] **S17-38 (L121):** Trailing generic commas break the generated Serde impl.
+- [x] **S17-38 (L121):** Trailing generic commas break the generated Serde impl.
 
 ### S18 — Serialization, Wire Injectivity & Schema Boundaries
 
