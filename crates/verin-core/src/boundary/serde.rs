@@ -2339,50 +2339,169 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
     }
 }
 
-macro_rules! impl_deserialize_labeled_tuple {
+/// Reads a tuple using one `DeserializeSeed` per position so each element can
+/// select the reader its own type supports.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct TupleSeeds<S>(pub S);
+
+/// Extracts the element type at `POS` from a tuple supported by `Value`.
+/// Generated model readers name each element through the field's type alias so
+/// macro-hidden caller types never resolve to generated Serde identifiers.
+#[doc(hidden)]
+pub trait TupleElem<const POS: usize> {
+    /// Element type at `POS`.
+    type Elem;
+}
+
+macro_rules! impl_tuple_elem {
+    (@one ($($all:ident),+) $idx:tt $ty:ident) => {
+        impl<$($all),+> TupleElem<$idx> for ($($all,)+) {
+            type Elem = $ty;
+        }
+    };
+    ($all:tt => $($idx:tt: $ty:ident),+) => {
+        $(impl_tuple_elem!(@one $all $idx $ty);)+
+    };
+}
+
+macro_rules! impl_tuple_readers {
     ($len:expr => $($idx:tt : $ty:ident),+ $(,)?) => {
+        impl_tuple_elem!(($($ty),+) => $($idx: $ty),+);
+
+        impl<'de, $($ty: DeserializeSeed<'de> + Copy),+> Visitor<'de> for TupleSeeds<($($ty,)+)> {
+            type Value = ($($ty::Value,)+);
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "a tuple of size {}", $len)
+            }
+
+            fn visit_seq<SeqA: SeqAccess<'de>>(
+                self,
+                mut seq: SeqA,
+            ) -> Result<Self::Value, SeqA::Error> {
+                Ok((
+                    $(
+                        match seq.next_element_seed(self.0.$idx)? {
+                            Some(v) => v,
+                            None => return Err(de::Error::invalid_length($idx, &self)),
+                        },
+                    )+
+                ))
+            }
+        }
+
+        impl<'de, $($ty: DeserializeSeed<'de> + Copy),+> DeserializeSeed<'de>
+            for TupleSeeds<($($ty,)+)>
+        {
+            type Value = ($($ty::Value,)+);
+
+            #[inline]
+            fn deserialize<De: Deserializer<'de>>(
+                self,
+                deserializer: De,
+            ) -> Result<Self::Value, De::Error> {
+                deserializer.deserialize_tuple($len, self)
+            }
+        }
+
         impl<'de, $($ty: DeserializeLabeled<'de>),+> DeserializeLabeled<'de> for ($($ty,)+) {
             #[inline]
             fn deserialize_labeled<De: Deserializer<'de>>(
                 deserializer: De,
                 label: FieldLabel<'_>,
             ) -> Result<Self, De::Error> {
-                struct TupleVisitor<'a, $($ty),+>(FieldLabel<'a>, PhantomData<($($ty,)+)>);
-
-                impl<'de, $($ty: DeserializeLabeled<'de>),+> Visitor<'de>
-                    for TupleVisitor<'_, $($ty),+>
-                {
-                    type Value = ($($ty,)+);
-
-                    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                        write!(f, "a tuple of size {}", $len)
-                    }
-
-                    fn visit_seq<SeqA: SeqAccess<'de>>(
-                        self,
-                        mut seq: SeqA,
-                    ) -> Result<Self::Value, SeqA::Error> {
-                        Ok((
-                            $(
-                                match seq.next_element_seed(LabeledItemSeed::<$ty>::new(self.0))? {
-                                    Some(v) => v,
-                                    None => return Err(de::Error::invalid_length($idx, &self)),
-                                },
-                            )+
-                        ))
-                    }
-                }
-
-                deserializer.deserialize_tuple($len, TupleVisitor(label, PhantomData))
+                TupleSeeds(($(LabeledItemSeed::<$ty>::new(label),)+)).deserialize(deserializer)
             }
         }
     };
 }
 
-impl_deserialize_labeled_tuple!(1 => 0: T0);
-impl_deserialize_labeled_tuple!(2 => 0: T0, 1: T1);
-impl_deserialize_labeled_tuple!(3 => 0: T0, 1: T1, 2: T2);
-impl_deserialize_labeled_tuple!(4 => 0: T0, 1: T1, 2: T2, 3: T3);
+// Match every tuple width supported by `Value`.
+impl_tuple_readers!(1 => 0: T0);
+impl_tuple_readers!(2 => 0: T0, 1: T1);
+impl_tuple_readers!(3 => 0: T0, 1: T1, 2: T2);
+impl_tuple_readers!(4 => 0: T0, 1: T1, 2: T2, 3: T3);
+impl_tuple_readers!(5 => 0: T0, 1: T1, 2: T2, 3: T3, 4: T4);
+impl_tuple_readers!(6 => 0: T0, 1: T1, 2: T2, 3: T3, 4: T4, 5: T5);
+impl_tuple_readers!(7 => 0: T0, 1: T1, 2: T2, 3: T3, 4: T4, 5: T5, 6: T6);
+impl_tuple_readers!(8 => 0: T0, 1: T1, 2: T2, 3: T3, 4: T4, 5: T5, 6: T6, 7: T7);
+
+enum ResultVariant {
+    Ok,
+    Err,
+}
+
+impl<'de> Deserialize<'de> for ResultVariant {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct VariantVisitor;
+
+        impl Visitor<'_> for VariantVisitor {
+            type Value = ResultVariant;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("`Ok` or `Err`")
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                match v {
+                    0 => Ok(ResultVariant::Ok),
+                    1 => Ok(ResultVariant::Err),
+                    _ => Err(de::Error::invalid_value(
+                        de::Unexpected::Unsigned(v),
+                        &"variant index 0 <= i < 2",
+                    )),
+                }
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "Ok" => Ok(ResultVariant::Ok),
+                    "Err" => Ok(ResultVariant::Err),
+                    _ => Err(de::Error::unknown_variant(v, &["Ok", "Err"])),
+                }
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                match core::str::from_utf8(v) {
+                    Ok(name) => self.visit_str(name),
+                    Err(_) => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_identifier(VariantVisitor)
+    }
+}
+
+/// Reads whichever `Result` arm the tag selects using that arm's own seed.
+struct ResultSeeds<T, E>(T, E);
+
+impl<'de, T: DeserializeSeed<'de>, E: DeserializeSeed<'de>> Visitor<'de> for ResultSeeds<T, E> {
+    type Value = Result<T::Value, E::Value>;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("enum Result")
+    }
+
+    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+        match data.variant()? {
+            (ResultVariant::Ok, v) => v.newtype_variant_seed(self.0).map(Ok),
+            (ResultVariant::Err, v) => v.newtype_variant_seed(self.1).map(Err),
+        }
+    }
+}
+
+impl<'de, T: DeserializeSeed<'de>, E: DeserializeSeed<'de>> DeserializeSeed<'de>
+    for ResultSeeds<T, E>
+{
+    type Value = Result<T::Value, E::Value>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_enum("Result", &["Ok", "Err"], self)
+    }
+}
 
 impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> DeserializeLabeled<'de>
     for Result<T, E>
@@ -2392,77 +2511,8 @@ impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> DeserializeLab
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        enum ResultVariant {
-            Ok,
-            Err,
-        }
-
-        impl<'de> Deserialize<'de> for ResultVariant {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                struct VariantVisitor;
-
-                impl Visitor<'_> for VariantVisitor {
-                    type Value = ResultVariant;
-
-                    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                        f.write_str("`Ok` or `Err`")
-                    }
-
-                    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                        match v {
-                            0 => Ok(ResultVariant::Ok),
-                            1 => Ok(ResultVariant::Err),
-                            _ => Err(de::Error::invalid_value(
-                                de::Unexpected::Unsigned(v),
-                                &"variant index 0 <= i < 2",
-                            )),
-                        }
-                    }
-
-                    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                        match v {
-                            "Ok" => Ok(ResultVariant::Ok),
-                            "Err" => Ok(ResultVariant::Err),
-                            _ => Err(de::Error::unknown_variant(v, &["Ok", "Err"])),
-                        }
-                    }
-
-                    fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                        match core::str::from_utf8(v) {
-                            Ok(name) => self.visit_str(name),
-                            Err(_) => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
-                        }
-                    }
-                }
-
-                deserializer.deserialize_identifier(VariantVisitor)
-            }
-        }
-
-        struct ResultVisitor<'a, T, E>(FieldLabel<'a>, PhantomData<(T, E)>);
-
-        impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> Visitor<'de>
-            for ResultVisitor<'_, T, E>
-        {
-            type Value = Result<T, E>;
-
-            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                f.write_str("enum Result")
-            }
-
-            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
-                match data.variant()? {
-                    (ResultVariant::Ok, v) => {
-                        v.newtype_variant_seed(LabeledItemSeed::<T>::new(self.0)).map(Ok)
-                    }
-                    (ResultVariant::Err, v) => {
-                        v.newtype_variant_seed(LabeledItemSeed::<E>::new(self.0)).map(Err)
-                    }
-                }
-            }
-        }
-
-        deserializer.deserialize_enum("Result", &["Ok", "Err"], ResultVisitor(label, PhantomData))
+        ResultSeeds(LabeledItemSeed::<T>::new(label), LabeledItemSeed::<E>::new(label))
+            .deserialize(deserializer)
     }
 }
 
@@ -2520,6 +2570,43 @@ where
     }
 }
 
+// Reuse mode-pair dispatch for pairs and `Result` arms so one plain sibling
+// does not downgrade the other side's field label.
+impl<'a, 'de, T0, T1, M0, M1> DeserializeSeed<'de> for LabeledItemSeed<'a, (T0, T1), (M0, M1)>
+where
+    LabeledItemSeed<'a, T0, M0>: DeserializeSeed<'de, Value = T0>,
+    LabeledItemSeed<'a, T1, M1>: DeserializeSeed<'de, Value = T1>,
+{
+    type Value = (T0, T1);
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        TupleSeeds((
+            LabeledItemSeed::<T0, M0>::new(self.label),
+            LabeledItemSeed::<T1, M1>::new(self.label),
+        ))
+        .deserialize(d)
+    }
+}
+
+impl<'a, 'de, T, E, MT, ME> DeserializeSeed<'de> for LabeledItemSeed<'a, Result<T, E>, (MT, ME)>
+where
+    LabeledItemSeed<'a, T, MT>: DeserializeSeed<'de, Value = T>,
+    LabeledItemSeed<'a, E, ME>: DeserializeSeed<'de, Value = E>,
+{
+    type Value = Result<T, E>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        ResultSeeds(
+            LabeledItemSeed::<T, MT>::new(self.label),
+            LabeledItemSeed::<E, ME>::new(self.label),
+        )
+        .deserialize(d)
+    }
+}
+
+// Pass mode seeds through container wrappers until a map, pair, or Result consumes them.
 trait MapMode {}
 impl<K, V> MapMode for (K, V) {}
 impl<Tail> MapMode for ViaKeys<Tail> {}
@@ -5370,6 +5457,100 @@ mod tests {
                 .__verin_read_labeled(serde_json::json!({"k": 5}), label)
                 .unwrap();
             assert_eq!(*boxed_key_ok["k"].as_inner(), 5);
+        }
+
+        #[test]
+        fn wide_tuple_labels_last_element() {
+            type Port = Refined<u8, AtLeast<1>>;
+            let reader = SpecDispatch::<(u8, u8, u8, u8, Port)>::new();
+
+            let err = reader
+                .__verin_read_labeled(
+                    serde_json::json!([1, 1, 1, 1, 0]),
+                    FieldLabel::Single("ports"),
+                )
+                .unwrap_err();
+
+            assert_eq!(alloc::format!("{err}"), "field `ports`: BelowMin { value: 0 }");
+        }
+
+        #[test]
+        fn every_tuple_width_reports_each_missing_element() {
+            type Port = Refined<u8, AtLeast<1>>;
+            fn lengths<T: for<'de> DeserializeLabeled<'de>>(width: usize) -> Vec<Option<String>> {
+                (0..=width)
+                    .map(|len| {
+                        let input =
+                            SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8; len].into_iter());
+                        T::deserialize_labeled(input, FieldLabel::None).err().map(|err| err.0)
+                    })
+                    .collect()
+            }
+            let expected: Vec<Vec<Option<String>>> = (2..=8)
+                .map(|width| {
+                    (0..=width)
+                        .map(|len| {
+                            (len < width).then(|| {
+                                alloc::format!(
+                                    "invalid length {len}, expected a tuple of size {width}"
+                                )
+                            })
+                        })
+                        .collect()
+                })
+                .collect();
+
+            let observed = [
+                lengths::<(Port, Port)>(2),
+                lengths::<(Port, Port, Port)>(3),
+                lengths::<(Port, Port, Port, Port)>(4),
+                lengths::<(Port, Port, Port, Port, Port)>(5),
+                lengths::<(Port, Port, Port, Port, Port, Port)>(6),
+                lengths::<(Port, Port, Port, Port, Port, Port, Port)>(7),
+                lengths::<(Port, Port, Port, Port, Port, Port, Port, Port)>(8),
+            ];
+
+            assert_eq!(observed.as_slice(), expected.as_slice());
+        }
+
+        #[test]
+        fn ordinary_result_arm_leaves_other_arm_labeled() {
+            type Port = Refined<u8, AtLeast<1>>;
+            let label = FieldLabel::Single("pick");
+
+            let errors = [
+                SpecDispatch::<Result<Port, PlainWrap>>::new()
+                    .__verin_read_labeled(serde_json::json!({"Ok": 0}), label)
+                    .unwrap_err(),
+                SpecDispatch::<Result<PlainWrap, Port>>::new()
+                    .__verin_read_labeled(serde_json::json!({"Err": 0}), label)
+                    .unwrap_err(),
+            ];
+
+            assert_eq!(
+                errors.map(|err| alloc::format!("{err}")),
+                ["field `pick`: BelowMin { value: 0 }", "field `pick`: BelowMin { value: 0 }"]
+            );
+        }
+
+        #[test]
+        fn ordinary_pair_element_leaves_other_labeled_through_wrappers() {
+            type Port = Refined<u8, AtLeast<1>>;
+            let label = FieldLabel::Single("pairs");
+
+            let errors = [
+                SpecDispatch::<Option<Vec<(PlainWrap, Port)>>>::new()
+                    .__verin_read_labeled(serde_json::json!([[1, 0]]), label)
+                    .unwrap_err(),
+                SpecDispatch::<Option<Vec<(Port, PlainWrap)>>>::new()
+                    .__verin_read_labeled(serde_json::json!([[0, 1]]), label)
+                    .unwrap_err(),
+            ];
+
+            assert_eq!(
+                errors.map(|err| alloc::format!("{err}")),
+                ["field `pairs`: BelowMin { value: 0 }", "field `pairs`: BelowMin { value: 0 }"]
+            );
         }
 
         #[test]
