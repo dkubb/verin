@@ -2837,6 +2837,12 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
                 assert!(!try_ok(bad_str.clone()), "excluded char must be rejected");
                 assert!(!schema.denotes_str(&bad_str));
             }
+        } else if charset.is_empty() {
+            assert_eq!(
+                try_ok(String::new()),
+                schema.denotes_str(""),
+                "schema empty string must be accepted"
+            );
         }
     }
 }

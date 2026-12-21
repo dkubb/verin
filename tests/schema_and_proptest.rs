@@ -6169,6 +6169,44 @@ mod boundary_matrix {
         assert_eq!(actual, expected, "{min}..={max}");
     }
 
+    use verin::CharSet;
+
+    thread_local! {
+        static STRINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct RecordString;
+    impl Predicate<String> for RecordString {
+        type Error = ();
+        fn check(raw: &String) -> Result<(), ()> {
+            STRINGS.with_borrow_mut(|seen| seen.push(raw.clone()));
+            SCHEMA.with_borrow(|s| s.denotes_str(raw)).then_some(()).ok_or(())
+        }
+    }
+
+    fn strings(schema: Schema) -> Vec<String> {
+        SCHEMA.set(schema);
+        assert_boundaries::<Probe<String, RecordString>>();
+        STRINGS.take()
+    }
+
+    fn text(
+        min_chars: usize,
+        max_chars: usize,
+        min_bytes: usize,
+        max_bytes: Option<usize>,
+        charset: CharSet,
+    ) -> Schema {
+        Schema::Str {
+            min_chars,
+            max_chars: Some(max_chars),
+            min_bytes,
+            max_bytes,
+            charset,
+            opaque: false,
+        }
+    }
+
     mod tests {
         mod assert_boundaries {
             use super::super::*;
@@ -6199,6 +6237,26 @@ mod boundary_matrix {
                 SCHEMA.set(Schema::NonZeroIntInterval { min: -2, max: 8 });
                 assert_boundaries::<Probe<NonZeroI8, ExceptThree>>();
             }
+
+            #[test]
+            fn empty_witness() {
+                assert_eq!(strings(text(0, 5, 0, None, CharSet::EMPTY)), [""]);
+                assert_eq!(strings(text(0, 6, 0, None, CharSet::literal('é'))), [] as [String; 0]);
+            }
+
+            #[test]
+            #[should_panic(expected = "must be accepted")]
+            fn rejects_empty_despite_zero_minimum() {
+                struct Reject;
+                impl Predicate<String> for Reject {
+                    type Error = ();
+                    fn check(_: &String) -> Result<(), ()> {
+                        Err(())
+                    }
+                }
+                SCHEMA.set(text(0, 5, 0, None, CharSet::EMPTY));
+                assert_boundaries::<Probe<String, Reject>>();
+            }
         }
     }
 
@@ -6216,6 +6274,20 @@ mod boundary_matrix {
                         compare_ints::<NonZeroI8>(
                             if a == 0 { 1 } else { a },
                             if b == 0 { -1 } else { b },
+                        );
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+
+            #[test]
+            fn empty_alphabet() {
+                runner()
+                    .run(&(0usize..=8), |max| {
+                        assert_eq!(strings(text(0, max, 0, None, CharSet::EMPTY)), [""]);
+                        assert_eq!(
+                            strings(text(0, max + 1, 0, None, CharSet::literal('é'))),
+                            [] as [String; 0]
                         );
                         Ok(())
                     })
