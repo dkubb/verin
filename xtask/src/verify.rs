@@ -29,6 +29,11 @@ use walkdir::WalkDir;
 use crate::cmd::{RepoRelPath, parse_repo_rel_path};
 
 type TcbCounts = BTreeMap<(RepoRelPath, TcbDirective), NonZeroUsize>;
+type TcbManifest = BTreeMap<(TcbFile, TcbDirective), PinnedSiteCount>;
+
+const TCB_LEDGER: &str = "docs/verification.md";
+const TCB_TABLE_HEADER: &str = "| File | Directive | Count | Purpose |";
+const TCB_TABLE_RULE: &str = "| --- | --- | --- | --- |";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FromProvenPolicy {
@@ -1175,15 +1180,85 @@ fn check_source(file: &RepoRelPath, source: &str, tcb_counts: &mut TcbCounts) ->
     errors
 }
 
-fn check_tcb_manifest(observed: &TcbCounts, errors: &mut Vec<String>) {
-    let mut expected: BTreeMap<(&'static str, TcbDirective), PinnedSiteCount> = BTreeMap::new();
+fn pinned_tcb_manifest() -> TcbManifest {
+    let mut manifest = BTreeMap::new();
     for &file in TcbFile::members() {
         for &directive in TcbDirective::members() {
             if let Some(count) = pinned_tcb_count(file, directive) {
-                expected.insert((file.as_str(), directive), count);
+                manifest.insert((file, directive), count);
             }
         }
     }
+    manifest
+}
+
+/// Parses a single ledger row: ``| `FILE` | `verifier::NAME` (...) | COUNT | purpose |``.
+fn parse_ledger_row(row: &str) -> Option<((TcbFile, TcbDirective), PinnedSiteCount)> {
+    let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+    let ["", file, directive, count, _, ""] = cells.as_slice() else {
+        return None;
+    };
+    let file = file.strip_prefix('`')?.strip_suffix('`')?;
+    let (directive, _) = directive.strip_prefix("`verifier::")?.split_once('`')?;
+    let key = (TcbFile::parse(file).ok()?, TcbDirective::parse(directive).ok()?);
+    Some((key, PinnedSiteCount::try_new(count.parse().ok()?).ok()?))
+}
+
+/// Parses the single `TCB_TABLE_HEADER` table in `docs/verification.md`.
+///
+/// Every non-empty line immediately after `TCB_TABLE_RULE` must be a valid,
+/// non-duplicate row until the first blank line.
+fn parse_tcb_ledger(text: &str) -> Result<TcbManifest, String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut tables = lines.split(|line| *line == TCB_TABLE_HEADER).skip(1);
+    let (Some([TCB_TABLE_RULE, rows @ ..]), None) = (tables.next(), tables.next()) else {
+        return Err(format!("expected one `{TCB_TABLE_HEADER}` table"));
+    };
+    let mut manifest = BTreeMap::new();
+    for row in rows.iter().take_while(|line| !line.is_empty()) {
+        let (key, count) =
+            parse_ledger_row(row).ok_or_else(|| format!("malformed TCB manifest row `{row}`"))?;
+        if manifest.insert(key, count).is_some() {
+            return Err(format!("duplicate TCB manifest row `{row}`"));
+        }
+    }
+    Ok(manifest)
+}
+
+/// Verifies that the TCB table in `docs/verification.md` matches `pinned_tcb_count`.
+fn check_tcb_ledger(repo_root: &Path, errors: &mut Vec<String>) {
+    let ledger = match fs::read_to_string(repo_root.join(TCB_LEDGER))
+        .map_err(|err| format!("failed to read file: {err}"))
+        .and_then(|text| parse_tcb_ledger(&text))
+    {
+        Ok(ledger) => ledger,
+        Err(err) => {
+            errors.push(format!("{TCB_LEDGER}: {err}"));
+            return;
+        }
+    };
+    let pinned = pinned_tcb_manifest();
+    let sites = |manifest: &TcbManifest, key| manifest.get(&key).map_or(0, |n| *n.as_inner());
+    for &file in TcbFile::members() {
+        for &directive in TcbDirective::members() {
+            let key = (file, directive);
+            let (listed, expected) = (sites(&ledger, key), sites(&pinned, key));
+            if listed != expected {
+                errors.push(format!(
+                    "{TCB_LEDGER}: `{}` has {listed} `verifier::{}` sites, but xtask/src/verify.rs pins {expected}",
+                    file.as_str(),
+                    directive.as_str()
+                ));
+            }
+        }
+    }
+}
+
+fn check_tcb_manifest(observed: &TcbCounts, errors: &mut Vec<String>) {
+    let expected: BTreeMap<(&'static str, TcbDirective), PinnedSiteCount> = pinned_tcb_manifest()
+        .into_iter()
+        .map(|((file, directive), count)| ((file.as_str(), directive), count))
+        .collect();
 
     for ((file, directive), &actual) in observed {
         let dir_name = directive.as_str();
@@ -1289,6 +1364,7 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         .sum();
 
     check_tcb_manifest(&tcb_counts, &mut all_errors);
+    check_tcb_ledger(repo_root, &mut all_errors);
 
     if !all_errors.is_empty() {
         return Err(format!("VERIFY ERRORS:\n{}", all_errors.join("\n")));
@@ -2544,6 +2620,54 @@ mod tests {
             assert!(io_err.contains("failed to read file"));
             assert!(io_err.contains("directory walk failed"));
         }
+
+        #[test]
+        fn validates_documented_tcb_table_against_pinned_counts() {
+            let repo = create_valid_fixture_repo("verin_v_ledger");
+            let path = repo.path().join("docs/verification.md");
+            let valid = fs::read_to_string(&path).unwrap();
+            let row = "| `crates/verin-core/src/kernel/traits.rs` | `verifier::external_body` (`A`) | 1 | a |\n";
+            let header = "| File | Directive | Count | Purpose |\n";
+            let duplicate = row.repeat(2);
+            let indented = format!("\n {row}\nEnd.");
+            let copy = valid.replacen("# TCB\n\n", "", 1).replacen("| 47 |", "| 46 |", 1);
+            let indented_copy = format!("\n {copy}");
+            for (from, to, needle) in [
+                (row, "", "has 0 `verifier::external_body` sites, but xtask/src/verify.rs pins 1"),
+                ("| 47 |", "| 46 |", "has 46 `verifier::external_type_specification` sites"),
+                ("external_trait_specification", "external_body", "duplicate TCB manifest row"),
+                (row, duplicate.as_str(), "duplicate TCB manifest row"),
+                ("kernel/traits.rs", "kernel/other.rs", "malformed TCB manifest row"),
+                ("`verifier::external_body` (`A`) | 1", "`external_body` | 1", "malformed TCB"),
+                ("`verifier::external_body` (`A`) | 1", "`verifier::opaque` | 1", "malformed TCB"),
+                ("`crates/verin-core/src/kernel/traits.rs`", "traits.rs", "malformed TCB"),
+                (
+                    "| 1 | a |\n| `crates/verin-core/src/v",
+                    "| 0 | a |\n| `crates/verin-core/src/v",
+                    "malformed TCB",
+                ),
+                ("| 47 |", "| many |", "malformed TCB manifest row"),
+                ("| 47 | a |", "| 47 |", "malformed TCB manifest row"),
+                ("\n\nEnd.", indented.as_str(), "duplicate TCB manifest row"),
+                ("\n\nEnd.", "\nEnd.", "malformed TCB manifest row `End.`"),
+                ("# TCB\n", copy.as_str(), "expected one `| File"),
+                ("# TCB\n", indented_copy.as_str(), "expected one `| File"),
+                ("| --- |", "| -- |", "expected one `| File"),
+                (header, "", "expected one `| File"),
+            ] {
+                assert!(valid.contains(from));
+                fs::write(&path, valid.replacen(from, to, 1)).unwrap();
+                let err = run(repo.path()).unwrap_err();
+                assert!(err.contains(needle), "missing `{needle}` in:\n{err}");
+                assert_eq!(err.lines().count(), 2, "{err}");
+            }
+
+            fs::write(&path, valid.repeat(2)).unwrap();
+            assert!(run(repo.path()).unwrap_err().contains("expected one `| File"));
+            fs::remove_file(&path).unwrap();
+            let missing = run(repo.path()).unwrap_err();
+            assert!(missing.contains("docs/verification.md: failed to read file"));
+        }
     }
 }
 
@@ -3149,6 +3273,52 @@ mod proptests {
                     prop_assert_eq!(got, *expected, "attribute `{}` in:\n{}", body, err);
                 }
             }
+        }
+
+        #[test]
+        fn validates_documented_tcb_table() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let repo = create_valid_fixture_repo("verin_ledger_prop");
+            let path = repo.path().join("docs/verification.md");
+            let valid = fs::read_to_string(&path).unwrap();
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(1_usize..=1024, "[a-z]{1,8}"), |(count, word)| {
+                    let run_with = |text: &str| {
+                        fs::write(&path, text).unwrap();
+                        run(repo.path())
+                    };
+
+                    let listed = run_with(&valid.replace("| 47 |", &format!("| {count} |")));
+                    if count == 47 {
+                        prop_assert_eq!(listed, Ok(()));
+                    } else {
+                        let diagnostic = format!("has {count} `verifier::external_type_spec");
+                        prop_assert!(listed.unwrap_err().contains(&diagnostic));
+                    }
+                    for (from, to, diagnostic) in [
+                        ("| 47 |", format!("| {word} |"), "malformed TCB manifest row"),
+                        ("| 47 | a |", format!("| 47 | {word} | a |"), "malformed TCB"),
+                        ("external_trait_specification", "external_body".to_owned(), "duplicate"),
+                        ("\n\nEnd.", format!("\n {word}\n\nEnd."), "malformed TCB manifest row"),
+                        ("# TCB\n\n", valid.replace("# TCB\n\n", ""), "expected one `| File"),
+                        ("| File |", format!("| {word} |"), "expected one `| File"),
+                    ] {
+                        let err = run_with(&valid.replace(from, &to)).unwrap_err();
+                        prop_assert!(err.contains(diagnostic));
+                    }
+                    fs::remove_file(&path).unwrap();
+                    prop_assert!(run(repo.path()).unwrap_err().contains("failed to read file"));
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 }

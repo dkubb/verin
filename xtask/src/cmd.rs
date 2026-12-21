@@ -599,6 +599,23 @@ pub(crate) mod test_support {
         write_file(r, "tests/no_std_consumer/src/lib.rs", "pub fn ok() {}\n");
         write_file(r, "xtask/src/lib.rs", "pub fn ok() {}\n");
 
+        write_file(
+            r,
+            "docs/verification.md",
+            concat!(
+                "# TCB\n\n",
+                "| File | Directive | Count | Purpose |\n",
+                "| --- | --- | --- | --- |\n",
+                "| `crates/verin-core/src/kernel/carrier.rs` | `verifier::external_body` (`A`) | 3 | a |\n",
+                "| `crates/verin-core/src/kernel/traits.rs` | `verifier::external_body` (`A`) | 1 | a |\n",
+                "| `crates/verin-core/src/verus_proofs.rs` | `verifier::external_body` (`A`) | 7 | a |\n",
+                "| `crates/verin-core/src/verus_proofs.rs` | `verifier::external_trait_specification` (`A`) | 6 | a |\n",
+                "| `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`A`) | 47 | a |\n",
+                "| `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`A`) | 1 | a |\n",
+                "\nEnd.\n",
+            ),
+        );
+
         write_file(r, "justfile", &crate::valid_justfile_text());
         write_file(
             r,
