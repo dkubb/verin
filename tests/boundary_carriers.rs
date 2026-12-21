@@ -731,6 +731,44 @@ mod date_endpoint_models {
     }
 }
 
+#[cfg(feature = "url")]
+mod parse_http_url {
+    use verin::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, Predicate, parse_http_url};
+
+    #[test]
+    fn overlapping_url_errors() {
+        assert_eq!(parse_http_url("x"), Err(HttpUrlError::InvalidUrl));
+        let malformed = "x".repeat(HTTP_URL_MAX_LEN + 1);
+        assert_eq!(
+            parse_http_url(&malformed),
+            Err(HttpUrlError::TooLong { actual: malformed.len() })
+        );
+        let long = format!("ftp://u:p@example.org/{}#f", "x".repeat(HTTP_URL_MAX_LEN));
+        assert_eq!(parse_http_url(&long), Err(HttpUrlError::TooLong { actual: long.len() }));
+        assert_eq!(
+            HttpUrl::check(&url::Url::parse(&long).unwrap()),
+            Err(HttpUrlError::TooLong { actual: long.len() })
+        );
+        for scheme in ["ftp", "http", "https"] {
+            for auth in ["", "u@", ":p@", "u:p@"] {
+                for fragment in ["", "#f"] {
+                    let raw = format!("{scheme}://{auth}example.org/{fragment}");
+                    let expected = if scheme == "ftp" {
+                        Err(HttpUrlError::UnsupportedScheme)
+                    } else if !auth.is_empty() {
+                        Err(HttpUrlError::HasUserinfo)
+                    } else if !fragment.is_empty() {
+                        Err(HttpUrlError::HasFragment)
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(parse_http_url(&raw).map(|_| ()), expected, "{raw}");
+                }
+            }
+        }
+    }
+}
+
 mod bytes_eq {
     use verin::bytes_eq;
 
