@@ -626,6 +626,154 @@ fn decimal_text_and_json_round_trips() {
 }
 
 #[cfg(feature = "decimal-serde")]
+mod decimal_codec {
+    use rust_decimal::Decimal;
+    use serde::de::{DeserializeOwned, Deserializer, IntoDeserializer, Visitor, value};
+
+    #[verin::domain(0.00..=100.00, max_scale = 2, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Price(Decimal);
+
+    #[verin::domain(0.00..=1.00, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Ratio(Decimal);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Bill {
+        price: Price,
+    }
+
+    struct Compact;
+
+    impl IntoDeserializer<'_, value::Error> for Compact {
+        type Deserializer = Self;
+
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
+    macro_rules! report {
+        ($($method:ident $(( $($arg:ty),* ))?),*) => {$(
+            fn $method<V: Visitor<'de>>(self, $($(_: $arg,)*)? _: V) -> Result<V::Value, Self::Error> {
+                Err(serde::de::Error::custom(stringify!($method)))
+            }
+        )*};
+    }
+
+    impl<'de> Deserializer<'de> for Compact {
+        type Error = value::Error;
+
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            _: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            visitor.visit_seq(value::SeqDeserializer::new(std::iter::once(self)))
+        }
+
+        fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_u16(1234)
+        }
+
+        report! {
+            deserialize_any, deserialize_bool, deserialize_i8, deserialize_i16, deserialize_i32,
+            deserialize_i64, deserialize_u8, deserialize_u32, deserialize_u64, deserialize_f32,
+            deserialize_f64, deserialize_char, deserialize_str, deserialize_string, deserialize_bytes,
+            deserialize_byte_buf, deserialize_option, deserialize_unit, deserialize_unit_struct(&'static str),
+            deserialize_newtype_struct(&'static str), deserialize_seq, deserialize_tuple(usize),
+            deserialize_tuple_struct(&'static str, usize), deserialize_map,
+            deserialize_enum(&'static str, &'static [&'static str]), deserialize_identifier,
+            deserialize_ignored_any
+        }
+    }
+
+    fn check<T: DeserializeOwned + serde::Serialize + PartialEq + std::fmt::Debug>(
+        value: &T,
+        quoted: &str,
+        number: &str,
+    ) {
+        assert_eq!(serde_json::to_string(value).unwrap(), quoted);
+        let decoded = serde_json::from_str::<T>(quoted).unwrap();
+        assert_eq!(&decoded, value);
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), quoted);
+        let numeric = serde_json::from_str::<T>(number).unwrap();
+        assert_eq!(&numeric, value);
+        super::assert_json_bidirectional(&numeric);
+        assert_eq!(T::deserialize(Compact).unwrap_err().to_string(), "deserialize_any");
+    }
+
+    fn check_cents(cents: i64) {
+        let number = format!("{}.{:02}", cents / 100, cents % 100);
+        let quoted = format!(r#""{number}""#);
+        let raw = Decimal::new(cents, 2);
+        let price = Price::try_new(raw).unwrap();
+        check(&raw, &quoted, &number);
+        check(&price, &quoted, &number);
+        let bill = Bill::new(price);
+        check(&bill, &format!(r#"{{"price":{quoted}}}"#), &format!(r#"{{"price":{number}}}"#));
+        assert_eq!(super::compact_seq_codec::to_compact_seq(&bill), format!("[{quoted}]"));
+    }
+
+    mod tests {
+        mod deserialize {
+            use serde::Deserialize;
+
+            #[test]
+            fn json_numbers_lose_digits_that_strings_keep() {
+                let text = "0.1234567890123456789012345678";
+                let raw: rust_decimal::Decimal = text.parse().unwrap();
+                let ratio = super::super::Ratio::try_new(raw).unwrap();
+                let quoted = format!(r#""{text}""#);
+                assert_eq!(serde_json::to_string(&ratio).unwrap(), quoted);
+                assert_eq!(serde_json::from_str::<super::super::Ratio>(&quoted).unwrap(), ratio);
+                let rounded = serde_json::from_str::<super::super::Ratio>(text).unwrap();
+                assert_ne!(rounded, ratio);
+                let raw: rust_decimal::Decimal = serde_json::from_str(text).unwrap();
+                assert_eq!(*rounded.as_inner(), raw);
+            }
+
+            #[test]
+            fn decimal_requests_any_even_in_compact_mode() {
+                assert_eq!(u16::deserialize(super::super::Compact).unwrap(), 1234);
+                for cents in [0, 1, 1234, 4250, 10000] {
+                    super::super::check_cents(cents);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod deserialize {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn decimal_wire_forms_match_carrier() {
+                TestRunner::new(Config {
+                    cases: 128,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(0..=10000_i64), |cents| {
+                    super::super::check_cents(cents);
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(feature = "decimal-serde")]
 mod decimal_zero {
     use rust_decimal::Decimal;
 
