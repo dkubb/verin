@@ -1843,6 +1843,7 @@ pub fn proof_kernel_within_weaken(raw: u16) -> (out: Option<Refined<u16, Within<
     ensures
         out matches Some(v) ==> (
             v.spec_inner() == raw
+            && 1024 <= (raw as int)
             && 1 <= (v.spec_inner() as int)
             && (v.spec_inner() as int) <= 65535
         ),
@@ -1858,6 +1859,14 @@ pub fn proof_kernel_within_weaken(raw: u16) -> (out: Option<Refined<u16, Within<
         }
         Err(_) => None,
     }
+}
+
+/// Proves that [`proof_kernel_within_weaken`] accepts `raw` iff `raw >= 1024`.
+pub fn proof_kernel_within_weaken_is_exact(raw: u16) -> (out: bool)
+    ensures
+        out == (raw >= 1024),
+{
+    proof_kernel_within_weaken(raw).is_some()
 }
 
 /// End-to-end kernel proof: constructing `Refined<usize, IndexBelow<4>>`
