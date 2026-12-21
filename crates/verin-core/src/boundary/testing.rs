@@ -1260,6 +1260,8 @@ pub fn text_field_strategy<T: From<String> + core::fmt::Debug + 'static>(
 
 /// Boundary-biased constructive `proptest` strategy for ASCII strings
 /// satisfying character and byte length bounds.
+///
+/// If the least length is `usize::MAX`, every draw is rejected.
 pub fn bounded_str_strategy(
     min_chars: usize,
     max_chars: Option<usize>,
@@ -1274,6 +1276,11 @@ pub fn bounded_str_strategy(
     }
     if raw_hi == 0 {
         return proptest::strategy::Just(String::new()).boxed();
+    }
+    // `proptest::collection::SizeRange` stores an exclusive end (`len + 1`),
+    // so `usize::MAX..=usize::MAX` overflows and panics.
+    if lo == usize::MAX {
+        return rejecting_strategy("string length too great to draw");
     }
     let pool: Vec<char> = ('a'..='z').collect();
     if lo == raw_hi {
@@ -2177,6 +2184,8 @@ impl<T: ValueTree> ValueTree for PrefixVecTree<T> {
 
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` values with
 /// length in `min_len..=max_len`.
+///
+/// If both bounds are `usize::MAX`, no vector can be drawn and every draw is rejected.
 pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<Vec<T>>
 where
     T: Arbitrary + core::fmt::Debug + 'static,
@@ -2184,6 +2193,9 @@ where
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
         CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
+        // `proptest::collection::SizeRange` stores an exclusive upper bound
+        // (`len + 1`), so `usize::MAX..=usize::MAX` would panic.
+        CollectionLenPlan::Fixed(usize::MAX) => rejecting_strategy("vec length too great to draw"),
         CollectionLenPlan::Fixed(len) => proptest::collection::vec(child::<T>(), len..=len).boxed(),
         CollectionLenPlan::Bounded(lens) => {
             let items = child::<T>();
@@ -9051,6 +9063,18 @@ mod tests {
         }
 
         #[test]
+        fn rejects_draws_of_the_greatest_length() {
+            let mut runner = TestRunner::deterministic();
+            for (chars, bytes) in [((usize::MAX, Some(usize::MAX)), 0), ((0, None), usize::MAX)] {
+                let strategy = bounded_str_strategy(chars.0, chars.1, bytes, None);
+
+                let reason = strategy.new_tree(&mut runner).err().unwrap();
+
+                assert_eq!(reason.message(), "string length too great to draw");
+            }
+        }
+
+        #[test]
         fn generates_ascii_strings_within_char_and_byte_bounds() {
             let cfg = || Config { cases: 16, failure_persistence: None, ..Config::default() };
             TestRunner::new(cfg())
@@ -10518,6 +10542,29 @@ mod tests {
                 BUILDS.fetch_add(1, Ordering::SeqCst);
                 Just(Self)
             }
+        }
+
+        #[test]
+        fn rejects_draws_of_the_greatest_length() {
+            let strategy = bounded_vec_strategy::<()>(usize::MAX, usize::MAX);
+
+            let reason = strategy.new_tree(&mut TestRunner::deterministic()).err().unwrap();
+
+            assert_eq!(reason.message(), "vec length too great to draw");
+        }
+
+        #[test]
+        fn draws_units_of_every_other_length() {
+            let mut runner = TestRunner::deterministic();
+            for (min, max) in [(0, 0), (2, 2), (1, 3)] {
+                let tree = bounded_vec_strategy::<()>(min, max).new_tree(&mut runner).unwrap();
+
+                assert!((min..=max).contains(&tree.current().len()));
+            }
+
+            let reason = bounded_vec_strategy::<()>(3, 1).new_tree(&mut runner).err().unwrap();
+
+            assert_eq!(reason.message(), "empty vec length interval");
         }
 
         #[test]
