@@ -15,6 +15,44 @@ pub fn peel_expr_group(mut expr: &syn::Expr) -> &syn::Expr {
     expr
 }
 
+/// Find the first attribute attached to a literal, its unary sign, or an
+/// enclosing transparent `Expr::Group`.
+fn literal_attr(expr: &syn::Expr) -> Option<&syn::Attribute> {
+    let (attrs, inner) = match expr {
+        syn::Expr::Group(group) => (&group.attrs, Some(&group.expr)),
+        syn::Expr::Unary(unary) => (&unary.attrs, Some(&unary.expr)),
+        syn::Expr::Lit(lit) => (&lit.attrs, None),
+        _ => return None,
+    };
+    attrs.first().or_else(|| literal_attr(inner?))
+}
+
+fn reject_attr(attr: Option<&syn::Attribute>) -> syn::Result<()> {
+    attr.map_or(Ok(()), |attr| {
+        Err(syn::Error::new(attr.span(), "attributes are not supported on a literal"))
+    })
+}
+
+/// Reject attributes placed on a literal option where the macro only extracts
+/// the literal value (so `#[cfg(...)]` would otherwise be silently dropped).
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] pointing at the first attribute.
+pub fn reject_literal_attrs(expr: &syn::Expr) -> syn::Result<()> {
+    reject_attr(literal_attr(expr))
+}
+
+/// Reject attributes placed on either literal endpoint of a range expression.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] pointing at the first attribute.
+pub fn reject_range_attrs(range: &syn::ExprRange) -> syn::Result<()> {
+    let ends = [&range.start, &range.end];
+    reject_attr(ends.into_iter().flatten().find_map(|end| literal_attr(end)))
+}
+
 /// Unwrap only outermost `Delimiter::None` groups wrapping an entire token
 /// stream (such as a forwarded `$p:path` argument inside `distinct_by($p)`),
 /// preserving all inner groups, expression precedence, and nested macro
@@ -2002,6 +2040,42 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("where"));
+        }
+    }
+
+    mod reject_literal_attrs {
+        use quote::quote;
+
+        use super::super::{reject_literal_attrs, reject_range_attrs};
+
+        #[test]
+        fn finds_an_attribute_at_each_level() {
+            let off = quote!(#[cfg(any())]);
+            let group = |inner: proc_macro2::TokenStream| {
+                proc_macro2::Group::new(proc_macro2::Delimiter::None, inner)
+            };
+            let (plain, marked) = (group(quote!(1)), group(quote!(#off 1)));
+            for (expr, accepted) in [
+                (quote!(1), true),
+                (quote!(-1), true),
+                (quote!(#plain), true),
+                (quote!(MAX), true),
+                (quote!(#off 1), false),
+                (quote!(#off "text"), false),
+                (quote!(#off -1), false),
+                (quote!(-#off 1), false),
+                (quote!(#off #plain), false),
+                (quote!(#marked), false),
+            ] {
+                let parsed = syn::parse2(expr.clone()).unwrap();
+                assert_eq!(reject_literal_attrs(&parsed).is_ok(), accepted, "{expr}");
+                for range in
+                    [quote!(#expr..=2), quote!(0..=#expr), quote!(#expr..), quote!(..=#expr)]
+                {
+                    let parsed = syn::parse2(range.clone()).unwrap();
+                    assert_eq!(reject_range_attrs(&parsed).is_ok(), accepted, "{range}");
+                }
+            }
         }
     }
 

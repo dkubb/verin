@@ -310,6 +310,7 @@ impl Parse for DomainArgs {
                     return Err(input.error("duplicate range constraint in `#[verin::domain]`"));
                 }
                 let range_expr: ExprRange = input.parse()?;
+                crate::reject_range_attrs(&range_expr)?;
                 if looks_like_duration_range(&range_expr) {
                     dur_constraint = Some(parse_duration_range(&range_expr)?);
                 } else if looks_like_float_or_decimal_range(&range_expr) {
@@ -2647,6 +2648,24 @@ mod tests {
             ] {
                 let output = expand(quote!(1..=9), quote! { struct Amount(#ty); }).unwrap();
                 assert!(!output.to_string().contains("DecimalInRange"));
+            }
+        }
+
+        #[test]
+        fn refuses_an_attribute_on_every_literal_option() {
+            let off = quote!(#[cfg(any())]);
+            for (attr, ty) in [
+                (quote!(#off 1..=2), quote!(u8)),
+                (quote!(..=#off 2), quote!(u8)),
+                (quote!(1ms..=#off 2ms), quote!(Duration)),
+                (quote!(0.0..=#off 1.0), quote!(f64)),
+                (quote!(index_below(#off 4)), quote!(usize)),
+                (quote!(chars(#off 4)), quote!(String)),
+                (quote!(bytes(1..=#off 4)), quote!(String)),
+                (quote!(len(#off 1..=4)), quote!(Vec<u8>)),
+            ] {
+                let error = expand(attr, quote! { struct Row(#ty); }).unwrap_err().to_string();
+                assert_eq!(error, "attributes are not supported on a literal");
             }
         }
 

@@ -290,6 +290,7 @@ pub(crate) fn parse_usize_bound_range(input: ParseStream<'_>) -> syn::Result<Usi
 }
 
 pub(crate) fn parse_usize_bound_expr(expr: &Expr, ctx: &str) -> syn::Result<UsizeBound> {
+    crate::reject_literal_attrs(expr)?;
     match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
             crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), ctx)?;
@@ -306,6 +307,7 @@ pub(crate) fn parse_usize_bound_expr(expr: &Expr, ctx: &str) -> syn::Result<Usiz
 }
 
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
+    crate::reject_literal_attrs(expr)?;
     if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(expr) {
         crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "length bound")?;
         lit.base10_parse::<usize>()

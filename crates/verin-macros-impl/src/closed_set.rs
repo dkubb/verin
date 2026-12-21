@@ -698,6 +698,7 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
             }
             let _: Token![=] = meta.input.parse()?;
             let expr: Expr = meta.input.parse()?;
+            crate::reject_literal_attrs(&expr)?;
             if let Expr::Lit(ExprLit { lit: Lit::Str(lit), .. }) = crate::peel_expr_group(&expr) {
                 crate::reject_lit_suffix(lit.suffix(), lit.span(), "`#[verin(wire = ...)]`")?;
                 wire = Some(lit.value());
@@ -753,6 +754,18 @@ mod tests {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn refuses_an_attribute_on_a_wire_label() {
+            let item = quote! {
+                enum Mode {
+                    #[verin(wire = #[cfg(any())] "disabled")]
+                    Active,
+                }
+            };
+            let error = expand(&quote!(), item).unwrap_err().to_string();
+            assert_eq!(error, "attributes are not supported on a literal");
+        }
 
         #[test]
         fn compares_neighbours_for_wire_proofs() {

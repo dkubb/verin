@@ -2204,8 +2204,10 @@ mod tests {
 
             #[test]
             fn rejects_all_invalid_field_constraints() {
+                let off = quote!(#[cfg(any())]);
                 for (bad, expected_msg) in [
                     (quote!(bogus), "unrecognized `#[verin(...)]` field constraint `bogus`"),
+                    (quote!(chars(1..=#off 4)), "attributes are not supported on a literal"),
                     (quote!(non_empty extra), "unexpected trailing tokens"),
                     (quote!(1..=5 extra), "unexpected trailing tokens"),
                     (quote!(..=10 extra), "unexpected trailing tokens"),
