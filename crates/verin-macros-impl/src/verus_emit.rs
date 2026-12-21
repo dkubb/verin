@@ -551,6 +551,37 @@ pub fn emit_numeric_verus(
     let bounds_on_ref_out = carrier_bounds(&spec_ref_out_val);
     let bounds_on_val_out = carrier_bounds(&spec_val_out_val);
 
+    // State the exact rejected value and violated bound for each error variant.
+    let rejects = |variant: &str, misses: TokenStream| {
+        let variant = Ident::new(variant, proc_macro2::Span::mixed_site());
+        quote! {
+            #out_var matches ::core::result::Result::Err(#err_name::#variant { value: #val_var }) #imp (
+                #val_var == #raw_var
+                && (#spec_raw_val as ::verin::__private::vstd::prelude::int) #misses
+            ),
+        }
+    };
+    let below = |min: &crate::bounds::IntBound| {
+        let min = min.verus_int_expr(name);
+        rejects("BelowMin", quote!(< #min))
+    };
+    let above = |max: &crate::bounds::IntBound| {
+        let max = max.verus_int_expr(name);
+        rejects("AboveMax", quote!(> #max))
+    };
+    let rejected = match constraint {
+        NumericConstraint::Within { min, max } => {
+            let (below, above) = (below(min), above(max));
+            quote!(#below #above)
+        }
+        NumericConstraint::AtLeast(min) => below(min),
+        NumericConstraint::AtMost(max) => above(max),
+        NumericConstraint::IndexBelow(n) => {
+            let n = n.verus_usize_expr(name);
+            rejects("OutOfRange", quote!(>= (#n as ::verin::__private::vstd::prelude::int)))
+        }
+    };
+
     let try_new_map = match constraint {
         NumericConstraint::Within { min, max } => {
             let v_min_arg = min.verus_const_i128_arg(name);
@@ -866,6 +897,7 @@ pub fn emit_numeric_verus(
                                     && (#bounds_on_raw)
                                 ),
                                 #out_var matches ::core::result::Result::Err(_) #imp !(#bounds_on_raw),
+                                #rejected
                         {
                             #nonzero_broadcast
                             #try_new_map

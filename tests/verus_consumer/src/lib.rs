@@ -22,6 +22,11 @@ use vstd::utf8::encode_utf8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiscountRate(u8);
 
+/// Bounded two-sided byte range in `10..=20`.
+#[verin::domain(10..=20)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Band(u8);
+
 /// Fixed ledger bucket index in `0..4`.
 #[verin::domain(index_below(4))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,6 +535,47 @@ verin::verus! {
         };
         let once = add_one(x);
         add_one(once)
+    }
+
+    /// Proves that numeric `try_new` errors preserve the rejected value and missed bound.
+    pub fn rejected_band(raw: u8) -> (out: (Option<u8>, Option<u8>))
+        ensures
+            out.0 == if raw < 10 { Some(raw) } else { None::<u8> },
+            out.1 == if raw > 20 { Some(raw) } else { None::<u8> },
+    {
+        match Band::try_new(raw) {
+            Ok(_) => (None, None),
+            Err(BandError::BelowMin { value }) => (Some(value), None),
+            Err(BandError::AboveMax { value }) => (None, Some(value)),
+        }
+    }
+
+    /// Proves exact error values for one-sided ranges and index domains.
+    pub fn rejected_number(rate: u8, count: i32, bucket: usize) -> (out: (u8, i32, usize))
+        requires
+            rate > 100,
+            count < 1,
+            bucket >= 4,
+        ensures
+            out == (rate, count, bucket),
+    {
+        match (
+            DiscountRate::try_new(rate),
+            PositiveCount::try_new(count),
+            LedgerBucket::try_new(bucket),
+        ) {
+            (
+                Err(DiscountRateError::AboveMax { value: rate }),
+                Err(PositiveCountError::BelowMin { value: count }),
+                Err(LedgerBucketError::OutOfRange { value: bucket }),
+            ) => (rate, count, bucket),
+            _ => {
+                proof {
+                    assert(false);
+                }
+                (0, 0, 0)
+            }
+        }
     }
 
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
