@@ -1823,7 +1823,9 @@ where
             proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len).boxed()
         }
         CollectionLenPlan::Bounded(lens) => {
-            PrefixVecStrategy { lens, items: proptest::arbitrary::any::<T>(), min_len }.boxed()
+            let items = proptest::arbitrary::any::<T>();
+            let lens = feasible_lengths(lens, min_len, known_empty::<T>(&items));
+            PrefixVecStrategy { lens, items, min_len }.boxed()
         }
     }
 }
@@ -1838,6 +1840,43 @@ where
     bounded_vec_strategy::<T>(min_len, max_len)
         .prop_filter_map("admissible vec domain", |v| D::try_new(v).ok())
         .boxed()
+}
+
+/// The default strategy for refined values preserves an explicit contradiction
+/// until the parent chooses its length. A failed draw alone proves nothing.
+#[derive(Debug)]
+pub struct RefinedStrategy<T> {
+    inner: BoxedStrategy<T>,
+    empty: bool,
+}
+
+impl<T> Clone for RefinedStrategy<T> {
+    fn clone(&self) -> Self {
+        Self { inner: self.inner.clone(), empty: self.empty }
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> Strategy for RefinedStrategy<T> {
+    type Tree = <BoxedStrategy<T> as Strategy>::Tree;
+    type Value = T;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.inner.new_tree(runner)
+    }
+}
+
+fn feasible_lengths(
+    lens: BoxedStrategy<usize>,
+    min_len: usize,
+    empty_child: bool,
+) -> BoxedStrategy<usize> {
+    if min_len == 0 && empty_child { proptest::strategy::Just(0).boxed() } else { lens }
+}
+
+fn known_empty<T: Arbitrary + 'static>(child: &T::Strategy) -> bool {
+    (child as &dyn core::any::Any)
+        .downcast_ref::<RefinedStrategy<T>>()
+        .is_some_and(|strategy| strategy.empty)
 }
 
 fn distinct_attempt_budget(target_len: usize) -> usize {
@@ -2266,12 +2305,11 @@ where
             return rejecting_strategy("empty distinct vec length interval");
         }
         DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
-        DistinctLenPlan::Len(len_strat) => DistinctVecStrategy {
-            len_strat,
-            elem_strat: proptest::arbitrary::any::<T>().boxed(),
-            min_len,
+        DistinctLenPlan::Len(len_strat) => {
+            let items = proptest::arbitrary::any::<T>();
+            let len_strat = feasible_lengths(len_strat, min_len, known_empty::<T>(&items));
+            DistinctVecStrategy { len_strat, elem_strat: items.boxed(), min_len }.boxed()
         }
-        .boxed(),
     };
     raw_strat.prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok()).boxed()
 }
@@ -2297,14 +2335,18 @@ where
             return rejecting_strategy("empty distinct-by vec length interval");
         }
         DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
-        DistinctLenPlan::Len(len_strat) => DistinctByVecStrategy {
-            len_strat,
-            elem_strat: proptest::arbitrary::any::<T>().boxed(),
-            min_len,
-            key_fn,
-            _key: core::marker::PhantomData,
+        DistinctLenPlan::Len(len_strat) => {
+            let items = proptest::arbitrary::any::<T>();
+            let len_strat = feasible_lengths(len_strat, min_len, known_empty::<T>(&items));
+            DistinctByVecStrategy {
+                len_strat,
+                elem_strat: items.boxed(),
+                min_len,
+                key_fn,
+                _key: core::marker::PhantomData,
+            }
+            .boxed()
         }
-        .boxed(),
     };
     raw_strat.prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok()).boxed()
 }
@@ -2319,13 +2361,19 @@ where
     match distinct_len_plan(min_len, max_len) {
         DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
         DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
-        DistinctLenPlan::Len(len_strat) => DistinctMapStrategy {
-            len_strat,
-            key_strat: proptest::arbitrary::any::<K>().boxed(),
-            val_strat: proptest::arbitrary::any::<V>().boxed(),
-            min_len,
+        DistinctLenPlan::Len(len_strat) => {
+            let keys = proptest::arbitrary::any::<K>();
+            let values = proptest::arbitrary::any::<V>();
+            let empty = known_empty::<K>(&keys) | known_empty::<V>(&values);
+            let len_strat = feasible_lengths(len_strat, min_len, empty);
+            DistinctMapStrategy {
+                len_strat,
+                key_strat: keys.boxed(),
+                val_strat: values.boxed(),
+                min_len,
+            }
+            .boxed()
         }
-        .boxed(),
     }
 }
 
@@ -2475,15 +2523,23 @@ pub trait RefinedSample: Sealed + Value + core::fmt::Debug + Sized + 'static {
     /// Construct a boundary-biased `proptest` strategy for [`Refined<Self, P>`].
     fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
     where
+        P: Predicate<Self> + PredicateSchema<Self> + 'static,
+    {
+        Self::__refined_strategy_for::<P>(&P::schema())
+    }
+
+    #[doc(hidden)]
+    fn __refined_strategy_for<P>(schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
+    where
         P: Predicate<Self> + PredicateSchema<Self> + 'static;
 }
 
-fn refined_int_strategy<T, P>() -> BoxedStrategy<Refined<T, P>>
+fn refined_int_strategy<T, P>(schema: &Schema) -> BoxedStrategy<Refined<T, P>>
 where
     T: Numeric + core::fmt::Debug + 'static,
     P: Predicate<T> + PredicateSchema<T> + 'static,
 {
-    raw_int_schema_strategy::<T>(&P::schema())
+    raw_int_schema_strategy::<T>(schema)
         .prop_filter_map("admissible refined integer", |raw| Refined::<T, P>::try_new(raw).ok())
         .boxed()
 }
@@ -2492,11 +2548,11 @@ macro_rules! impl_int_refined_sample {
     ($($ty:ty),* $(,)?) => {
         $(
             impl RefinedSample for $ty {
-                fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+                fn __refined_strategy_for<P>(schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
                 where
                     P: Predicate<Self> + PredicateSchema<Self> + 'static,
                 {
-                    refined_int_strategy::<Self, P>()
+                    refined_int_strategy::<Self, P>(schema)
                 }
             }
         )*
@@ -2529,11 +2585,11 @@ impl_int_refined_sample!(
 );
 
 impl RefinedSample for String {
-    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    fn __refined_strategy_for<P>(schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
-        raw_str_strategy_with_hint(&P::schema(), &P::__str_sample_hint())
+        raw_str_strategy_with_hint(schema, &P::__str_sample_hint())
             .prop_filter_map("admissible refined string", |s| Refined::<Self, P>::try_new(s).ok())
             .boxed()
     }
@@ -2611,14 +2667,18 @@ where
         match distinct_len_plan(min_len, max_len) {
             DistinctLenPlan::Reject => rejecting_strategy("empty distinct vec length interval"),
             DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
-            DistinctLenPlan::Len(len_strat) => DistinctPredVecStrategy::<T> {
-                len_strat,
-                elem_strat: proptest::arbitrary::any::<T>().boxed(),
-                min_len,
-                is_fresh,
-                is_valid,
+            DistinctLenPlan::Len(len_strat) => {
+                let items = proptest::arbitrary::any::<T>();
+                let len_strat = feasible_lengths(len_strat, min_len, known_empty::<T>(&items));
+                DistinctPredVecStrategy::<T> {
+                    len_strat,
+                    elem_strat: items.boxed(),
+                    min_len,
+                    is_fresh,
+                    is_valid,
+                }
+                .boxed()
             }
-            .boxed(),
         }
     } else {
         bounded_vec_strategy::<T>(min_len, max_len)
@@ -2631,12 +2691,12 @@ impl<T> RefinedSample for Vec<T>
 where
     T: Arbitrary + Value + core::fmt::Debug + 'static,
 {
-    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    fn __refined_strategy_for<P>(schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
         raw_vec_schema_strategy::<T>(
-            &P::schema(),
+            schema,
             P::__VEC_REQUIRES_DISTINCT,
             P::__vec_last_is_fresh,
             |v| P::check(v).is_ok(),
@@ -2687,22 +2747,22 @@ fn raw_f64_schema_strategy(schema: &Schema) -> BoxedStrategy<f64> {
 }
 
 impl RefinedSample for f32 {
-    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    fn __refined_strategy_for<P>(schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
-        raw_f32_schema_strategy(&P::schema())
+        raw_f32_schema_strategy(schema)
             .prop_filter_map("admissible refined f32", |v| Refined::<Self, P>::try_new(v).ok())
             .boxed()
     }
 }
 
 impl RefinedSample for f64 {
-    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    fn __refined_strategy_for<P>(schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
-        raw_f64_schema_strategy(&P::schema())
+        raw_f64_schema_strategy(schema)
             .prop_filter_map("admissible refined f64", |v| Refined::<Self, P>::try_new(v).ok())
             .boxed()
     }
@@ -2740,11 +2800,11 @@ where
     K: Arbitrary + Ord + Value + core::fmt::Debug + 'static,
     V: Arbitrary + Value + core::fmt::Debug + 'static,
 {
-    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    fn __refined_strategy_for<P>(schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
-        raw_map_schema_strategy::<K, V>(&P::schema())
+        raw_map_schema_strategy::<K, V>(schema)
             .prop_filter_map("admissible refined map", |m| Refined::<Self, P>::try_new(m).ok())
             .boxed()
     }
@@ -2755,7 +2815,7 @@ impl Sealed for url::Url {}
 
 #[cfg(feature = "url")]
 impl RefinedSample for url::Url {
-    fn refined_strategy<P>() -> BoxedStrategy<Refined<Self, P>>
+    fn __refined_strategy_for<P>(_schema: &Schema) -> BoxedStrategy<Refined<Self, P>>
     where
         P: Predicate<Self> + PredicateSchema<Self> + 'static,
     {
@@ -2771,10 +2831,14 @@ where
     P: Predicate<T> + PredicateSchema<T> + 'static,
 {
     type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
+    type Strategy = RefinedStrategy<Self>;
 
     fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-        T::refined_strategy::<P>()
+        let schema = P::schema();
+        RefinedStrategy {
+            inner: T::__refined_strategy_for::<P>(&schema),
+            empty: matches!(schema, Schema::Empty),
+        }
     }
 }
 
@@ -3043,6 +3107,188 @@ where
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod test_support {
+    // Fixed tests replay the same draws. Properties vary the seed for each check.
+    pub mod sampling {
+        use super::super::{
+            RefinedSample, bounded_map_strategy, bounded_vec_strategy,
+            vec_distinct_by_domain_strategy, vec_distinct_domain_strategy,
+        };
+        use super::{PredSchema, TestDom};
+        use crate::{And, Distinct, DomainType, LenBytes, LenChars, LenItems, Refined, StrRule};
+        use alloc::{string::String, vec::Vec};
+        use proptest::{
+            arbitrary::any,
+            strategy::{Strategy, ValueTree},
+            test_runner::{Config, RngSeed, TestRunner},
+        };
+
+        fn config() -> Config {
+            Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            }
+        }
+
+        pub fn vary(check: fn(u64)) {
+            TestRunner::new(config())
+                .run(&any::<u64>(), |seed| {
+                    check(seed);
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        fn runner(seed: u64) -> TestRunner {
+            TestRunner::new(Config { rng_seed: RngSeed::Fixed(seed), ..config() })
+        }
+
+        pub fn floats(seed: u64) {
+            type Gap = And<crate::FloatInRange<0, 1, 1, 10>, crate::FloatInRange<1, 2, 1, 1>>;
+            let mut r = runner(seed);
+            for _ in 0..64 {
+                assert_eq!(
+                    bounded_vec_strategy::<Refined<f32, Gap>>(0, 1)
+                        .new_tree(&mut r)
+                        .unwrap()
+                        .current()
+                        .as_slice(),
+                    []
+                );
+                assert_eq!(
+                    bounded_vec_strategy::<Refined<f64, Gap>>(0, 1)
+                        .new_tree(&mut r)
+                        .unwrap()
+                        .current()
+                        .as_slice(),
+                    []
+                );
+            }
+        }
+
+        type Empty = Refined<String, StrRule<And<LenChars<1, 1>, LenBytes<0, 0>>>>;
+
+        fn check_forwarded_errors(r: &mut TestRunner) {
+            #[derive(Debug, Clone)]
+            struct Mixed;
+            impl proptest::arbitrary::Arbitrary for Mixed {
+                type Parameters = ();
+                type Strategy = Self;
+                fn arbitrary_with((): ()) -> Self {
+                    Self
+                }
+            }
+            impl Strategy for Mixed {
+                type Tree = proptest::strategy::Just<Self>;
+                type Value = Self;
+                fn new_tree(&self, r: &mut TestRunner) -> proptest::strategy::NewTree<Self> {
+                    if any::<bool>().new_tree(r).unwrap().current() {
+                        any::<Empty>().new_tree(r)?;
+                    }
+                    Ok(proptest::strategy::Just(Self))
+                }
+            }
+            let mixed = bounded_vec_strategy::<Mixed>(0, 1);
+            let mut outcomes = [0; 3];
+            for _ in 0..128 {
+                let index = mixed.new_tree(r).map_or(2, |t| t.current().len());
+                outcomes[index] += 1;
+            }
+            assert!(outcomes.into_iter().all(|n| n > 0), "{outcomes:?}");
+        }
+
+        pub fn empty_child(seed: u64) {
+            #[derive(Debug)]
+            struct Broken;
+            impl proptest::arbitrary::Arbitrary for Broken {
+                type Parameters = ();
+                type Strategy = proptest::strategy::BoxedStrategy<Self>;
+                fn arbitrary_with((): ()) -> Self::Strategy {
+                    super::super::rejecting_strategy("empty string schema")
+                }
+            }
+            type NoVec = Refined<Vec<bool>, And<LenItems<1, 1>, LenItems<0, 0>>>;
+            type NoMap = Refined<
+                alloc::collections::BTreeMap<bool, bool>,
+                And<crate::LenEntries<1, 1>, crate::LenEntries<0, 0>>,
+            >;
+            type NoInt = Refined<u8, And<crate::Within<1, 2>, crate::Within<4, 5>>>;
+            type Items = TestDom<Vec<Empty>, And<LenItems<0, 2>, Distinct>, PredSchema>;
+            type Nested = Refined<Vec<Empty>, LenItems<0, 1>>;
+            let mut r = runner(seed);
+            let nested = bounded_vec_strategy::<Nested>(1, 1);
+            let empty = any::<Empty>();
+            assert!(empty.clone().new_tree(&mut r).is_err());
+            assert!(empty.new_tree(&mut r).is_err());
+            let broken = bounded_vec_strategy::<Broken>(0, 1);
+            let mut errors = 0;
+            for _ in 0..64 {
+                assert_eq!(nested.new_tree(&mut r).unwrap().current()[0].as_inner().as_slice(), []);
+                assert_eq!(
+                    bounded_vec_strategy::<NoVec>(0, 1)
+                        .new_tree(&mut r)
+                        .unwrap()
+                        .current()
+                        .as_slice(),
+                    []
+                );
+                assert_eq!(
+                    bounded_vec_strategy::<NoMap>(0, 1)
+                        .new_tree(&mut r)
+                        .unwrap()
+                        .current()
+                        .as_slice(),
+                    []
+                );
+                assert_eq!(
+                    bounded_vec_strategy::<NoInt>(0, 1)
+                        .new_tree(&mut r)
+                        .unwrap()
+                        .current()
+                        .as_slice(),
+                    []
+                );
+                errors += usize::from(broken.new_tree(&mut r).is_err());
+            }
+            assert!((1..64).contains(&errors));
+            check_forwarded_errors(&mut r);
+            for hi in [0, 1, 2] {
+                let plain = bounded_vec_strategy::<Empty>(0, hi);
+                let ordered = vec_distinct_domain_strategy::<Items, Empty>(0, hi);
+                let projected =
+                    vec_distinct_by_domain_strategy::<Items, Empty, _, _>(0, hi, Empty::as_inner);
+                let refined = Vec::<Empty>::refined_strategy::<And<LenItems<0, 2>, Distinct>>();
+                let keys = bounded_map_strategy::<Empty, u8>(0, hi);
+                let values = bounded_map_strategy::<u8, Empty>(0, hi);
+                for _ in 0..16 {
+                    assert_eq!(plain.new_tree(&mut r).unwrap().current().as_slice(), []);
+                    assert_eq!(
+                        ordered.new_tree(&mut r).unwrap().current().as_inner().as_slice(),
+                        []
+                    );
+                    assert_eq!(
+                        projected.new_tree(&mut r).unwrap().current().as_inner().as_slice(),
+                        []
+                    );
+                    assert_eq!(
+                        refined.new_tree(&mut r).unwrap().current().as_inner().as_slice(),
+                        []
+                    );
+                    assert!(keys.new_tree(&mut r).unwrap().current().is_empty());
+                    assert!(values.new_tree(&mut r).unwrap().current().is_empty());
+                }
+            }
+            assert!(bounded_vec_strategy::<Empty>(1, 2).new_tree(&mut r).is_err());
+            assert!(bounded_map_strategy::<Empty, u8>(1, 1).new_tree(&mut r).is_err());
+            assert_eq!(
+                bounded_vec_strategy::<u8>(1, 1).new_tree(&mut r).unwrap().current().len(),
+                1
+            );
+        }
+    }
+
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -8527,6 +8773,20 @@ mod tests {
         use super::super::bounded_vec_strategy;
         use super::super::test_support::{first_moved_start, lost_minima, returned_failures};
 
+        #[test]
+        fn empty_float_intersections_yield_empty_vectors() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::floats(818_491);
+        }
+
+        #[test]
+        fn distinguishes_empty_domains_from_child_errors() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::empty_child(818_491);
+        }
+
         static BUILDS: AtomicUsize = AtomicUsize::new(0);
 
         #[derive(Debug, Clone, Copy)]
@@ -10028,14 +10288,53 @@ mod tests {
     mod refined {
         pub mod arbitrary {
             pub mod arbitrary_with {
+                use alloc::collections::BTreeMap;
                 use alloc::string::String;
                 use alloc::vec::Vec;
+                use core::sync::atomic::{AtomicUsize, Ordering};
 
-                use proptest::arbitrary::Arbitrary;
+                use proptest::arbitrary::{Arbitrary, any};
+                use proptest::strategy::Strategy;
                 use proptest::test_runner::{Config, TestRunner};
 
-                use crate::kernel::Refined;
+                use crate::algebra::schema::{PredicateSchema, Schema};
+                use crate::kernel::{Predicate, Refined};
                 use crate::primitive::{IndexBelow, LenItems, NonEmpty, StrRule, Within};
+
+                static SCHEMAS: AtomicUsize = AtomicUsize::new(0);
+
+                #[derive(Debug)]
+                struct Counted;
+
+                impl<T> Predicate<T> for Counted {
+                    type Error = ();
+
+                    fn check(_: &T) -> Result<(), ()> {
+                        Ok(())
+                    }
+                }
+
+                impl<T> PredicateSchema<T> for Counted {
+                    fn schema() -> Schema {
+                        SCHEMAS.fetch_add(1, Ordering::SeqCst);
+                        Schema::Opaque
+                    }
+                }
+
+                #[test]
+                fn computes_the_schema_once() {
+                    let strategies = (
+                        any::<Refined<u8, Counted>>(),
+                        any::<Refined<String, Counted>>(),
+                        any::<Refined<Vec<u8>, Counted>>(),
+                        any::<Refined<BTreeMap<u8, u8>, Counted>>(),
+                        any::<Refined<f32, Counted>>(),
+                        any::<Refined<f64, Counted>>(),
+                    );
+
+                    assert!(strategies.new_tree(&mut TestRunner::deterministic()).is_ok());
+                    assert_eq!(SCHEMAS.load(Ordering::SeqCst), 6);
+                }
 
                 #[test]
                 fn generates_admissible_refined_values_for_all_supported_carriers() {
@@ -12636,6 +12935,20 @@ mod proptests {
 
         use super::super::bounded_vec_strategy;
         use super::super::test_support::{check, failures, witnessed_minimum};
+
+        #[test]
+        fn empty_float_intersections_yield_empty_vectors() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::vary(sampling::floats);
+        }
+
+        #[test]
+        fn distinguishes_empty_domains_from_child_errors() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::vary(sampling::empty_child);
+        }
 
         static PROP_BUILDS: AtomicUsize = AtomicUsize::new(0);
 
