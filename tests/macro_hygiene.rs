@@ -1210,7 +1210,7 @@ mod forwarded_macro_fragments {
 
             impl $mod_name {
                 fn ok(&self) -> bool {
-                    self.n >= 1
+                    self.n >= 2
                 }
             }
         };
@@ -1219,7 +1219,7 @@ mod forwarded_macro_fragments {
     def_forwarded_int!(FwdSigned, i8, 5, 10);
     def_forwarded_float!(FwdFloat, f64, 0, 1.5);
     def_forwarded_dur!(FwdDur, 10ms, 5s);
-    double_forward_str!(FwdStr, 1, 8, verin::NonEmpty);
+    double_forward_str!(FwdStr, 1, 8, verin::PrintableLine);
     def_forwarded_collections_and_model!(
         FwdVec,
         FwdMap,
@@ -1228,7 +1228,7 @@ mod forwarded_macro_fragments {
         1,
         4,
         "primary",
-        "n must be >= 1"
+        "n must be >= 2"
     );
 
     #[test]
@@ -1239,8 +1239,11 @@ mod forwarded_macro_fragments {
         assert_eq!(*FwdFloat::try_new(0.5).unwrap().as_inner(), 0.5);
         assert!(FwdFloat::try_new(f64::NAN).is_err());
         assert_eq!(FwdDur::const_from_millis::<20>().as_inner().as_millis(), 20);
+        assert_eq!(FwdStr::try_new("a".to_owned()).unwrap().as_str(), "a");
         assert_eq!(FwdStr::try_new("abc".to_owned()).unwrap().as_str(), "abc");
         assert!(FwdStr::try_new(String::new()).is_err());
+        assert!(FwdStr::try_new("\n".to_owned()).is_err());
+        assert_eq!(FwdModel::try_new("hi".to_owned(), vec![1], 1).unwrap_err(), FwdModelError::Bad);
         assert_eq!(FwdVec::try_new(vec![1, 2]).unwrap().as_inner(), &[1, 2]);
         assert_eq!(FwdMap::try_new(BTreeMap::from([(1, 2)])).unwrap().len(), 1);
         assert_eq!(FwdSet::parse("primary").unwrap(), FwdSet::Primary);
