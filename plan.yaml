@@ -2410,143 +2410,163 @@ tasks:
 - id: NH-276
   title: '34c3fac1: Fix early string copies on rejected lengths'
   description: 'Reference: 34c3fac1 [WIP] Fix early string copies on rejected lengths'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-275
+  evidence: Committed as 5a99732b (inspired by 34c3fac1); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-277
   title: 'b7d10b98: Fix quadratic work when expanding closed-set proofs'
   description: 'Reference: b7d10b98 [WIP] Fix quadratic work when expanding closed-set proofs'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-276
+  evidence: Committed as da481a29 (inspired by b7d10b98); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-278
   title: 'cddd562c: Fix unreachable `NotNormalized` in borrowed string errors'
   description: 'Reference: cddd562c [WIP] Fix unreachable `NotNormalized` in borrowed string errors'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-277
+  evidence: Committed as a1451256 (inspired by cddd562c); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-279
   title: '732c5880: Fix widening of `NonZero` domains that end at zero'
   description: 'Reference: 732c5880 [WIP] Fix widening of `NonZero` domains that end at zero'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-278
+  evidence: Committed as 8ca8071c (inspired by 732c5880); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-280
   title: '214edbde: Fix missing midpoint weight in signed NonZero samples'
   description: 'Reference: 214edbde [WIP] Fix missing midpoint weight in signed NonZero samples'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-279
+  evidence: Committed as abe8e096 (inspired by 214edbde); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-281
   title: 'de83b128: Fix zero draws for nonzero schemas on plain integers'
   description: 'Reference: de83b128 [WIP] Fix zero draws for nonzero schemas on plain integers'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-280
+  evidence: Committed as 4cbdbdee (inspired by de83b128); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-282
   title: '92e51d29: Fix map shrinking that left every key untouched'
   description: 'Reference: 92e51d29 [WIP] Fix map shrinking that left every key untouched'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-281
+  evidence: Committed as d36b4a8e (inspired by 92e51d29); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-283
   title: '262096e3: Fix string shrink steps that repeat the visible value'
   description: 'Reference: 262096e3 [WIP] Fix string shrink steps that repeat the visible value'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-282
+  evidence: Committed as bd685f37 (inspired by 262096e3); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-284
   title: '5d18d4e8: Fix empty collections whose item type has no values'
   description: 'Reference: 5d18d4e8 [WIP] Fix empty collections whose item type has no values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-283
+  evidence: Committed as 710f8f4e (inspired by 5d18d4e8); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-285
   title: '45a8bbd1: Fix collection lengths that were never generated'
   description: 'Reference: 45a8bbd1 [WIP] Fix collection lengths that were never generated'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-284
+  evidence: Committed as c5bc2ab6 (inspired by 45a8bbd1); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-286
   title: 'f421e861: Fix the limit of four values for single wide characters'
   description: 'Reference: f421e861 [WIP] Fix the limit of four values for single wide characters'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-285
+  evidence: Committed as e5c50b3e (inspired by f421e861); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-287
   title: 'eb5e72b9: Fix NFC strings from two letters that compose'
   description: 'Reference: eb5e72b9 [WIP] Fix NFC strings from two letters that compose'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-286
+  evidence: Committed as 381fa616 (inspired by eb5e72b9); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-288
   title: 'a0e7f45d: Fix skewed strings with two possible character widths'
   description: 'Reference: a0e7f45d [WIP] Fix skewed strings with two possible character widths'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-287
+  evidence: Committed as 4c5b7a58 (inspired by a0e7f45d); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-289
   title: 'a2e82dcf: Fix blocked pairs with two `DistinctBy` rules'
   description: 'Reference: a2e82dcf [WIP] Fix blocked pairs with two `DistinctBy` rules'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-288
+  evidence: Committed as c35196ae (inspired by a2e82dcf); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-290
   title: '039abb1a: Fix wasted draws for distinct `bool` keys'
   description: 'Reference: 039abb1a [WIP] Fix wasted draws for distinct `bool` keys'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-289
+  evidence: Committed as 30353f44 (inspired by 039abb1a); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-291
   title: 'b2e79874: Fix sampling of string domains with `predicate(Type)`'
   description: 'Reference: b2e79874 [WIP] Fix sampling of string domains with `predicate(Type)`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-290
+  evidence: Committed as 6c8ce11d (inspired by b2e79874); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-292
   title: '3335832e: Fix gaps in HTTP URL sampling'
   description: 'Reference: 3335832e [WIP] Fix gaps in HTTP URL sampling'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-291
+  evidence: Committed as e7c2fe29 (inspired by 3335832e); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-293
   title: 'ffe43c23: Fix repeated key indexing in TotalMap sampling'
   description: 'Reference: ffe43c23 [WIP] Fix repeated key indexing in TotalMap sampling'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-292
+  evidence: Committed as a4e5a80a (inspired by ffe43c23); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-294
   title: '4ad6246e: Fix redundant byte selection in fixed-width string sampling'
   description: 'Reference: 4ad6246e [WIP] Fix redundant byte selection in fixed-width string sampling'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-293
+  evidence: Committed as 685f3926 (inspired by 4ad6246e); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-295
   title: 'f8e74d6b: Fix text sampling for model fields'
   description: 'Reference: f8e74d6b [WIP] Fix text sampling for model fields'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-294
+  evidence: Committed as 398a56f5 (inspired by f8e74d6b); all 10 xtask gates passed (100.00% 4-axis coverage, Verus verified).
 - id: NH-296
   title: '8e63fcf3: Fix constant rejection rows in the domain argument property'
   description: 'Reference: 8e63fcf3 [WIP] Fix constant rejection rows in the domain argument property'
