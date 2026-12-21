@@ -473,6 +473,29 @@ verin::verus! {
         if x == 0 { 1 } else { x }
     }
 
+    /// A proof-only counter struct.
+    pub ghost struct GhostCounter {
+        /// Current count.
+        pub value: int,
+    }
+
+    impl GhostCounter {
+        /// Next count value.
+        pub open spec fn next(self) -> int {
+            self.value + 1
+        }
+    }
+
+    /// Uses [`GhostCounter`] (`tests/verus_macro.rs` runs the same body).
+    pub fn step_counter(x: u8) -> (out: u8)
+        requires
+            x < 255,
+        ensures
+            out == (GhostCounter { value: x as int }).next(),
+    {
+        x + 1
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires

@@ -2029,6 +2029,14 @@ fn parse_impl_item(
     let inner_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_inner)?);
     let inner = parse_items_in_ctx(&content, ItemContext::ImplBlock)?;
     let inner_items = inner.plain;
+    // Drop an inherent `impl` whose items were all erased (e.g. for a `ghost struct`),
+    // while keeping originally empty `impl` blocks and trait `impl`s.
+    if trait_part.is_empty()
+        && !inner_items.is_empty()
+        && inner_items.iter().all(TokenStream::is_empty)
+    {
+        return Ok(TokenStream::new());
+    }
     let plain_generics = sanitize_plain_generics(&generics);
     let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
     Ok(quote! {
@@ -3157,6 +3165,35 @@ mod tests {
             }
             for unknown in [quote!(spec(other) fn p() {}), quote!(spec[checked] fn p() {})] {
                 assert!(expand(&unknown).is_err());
+            }
+        }
+
+        #[test]
+        fn erases_implementations_that_only_hold_proofs() {
+            let plain = |items: &proc_macro2::TokenStream| {
+                let expanded = expand(items).unwrap().to_string();
+                let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+                plain.trim().to_owned()
+            };
+            let ghost = quote!(
+                spec fn p(&self) -> bool {
+                    true
+                }
+                proof fn lemma(&self) {}
+            );
+            assert_eq!(
+                plain(&quote!(ghost struct S { x: int } impl S { #ghost } fn f() {})),
+                quote!(::verin::__verin_if_not_verus! { fn f() {} }).to_string()
+            );
+            for (verus, rust) in [
+                (quote!(impl S {}), quote!(impl S {})),
+                (quote!(impl T for S { #ghost }), quote!(impl T for S {})),
+                (quote!(impl S { #ghost fn f() {} }), quote!(impl S { fn f() {} })),
+            ] {
+                assert_eq!(
+                    plain(&verus),
+                    quote!(::verin::__verin_if_not_verus! { #rust }).to_string()
+                );
             }
         }
 

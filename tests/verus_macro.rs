@@ -62,6 +62,25 @@ verin::verus! {
         if x == 0 { 1 } else { x }
     }
 
+    ghost struct GhostCounter {
+        value: int,
+    }
+
+    impl GhostCounter {
+        spec fn next(self) -> int {
+            self.value + 1
+        }
+    }
+
+    fn step_counter(x: u8) -> (out: u8)
+        requires
+            x < 255,
+        ensures
+            out == (GhostCounter { value: x as int }).next(),
+    {
+        x + 1
+    }
+
     fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
         ensures
             out <= price_cents,
@@ -2357,6 +2376,11 @@ fn erases_ghost_statements_in_body() {
 #[test]
 fn erases_checked_spec_function() {
     assert_eq!([0, 1, 9].map(clamp_positive), [1, 1, 9]);
+}
+
+#[test]
+fn erases_ghost_struct_impl() {
+    assert_eq!([0, 254].map(step_counter), [1, 255]);
 }
 
 #[test]
