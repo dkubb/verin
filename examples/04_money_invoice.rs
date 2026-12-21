@@ -15,10 +15,12 @@
 //! integers are exact while larger integers overflow, and `Decimal::from_str`
 //! rounds fractional coefficients exceeding 28 decimal places (including
 //! scientific notation before applying the exponent, such as
-//! `"0.00000000000000000000000000101e26"` -> `0.10`). For strict exact
-//! monetary ingress, enforce a canonical fixed-point lexical format (no
-//! scientific notation, bounded fractional digits) before parsing into
-//! `Decimal`.
+//! `"0.00000000000000000000000000101e26"` -> `0.10`). Even
+//! `"7922816251426433759354395033.6"` can round up to
+//! `7922816251426433759354395034` because its coefficient is `2^96`. For exact
+//! input, check the canonical fixed-point spelling (no exponent, bounded
+//! fractional digits), then require `Decimal::from_str_exact` to succeed before
+//! passing the result to `try_new`.
 
 use rust_decimal::Decimal;
 
@@ -39,7 +41,8 @@ fn total_with_tax(price: UnitPrice, quantity: core::num::NonZeroU16, tax: TaxRat
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let price = UnitPrice::try_new(Decimal::new(1999, 2))?;
+    let amount = Decimal::from_str_exact("19.99").map_err(|err| err.to_string())?;
+    let price = UnitPrice::try_new(amount)?;
     let tax = TaxRate::try_new(Decimal::new(825, 4))?; // 8.25%
     let qty = core::num::NonZeroU16::new(2).ok_or("non-zero quantity")?;
 

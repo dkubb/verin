@@ -2665,3 +2665,51 @@ mod closed_set_width {
         }
     }
 }
+
+#[cfg(feature = "decimal-serde")]
+mod exact_decimal {
+    use rust_decimal::Decimal;
+
+    #[verin::domain(
+        7922816251426433759354395034..=7922816251426433759354395035.0,
+        max_scale = 1,
+        no_schemars,
+        no_proptest
+    )]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Amount(Decimal);
+
+    #[test]
+    fn quoted_tenths_can_round_into_range() {
+        let below = "7922816251426433759354395033.5";
+        let outside = "7922816251426433759354395033.6";
+        let lower = Decimal::from_str_exact("7922816251426433759354395034").unwrap();
+        let min = Amount::try_new(lower).unwrap();
+        assert!(Amount::try_new(Decimal::from_str_exact(below).unwrap()).is_err());
+        assert!(Decimal::from_str_exact(outside).is_err());
+        assert_eq!(outside.parse::<Decimal>().unwrap(), lower);
+        assert_eq!(outside.parse::<Amount>().unwrap(), min);
+        assert_eq!(serde_json::from_str::<Amount>(&format!(r#""{outside}""#)).unwrap(), min);
+        assert!(serde_json::from_str::<Amount>(&format!(r#""{below}""#)).is_err());
+    }
+
+    #[test]
+    fn coefficient_limit_applies_at_every_fractional_scale() {
+        let limit = 1_i128 << 96;
+        for scale in 1..=28 {
+            let render = |n: i128| {
+                let mut digits = n.to_string();
+                digits.insert(digits.len() - scale, '.');
+                digits
+            };
+            let exact = Decimal::from_str_exact(&render(limit - 1)).unwrap();
+            assert_eq!(exact.mantissa(), limit - 1);
+            assert_eq!(exact.scale() as usize, scale);
+            let outside = render(limit);
+            assert!(Decimal::from_str_exact(&outside).is_err());
+            let rounded = outside.parse::<Decimal>().unwrap();
+            assert_eq!(rounded.mantissa(), (limit + 5) / 10);
+            assert_eq!(rounded.scale() as usize, scale - 1);
+        }
+    }
+}

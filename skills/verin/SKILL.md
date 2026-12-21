@@ -145,9 +145,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `Decimal` uses a 96-bit signed mantissa (28–29 decimal digits depending on
     magnitude; some 29-digit integers are exact while larger integers overflow)
     with maximum scale 28 where fractional coefficients over 28 decimal places
-    round including scientific notation before applying the exponent, so
-    validate a canonical fixed-point lexical format before parsing when strict
-    exact monetary ingress is required), `http_url` (`Url`),
+    round including scientific notation before applying the exponent (and even
+    one fractional digit can round when the coefficient exceeds 96 bits), so
+    validate a canonical fixed-point lexical format and require exact
+    representability with `Decimal::from_str_exact` before calling `try_new`
+    when strict exact monetary ingress is required), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
     `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
     (`chrono::NaiveDate`, or ISO date literals in `#[verin::model]`),
