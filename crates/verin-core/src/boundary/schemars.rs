@@ -614,6 +614,14 @@ fn merge_type_field(base: &mut Map<String, Value>, layer: &Map<String, Value>) -
     true
 }
 
+// JSON object keys are never null, so strip `null` from `Option<K>` key types.
+fn drop_null_type(schema: &mut Map<String, Value>) {
+    let mask = schema.get("type").and_then(json_type_mask).unwrap_or(0);
+    if let Some(ty) = mask_to_json_type(mask & !JSON_TY_NULL) {
+        schema.insert(String::from("type"), ty);
+    }
+}
+
 type ResourceOwner<'a> = (&'a Map<String, Value>, &'a str);
 
 fn merge_sibling_layer(
@@ -707,6 +715,7 @@ fn resolve_key_object(
                     return Some(ResolvedKey::Uninhabited);
                 }
             }
+            drop_null_type(&mut merged);
             let final_ty = merged.get("type").and_then(Value::as_str);
             let is_string = final_ty == Some("string");
             let is_integer = final_ty == Some("integer");

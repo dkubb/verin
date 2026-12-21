@@ -6837,3 +6837,56 @@ mod custom_hints {
         }
     }
 }
+
+/// Optional map keys whose JSON schema includes `null` alongside the key type.
+#[cfg(all(feature = "schemars", feature = "serde"))]
+mod optional_keys {
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[verin::domain(chars(1), each_char(ascii_uppercase), no_proptest)]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Code(String);
+
+    #[verin::domain(1..=12, no_proptest)]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Month(u8);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Cabin {
+        #[verin(wire = "economy")]
+        Economy,
+        #[verin(wire = "business")]
+        Business,
+    }
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Codes(BTreeMap<Option<Code>, u8>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Months(BTreeMap<Option<Month>, u8>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Cabins(BTreeMap<Option<Cabin>, u8>);
+
+    fn check<T: DeserializeOwned + schemars::JsonSchema>(names: &[(&str, bool)]) {
+        let schema = jsonschema::validator_for(schemars::schema_for!(T).as_value()).unwrap();
+        for &(name, accepted) in names {
+            let wire = json!({ name: 1 });
+            assert_eq!(serde_json::from_str::<T>(&wire.to_string()).is_ok(), accepted, "{name}");
+            assert_eq!(schema.is_valid(&wire), accepted, "{name}");
+        }
+    }
+
+    #[test]
+    fn schema_accepts_the_names_that_the_reader_accepts() {
+        check::<Codes>(&[("A", true), ("AB", false), ("a", false), ("", false)]);
+        check::<Months>(&[("1", true), ("12", true), ("0", false), ("13", false), ("x", false)]);
+        check::<Cabins>(&[("economy", true), ("first", false), ("null", false)]);
+    }
+}
