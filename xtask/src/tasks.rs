@@ -1797,16 +1797,15 @@ mod tests {
     }
 
     mod run_coverage {
-        use std::path::Path;
-
         use super::super::run_coverage;
-        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
 
         #[test]
         fn delegates_to_coverage_gate() {
+            let repo = create_valid_fixture_repo("verin_run_cov");
             let mut r = FakeRunner::default();
             r.push_status(Err("cov".to_owned()));
-            assert_eq!(run_coverage(Path::new("/repo"), &mut r).unwrap_err(), "cov");
+            assert_eq!(run_coverage(repo.path(), &mut r).unwrap_err(), "cov");
         }
     }
 }
@@ -2750,12 +2749,10 @@ mod proptests {
     }
 
     mod run_coverage {
-        use std::path::PathBuf;
-
         use proptest::prelude::*;
 
         use super::super::run_coverage;
-        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2765,11 +2762,11 @@ mod proptests {
             })]
 
             #[test]
-            fn delegates_and_propagates_errors(seg in super::path_segment()) {
-                let root = PathBuf::from(format!("/{seg}"));
+            fn delegates_and_propagates_errors(message in super::path_segment()) {
+                let repo = create_valid_fixture_repo("verin_run_cov_prop");
                 let mut r = FakeRunner::default();
-                r.push_status(Err("cov".to_owned()));
-                prop_assert!(run_coverage(&root, &mut r).is_err());
+                r.push_status(Err(message.clone()));
+                prop_assert_eq!(run_coverage(repo.path(), &mut r), Err(message));
             }
         }
     }

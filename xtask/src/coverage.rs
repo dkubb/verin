@@ -254,7 +254,11 @@ fn parse_coverage_json(json_str: &str) -> Result<PassingCoverageTotals, String> 
 }
 
 /// Runs `cargo llvm-cov` and enforces 100.00% coverage across all 4 axes.
+///
+/// Since `llvm-cov` omits functions excluded with `#[coverage(off)]`, the
+/// source audit of `cargo xtask verify` runs first so exclusions fail fast.
 pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    crate::verify::run(repo_root)?;
     TempFileGuard::in_system_temp_pid_json(TempFilePrefix::LlvmCov)
         .and_then(|guard| run_into(repo_root, runner, &guard))
 }
@@ -330,10 +334,8 @@ fn check_stale_report(stem: &str, passing: &str) {
 #[cfg(test)]
 mod tests {
     mod run {
-        use std::path::Path;
-
         use super::super::run;
-        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo, write_file};
         use crate::cmd::{EnvVar, StdinMode};
 
         const PASSING_JSON: &str = r#"{
@@ -361,7 +363,21 @@ mod tests {
         fn run_with_json(json: &str) -> Result<(), String> {
             let mut runner =
                 FakeRunner { write_output_path: Some(json.to_owned()), ..FakeRunner::default() };
-            run(Path::new("/repo"), &mut runner)
+            let repo = create_valid_fixture_repo("verin_cov_json");
+            run(repo.path(), &mut runner)
+        }
+
+        #[test]
+        fn rejects_coverage_off_before_running_llvm_cov() {
+            let repo = create_valid_fixture_repo("verin_cov_off");
+            write_file(repo.path(), "src/lib.rs", "#[coverage(off)]\npub fn hidden() {}\n");
+            let mut runner = FakeRunner {
+                write_output_path: Some(PASSING_JSON.to_owned()),
+                ..FakeRunner::default()
+            };
+            let err = run(repo.path(), &mut runner).unwrap_err();
+            assert!(err.contains("src/lib.rs: forbidden `coverage(...)` attribute"));
+            assert_eq!(runner.status_calls.len(), 0);
         }
 
         #[test]
@@ -371,11 +387,12 @@ mod tests {
 
         #[test]
         fn invokes_llvm_cov_with_default_or_override_toolchain_and_handles_io_errors() {
+            let repo = create_valid_fixture_repo("verin_cov_unit");
             let mut runner = FakeRunner {
                 write_output_path: Some(PASSING_JSON.to_owned()),
                 ..FakeRunner::default()
             };
-            run(Path::new("/repo"), &mut runner).unwrap();
+            run(repo.path(), &mut runner).unwrap();
             assert_eq!(runner.status_calls.len(), 1);
             assert_eq!(runner.status_calls[0].program, "cargo");
             assert_eq!(runner.status_calls[0].args[0], "llvm-cov");
@@ -391,7 +408,7 @@ mod tests {
                 ..FakeRunner::default()
             };
             custom.set_env(EnvVar::VerinCoverageToolchain, "nightly-2026-11-01");
-            run(Path::new("/repo"), &mut custom).unwrap();
+            run(repo.path(), &mut custom).unwrap();
             assert_eq!(
                 custom.status_calls[0].envs,
                 vec![(EnvVar::RustupToolchain, "nightly-2026-11-01".to_owned())]
@@ -400,19 +417,19 @@ mod tests {
             // Invalid toolchain override & env read error.
             let mut bad_tc = FakeRunner::default();
             bad_tc.set_env(EnvVar::VerinCoverageToolchain, "bad toolchain");
-            assert!(run(Path::new("/repo"), &mut bad_tc).unwrap_err().contains("invalid"));
+            assert!(run(repo.path(), &mut bad_tc).unwrap_err().contains("invalid"));
 
             let mut env_err = FakeRunner::default();
             env_err.set_env_err(EnvVar::VerinCoverageToolchain, "env boom");
-            assert_eq!(run(Path::new("/repo"), &mut env_err).unwrap_err(), "env boom");
+            assert_eq!(run(repo.path(), &mut env_err).unwrap_err(), "env boom");
 
             // Subprocess failure & a report that was never written.
             let mut cmd_fail = FakeRunner::default();
             cmd_fail.push_status(Err("cov failed".to_owned()));
-            assert_eq!(run(Path::new("/repo"), &mut cmd_fail).unwrap_err(), "cov failed");
+            assert_eq!(run(repo.path(), &mut cmd_fail).unwrap_err(), "cov failed");
 
             let mut no_file = FakeRunner::default();
-            assert!(run(Path::new("/repo"), &mut no_file).unwrap_err().contains("failed to read"));
+            assert!(run(repo.path(), &mut no_file).unwrap_err().contains("failed to read"));
         }
 
         #[test]
@@ -622,13 +639,11 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     mod run {
-        use std::path::Path;
-
         use proptest::prelude::*;
 
         use super::super::run;
         use crate::cmd::EnvVar;
-        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo, write_file};
 
         type Tracked = (u64, u64, u64, f64);
         type Plain = (u64, u64, f64);
@@ -689,11 +704,6 @@ mod proptests {
             )
         }
 
-        fn run_json(json: String) -> Result<(), String> {
-            let mut runner = FakeRunner { write_output_path: Some(json), ..FakeRunner::default() };
-            run(Path::new("/repo"), &mut runner)
-        }
-
         #[test]
         fn stale_report() {
             use proptest::test_runner::{Config, TestRunner};
@@ -736,6 +746,13 @@ mod proptests {
                 let b_ok = (branches, branches, 0, 100.0);
                 let ok_sum = (r_ok, f_ok, l_ok, b_ok);
 
+                let repo = create_valid_fixture_repo("verin_cov_prop");
+                let run_json = |json: String| {
+                    let mut runner =
+                        FakeRunner { write_output_path: Some(json), ..FakeRunner::default() };
+                    run(repo.path(), &mut runner)
+                };
+
                 // Default toolchain & custom override pass.
                 let ok_json = make_json(ok_sum, ok_sum);
                 prop_assert!(run_json(ok_json.clone()).is_ok());
@@ -756,23 +773,23 @@ mod proptests {
                     ..FakeRunner::default()
                 };
                 custom.set_env(EnvVar::VerinCoverageToolchain, toolchain.as_inner());
-                prop_assert!(run(Path::new("/repo"), &mut custom).is_ok());
+                prop_assert!(run(repo.path(), &mut custom).is_ok());
 
                 // Env / toolchain / spawn / missing-file errors.
                 let mut bad_tc = FakeRunner::default();
                 bad_tc.set_env(EnvVar::VerinCoverageToolchain, "bad tc");
-                prop_assert!(run(Path::new("/repo"), &mut bad_tc).is_err());
+                prop_assert!(run(repo.path(), &mut bad_tc).is_err());
 
                 let mut env_err = FakeRunner::default();
                 env_err.set_env_err(EnvVar::VerinCoverageToolchain, "err");
-                prop_assert!(run(Path::new("/repo"), &mut env_err).is_err());
+                prop_assert!(run(repo.path(), &mut env_err).is_err());
 
                 let mut cmd_err = FakeRunner::default();
                 cmd_err.push_status(Err("cmd".to_owned()));
-                prop_assert!(run(Path::new("/repo"), &mut cmd_err).is_err());
+                prop_assert!(run(repo.path(), &mut cmd_err).is_err());
 
                 let mut no_file = FakeRunner::default();
-                prop_assert!(run(Path::new("/repo"), &mut no_file).is_err());
+                prop_assert!(run(repo.path(), &mut no_file).is_err());
 
                 // Missed items on each of the 4 axes.
                 let r_bad = (regions, regions - 1, 1, 99.0);
@@ -811,6 +828,12 @@ mod proptests {
                 prop_assert!(run_json(make_json(ok_sum, (r_ok, f_ok, l_ok, (branches, branches - 1, 0, 100.0)))).is_err());
                 let bad_json = "not-json".to_owned();
                 prop_assert!(run_json(bad_json).is_err());
+
+                // A passing report cannot hide a `#[coverage(off)]` exclusion.
+                let excluded = format!("#[coverage(off)] pub fn f{lines}() {{}}\n");
+                write_file(repo.path(), "src/excluded.rs", &excluded);
+                let err_off = run_json(make_json(ok_sum, ok_sum)).unwrap_err();
+                prop_assert!(err_off.contains("src/excluded.rs: forbidden `coverage(...)`"));
             }
         }
     }
