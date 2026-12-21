@@ -122,7 +122,8 @@ mod tests {
                     for ch in '\u{0}'..='\u{10FFFF}' {
                         buf.clear();
                         buf.push(ch);
-                        let nfc = NormalizeNfc::normalize(buf.clone());
+                        buf = NormalizeNfc::normalize(buf);
+                        let nfc = &buf;
                         assert_eq!(
                             nfc.chars().next().is_some_and(char::is_whitespace),
                             ch.is_whitespace()
