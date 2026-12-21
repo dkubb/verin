@@ -578,6 +578,18 @@ verin::verus! {
         }
     }
 
+    /// Proves that `BTreeMap` domain rejection preserves the map entry count.
+    pub fn map_length_error(raw: BTreeMap<u32, u64>) -> (out: Option<usize>)
+        ensures
+            out matches Some(actual) ==> actual as nat == raw@.len() && !(1 <= actual <= 4),
+            raw@.len() > 4 ==> out.is_some(),
+    {
+        match SmallMap::try_new(raw) {
+            Err(SmallMapError::Len { actual }) => Some(actual),
+            Ok(_) => None,
+        }
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires

@@ -3370,7 +3370,10 @@ pub fn emit_map_verus(
                                     #res_var@ == #raw_var@
                                     && Self::spec_invariant(#res_var@)
                                 ),
-                                #out_var matches ::core::result::Result::Err(_) #imp !Self::spec_invariant(#raw_var@),
+                                #out_var matches ::core::result::Result::Err(#err_name::Len { actual: #actual_var }) #imp (
+                                    (#actual_var as ::verin::__private::vstd::prelude::nat) == #raw_var@.len()
+                                    && !Self::spec_invariant(#raw_var@)
+                                ),
                         {
                             broadcast use ::verin::__private::vstd::std_specs::btree::group_btree_axioms;
                             match ::verin::Refined::<#inner_ty, ::verin::LenEntries<#min_const, #max_const>>::verus_try_new(#raw_var) {
