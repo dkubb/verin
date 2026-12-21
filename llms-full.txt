@@ -455,15 +455,17 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
-    as a sound superset of all valid canonical outputs (strict closed objects
-    for models, exact `"const"` for singleton dates, `anyOf` exact-length
-    branches for discrete ASCII lengths, `propertyNames` for constrained map
-    keys, `format: "uuid"` for RFC 9562 UUIDs, `format: "date"` for 4-digit
-    RFC 3339 dates, and `minLength: 1` / `maxLength: 2048` /
-    `pattern: "^https?://"` for HTTP URLs). Note that wire equality (e.g.
-    `"1.0"` vs `"1.00"` for `Decimal`) and opaque predicates (trim, NFC,
-    relative path, non-singleton dates, `distinct_by`) remain enforced by
-    `try_new` / `Deserialize`.
+    for canonical outputs (strict closed objects for models, exact `"const"` for
+    singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
+    `propertyNames` for constrained map keys, `format: "uuid"` for RFC 9562
+    UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
+    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). Note that wire
+    equality (e.g. `"1.0"` vs `"1.00"` for `Decimal`) and opaque predicates
+    (trim, NFC, relative path, non-singleton dates, `distinct_by`) remain
+    enforced by `try_new` / `Deserialize`. Raw collection elements, keys, and
+    values inherit their `schemars` formats; with `chrono04` or `url2`, strict
+    format checks can reject a valid `NaiveDate` in year `+10000` or a `Url`
+    ending in a bare `%`, so treat `format` as an annotation in that case.
 - **Constructive property testing:** Enable `features = ["proptest"]`. All
     supported domain kinds and `#[verin::model]` structs derive `Arbitrary`
     impls. Built-in scalar, ASCII/Unicode string, discrete-length,
