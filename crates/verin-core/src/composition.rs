@@ -206,6 +206,37 @@ impl<T, A: IdempotentChain<T, B>, B: Normalize<T>> Normalize<T> for Chain<A, B> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod try_push {
+        use crate::{
+            And, Distinct, DuplicateError, Either, LenError, LenItems, Predicate, Refined,
+        };
+        use alloc::vec;
+        use alloc::vec::Vec;
+
+        #[test]
+        fn reports_first_failure_and_rolls_back() {
+            type Full = And<Distinct, LenItems<1, 1>>;
+            type Reversed = And<LenItems<1, 1>, Distinct>;
+            let mut full = Refined::<Vec<u8>, Full>::try_new(vec![7]).unwrap();
+            let mut reversed = Refined::<Vec<u8>, Reversed>::try_new(vec![7]).unwrap();
+            let mut room =
+                Refined::<Vec<u8>, And<Distinct, LenItems<1, 2>>>::try_new(vec![7]).unwrap();
+            let duplicate = DuplicateError { index: 1 };
+            let length = LenError { actual: 2 };
+            assert_eq!(Full::check(&vec![7_u8, 7]), Err(Either::Left(duplicate)));
+            assert_eq!(full.try_push(7), Err(Either::Left(duplicate)));
+            assert_eq!(full.as_inner(), &[7]);
+            assert_eq!(reversed.try_push(7), Err(Either::Left(length)));
+            assert_eq!(reversed.as_inner(), &[7]);
+            assert_eq!(full.try_push(8), Err(Either::Right(length)));
+            assert_eq!(full.as_inner(), &[7]);
+            assert_eq!(room.try_push(7), Err(Either::Left(duplicate)));
+            assert_eq!(room.as_inner(), &[7]);
+            room.try_push(8).unwrap();
+            assert_eq!(room.as_inner(), &[7, 8]);
+        }
+    }
+
     use alloc::format;
     use core::error::Error;
     use core::fmt::{self, Display, Formatter};
@@ -429,6 +460,36 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod try_push {
+        use crate::{And, Distinct, LenItems, Predicate, Refined};
+        use alloc::vec::Vec;
+
+        #[test]
+        fn matches_full_validation() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(proptest::arbitrary::any::<u8>(), 1_u8..=4, 0_u8..=4), |(first, len, pick)| {
+                type Full = And<Distinct, LenItems<1, 4>>;
+                let raw: Vec<u8> = (0..len).map(|i| first.wrapping_add(i)).collect();
+                let next = first.wrapping_add(pick);
+                let mut longer = raw.clone();
+                longer.push(next);
+                let expected = Full::check(&longer);
+                let mut items = Refined::<Vec<u8>, Full>::try_new(raw.clone()).unwrap();
+                assert_eq!(items.try_push(next), expected);
+                assert_eq!(items.into_inner(), if expected.is_ok() { longer } else { raw });
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     use alloc::format;
     use core::error::Error;
     use core::fmt::{self, Display, Formatter};
