@@ -755,9 +755,12 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
     };
     let const_param = crate::fresh_hygienic_ident("N", &reserved);
-    let raw_alias = crate::fresh_hygienic_ident("__VerinRaw", &reserved);
-    let pred_alias = crate::fresh_hygienic_ident("__VerinPred", &reserved);
-    let index_n_alias = crate::fresh_hygienic_ident("__VERIN_INDEX_N", &reserved);
+    // Only the `DomainType` impl repeats the caller's tokens; other blocks read
+    // them via associated-type projections so masks cannot hide caller macros.
+    let raw_alias = quote!(<#name as ::verin::DomainType>::Raw);
+    let pred_alias = quote!(<#name as ::verin::DomainType>::Predicate);
+    let owner = crate::owner_binding(name, Span::mixed_site());
+    let owner_mask = crate::emit_local_masks(&[&owner]);
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
     let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
     let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
@@ -970,7 +973,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[must_use]
                     #vis const fn get_from<'a, #elem_ty_param>(
                         &self,
-                        #arr_var: &'a [#elem_ty_param; #index_n_alias],
+                        #arr_var: &'a [#elem_ty_param; #owner],
                     ) -> &'a #elem_ty_param {
                         ::verin::Refined::get_from(&self.0, #arr_var)
                     }
@@ -980,7 +983,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[must_use]
                     #vis const fn get_mut_from<'a, #elem_ty_param>(
                         &self,
-                        #arr_var: &'a mut [#elem_ty_param; #index_n_alias],
+                        #arr_var: &'a mut [#elem_ty_param; #owner],
                     ) -> &'a mut #elem_ty_param {
                         ::verin::Refined::get_mut_from(&self.0, #arr_var)
                     }
@@ -989,7 +992,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     #vis fn set_in<#elem_ty_param>(
                         &self,
-                        #arr_var: &mut [#elem_ty_param; #index_n_alias],
+                        #arr_var: &mut [#elem_ty_param; #owner],
                         #val_var: #elem_ty_param,
                     ) {
                         ::verin::Refined::set_in(&self.0, #arr_var, #val_var);
@@ -1125,7 +1128,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     };
     let index_n_const_def = if let NumericConstraint::IndexBelow(bound) = &constraint {
         let n = bound.const_usize_arg(name);
-        quote! { const #index_n_alias: ::core::primitive::usize = #n; }
+        quote! { const #owner: ::core::primitive::usize = #n; }
     } else {
         TokenStream::new()
     };
@@ -1220,8 +1223,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         ::verin::__verin_if_not_verus! {
             #allow_dep
             const _: () = {
-                type #raw_alias = #inner_ty;
-                type #pred_alias = #pred_ty;
                 #index_n_const_def
 
                 const _: () = {
@@ -1266,56 +1267,57 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
         #allow_dep
         const _: () = {
-            type #raw_alias = #inner_ty;
-            type #pred_alias = #pred_ty;
+            const _: () = {
+                #owner_mask
+
+                impl ::verin::DomainType for #name {
+                    type Raw = #inner_ty;
+                    type Predicate = #pred_ty;
+                    type Error = #err_name;
+
+                    #[inline]
+                    fn try_new(#owner: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#owner)
+                    }
+
+                    #[inline]
+                    fn as_inner(&self) -> &Self::Raw {
+                        Self::as_inner(self)
+                    }
+
+                    #[inline]
+                    fn into_inner(self) -> Self::Raw {
+                        Self::into_inner(self)
+                    }
+
+                    #[inline]
+                    fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
+                        &self.0
+                    }
+
+                    #[inline]
+                    fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
+                        self.0
+                    }
+
+                    #[inline]
+                    fn from_refined(
+                        #owner: ::verin::Refined<Self::Raw, Self::Predicate>,
+                    ) -> Self {
+                        Self(#owner)
+                    }
+
+                    #[inline]
+                    fn schema() -> ::verin::Schema {
+                        <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
+                    }
+                }
+            };
 
             const _: () = {
                 #local_masks
 
                 impl ::verin::Value for #name {}
-
-                impl ::verin::DomainType for #name {
-                    type Raw = #raw_alias;
-                    type Predicate = #pred_alias;
-                    type Error = #err_name;
-
-                #[inline]
-                fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                    Self::try_new(#raw_var)
-                }
-
-                #[inline]
-                fn as_inner(&self) -> &Self::Raw {
-                    Self::as_inner(self)
-                }
-
-                #[inline]
-                fn into_inner(self) -> Self::Raw {
-                    Self::into_inner(self)
-                }
-
-                #[inline]
-                fn as_refined(&self) -> &::verin::Refined<Self::Raw, Self::Predicate> {
-                    &self.0
-                }
-
-                #[inline]
-                fn into_refined(self) -> ::verin::Refined<Self::Raw, Self::Predicate> {
-                    self.0
-                }
-
-                #[inline]
-                fn from_refined(
-                    #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
-                ) -> Self {
-                    Self(#refined_var)
-                }
-
-                #[inline]
-                fn schema() -> ::verin::Schema {
-                    <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
-                }
-            }
 
                 impl ::core::convert::AsRef<#raw_alias> for #name {
                     #[inline]
@@ -1371,7 +1373,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod test_support {
+    use std::collections::BTreeSet;
+
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
     use quote::quote;
 
     use super::{DomainKind, NumericConstraint};
@@ -1379,6 +1385,132 @@ mod test_support {
     use crate::domain_boundary::BoundaryDomainArgs;
     use crate::domain_collection::{CollectionKind, VecDistinct};
     use crate::domain_duration::DurationConstraint;
+
+    /// Collect generated names visible to each caller macro in `code`.
+    fn captures(code: &TokenStream) -> Vec<BTreeSet<String>> {
+        let mut scopes = Vec::new();
+        let none = BTreeSet::new();
+        crate::model::scope_support::captures(code.clone(), &none, false, &mut scopes);
+        scopes
+    }
+
+    /// Collect `__verin_` bindings and lifetimes inside any impl containing a
+    /// caller macro, since a caller constant with such a name would collide.
+    fn bound_names(code: &TokenStream) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let trees: Vec<TokenTree> = code.clone().into_iter().collect();
+        let mut item = Vec::new();
+        for (idx, tree) in trees.iter().enumerate() {
+            item.push(tree.to_string());
+            let TokenTree::Group(group) = tree else { continue };
+            let verus = idx >= 2 && trees[idx - 2].to_string() == "__verin_if_verus";
+            if verus || group.delimiter() != Delimiter::Brace {
+                continue;
+            }
+            let item = std::mem::take(&mut item);
+            let text = item.join(" ").replace("' ", "'");
+            if item.iter().any(|token| token == "impl") {
+                if text.contains("hidden ! ") {
+                    let words = text.split(|c: char| !c.is_alphanumeric() && !"_\'".contains(c));
+                    names.extend(
+                        words
+                            .filter(|word| word.trim_start_matches('\'').starts_with("__verin_"))
+                            .map(String::from),
+                    );
+                }
+            } else {
+                names.extend(bound_names(&group.stream()));
+            }
+        }
+        names
+    }
+
+    /// Generated names encountered by caller macros in an expansion.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct Met {
+        pub(super) macros: usize,
+        pub(super) items: BTreeSet<String>,
+        pub(super) bindings: BTreeSet<String>,
+    }
+
+    /// The deserializer lifetime and the trait method name (only reachable via path).
+    pub(super) const EXPECTED: [&str; 2] = ["'__verin_de", "__verin_check_fields"];
+
+    fn meet(attr: TokenStream, item: TokenStream) -> Met {
+        let code = super::expand(attr, item).unwrap();
+        let scopes = captures(&code);
+        Met {
+            macros: scopes.len(),
+            items: scopes.into_iter().flatten().collect(),
+            bindings: bound_names(&code),
+        }
+    }
+
+    /// Expand a generic `Vec` domain whose parameter may shadow the domain or error.
+    pub(super) fn meet_parameter(width: u8, inline: bool, shadow: u8, distinct: u8) -> Met {
+        let param = match shadow {
+            0 => quote!(T),
+            1 => quote!(Row),
+            2 => quote!(r#Row),
+            3 => quote!(RowError),
+            _ => quote!(r#RowError),
+        };
+        let (bound, condition) = if inline {
+            (quote!(: Bound<hidden!()>), quote!())
+        } else {
+            (quote!(), quote!(where #param: Bound<hidden!()>))
+        };
+        let option = match distinct {
+            0 => quote!(),
+            1 => quote!(, distinct),
+            _ => quote!(, distinct_by(key)),
+        };
+        let width = proc_macro2::Literal::u8_unsuffixed(width);
+        let item = quote! { struct Row<#param #bound>(Vec<#param>) #condition; };
+        meet(quote!(len(0..=#width) #option), item)
+    }
+
+    /// Number of distinct domain shapes tested by `meet_shape`.
+    pub(super) const SHAPES: u8 = 17;
+
+    /// Expand one domain of each kind with a caller macro in each user-written slot.
+    pub(super) fn meet_shape(shape: u8, width: u8) -> Met {
+        let width = proc_macro2::Literal::u8_unsuffixed(width);
+        let scalar = quote! { struct Row(hidden!()); };
+        let (attr, item) = match shape {
+            0 => (quote!(1..=2), scalar),
+            1 => (quote!(non_empty), scalar),
+            2 => (quote!(1ms..=2ms), scalar),
+            3 => (quote!(finite), scalar),
+            4 => (quote!(http_url), scalar),
+            5 => (quote!(uuid_v4), scalar),
+            6 => (quote!(max_scale = 2), scalar),
+            7 => (
+                quote!(len(0..=#width)),
+                quote! { struct Row<T: Bound<hidden!()>>(Vec<(T, hidden!())>); },
+            ),
+            8 => (
+                quote!(len_entries(0..=#width)),
+                quote! { struct Row<T>(BTreeMap<T, [u8; hidden!()]>) where T: Bound<hidden!()>; },
+            ),
+            9 => (
+                quote!(len(0..=1), distinct_by(key::<{ hidden!() }>)),
+                quote! { struct Row(Vec<u8>); },
+            ),
+            10 => (quote!(len(0..=#width)), quote! { struct Row<T>(Vec<(T, hidden!())>); }),
+            11 => (quote!(distinct), quote! { struct Row<T>(Vec<T>) where T: Bound<hidden!()>; }),
+            12 => (quote!(bytes(1..=Hold::<{ hidden!() }>::MAX)), quote! { struct Row(String); }),
+            13 => (quote!(len(1..=Hold::<{ hidden!() }>::MAX)), quote! { struct Row(Vec<u8>); }),
+            14 => (quote!(len(0..=1), distinct), quote! { struct Row(Vec<hidden!()>); }),
+            15 => (quote!(index_below(Hold::<{ hidden!() }>::MAX)), quote! { struct Row(usize); }),
+            _ => (quote!(0.0..=1.0), scalar),
+        };
+        meet(attr, item)
+    }
+
+    pub(super) fn names(list: &[&str]) -> BTreeSet<String> {
+        list.iter().copied().map(String::from).collect()
+    }
 
     fn fmt_int(b: &IntBound) -> String {
         match b {
@@ -1830,6 +1962,44 @@ mod tests {
 
             let len = expand(quote!(len(1..=4)), quote!(#[derive(Clone)] #set)).unwrap();
             assert!(!len.to_string().contains(LAW));
+        }
+
+        #[test]
+        fn macro_in_any_domain_shape_meets_no_generated_name() {
+            use super::super::test_support::{EXPECTED, SHAPES, meet_shape, names};
+
+            for width in 0..=2 {
+                for shape in 0..SHAPES {
+                    let met = meet_shape(shape, width);
+                    assert_ne!(met.macros, 0, "{shape}");
+                    assert_eq!(met.items, names(&[]), "{shape}");
+                    assert!(met.bindings.is_subset(&names(&EXPECTED)), "{shape}: {met:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn macro_in_generic_bound_meets_only_necessary_shadowing_aliases() {
+            use super::super::test_support::{EXPECTED, meet_parameter, names};
+
+            for (shadow, alias) in [
+                (0, None),
+                (1, Some("__VerinDomainOwner")),
+                (2, Some("__VerinDomainOwner")),
+                (3, Some("__VerinDomainError")),
+                (4, Some("__VerinDomainError")),
+            ] {
+                for (distinct, checker) in [(0, None), (1, None), (2, Some("__VerinDistinctRow"))] {
+                    for (width, inline) in (0..=2).flat_map(|n| [(n, false), (n, true)]) {
+                        let met = meet_parameter(width, inline, shadow, distinct);
+                        let checker = checker.filter(|_| width > 1);
+                        let known: Vec<&str> = alias.into_iter().chain(checker).collect();
+                        assert_ne!(met.macros, 0);
+                        assert_eq!(met.items, names(&known));
+                        assert!(met.bindings.is_subset(&names(&EXPECTED)));
+                    }
+                }
+            }
         }
 
         #[test]

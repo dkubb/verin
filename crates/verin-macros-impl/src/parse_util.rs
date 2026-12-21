@@ -423,19 +423,39 @@ pub(crate) fn fresh_lifetime(
     syn::Lifetime::new(&format!("'{candidate}"), Span::mixed_site())
 }
 
-/// Emit a declaration-scope generic type alias `type __VerinSelf<...> = #name<...>;`
-/// using fresh bare parameter names (no bounds, no `where` clause) when
-/// `generics` is non-empty, so `impl<Batch> __VerinSelf<Batch>` cannot be
-/// shadowed by a type parameter with the same name as `name`.
+/// A binding that no constant of the caller can turn into a pattern, for use
+/// beside a caller's type or bound where an unexpanded macro can expand to any
+/// identifier.
+///
+/// The tuple-struct constructor `name` already occupies this value namespace,
+/// so the caller cannot also define a constant with the same name; a local
+/// mask only needs to shadow the constructor. Two bindings can coexist when
+/// their `span`s differ in macro hygiene.
+pub(crate) fn owner_binding(name: &syn::Ident, span: Span) -> syn::Ident {
+    let mut binding = name.clone();
+    binding.set_span(span);
+    binding
+}
+
+/// Return `true` when `generics` declares a type parameter shadowing `name`
+/// (treating raw `r#name` and non-raw `name` as identical).
+pub(crate) fn has_type_param(generics: &syn::Generics, name: &syn::Ident) -> bool {
+    generics.type_params().any(|p| crate::unraw_ident(&p.ident) == crate::unraw_ident(name))
+}
+
+/// When a type parameter has the same name as the domain, emit a type alias
+/// `type __VerinDomainOwner<...> = #name<...>;` with fresh bare parameter names
+/// (no bounds, no `where` clause) so impl headers can still name the domain.
+/// Otherwise return `name` directly so no alias can shadow a caller macro.
 pub(crate) fn emit_generic_self_alias(
     name: &syn::Ident,
     generics: &syn::Generics,
     reserved: &std::collections::BTreeSet<String>,
 ) -> (TokenStream, syn::Ident) {
-    if generics.params.is_empty() {
+    if !has_type_param(generics, name) {
         return (TokenStream::new(), name.clone());
     }
-    let alias = fresh_hygienic_ident("__VerinSelf", reserved);
+    let alias = fresh_hygienic_ident("__VerinDomainOwner", reserved);
     let mut used_lts = std::collections::BTreeSet::new();
     collect_lifetime_idents(quote::quote!(#generics), &mut used_lts);
     let mut alias_params = Vec::with_capacity(generics.params.len());
@@ -965,17 +985,29 @@ mod tests {
             assert_eq!(fresh_lifetime("de", &lts).to_string(), "'de_");
             assert_eq!(fresh_lifetime("fresh", &lts).to_string(), "'fresh");
 
-            let empty_gen = syn::Generics::default();
-            let (empty_decl, empty_ref) =
-                emit_generic_self_alias(&format_ident!("Batch"), &empty_gen, &BTreeSet::new());
-            assert!(empty_decl.is_empty());
-            assert_eq!(empty_ref.to_string(), "Batch");
-
-            let (decl, alias) =
-                emit_generic_self_alias(&format_ident!("Batch"), &g_plain, &without_where);
-            let rendered = decl.to_string();
-            assert_eq!(alias.to_string(), "__VerinSelf");
-            assert!(rendered.contains("type __VerinSelf < '__verin_lt_0 , __VerinP1 , const __VERIN_C2 : usize > = Batch < '__verin_lt_0 , __VerinP1 , __VERIN_C2 > ;"));
+            // Only a type parameter can shadow the domain; raw identifiers share the same name.
+            let none = BTreeSet::new();
+            let row = format_ident!("Row");
+            let plain: syn::Generics = syn::parse_quote!(<'a, T, const Row: usize>);
+            for generics in [syn::Generics::default(), plain] {
+                let (decl, owner) = emit_generic_self_alias(&row, &generics, &none);
+                assert!(decl.is_empty());
+                assert_eq!(owner, row);
+            }
+            let same: syn::Generics = syn::parse_quote!(<'a, Row, const N: usize>);
+            let raw: syn::Generics = syn::parse_quote!(<'a, r#Row, const N: usize>);
+            for name in [row, syn::parse_quote!(r#Row)] {
+                for generics in [&same, &raw] {
+                    let (decl, owner) = emit_generic_self_alias(&name, generics, &none);
+                    assert_eq!(owner.to_string(), "__VerinDomainOwner");
+                    assert_eq!(
+                        decl.to_string(),
+                        format!(
+                            "type __VerinDomainOwner < '__verin_lt_0 , __VerinP1 , const __VERIN_C2 : usize > = {name} < '__verin_lt_0 , __VerinP1 , __VERIN_C2 > ;"
+                        )
+                    );
+                }
+            }
         }
     }
 

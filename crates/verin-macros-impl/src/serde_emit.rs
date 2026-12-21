@@ -77,10 +77,14 @@ pub(crate) fn emit_delegated_wire_injective(
     crate::verus_emit::collect_token_idents(quote!(#(#struct_extra_where)*), &mut reserved);
     let (self_alias_def, self_ref) = crate::emit_generic_self_alias(name, generics, &reserved);
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
+    // State the projection prerequisite so Rust does not require Value on each
+    // component of a tuple already bounded as a whole.
     let mut wire_extra = struct_extra_where.to_vec();
+    wire_extra.push(quote! { Self: ::verin::DomainType });
     wire_extra.push(quote! { <Self as ::verin::DomainType>::Raw: ::verin::WireInjective });
     let wire_where = crate::extend_where_clause(base_where, &wire_extra);
     let mut non_null_extra = struct_extra_where.to_vec();
+    non_null_extra.push(quote! { Self: ::verin::DomainType });
     non_null_extra.push(quote! { <Self as ::verin::DomainType>::Raw: ::verin::NonNullWire });
     let non_null_where = crate::extend_where_clause(base_where, &non_null_extra);
     quote! {
@@ -250,12 +254,12 @@ pub(crate) fn emit_refined_serde_with_generics(
     ]);
     if generics.params.is_empty() {
         let map_path = emit_map_value_path(name);
-        let wire_elem_guard = require_elem_wire_injective.map(|elem_ty| {
+        let wire_elem_guard = require_elem_wire_injective.map(|_| {
             let assert_fn = crate::fresh_hygienic_ident("__verin_assert_wire_elem", &reserved);
             let assert_t = crate::fresh_hygienic_ident("__VerinWireElem", &reserved);
             quote! {
                 const fn #assert_fn<#assert_t: ::verin::WireInjective + ?::core::marker::Sized>() {}
-                const _: () = #assert_fn::<#elem_ty>();
+                const _: () = #assert_fn::<<<#name as ::verin::DomainType>::Raw as ::verin::__private::SeqCarrier>::Elem>();
             }
         });
         let de_body = match reader {
@@ -409,14 +413,19 @@ pub(crate) fn emit_refined_serde_with_generics(
         };
     }
     let (self_alias_def, self_ref) = crate::emit_generic_self_alias(name, generics, &reserved);
-    let pred_alias = crate::fresh_hygienic_ident("__VerinSerdePred", &reserved);
+    // Impl headers repeat caller bounds; bind both reader arguments under the
+    // domain's own name with distinct macro hygiene spans.
+    let owner = crate::owner_binding(name, proc_macro2::Span::mixed_site());
+    let label = crate::owner_binding(name, proc_macro2::Span::call_site());
+    let owner_mask = crate::emit_local_masks(&[&owner]);
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
     let mut used_lifetimes = std::collections::BTreeSet::new();
     crate::parse_util::collect_lifetime_idents(
         quote!(#generics #base_where #inner_ty #pred_ty #(#struct_extra_where)*),
         &mut used_lifetimes,
     );
-    let de_lt = crate::parse_util::fresh_lifetime("de", &used_lifetimes);
+    // A macro inside a bound can introduce a lifetime not visible here.
+    let de_lt = crate::parse_util::fresh_lifetime("__verin_de", &used_lifetimes);
     let mut de_generics = clean_impl_generics(generics);
     let mut de_params: syn::punctuated::Punctuated<syn::GenericParam, syn::Token![,]> =
         syn::punctuated::Punctuated::new();
@@ -432,7 +441,7 @@ pub(crate) fn emit_refined_serde_with_generics(
         ser_extra.push(quote! { #elem_ty: ::verin::WireInjective });
     }
     ser_extra.push(
-        quote! { ::verin::Refined<#inner_ty, #pred_alias>: ::verin::__private::serde::Serialize },
+        quote! { ::verin::Refined<#inner_ty, #pred_ty>: ::verin::__private::serde::Serialize },
     );
     let ser_where = crate::extend_where_clause(base_where, &ser_extra);
     let mut de_extra = struct_extra_where.to_vec();
@@ -440,16 +449,15 @@ pub(crate) fn emit_refined_serde_with_generics(
         de_extra.push(quote! { #elem_ty: ::verin::WireInjective });
     }
     de_extra.push(
-        quote! { ::verin::Refined<#inner_ty, #pred_alias>: ::verin::__private::DeserializeLabeled<#de_lt> },
+        quote! { ::verin::Refined<#inner_ty, #pred_ty>: ::verin::__private::DeserializeLabeled<#de_lt> },
     );
     let de_where = crate::extend_where_clause(base_where, &de_extra);
     quote! {
         const _: () = {
             #self_alias_def
-            type #pred_alias = #pred_ty;
 
             const _: () = {
-                #masks
+                #owner_mask
 
                 impl #impl_generics ::verin::__private::serde::Serialize for #self_ref #ty_generics
                 #ser_where
@@ -457,9 +465,9 @@ pub(crate) fn emit_refined_serde_with_generics(
                     #[inline]
                     fn serialize<#ser_ty: ::verin::__private::serde::Serializer>(
                         &self,
-                        #serializer: #ser_ty,
+                        #owner: #ser_ty,
                     ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
-                        ::verin::__private::serde::Serialize::serialize(&self.0, #serializer)
+                        ::verin::__private::serde::Serialize::serialize(&self.0, #owner)
                     }
                 }
 
@@ -478,13 +486,13 @@ pub(crate) fn emit_refined_serde_with_generics(
                 {
                     #[inline]
                     fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<#de_lt>>(
-                        #deserializer: #de_ty,
-                        #label_var: ::verin::__private::FieldLabel<'_>,
+                        #owner: #de_ty,
+                        #label: ::verin::__private::FieldLabel<'_>,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
                         ::core::result::Result::map(
-                            <::verin::Refined<#inner_ty, #pred_alias> as ::verin::__private::DeserializeLabeled<#de_lt>>::deserialize_labeled(
-                                #deserializer,
-                                #label_var,
+                            <_ as ::verin::__private::DeserializeLabeled<#de_lt>>::deserialize_labeled(
+                                #owner,
+                                #label,
                             ),
                             Self,
                         )
@@ -496,10 +504,10 @@ pub(crate) fn emit_refined_serde_with_generics(
                 {
                     #[inline]
                     fn deserialize<#de_ty: ::verin::__private::serde::Deserializer<#de_lt>>(
-                        #deserializer: #de_ty,
+                        #owner: #de_ty,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
                         <Self as ::verin::__private::DeserializeLabeled<#de_lt>>::deserialize_labeled(
-                            #deserializer,
+                            #owner,
                             ::verin::__private::FieldLabel::None,
                         )
                     }
@@ -536,7 +544,8 @@ pub fn emit_string_serde(
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(cap_expr.clone(), &mut reserved);
-    let cap_const = crate::fresh_hygienic_ident("__VERIN_STR_CAP", &reserved);
+    // The caller cannot declare another value item with the domain's name.
+    let cap_const = crate::owner_binding(name, proc_macro2::Span::mixed_site());
     let ser_ty = crate::fresh_hygienic_ident("__VerinSer", &reserved);
     let de_ty = crate::fresh_hygienic_ident("__VerinDe", &reserved);
     let serializer = crate::fresh_hygienic_ident("__verin_serializer", &reserved);
@@ -1342,7 +1351,7 @@ mod tests {
                 assert!(rendered.contains("WireInjective < __VerinWireMarker > for Bytes where < Self as :: verin :: DomainType > :: Raw : :: verin :: WireInjective < __VerinWireMarker >"));
                 assert!(rendered.contains("NonNullWire < __VerinWireMarker > for Bytes where < Self as :: verin :: DomainType > :: Raw : :: verin :: NonNullWire < __VerinWireMarker >"));
                 assert!(colliding_rendered.contains("impl < __VerinWireMarker_ > :: verin :: WireInjective < __VerinWireMarker_ > for __VerinWireMarker"));
-                assert!(generic.contains("type __VerinSelf < __VerinP0 > = Bytes < __VerinP0 > ;"));
+                assert!(generic.contains("WireInjective for Bytes < T >"));
             }
             #[cfg(not(feature = "serde"))]
             {
@@ -1362,9 +1371,9 @@ mod tests {
             #[cfg(feature = "serde")]
             for marker in ["WireInjective", "NonNullWire"] {
                 let expected = format!(
-                    "impl < K : Ord , V > :: verin :: {marker} for __VerinSelf < K , V > \
+                    "impl < K : Ord , V > :: verin :: {marker} for Table < K , V > \
                      where K : Tagged < hidden ! () > , hidden ! () : :: verin :: Value , \
-                     < Self as :: verin :: DomainType > :: Raw : :: verin :: {marker} {{ }}"
+                     Self : :: verin :: DomainType , < Self as :: verin :: DomainType > :: Raw : :: verin :: {marker} {{ }}"
                 );
                 assert!(rendered.contains(&expected), "{rendered}");
             }
@@ -1477,7 +1486,8 @@ mod tests {
                 assert!(map_out.contains("deserialize_map_with_policy_and_seeds"));
             }
             let mut hrtb_gen: syn::Generics = syn::parse_quote!(<T>);
-            hrtb_gen.where_clause = Some(syn::parse_quote!(where T: for<'de> Trait<'de>));
+            hrtb_gen.where_clause =
+                Some(syn::parse_quote!(where T: for<'__verin_de> Trait<'__verin_de>));
             let hrtb = emit_refined_serde_with_generics(
                 &name,
                 &hrtb_gen,
@@ -1491,17 +1501,14 @@ mod tests {
             {
                 assert!(rendered.contains("Serialize for Percent"));
                 assert!(rendered.contains("Deserialize < 'de > for Percent"));
-                assert!(
-                    generic.contains("type __VerinSelf < __VerinP0 > = Percent < __VerinP0 > ;")
-                );
-                assert!(generic.contains("Serialize for __VerinSelf < T >"));
-                assert!(generic.contains("Deserialize < 'de > for __VerinSelf < T >"));
-                assert!(generic.contains("MapValuePath for __VerinSelf < T >"));
+                assert!(generic.contains("Serialize for Percent < T >"));
+                assert!(generic.contains("Deserialize < '__verin_de > for Percent < T >"));
+                assert!(generic.contains("MapValuePath for Percent < T >"));
                 // `Serialize`, `DeserializeLabeled`, and `Deserialize` all require `WireInjective` (L13).
                 assert_eq!(generic.matches("T : :: verin :: WireInjective").count(), 3);
                 assert!(concrete_wire.contains("WireInjective"));
-                // Higher-ranked `for<'de>` in `where` allocates fresh `'de_` (L74).
-                assert!(hrtb.contains("Deserialize < 'de_ > for __VerinSelf < T >"));
+                // A visible `for<'__verin_de>` in `where` allocates a fresh lifetime (L74).
+                assert!(hrtb.contains("Deserialize < '__verin_de_ > for Percent < T >"));
             }
             #[cfg(not(feature = "serde"))]
             {
@@ -1806,12 +1813,12 @@ mod proptests {
                 {
                     let expected_wi = format!("WireInjective < __VerinWireMarker > for {name} where < Self as :: verin :: DomainType > :: Raw : :: verin :: WireInjective < __VerinWireMarker >");
                     let expected_nn = format!("NonNullWire < __VerinWireMarker > for {name} where < Self as :: verin :: DomainType > :: Raw : :: verin :: NonNullWire < __VerinWireMarker >");
-                    let expected_gen = format!("type __VerinSelf < __VerinP0 > = {name} < __VerinP0 > ;");
+                    let expected_gen = format!("WireInjective for {name} < T >");
                     prop_assert!(rendered.contains(&expected_wi));
                     prop_assert!(rendered.contains(&expected_nn));
                     prop_assert!(colliding_rendered.contains("__VerinWireMarker_"));
                     prop_assert!(generic.contains(&expected_gen));
-                    prop_assert!(generic.contains("for __VerinSelf < T >"));
+                    prop_assert!(!generic.contains("type "));
                 }
                 #[cfg(not(feature = "serde"))]
                 {
@@ -1870,10 +1877,11 @@ mod proptests {
                                 }
                             } else {
                                 quote::quote! {
-                                    impl<#(#params),*> ::verin::#marker for __VerinSelf<#(#params),*>
+                                    impl<#(#params),*> ::verin::#marker for Table<#(#params),*>
                                     where
                                         #(#clause,)*
                                         #(#extra,)*
+                                        Self: ::verin::DomainType,
                                         #raw: ::verin::#marker
                                     {}
                                 }
@@ -2004,10 +2012,9 @@ mod proptests {
                 #[cfg(feature = "serde")]
                 {
                     let expected = format!("Serialize for {name}");
-                    let expected_gen = format!("type __VerinSelf < __VerinP0 > = {name} < __VerinP0 > ;");
+                    let expected_gen = format!("Serialize for {name} < T >");
                     prop_assert!(rendered.contains(&expected));
                     prop_assert!(generic.contains(&expected_gen));
-                    prop_assert!(generic.contains("Serialize for __VerinSelf < T >"));
                 }
                 #[cfg(not(feature = "serde"))]
                 {

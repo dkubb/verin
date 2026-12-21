@@ -361,6 +361,12 @@ enum DecimalSpec {
     RangeAndScale(DecimalLit, DecimalLit, DecimalScale),
 }
 
+/// The carrier as resolved by the `DomainType` impl. Generated code uses this
+/// beside its own names so local masks cannot shadow caller macros.
+fn raw_projection(name: &Ident) -> TokenStream {
+    quote!(<#name as ::verin::DomainType>::Raw)
+}
+
 fn emit_domain_standard_impls(
     name: &Ident,
     inner_ty: &Type,
@@ -372,15 +378,15 @@ fn emit_domain_standard_impls(
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
     let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
-    let local_masks = crate::emit_local_masks(&[&raw_var, &refined_var, &fmt_var]);
+    let local_masks = crate::emit_local_masks(&[&raw_var, &fmt_var]);
+    let owner = crate::owner_binding(name, proc_macro2::Span::mixed_site());
+    let owner_mask = crate::emit_local_masks(&[&owner]);
+    let raw_ty = raw_projection(name);
     quote! {
         #allow_dep
         const _: () = {
-            #local_masks
-
-            impl ::verin::Value for #name {}
+            #owner_mask
 
             impl ::verin::DomainType for #name {
                 type Raw = #inner_ty;
@@ -388,8 +394,8 @@ fn emit_domain_standard_impls(
                 type Error = #err_name;
 
                 #[inline]
-                fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                    Self::try_new(#raw_var)
+                fn try_new(#owner: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                    Self::try_new(#owner)
                 }
 
                 #[inline]
@@ -414,9 +420,9 @@ fn emit_domain_standard_impls(
 
                 #[inline]
                 fn from_refined(
-                    #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+                    #owner: ::verin::Refined<Self::Raw, Self::Predicate>,
                 ) -> Self {
-                    Self(#refined_var)
+                    Self(#owner)
                 }
 
                 #[inline]
@@ -424,17 +430,24 @@ fn emit_domain_standard_impls(
                     <Self::Predicate as ::verin::PredicateSchema<Self::Raw>>::schema()
                 }
             }
+        };
 
-            impl ::core::convert::AsRef<#inner_ty> for #name {
+        #allow_dep
+        const _: () = {
+            #local_masks
+
+            impl ::verin::Value for #name {}
+
+            impl ::core::convert::AsRef<#raw_ty> for #name {
                 #[inline]
-                fn as_ref(&self) -> &#inner_ty {
+                fn as_ref(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
             }
 
-            impl ::core::borrow::Borrow<#inner_ty> for #name {
+            impl ::core::borrow::Borrow<#raw_ty> for #name {
                 #[inline]
-                fn borrow(&self) -> &#inner_ty {
+                fn borrow(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
             }
@@ -446,11 +459,11 @@ fn emit_domain_standard_impls(
                 }
             }
 
-            impl ::core::convert::TryFrom<#inner_ty> for #name {
+            impl ::core::convert::TryFrom<#raw_ty> for #name {
                 type Error = #err_name;
 
                 #[inline]
-                fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                fn try_from(#raw_var: #raw_ty) -> ::core::result::Result<Self, Self::Error> {
                     Self::try_new(#raw_var)
                 }
             }
@@ -487,6 +500,7 @@ fn expand_float_range(
     };
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
     let serde_impls = crate::wrap_deprecated_allow(
         is_deprecated,
@@ -556,8 +570,8 @@ fn expand_float_range(
                 ///
                 /// Returns an error variant when `raw` violates the float invariant.
                 #[inline]
-                #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                    match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
+                    match ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var) {
                         ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                         ::core::result::Result::Err(::verin::FloatRangeError::IsNan) => {
                             ::core::result::Result::Err(#err_name::IsNan)
@@ -577,25 +591,25 @@ fn expand_float_range(
                 /// Zero-cost shared borrow of the underlying float.
                 #[inline]
                 #[must_use]
-                #vis const fn as_inner(&self) -> &#inner_ty {
+                #vis const fn as_inner(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
 
                 /// Consume this domain value and return the underlying float.
                 #[inline]
                 #[must_use]
-                #vis fn into_inner(self) -> #inner_ty {
+                #vis fn into_inner(self) -> #raw_ty {
                     ::verin::Refined::into_inner(self.0)
                 }
             }
 
             impl ::core::str::FromStr for #name {
-                type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
+                type Err = ::verin::ParseError<<#raw_ty as ::core::str::FromStr>::Err, #err_name>;
 
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
@@ -630,6 +644,7 @@ fn expand_float_finite(
     let pred_ty = quote! { ::verin::Finite };
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
     let serde_impls = crate::wrap_deprecated_allow(
         is_deprecated,
@@ -681,8 +696,8 @@ fn expand_float_finite(
                 ///
                 /// Returns `IsNan` or `IsInfinite` when `raw` is non-finite.
                 #[inline]
-                #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                    match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
+                    match ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var) {
                         ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                         ::core::result::Result::Err(::verin::FiniteError::IsNan) => {
                             ::core::result::Result::Err(#err_name::IsNan)
@@ -696,25 +711,25 @@ fn expand_float_finite(
                 /// Zero-cost shared borrow of the underlying float.
                 #[inline]
                 #[must_use]
-                #vis const fn as_inner(&self) -> &#inner_ty {
+                #vis const fn as_inner(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
 
                 /// Consume this domain value and return the underlying float.
                 #[inline]
                 #[must_use]
-                #vis fn into_inner(self) -> #inner_ty {
+                #vis fn into_inner(self) -> #raw_ty {
                     ::verin::Refined::into_inner(self.0)
                 }
             }
 
             impl ::core::str::FromStr for #name {
-                type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
+                type Err = ::verin::ParseError<<#raw_ty as ::core::str::FromStr>::Err, #err_name>;
 
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
@@ -888,6 +903,7 @@ fn expand_decimal(
 
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
     let serde_impls = crate::wrap_deprecated_allow(
         is_deprecated,
@@ -934,8 +950,8 @@ fn expand_decimal(
                 ///
                 /// Returns an error variant when `raw` violates range or scale bounds.
                 #[inline]
-                #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
-                    match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var) {
+                #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
+                    match ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var) {
                         ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                         ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err),
                     }
@@ -944,25 +960,25 @@ fn expand_decimal(
                 /// Zero-cost shared borrow of the underlying decimal.
                 #[inline]
                 #[must_use]
-                #vis const fn as_inner(&self) -> &#inner_ty {
+                #vis const fn as_inner(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
 
                 /// Consume this domain value and return the underlying decimal.
                 #[inline]
                 #[must_use]
-                #vis fn into_inner(self) -> #inner_ty {
+                #vis fn into_inner(self) -> #raw_ty {
                     ::verin::Refined::into_inner(self.0)
                 }
             }
 
             impl ::core::str::FromStr for #name {
-                type Err = ::verin::ParseError<<#inner_ty as ::core::str::FromStr>::Err, #err_name>;
+                type Err = ::verin::ParseError<<#raw_ty as ::core::str::FromStr>::Err, #err_name>;
 
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#inner_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
@@ -999,6 +1015,7 @@ fn expand_http_url(
     let pred_ty = quote! { ::verin::HttpUrl };
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
     let serde_impls =
         crate::wrap_deprecated_allow(is_deprecated, emit.serde.apply(emit_url_serde(name)));
@@ -1092,10 +1109,10 @@ fn expand_http_url(
                 /// scheme, userinfo, or fragment restrictions, or changes when its own
                 /// text is parsed again.
                 #[inline]
-                #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
                     ::core::result::Result::map_err(
                         ::core::result::Result::map(
-                            ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var),
+                            ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var),
                             Self,
                         ),
                         #err_name::from_core,
@@ -1115,14 +1132,14 @@ fn expand_http_url(
                 /// Zero-cost shared borrow of the underlying URL.
                 #[inline]
                 #[must_use]
-                #vis const fn as_inner(&self) -> &#inner_ty {
+                #vis const fn as_inner(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
 
                 /// Consume this domain value and return the underlying URL.
                 #[inline]
                 #[must_use]
-                #vis fn into_inner(self) -> #inner_ty {
+                #vis fn into_inner(self) -> #raw_ty {
                     ::verin::Refined::into_inner(self.0)
                 }
             }
@@ -1186,6 +1203,7 @@ fn expand_uuid_version(
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let is_deprecated = crate::has_deprecated_attr(attrs);
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
+    let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
     let serde_impls = crate::wrap_deprecated_allow(
         is_deprecated,
@@ -1271,10 +1289,10 @@ fn expand_uuid_version(
                 /// Returns an error variant when the UUID has a non-RFC-9562 variant
                 /// (including nil/max) or a mismatched version nibble.
                 #[inline]
-                #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_name> {
+                #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
                     ::core::result::Result::map_err(
                         ::core::result::Result::map(
-                            ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#raw_var),
+                            ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var),
                             Self,
                         ),
                         #err_name::from_core,
@@ -1284,14 +1302,14 @@ fn expand_uuid_version(
                 /// Zero-cost shared borrow of the underlying UUID.
                 #[inline]
                 #[must_use]
-                #vis const fn as_inner(&self) -> &#inner_ty {
+                #vis const fn as_inner(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
 
                 /// Consume this domain value and return the underlying UUID.
                 #[inline]
                 #[must_use]
-                #vis fn into_inner(self) -> #inner_ty {
+                #vis fn into_inner(self) -> #raw_ty {
                     ::verin::Refined::into_inner(self.0)
                 }
             }

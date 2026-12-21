@@ -1,6 +1,6 @@
 //! Collection (`Vec<T>` and `BTreeMap<K, V>`) clause parsing and codegen for `#[verin::domain]`.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
@@ -17,6 +17,47 @@ use crate::verus_emit::{
     VecVerusKind, emit_map_verus, emit_vec_verus, error_clone, is_verus_builtin_type,
     is_verus_int_key_type, is_verus_scalar_type,
 };
+
+/// Return the error enum directly, or an alias when a type parameter shadows it.
+fn error_reference(
+    generics: &syn::Generics,
+    name: &Ident,
+    reserved: &std::collections::BTreeSet<String>,
+) -> (TokenStream, Ident) {
+    if crate::has_type_param(generics, name) {
+        let alias = crate::fresh_hygienic_ident("__VerinDomainError", reserved);
+        (quote!(type #alias = #name;), alias)
+    } else {
+        (TokenStream::new(), name.clone())
+    }
+}
+
+/// Bindings used by `Display` arms of collection error enums.
+fn display_bindings() -> [Ident; 3] {
+    ["__verin_f", "__verin_actual", "__verin_index"].map(crate::hygienic_ident)
+}
+
+/// Emit `Error` and `Display` impls for an error enum outside any caller-type
+/// scope so local masks cannot shadow caller macros.
+fn error_impls(err_name: &Ident, arms: &[TokenStream]) -> TokenStream {
+    let [fmt_var, actual_var, index_var] = display_bindings();
+    let masks = crate::emit_local_masks(&[&fmt_var, &actual_var, &index_var]);
+    quote! {
+        const _: () = {
+            #masks
+
+            impl ::core::error::Error for #err_name {}
+
+            impl ::core::fmt::Display for #err_name {
+                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    match self {
+                        #(#arms)*
+                    }
+                }
+            }
+        };
+    }
+}
 
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
 pub struct CollectionDomainArgs {
@@ -119,13 +160,9 @@ pub fn expand_collection_domain_with_emit(
         len_entries.max().collect_idents(&mut reserved);
     }
     let (self_alias_def, self_ref) = crate::emit_generic_self_alias(name, generics, &reserved);
-    let err_alias = crate::fresh_hygienic_ident("__VerinErr", &reserved);
-    let pred_alias = crate::fresh_hygienic_ident("__VerinPred", &reserved);
-    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
-    let actual_var = crate::fresh_hygienic_ident("__verin_actual", &reserved);
-    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
-    let map_masks = crate::emit_local_masks(&[&raw_var, &refined_var, &actual_var, &fmt_var]);
+    let (error_def, err_alias) = error_reference(generics, &err_name, &reserved);
+    let owner = crate::owner_binding(name, Span::mixed_site());
+    let owner_mask = crate::emit_local_masks(&[&owner]);
     let is_generic = !generics.params.is_empty();
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
 
@@ -204,8 +241,7 @@ pub fn expand_collection_domain_with_emit(
                 #allow_dep
                 const _: () = {
                     #self_alias_def
-                    type #err_alias = #err_name;
-                    type #pred_alias = #pred_ty;
+                    #error_def
 
                     #[allow(clippy::same_name_method)]
                     impl #impl_generics #self_ref #ty_generics #struct_where {
@@ -239,7 +275,7 @@ pub fn expand_collection_domain_with_emit(
                     }
 
                     const _: () = {
-                        #map_masks
+                        #owner_mask
 
                         #[allow(clippy::same_name_method)]
                         impl #impl_generics #self_ref #ty_generics #struct_where {
@@ -249,11 +285,11 @@ pub fn expand_collection_domain_with_emit(
                             ///
                             /// Returns an error variant when `raw` violates the entry count bound.
                             #[inline]
-                            #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
-                                match ::verin::Refined::<#inner_ty, #pred_alias>::try_new(#raw_var) {
-                                    ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                                    ::core::result::Result::Err(::verin::LenError { actual: #actual_var }) => {
-                                        ::core::result::Result::Err(#err_alias::Len { actual: #actual_var })
+                            #vis fn try_new(#owner: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
+                                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#owner) {
+                                    ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
+                                    ::core::result::Result::Err(::verin::LenError { actual: #owner }) => {
+                                        ::core::result::Result::Err(#err_alias::Len { actual: #owner })
                                     }
                                 }
                             }
@@ -271,6 +307,15 @@ pub fn expand_collection_domain_with_emit(
                 (plain_struct_and_impl, TokenStream::new())
             };
             let (derive_clone, err_clone) = error_clone(&err_name, !verus_block.is_empty());
+            let [fmt_var, actual_var, _] = display_bindings();
+            let error_impls = error_impls(
+                &err_name,
+                &[quote! {
+                    Self::Len { actual: #actual_var } => {
+                        ::core::write!(#fmt_var, "collection length {} is out of allowed range", #actual_var)
+                    }
+                }],
+            );
             let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
             let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
             let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
@@ -293,13 +338,12 @@ pub fn expand_collection_domain_with_emit(
                 #struct_and_impl
                 #verus_block
 
+                #error_impls
+
                 #allow_dep
                 const _: () = {
                     #self_alias_def
-                    type #err_alias = #err_name;
-                    type #pred_alias = #pred_ty;
-
-                    impl ::core::error::Error for #err_alias {}
+                    #error_def
 
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {}
 
@@ -318,26 +362,16 @@ pub fn expand_collection_domain_with_emit(
                     }
 
                     const _: () = {
-                        #map_masks
-
-                        impl ::core::fmt::Display for #err_alias {
-                            fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                                match self {
-                                    Self::Len { actual: #actual_var } => {
-                                        ::core::write!(#fmt_var, "collection length {} is out of allowed range", #actual_var)
-                                    }
-                                }
-                            }
-                        }
+                        #owner_mask
 
                         impl #impl_generics ::verin::DomainType for #self_ref #ty_generics #struct_where {
                             type Raw = #inner_ty;
-                            type Predicate = #pred_alias;
+                            type Predicate = #pred_ty;
                             type Error = #err_alias;
 
                             #[inline]
-                            fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                                Self::try_new(#raw_var)
+                            fn try_new(#owner: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                                Self::try_new(#owner)
                             }
 
                             #[inline]
@@ -362,9 +396,9 @@ pub fn expand_collection_domain_with_emit(
 
                             #[inline]
                             fn from_refined(
-                                #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+                                #owner: ::verin::Refined<Self::Raw, Self::Predicate>,
                             ) -> Self {
-                                Self(#refined_var)
+                                Self(#owner)
                             }
 
                             #[inline]
@@ -377,8 +411,8 @@ pub fn expand_collection_domain_with_emit(
                             type Error = #err_alias;
 
                             #[inline]
-                            fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                                Self::try_new(#raw_var)
+                            fn try_from(#owner: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                                Self::try_new(#owner)
                             }
                         }
                     };
@@ -461,12 +495,9 @@ fn build_distinct_tokens(
                 &format!("__VerinDistinct{}", crate::unraw_ident(name)),
                 &key_reserved,
             );
-            let (self_alias_def, self_ref) =
-                crate::emit_generic_self_alias(name, generics, &key_reserved);
-            let call_trait = crate::fresh_hygienic_ident("__VerinDistinctCall", &key_reserved);
-            let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
-            let items_mask = crate::emit_local_masks(&[&items_var]);
-            let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
+            let owner = crate::owner_binding(name, Span::mixed_site());
+            let owner_mask = crate::emit_local_masks(&[&owner]);
+            let (impl_generics, _, base_where) = generics.split_for_impl();
             let where_clause = crate::extend_where_clause(base_where, struct_extra);
             let wire_key_impl = if *wire_key_preserving {
                 emit.serde.apply(emit_wire_key_preserving(
@@ -486,53 +517,23 @@ fn build_distinct_tokens(
 
                 #allow_dep
                 const _: () = {
-                    #self_alias_def
+                    #owner_mask
 
-                    trait #call_trait {
-                        fn call(self) -> ::core::result::Result<(), ::verin::DuplicateError>;
-                        fn call_last(self) -> ::core::result::Result<(), ::verin::DuplicateError>;
-                    }
-
-                    impl #impl_generics #call_trait
-                        for (&[#elem_ty], ::core::marker::PhantomData<fn() -> #self_ref #ty_generics>)
-                    #where_clause
-                    {
+                    impl #impl_generics ::verin::DistinctChecker<#elem_ty> for #checker_ident #where_clause {
                         #[inline]
-                        fn call(self) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                            ::verin::check_distinct_by(self.0, #resolved_key_fn)
+                        fn check_distinct(
+                            #owner: &[#elem_ty],
+                        ) -> ::core::result::Result<(), ::verin::DuplicateError> {
+                            ::verin::check_distinct_by(#owner, #resolved_key_fn)
                         }
 
                         #[inline]
-                        fn call_last(self) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                            ::verin::check_distinct_last_by(self.0, #resolved_key_fn)
+                        fn check_distinct_last(
+                            #owner: &[#elem_ty],
+                        ) -> ::core::result::Result<(), ::verin::DuplicateError> {
+                            ::verin::check_distinct_last_by(#owner, #resolved_key_fn)
                         }
                     }
-
-                    const _: () = {
-                        #items_mask
-
-                        impl #impl_generics ::verin::DistinctChecker<#elem_ty> for #checker_ident #where_clause {
-                            #[inline]
-                            fn check_distinct(
-                                #items_var: &[#elem_ty],
-                            ) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                                #call_trait::call((
-                                    #items_var,
-                                    ::core::marker::PhantomData::<fn() -> #self_ref #ty_generics>,
-                                ))
-                            }
-
-                            #[inline]
-                            fn check_distinct_last(
-                                #items_var: &[#elem_ty],
-                            ) -> ::core::result::Result<(), ::verin::DuplicateError> {
-                                #call_trait::call_last((
-                                    #items_var,
-                                    ::core::marker::PhantomData::<fn() -> #self_ref #ty_generics>,
-                                ))
-                            }
-                        }
-                    };
                 };
 
                 #wire_key_impl
@@ -572,24 +573,10 @@ fn expand_vec_domain(
         VecSpec::DistinctOnly(VecDistinct::Ord) => {}
     }
     let (self_alias_def, self_ref) = crate::emit_generic_self_alias(name, generics, &reserved);
-    let err_alias = crate::fresh_hygienic_ident("__VerinErr", &reserved);
-    let pred_alias = crate::fresh_hygienic_ident("__VerinPred", &reserved);
-    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
-    let item_var = crate::fresh_hygienic_ident("__verin_item", &reserved);
-    let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
-    let actual_var = crate::fresh_hygienic_ident("__verin_actual", &reserved);
-    let index_var = crate::fresh_hygienic_ident("__verin_index", &reserved);
-    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
-    let vec_masks = crate::emit_local_masks(&[
-        &raw_var,
-        &refined_var,
-        &item_var,
-        &err_var,
-        &actual_var,
-        &index_var,
-        &fmt_var,
-    ]);
+    let (error_def, err_alias) = error_reference(generics, err_name, &reserved);
+    let owner = crate::owner_binding(name, Span::mixed_site());
+    let owner_mask = crate::emit_local_masks(&[&owner]);
+    let [fmt_var, actual_var, index_var] = display_bindings();
     let resolved_inner_ty = crate::replace_self_tokens(quote!(#inner_ty), name);
     let verus_elem_ty = extract_vec_elem_type_opt(inner_ty);
     let is_generic = !generics.params.is_empty();
@@ -641,23 +628,16 @@ fn expand_vec_domain(
     let allow_dep = crate::deprecated_allow_attr(is_deprecated);
     if collapsed_distinct && let Some(VecDistinct::By { key_fn, .. }) = raw_distinct {
         let resolved_key_fn = crate::replace_self_tokens(quote!(#key_fn), name);
-        let mut key_reserved = reserved.clone();
-        crate::verus_emit::collect_token_idents(resolved_key_fn.clone(), &mut key_reserved);
-        let items_var = crate::fresh_hygienic_ident("__verin_items", &key_reserved);
-        let items_mask = crate::emit_local_masks(&[&items_var]);
         helper_items.push(quote! {
             #allow_dep
             const _: () = {
                 #self_alias_def
-                #items_mask
 
                 impl #impl_generics ::verin::__private::CheckValueFields
                     for #self_ref #ty_generics #struct_where
                 {
                     fn __verin_check_fields() {
-                        let _: fn(&[#elem_ty]) = |#items_var: &[#elem_ty]| {
-                            let _ = ::verin::check_distinct_by(#items_var, #resolved_key_fn);
-                        };
+                        let _ = ::verin::check_distinct_by::<#elem_ty, _, _>(&[], #resolved_key_fn);
                     }
                 }
             };
@@ -705,12 +685,12 @@ fn expand_vec_domain(
                     (
                         quote! { ::verin::And<#lp, #dp> },
                         quote! {
-                            match #err_var {
-                                ::verin::Either::Left(::verin::LenError { actual: #actual_var }) => {
-                                    #err_alias::Len { actual: #actual_var }
+                            match #owner {
+                                ::verin::Either::Left(::verin::LenError { actual: #owner }) => {
+                                    #err_alias::Len { actual: #owner }
                                 }
-                                ::verin::Either::Right(::verin::DuplicateError { index: #index_var }) => {
-                                    #err_alias::Duplicate { index: #index_var }
+                                ::verin::Either::Right(::verin::DuplicateError { index: #owner }) => {
+                                    #err_alias::Duplicate { index: #owner }
                                 }
                             }
                         },
@@ -720,9 +700,9 @@ fn expand_vec_domain(
                 None => (
                     lp,
                     quote! {
-                        match #err_var {
-                            ::verin::LenError { actual: #actual_var } => {
-                                #err_alias::Len { actual: #actual_var }
+                        match #owner {
+                            ::verin::LenError { actual: #owner } => {
+                                #err_alias::Len { actual: #owner }
                             }
                         }
                     },
@@ -749,9 +729,9 @@ fn expand_vec_domain(
             (
                 dp,
                 quote! {
-                    match #err_var {
-                        ::verin::DuplicateError { index: #index_var } => {
-                            #err_alias::Duplicate { index: #index_var }
+                    match #owner {
+                        ::verin::DuplicateError { index: #owner } => {
+                            #err_alias::Duplicate { index: #owner }
                         }
                     }
                 },
@@ -884,7 +864,7 @@ fn expand_vec_domain(
         #allow_dep
         const _: () = {
             #self_alias_def
-            type #err_alias = #err_name;
+            #error_def
 
             #[allow(clippy::same_name_method)]
             impl #impl_generics #self_ref #ty_generics #struct_where {
@@ -906,7 +886,7 @@ fn expand_vec_domain(
             }
 
             const _: () = {
-                #vec_masks
+                #owner_mask
 
                 #[allow(clippy::same_name_method)]
                 impl #impl_generics #self_ref #ty_generics #struct_where {
@@ -916,10 +896,10 @@ fn expand_vec_domain(
                     ///
                     /// Returns an error variant when `raw` violates any collection constraint.
                     #[inline]
-                    #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
-                        match ::verin::Refined::try_new(#raw_var) {
-                            ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                            ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err_expr),
+                    #vis fn try_new(#owner: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
+                        match ::verin::Refined::try_new(#owner) {
+                            ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
+                            ::core::result::Result::Err(#owner) => ::core::result::Result::Err(#map_err_expr),
                         }
                     }
 
@@ -930,10 +910,10 @@ fn expand_vec_domain(
                     /// Returns an error variant and leaves `self` unchanged if pushing
                     /// `item` would violate any collection constraint.
                     #[inline]
-                    #vis fn try_push(&mut self, #item_var: #elem_ty) -> ::core::result::Result<(), #err_alias> {
-                        match ::verin::Refined::try_push(&mut self.0, #item_var) {
+                    #vis fn try_push(&mut self, #owner: #elem_ty) -> ::core::result::Result<(), #err_alias> {
+                        match ::verin::Refined::try_push(&mut self.0, #owner) {
                             ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
-                            ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err_expr),
+                            ::core::result::Result::Err(#owner) => ::core::result::Result::Err(#map_err_expr),
                         }
                     }
                 }
@@ -942,6 +922,7 @@ fn expand_vec_domain(
     };
 
     let (derive_clone, err_clone) = error_clone(err_name, verus_kind.is_some());
+    let error_impls = error_impls(err_name, &display_arms);
     let err_enum_decl = quote! {
         /// Domain validation error returned when constructing or mutating this collection.
         #[derive(::core::fmt::Debug, #derive_clone ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -968,10 +949,7 @@ fn expand_vec_domain(
         #allow_dep
         const _: () = {
             #self_alias_def
-            type #err_alias = #err_name;
-            type #pred_alias = #pred_ty;
-
-            impl ::core::error::Error for #err_alias {}
+            #error_def
 
             impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {}
 
@@ -997,24 +975,16 @@ fn expand_vec_domain(
             }
 
             const _: () = {
-                #vec_masks
-
-                impl ::core::fmt::Display for #err_alias {
-                    fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        match self {
-                            #(#display_arms)*
-                        }
-                    }
-                }
+                #owner_mask
 
                 impl #impl_generics ::verin::DomainType for #self_ref #ty_generics #struct_where {
                     type Raw = #inner_ty;
-                    type Predicate = #pred_alias;
+                    type Predicate = #pred_ty;
                     type Error = #err_alias;
 
                     #[inline]
-                    fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                        Self::try_new(#raw_var)
+                    fn try_new(#owner: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#owner)
                     }
 
                     #[inline]
@@ -1039,9 +1009,9 @@ fn expand_vec_domain(
 
                     #[inline]
                     fn from_refined(
-                        #refined_var: ::verin::Refined<Self::Raw, Self::Predicate>,
+                        #owner: ::verin::Refined<Self::Raw, Self::Predicate>,
                     ) -> Self {
-                        Self(#refined_var)
+                        Self(#owner)
                     }
 
                     #[inline]
@@ -1054,8 +1024,8 @@ fn expand_vec_domain(
                     type Error = #err_alias;
 
                     #[inline]
-                    fn try_from(#raw_var: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                        Self::try_new(#raw_var)
+                    fn try_from(#owner: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#owner)
                     }
                 }
             };
@@ -1066,6 +1036,8 @@ fn expand_vec_domain(
         #err_enum_decl
         #struct_and_impl
         #verus_block
+
+        #error_impls
 
         const _: () = {
             #(#helper_items)*

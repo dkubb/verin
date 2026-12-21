@@ -345,9 +345,11 @@ pub fn expand_duration_domain_with_emit(
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_val| __verin_val };
     let carrier_check = quote! {
         const _: () = {
-            #val_mask
             #[allow(clippy::implicit_return)]
-            const _: fn(::core::time::Duration) -> #inner_ty = #identity_closure;
+            const _: fn(::core::time::Duration) -> #inner_ty = {
+                #val_mask
+                #identity_closure
+            };
         };
     };
 
@@ -706,7 +708,7 @@ mod tests {
             )
             .to_string();
             assert!(in_range.contains(
-                "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = | __verin_val | __verin_val ;"
+                "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = { fn __verin_val () { }"
             ));
             assert!(in_range.contains("DurationInRange"));
             assert!(in_range.contains("BelowMin"));
@@ -1012,9 +1014,8 @@ mod proptests {
                 let rendered_any =
                     expand_duration_domain(&vis, &name, &[], &dur_ty, &any_constraint, false)
                         .to_string();
-                prop_assert!(rendered_any.contains(
-                    "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = | __verin_val | __verin_val ;"
-                ));
+                let check = "const _ : fn (:: core :: time :: Duration) -> :: core :: time :: Duration = { fn __verin_val () { }";
+                prop_assert!(rendered_any.contains(check));
                 prop_assert!(rendered_any.contains("DomainType"));
                 prop_assert!(rendered_any.contains("const_from_secs"));
                 prop_assert!(rendered_any.contains("const_from_millis"));

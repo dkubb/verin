@@ -406,7 +406,7 @@ pub(crate) fn fresh_local(base: &str, reserved: &std::collections::BTreeSet<Stri
 /// nesting depth) whose expanded tokens are invisible to this proc macro.
 /// Unary/binary `!` operators (`!0 & 2`, `a != b`, `if !(a)`, `{} !(a)`) do not
 /// match because keywords and braced blocks cannot end a macro path.
-fn has_macro_call(tokens: TokenStream) -> bool {
+pub(crate) fn has_macro_call(tokens: TokenStream) -> bool {
     use proc_macro2::TokenTree::{Group, Ident, Punct};
 
     let trees: Vec<_> = tokens.into_iter().collect();
@@ -1866,7 +1866,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod scope_support {
+pub(crate) mod scope_support {
     use std::collections::BTreeSet;
 
     use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -1874,8 +1874,10 @@ mod scope_support {
 
     /// Collect the set of generated item/type-param names visible at every
     /// `hidden` occurrence in `tokens` (skipping Verus-only groups and impl
-    /// members, which require an explicit path).
-    pub(super) fn captures(
+    /// members, which require an explicit path). An item is visible in the
+    /// whole group declaring it, while a type parameter stays visible until
+    /// the end of its item.
+    pub(crate) fn captures(
         tokens: TokenStream,
         outer: &BTreeSet<String>,
         members: bool,
@@ -1887,28 +1889,40 @@ mod scope_support {
             let name = pair[1].to_string();
             let declares = match pair[0].to_string().as_str() {
                 "type" | "trait" | "struct" | "enum" | "fn" | "const" | "mod" | "use" => {
-                    !members && !matches!(name.as_str(), "Row" | "RowError" | "_" | "fn")
+                    !members
+                        && !matches!(pair[1], TokenTree::Group(_))
+                        && !matches!(name.as_str(), "Row" | "RowError" | "_" | "fn")
                 }
-                "<" => name.starts_with("__Verin"),
                 _ => false,
             };
             if declares {
                 scope.insert(name);
             }
         }
+        let mut local = scope.clone();
+        let mut angle = false;
         let (mut verus, mut in_impl_header) = (false, false);
         for item in items {
+            let next_angle = item.to_string() == "<";
             match item {
-                TokenTree::Ident(ident) if ident == "hidden" => out.push(scope.clone()),
+                TokenTree::Ident(ident) if angle && ident.to_string().starts_with("__Verin") => {
+                    local.insert(ident.to_string());
+                }
+                TokenTree::Ident(ident) if ident == "hidden" => out.push(local.clone()),
                 TokenTree::Ident(ident) if ident == "__verin_if_verus" => verus = true,
                 TokenTree::Ident(ident) if ident == "impl" => in_impl_header = true,
+                TokenTree::Punct(end) if end.as_char() == ';' => local.clone_from(&scope),
                 TokenTree::Group(group) if !std::mem::take(&mut verus) => {
                     let is_brace = group.delimiter() == Delimiter::Brace;
-                    captures(group.stream(), &scope, is_brace && in_impl_header, out);
+                    captures(group.stream(), &local, is_brace && in_impl_header, out);
+                    if is_brace {
+                        local.clone_from(&scope);
+                    }
                     in_impl_header &= !is_brace;
                 }
                 _ => {}
             }
+            angle = next_angle;
         }
     }
 

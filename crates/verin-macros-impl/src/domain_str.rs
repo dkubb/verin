@@ -1201,14 +1201,9 @@ pub fn expand_string_domain_with_emit(
         None => str_pred_ty.clone(),
     };
     let rule_ty = quote!(::verin::StrRule<#carried_pred_ty>);
-    let mut alias_reserved = std::collections::BTreeSet::new();
-    alias_reserved.insert(crate::unraw_ident(name));
-    crate::verus_emit::collect_token_idents(quote!(#inner_ty #rule_ty), &mut alias_reserved);
-    let rule_alias = crate::fresh_hygienic_ident("__VerinStrRule", &alias_reserved);
-    let inner_alias = crate::fresh_hygienic_ident("__VerinStrInner", &alias_reserved);
-    let schema_fn = crate::fresh_hygienic_ident("__verin_str_schema", &alias_reserved);
-    #[cfg(feature = "proptest")]
-    let hint_fn = crate::fresh_hygienic_ident("__verin_str_sample_hint", &alias_reserved);
+    let rule_alias = quote!(<#name as ::verin::DomainType>::Predicate);
+    let owner = crate::owner_binding(name, proc_macro2::Span::mixed_site());
+    let owner_mask = crate::emit_local_masks(&[&owner]);
     let try_new_call = match &norm_plan {
         Some(plan) => {
             let norm_ty = &plan.norm_ty;
@@ -1550,8 +1545,6 @@ pub fn expand_string_domain_with_emit(
 
             #allow_dep
             const _: () = {
-                type #rule_alias = #rule_ty;
-
                 const _: () = {
                     #local_masks
 
@@ -1687,8 +1680,6 @@ pub fn expand_string_domain_with_emit(
 
         #allow_dep
         const _: () = {
-            type #rule_alias = #rule_ty;
-
             const _: () = {
                 #local_masks
 
@@ -1788,7 +1779,7 @@ pub fn expand_string_domain_with_emit(
     };
 
     #[cfg(feature = "proptest")]
-    let (sample_hint_outer, sample_hint_method) = if has_custom {
+    let sample_hint_method = if has_custom {
         let mut hint_exprs: Vec<TokenStream> =
             args.predicates().filter_map(pred_sample_hint_expr).collect();
         if let Some(post) = &post_pred_ty
@@ -1799,51 +1790,31 @@ pub fn expand_string_domain_with_emit(
         hint_exprs
             .into_iter()
             .reduce(|acc, next| quote!(::verin::__private::intersect_str_sample_hints(#acc, #next)))
-            .map_or_else(
-                || (TokenStream::new(), TokenStream::new()),
-                |hint_body| {
-                    (
-                        quote! {
-                            #[inline]
-                            fn #hint_fn() -> ::verin::__private::StrSampleHint {
-                                #hint_body
-                            }
-                        },
-                        quote! {
-                            #[inline]
-                            fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
-                                #hint_fn()
-                            }
-                        },
-                    )
-                },
-            )
-    } else {
-        (
-            TokenStream::new(),
-            quote! {
-                #[inline]
-                fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
-                    <Self::Predicate as ::verin::PredicateSchema<::verin::__private::String>>::__str_sample_hint()
+            .map_or_default(|hint_body| {
+                quote! {
+                    #[inline]
+                    fn __str_sample_hint() -> ::verin::__private::StrSampleHint { #hint_body }
                 }
-            },
-        )
+            })
+    } else {
+        quote! {
+            #[inline]
+            fn __str_sample_hint() -> ::verin::__private::StrSampleHint {
+                <Self::Predicate as ::verin::PredicateSchema<::verin::__private::String>>::__str_sample_hint()
+            }
+        }
     };
     #[cfg(not(feature = "proptest"))]
-    let (sample_hint_outer, sample_hint_method) = (TokenStream::new(), TokenStream::new());
+    let sample_hint_method = TokenStream::new();
 
     let v_mask_ident = syn::Ident::new("__verin_v", proc_macro2::Span::call_site());
     let v_mask = crate::emit_local_masks(&[&v_mask_ident]);
     let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_v| __verin_v };
     let carrier_check = quote! {
-        const _: () = {
-            type #inner_alias = #inner_ty;
-
-            const _: () = {
-                #v_mask
-                #[allow(clippy::implicit_return)]
-                const _: fn(::verin::__private::String) -> #inner_alias = #identity_closure;
-            };
+        #[allow(clippy::implicit_return)]
+        const _: fn(::verin::__private::String) -> #inner_ty = {
+            #v_mask
+            #identity_closure
         };
     };
 
@@ -1869,15 +1840,6 @@ pub fn expand_string_domain_with_emit(
 
         #allow_dep
         const _: () = {
-            type #rule_alias = #rule_ty;
-
-            #[inline]
-            fn #schema_fn() -> ::verin::Schema {
-                #schema_expr
-            }
-
-            #sample_hint_outer
-
             const _: () = {
                 #local_masks
 
@@ -1892,15 +1854,19 @@ pub fn expand_string_domain_with_emit(
                 impl ::core::error::Error for #err_name {}
 
                 impl ::verin::Value for #name {}
+            };
+
+            const _: () = {
+                #owner_mask
 
                 impl ::verin::DomainType for #name {
                     type Raw = ::verin::__private::String;
-                    type Predicate = #rule_alias;
+                    type Predicate = #rule_ty;
                     type Error = #err_name;
 
                     #[inline]
-                    fn try_new(#raw_var: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                        Self::try_new(#raw_var)
+                    fn try_new(#owner: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                        Self::try_new(#owner)
                     }
 
                     #[inline]
@@ -1924,16 +1890,20 @@ pub fn expand_string_domain_with_emit(
                     }
 
                     #[inline]
-                    fn from_refined(#refined_var: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
-                        Self(#refined_var)
+                    fn from_refined(#owner: ::verin::Refined<Self::Raw, Self::Predicate>) -> Self {
+                        Self(#owner)
                     }
 
                     #[inline]
                     fn schema() -> ::verin::Schema {
-                        #schema_fn()
+                        #schema_expr
                     }
                     #sample_hint_method
                 }
+            };
+
+            const _: () = {
+                #local_masks
 
                 impl ::core::convert::AsRef<::core::primitive::str> for #name {
                     #[inline]
@@ -2392,12 +2362,10 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(full.contains("type __VerinStrInner = String ;"));
-            assert!(
-                full.contains(
-                    "const _ : fn (:: verin :: __private :: String) -> __VerinStrInner = | __verin_v | __verin_v ;"
-                )
-            );
+            assert!(full.contains(
+                "const _ : fn (:: verin :: __private :: String) -> String = { fn __verin_v () { }"
+            ));
+            assert!(full.contains("} ; | __verin_v | __verin_v } ;"));
             assert!(full.contains(
                 "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (__verin_raw)"
             ));
@@ -4039,10 +4007,10 @@ mod proptests {
                     },
                 )
                 .to_string();
-                prop_assert!(full.contains("type __VerinStrInner = String ;"));
-                prop_assert!(full.contains(
-                    "const _ : fn (:: verin :: __private :: String) -> __VerinStrInner = | __verin_v | __verin_v ;"
-                ));
+                let opening = "const _ : fn (:: verin :: __private :: String) -> String = { fn __verin_v () { }";
+                let closure = "} ; | __verin_v | __verin_v } ;";
+                prop_assert!(full.contains(opening));
+                prop_assert!(full.contains(closure));
                 prop_assert!(full.contains(
                     "try_new_normalized_post :: < :: verin :: Chain < :: verin :: Trim , :: verin :: ToAsciiLowercase > > (__verin_raw)"
                 ));

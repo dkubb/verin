@@ -463,6 +463,14 @@ pub(crate) fn error_clone(target: &Ident, bridged: bool) -> (TokenStream, TokenS
     }
 }
 
+/// Generate parameter bindings for Verus contracts where multiple locals live
+/// side by side. When caller tokens include a macro call, switch prefix so
+/// generated names differ from plain expansions while retaining local masks.
+fn bindings(hidden: bool, reserved: &std::collections::BTreeSet<String>) -> impl Fn(&str) -> Ident {
+    let prefix = if hidden { "__verin_domain" } else { "__verin" };
+    move |name| crate::fresh_hygienic_ident(&format!("{prefix}_{name}"), reserved)
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn emit_numeric_verus(
     vis: &Visibility,
@@ -497,15 +505,18 @@ pub fn emit_numeric_verus(
             bound.collect_idents(&mut reserved);
         }
     }
-    let const_param = crate::fresh_hygienic_ident("N", &reserved);
-    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
-    let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
-    let out_var = crate::fresh_hygienic_ident("__verin_out", &reserved);
-    let res_var = crate::fresh_hygienic_ident("__verin_res", &reserved);
-    let arr_var = crate::fresh_hygienic_ident("__verin_array", &reserved);
-    let delta_var = crate::fresh_hygienic_ident("__verin_rhs", &reserved);
-    let idx_var = crate::fresh_hygienic_ident("__verin_idx", &reserved);
+    let hidden = crate::model::has_macro_call(quote!(#inner_ty #pred_ty));
+    let binding = bindings(hidden, &reserved);
+    let const_param =
+        crate::fresh_hygienic_ident(if hidden { "__VERIN_VALUE" } else { "N" }, &reserved);
+    let raw_var = binding("raw");
+    let refined_var = binding("refined");
+    let val_var = binding("val");
+    let out_var = binding("out");
+    let res_var = binding("res");
+    let arr_var = binding("array");
+    let delta_var = binding("rhs");
+    let idx_var = binding("idx");
     let elem_ty_param = crate::fresh_hygienic_ident("__VerinElem", &reserved);
     let verus_masks = crate::emit_local_masks(&[
         &raw_var,
@@ -2159,16 +2170,18 @@ pub fn emit_str_verus(
         collect_token_idents(exec_fn.clone(), &mut reserved);
         collect_token_idents(spec_fn.clone(), &mut reserved);
     }
-    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let out_var = crate::fresh_hygienic_ident("__verin_out", &reserved);
-    let res_var = crate::fresh_hygienic_ident("__verin_res", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
-    let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
-    let inner_var = crate::fresh_hygienic_ident("__verin_inner", &reserved);
-    let actual_var = crate::fresh_hygienic_ident("__verin_actual", &reserved);
-    let byte_offset_var = crate::fresh_hygienic_ident("__verin_byte_offset", &reserved);
-    let byte_var = crate::fresh_hygienic_ident("__verin_byte", &reserved);
-    let ch_var = crate::fresh_hygienic_ident("__verin_ch", &reserved);
+    let hidden = crate::model::has_macro_call(quote!(#inner_pred_ty));
+    let binding = bindings(hidden, &reserved);
+    let raw_var = binding("raw");
+    let out_var = binding("out");
+    let res_var = binding("res");
+    let refined_var = binding("refined");
+    let err_var = binding("err");
+    let inner_var = binding("inner");
+    let actual_var = binding("actual");
+    let byte_offset_var = binding("byte_offset");
+    let byte_var = binding("byte");
+    let ch_var = binding("ch");
     let verus_masks = crate::emit_local_masks(&[
         &raw_var,
         &out_var,
@@ -2515,17 +2528,19 @@ pub fn emit_vec_verus(
         }
         VecVerusKind::Distinct => {}
     }
-    let seq_var = crate::fresh_hygienic_ident("__verin_seq", &reserved);
-    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let item_var = crate::fresh_hygienic_ident("__verin_item", &reserved);
-    let out_var = crate::fresh_hygienic_ident("__verin_out", &reserved);
-    let res_var = crate::fresh_hygienic_ident("__verin_res", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
-    let next_var = crate::fresh_hygienic_ident("__verin_next", &reserved);
-    let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
-    let actual_var = crate::fresh_hygienic_ident("__verin_actual", &reserved);
-    let index_var = crate::fresh_hygienic_ident("__verin_index", &reserved);
-    let j_var = crate::fresh_hygienic_ident("__verin_j", &reserved);
+    let hidden = crate::model::has_macro_call(quote!(#generics #base_where #inner_ty #pred_ty));
+    let binding = bindings(hidden, &reserved);
+    let seq_var = binding("seq");
+    let raw_var = binding("raw");
+    let item_var = binding("item");
+    let out_var = binding("out");
+    let res_var = binding("res");
+    let refined_var = binding("refined");
+    let next_var = binding("next");
+    let err_var = binding("err");
+    let actual_var = binding("actual");
+    let index_var = binding("index");
+    let j_var = binding("j");
     let verus_masks = crate::emit_local_masks(&[
         &seq_var,
         &raw_var,
@@ -3011,12 +3026,15 @@ pub fn emit_map_verus(
     collect_token_idents(quote!(#inner_ty #key_ty #val_ty), &mut reserved);
     min.collect_idents(&mut reserved);
     max.collect_idents(&mut reserved);
-    let m_var = crate::fresh_hygienic_ident("__verin_m", &reserved);
-    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let out_var = crate::fresh_hygienic_ident("__verin_out", &reserved);
-    let res_var = crate::fresh_hygienic_ident("__verin_res", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
-    let actual_var = crate::fresh_hygienic_ident("__verin_actual", &reserved);
+    let hidden =
+        crate::model::has_macro_call(quote!(#generics #base_where #inner_ty #min_const #max_const));
+    let binding = bindings(hidden, &reserved);
+    let m_var = binding("m");
+    let raw_var = binding("raw");
+    let out_var = binding("out");
+    let res_var = binding("res");
+    let refined_var = binding("refined");
+    let actual_var = binding("actual");
     let verus_masks =
         crate::emit_local_masks(&[&m_var, &raw_var, &out_var, &res_var, &refined_var, &actual_var]);
     let struct_where = if is_generic {

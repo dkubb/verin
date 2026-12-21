@@ -5104,3 +5104,589 @@ mod allowed_model_field {
         }
     }
 }
+
+// Keep projections inline so the attribute sees the caller's signature macros.
+#[allow(clippy::type_complexity)]
+mod domain_inputs {
+    use std::collections::BTreeMap;
+
+    struct __VerinSelf;
+    struct __VerinSerdePred;
+    type __VerinRaw = u8;
+    type __VerinStrInner = String;
+    #[allow(non_upper_case_globals)]
+    const __verin_label: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_raw: usize = 2;
+    #[allow(non_upper_case_globals)]
+    const __verin_items: usize = 2;
+
+    macro_rules! signature {
+        () => {
+            for<'de> fn(&'de u8)
+        };
+    }
+    macro_rules! renamed {
+        () => {
+            for<'other> fn(&'other u8)
+        };
+    }
+    macro_rules! marker {
+        () => {
+            (__VerinSelf, __VerinSerdePred)
+        };
+    }
+    macro_rules! raw {
+        () => {
+            __verin_raw
+        };
+    }
+    macro_rules! label {
+        () => {
+            __verin_label
+        };
+    }
+    macro_rules! items {
+        () => {
+            __verin_items
+        };
+    }
+    macro_rules! number {
+        () => {
+            __VerinRaw
+        };
+    }
+    macro_rules! text {
+        () => {
+            __VerinStrInner
+        };
+    }
+
+    trait Select<F> {
+        type Item;
+    }
+    impl<F> Select<F> for () {
+        type Item = u8;
+    }
+    trait Bound<M> {}
+    impl Bound<(__VerinSelf, __VerinSerdePred)> for u8 {}
+    impl Bound<[u8; 2]> for u8 {}
+
+    #[verin::domain(1..=2)]
+    #[derive(Debug)]
+    struct Count(number!());
+
+    #[verin::domain(len(1..=2), no_proptest)]
+    struct Shadow<Shadow: Bound<[u8; label!()]>>(Vec<Shadow>);
+    #[verin::domain(bytes(1..=2))]
+    #[derive(Debug)]
+    struct Text(text!());
+
+    macro_rules! carrier {
+        ($ty:ty) => {
+            $ty
+        };
+    }
+
+    #[verin::domain(1ms..=2ms, no_proptest)]
+    struct Delay(carrier!(std::time::Duration));
+    #[verin::domain(finite, no_proptest)]
+    struct Rate(carrier!(f64));
+    #[cfg(feature = "url")]
+    #[verin::domain(http_url, no_proptest)]
+    struct Link(carrier!(url::Url));
+    #[cfg(feature = "uuid")]
+    #[verin::domain(uuid_v4, no_proptest)]
+    struct Id(carrier!(uuid::Uuid));
+    #[cfg(feature = "decimal")]
+    #[verin::domain(max_scale = 2, no_proptest)]
+    struct Money(carrier!(rust_decimal::Decimal));
+
+    #[test]
+    fn other_carriers_keep_their_types() {
+        assert!(Delay::try_new(std::time::Duration::from_millis(1)).is_ok());
+        assert!(Rate::try_new(0.5).is_ok());
+        #[cfg(feature = "url")]
+        assert!(Link::try_new(url::Url::parse("https://example.com/").unwrap()).is_ok());
+        #[cfg(feature = "uuid")]
+        assert!(Id::try_new(uuid::Uuid::nil()).is_err());
+        #[cfg(feature = "decimal")]
+        assert!(Money::try_new(rust_decimal::Decimal::ONE).is_ok());
+    }
+
+    #[verin::domain(len(1..=2), no_proptest)]
+    struct Rows<T: Bound<[u8; label!()]>>(Vec<(T, <() as Select<signature!()>>::Item)>)
+    where
+        T: Bound<marker!()> + Bound<[u8; raw!()]>;
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    struct Lookup<T: Bound<marker!()>>(BTreeMap<T, <() as Select<signature!()>>::Item>)
+    where
+        T: Bound<[u8; label!()]> + Bound<[u8; raw!()]>;
+
+    #[verin::domain(len(1..=2), no_proptest)]
+    struct Visible<T: Bound<(self::__VerinSelf, self::__VerinSerdePred)>>(
+        Vec<(
+            T,
+            <() as Select<for<'de> fn(&'de u8)>>::Item,
+            <() as Select<for<'other> fn(&'other u8)>>::Item,
+            <() as Select<renamed!()>>::Item,
+            [u8; self::__verin_raw],
+        )>,
+    );
+    #[verin::domain(len(1..=2), no_proptest)]
+    struct Arrays(Vec<[u8; raw!()]>);
+
+    fn key<const N: usize>(value: &u8) -> &u8 {
+        assert_eq!(N, 2);
+        value
+    }
+    #[verin::domain(len(0..=1), distinct_by(key::<{items!()}>), no_proptest)]
+    struct One(Vec<u8>);
+    #[verin::domain(len(0..=2), distinct_by(key::<{items!()}>), no_proptest)]
+    struct Two(Vec<u8>);
+
+    #[test]
+    fn matches_plain_rust() {
+        type Item = <() as Select<signature!()>>::Item;
+        assert!(Shadow::try_new(vec![1u8]).is_ok());
+        let rows: Vec<(u8, Item)> = vec![(1, 2)];
+        let map: BTreeMap<u8, Item> = BTreeMap::from([(1, 2)]);
+        assert_eq!(Rows::try_new(rows.clone()).unwrap().into_inner(), rows);
+        assert_eq!(Lookup::try_new(map.clone()).unwrap().into_inner(), map);
+        assert!(Visible::try_new(vec![(1u8, 2, 3, 4, [5, 6])]).is_ok());
+        assert!(Arrays::try_new(vec![[1, 2]]).is_ok());
+        assert!(Count::try_new(1).is_ok());
+        assert!(Text::try_new(String::from("hi")).is_ok());
+        assert!(One::try_new(vec![1]).is_ok());
+        assert!(One::try_new(vec![1, 2]).is_err());
+        assert!(Two::try_new(vec![1, 2]).is_ok());
+        assert!(Two::try_new(vec![1, 1]).is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn readers_and_writers_follow_the_plain_collections() {
+        let rows = vec![(1u8, 2u8)];
+        let map = BTreeMap::from([(1u8, 2u8)]);
+        let json = serde_json::to_string(&rows).unwrap();
+        let batch: Rows<u8> = serde_json::from_str(&json).unwrap();
+        assert_eq!(batch.as_inner(), &rows);
+        assert_eq!(serde_json::to_string(&batch).unwrap(), json);
+        let json = serde_json::to_string(&map).unwrap();
+        let lookup: Lookup<u8> = serde_json::from_str(&json).unwrap();
+        assert_eq!(lookup.as_inner(), &map);
+        assert_eq!(serde_json::to_string(&lookup).unwrap(), json);
+    }
+}
+mod group {
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+    #[verin::domain(len(1..=4), no_proptest)]
+    struct Group<GroupError>(Vec<(GroupError, byte!())>);
+    #[test]
+    fn construct() {
+        assert!(Group::try_new(vec![(1u8, 2)]).is_ok());
+    }
+}
+mod batch {
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+    trait Bound<T> {}
+    impl Bound<u8> for u8 {}
+    #[verin::domain(len(1..=4), no_proptest)]
+    struct Batch<BatchError: Bound<byte!()>>(Vec<BatchError>);
+    #[test]
+    fn construct() {
+        assert!(Batch::<u8>::try_new(vec![]).is_err());
+    }
+}
+mod pairs {
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+    fn key<T>(pair: &(u8, T)) -> &u8 {
+        &pair.0
+    }
+    #[verin::domain(distinct_by(key), no_proptest)]
+    struct Pairs<T>(Vec<(byte!(), T)>);
+    #[test]
+    fn duplicates() {
+        assert!(Pairs::try_new(vec![(1, 2u8), (1, 3)]).is_err());
+    }
+}
+mod width {
+    macro_rules! width {
+        ($owner:ty) => {
+            <$owner>::WIDTH
+        };
+    }
+    #[verin::domain(len(1..=4), no_proptest, no_serde, no_schemars)]
+    struct Rows(Vec<[u8; width!(Self)]>);
+    impl Rows {
+        const WIDTH: usize = 2;
+    }
+    #[test]
+    fn construct() {
+        assert!(Rows::try_new(vec![[1, 2]]).is_ok());
+    }
+}
+mod rows {
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+    #[verin::domain(len(1..=4), no_proptest)]
+    struct Rows<T>(Vec<(T, byte!())>);
+    #[test]
+    fn construct() {
+        assert!(Rows::try_new(vec![(1u8, 2)]).is_ok());
+    }
+}
+mod map {
+    use std::collections::BTreeMap;
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+    #[verin::domain(len_entries(1..=4), no_proptest)]
+    struct Map<T>(BTreeMap<u8, (T, byte!())>);
+    #[test]
+    fn construct() {
+        assert!(Map::try_new(BTreeMap::from([(1, (2u8, 3))])).is_ok());
+    }
+}
+mod signature {
+    trait Bound<F> {}
+    impl<F> Bound<F> for u8 {}
+    macro_rules! sig {
+        () => {
+            for<'de> fn(&'de u8)
+        };
+    }
+    #[verin::domain(len(0..=1), no_proptest, no_schemars)]
+    struct Both<T: Bound<sig!()> + Bound<for<'__verin_de> fn(&'__verin_de u16)>>(Vec<T>);
+    #[verin::domain(len(0..=1), no_proptest, no_schemars)]
+    struct Hidden<T: Bound<sig!()>>(Vec<T>);
+    #[test]
+    fn construct() {
+        assert!(Both::try_new(vec![1u8]).is_ok());
+        assert!(Hidden::try_new(vec![1u8]).is_ok());
+    }
+}
+mod owner {
+    struct __VerinSelf;
+    macro_rules! marker {
+        () => {
+            __VerinSelf
+        };
+    }
+    trait Bound<F> {}
+    impl Bound<__VerinSelf> for u8 {}
+    #[verin::domain(len(1..=4), no_proptest)]
+    struct Row<Row: Bound<marker!()>>(Vec<Row>);
+    #[test]
+    fn construct() {
+        assert!(Row::try_new(vec![1u8]).is_ok());
+    }
+}
+mod checker {
+    #[allow(non_upper_case_globals)]
+    const __verin_items: usize = 2;
+    macro_rules! items {
+        () => {
+            __verin_items
+        };
+    }
+    trait Bound<F> {}
+    impl Bound<[u8; 2]> for u8 {}
+    fn key<T>(value: &T) -> &u8 {
+        let _ = value;
+        &1
+    }
+    #[verin::domain(distinct_by(key), no_proptest)]
+    struct Row<T: Bound<[u8; items!()]>>(Vec<T>);
+    #[test]
+    fn duplicates() {
+        assert!(Row::try_new(vec![1u8, 2]).is_err());
+    }
+}
+
+/// Caller defines an item for every generated (or formerly generated) name so
+/// macros inside written types and bounds exercise full hygiene isolation.
+#[allow(clippy::type_complexity)]
+mod domain_names {
+    use std::collections::BTreeMap;
+
+    macro_rules! constants {
+        ($($name:ident)*) => {
+            $(
+                #[allow(non_upper_case_globals)]
+                const $name: usize = 2;
+            )*
+            macro_rules! width {
+                () => {{
+                    $(assert!($name == 2);)*
+                    2
+                }};
+            }
+        };
+    }
+    constants! {
+        N __VERIN_INDEX_N __VERIN_SCHEMA_MAX __VERIN_SCHEMA_MIN __VERIN_STR_CAP __VERIN_VALUE
+        __verin_actual __verin_array __verin_checked_items __verin_deserializer __verin_dispatch
+        __verin_err __verin_f __verin_fmt __verin_generator __verin_idx __verin_index
+        __verin_inner __verin_item __verin_items __verin_label __verin_raw __verin_refined
+        __verin_rhs __verin_s __verin_serializer __verin_str_sample_hint __verin_str_schema
+        __verin_v __verin_val
+        __verin_domain_actual __verin_domain_array __verin_domain_deserializer
+        __verin_domain_dispatch __verin_domain_err __verin_domain_f __verin_domain_generator
+        __verin_domain_idx __verin_domain_index __verin_domain_item __verin_domain_label
+        __verin_domain_raw __verin_domain_refined __verin_domain_rhs __verin_domain_s
+        __verin_domain_serializer __verin_domain_val
+    }
+
+    macro_rules! types {
+        ($($name:ident)*) => {
+            $(struct $name;)*
+            macro_rules! marker {
+                () => { (for<'de, 'de_, '__verin_lt_0> fn(&'de u8, &'de_ u8, &'__verin_lt_0 u8), $($name,)*) };
+            }
+        };
+    }
+    types! {
+        __DomainReader __VerinDe __VerinDistinctCall __VerinElem __VerinErr __VerinPred
+        __VerinRaw __VerinSelf __VerinSer __VerinSerdePred __VerinStrInner __VerinStrRule __VerinT
+    }
+
+    /// Resolves to concrete carriers only when both macros see caller items.
+    struct Pick<M, const W: usize>(M);
+    trait Carrier {
+        const MAX: usize;
+        type Int;
+        type Float;
+        type Text;
+        type Time;
+    }
+    impl Carrier for Pick<marker!(), 2> {
+        const MAX: usize = 2;
+        type Int = u8;
+        type Float = f64;
+        type Text = String;
+        type Time = core::time::Duration;
+    }
+    macro_rules! carrier {
+        ($kind:ident) => {
+            <Pick<marker!(), { width!() }> as Carrier>::$kind
+        };
+    }
+    trait Bound<M> {}
+    impl Bound<(marker!(), [u8; 2])> for u8 {}
+
+    fn key<const W: usize, T>(value: &T) -> &T {
+        assert_eq!(W, 2);
+        value
+    }
+
+    #[verin::domain(1..=2)]
+    #[derive(Debug)]
+    struct Count(carrier!(Int));
+    #[verin::domain(index_below(Pick::<marker!(), { width!() }>::MAX))]
+    #[derive(Debug)]
+    struct Slot(usize);
+    #[verin::domain(finite)]
+    #[derive(Debug)]
+    struct Rate(carrier!(Float));
+    #[verin::domain(1ms..=2ms)]
+    #[derive(Debug)]
+    struct Delay(carrier!(Time));
+    #[verin::domain(bytes(1..=Pick::<marker!(), { width!() }>::MAX))]
+    #[derive(Debug)]
+    struct Text(carrier!(Text));
+    #[cfg(feature = "url")]
+    #[verin::domain(http_url)]
+    #[derive(Debug)]
+    struct Link(<Pick<marker!(), { width!() }> as Choose<url::Url>>::Type);
+    #[cfg(feature = "uuid")]
+    #[verin::domain(uuid_v4)]
+    #[derive(Debug)]
+    struct Id(<Pick<marker!(), { width!() }> as Choose<uuid::Uuid>>::Type);
+    #[cfg(feature = "decimal")]
+    #[verin::domain(max_scale = 2)]
+    #[derive(Debug)]
+    struct Money(<Pick<marker!(), { width!() }> as Choose<rust_decimal::Decimal>>::Type);
+    #[cfg(feature = "decimal")]
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug)]
+    struct Share(<Pick<marker!(), { width!() }> as Choose<rust_decimal::Decimal>>::Type);
+    #[cfg(any(feature = "url", feature = "uuid", feature = "decimal"))]
+    trait Choose<T> {
+        type Type;
+    }
+    #[cfg(any(feature = "url", feature = "uuid", feature = "decimal"))]
+    impl<T> Choose<T> for Pick<marker!(), 2> {
+        type Type = T;
+    }
+
+    #[verin::domain(len(1..=2))]
+    #[derive(Debug)]
+    struct Plain(Vec<[u8; width!()]>);
+    #[verin::domain(len_entries(1..=2))]
+    #[derive(Debug)]
+    struct PlainMap(BTreeMap<u8, [u8; width!()]>);
+    #[verin::domain(len(1..=Pick::<marker!(), { width!() }>::MAX), distinct)]
+    struct Rows<T: Bound<(marker!(), [u8; width!()])>>(Vec<(T, [u8; width!()])>);
+    #[verin::domain(len(0..=1), distinct)]
+    struct Single<T: Bound<(marker!(), [u8; width!()])>>(Vec<(T, [u8; width!()])>);
+    #[verin::domain(len_entries(1..=Pick::<marker!(), { width!() }>::MAX))]
+    struct Lookup<T>(BTreeMap<T, [u8; width!()]>)
+    where
+        T: Bound<(marker!(), [u8; width!()])>;
+    #[verin::domain(len(0..=2), distinct_by(key::<{ width!() }, _>))]
+    struct Keyed<T: Bound<(marker!(), [u8; width!()])> + Ord>(Vec<T>);
+    #[verin::domain(len(0..=1), distinct_by(key::<{ width!() }, _>))]
+    #[derive(Debug)]
+    struct KeyedSingle(Vec<carrier!(Int)>);
+
+    #[test]
+    fn scalars_resolve_the_callers_items() {
+        assert_eq!(*Count::try_new(1).unwrap().as_inner(), 1);
+        assert_eq!(Count::try_new(3).unwrap_err(), CountError::AboveMax { value: 3 });
+        assert_eq!("2".parse::<Count>().unwrap().into_inner(), 2);
+        let mut pair = [4, 5];
+        let slot = Slot::try_new(1).unwrap();
+        assert_eq!(*slot.get_from(&pair), 5);
+        slot.set_in(&mut pair, 6);
+        assert_eq!(pair, [4, 6]);
+        assert!(Slot::try_new(2).is_err());
+        assert!(Rate::try_new(0.5).is_ok());
+        assert!(Rate::try_new(f64::NAN).is_err());
+        #[cfg(feature = "decimal")]
+        assert!(Share::try_new(rust_decimal::Decimal::TWO).is_err());
+        assert!(Delay::try_new(core::time::Duration::from_millis(1)).is_ok());
+        assert!(Text::try_new(String::from("ab")).is_ok());
+        assert!(Text::try_new(String::from("abc")).is_err());
+        #[cfg(feature = "url")]
+        assert!(Link::try_new(url::Url::parse("https://example.com/").unwrap()).is_ok());
+        #[cfg(feature = "uuid")]
+        assert!(Id::try_new(uuid::Uuid::nil()).is_err());
+        #[cfg(feature = "decimal")]
+        assert!(Money::try_new(rust_decimal::Decimal::ONE).is_ok());
+    }
+
+    #[test]
+    fn collections_resolve_the_callers_items() {
+        assert!(Plain::try_new(vec![[1, 2]]).is_ok());
+        assert_eq!(Plain::try_new(vec![]).unwrap_err(), PlainError::Len { actual: 0 });
+        assert!(PlainMap::try_new(BTreeMap::from([(1, [1, 2])])).is_ok());
+        let mut rows = Rows::try_new(vec![(1u8, [1, 2])]).unwrap();
+        assert_eq!(rows.try_push((1, [1, 2])).err().unwrap(), RowsError::Duplicate { index: 1 });
+        assert_eq!(RowsError::Duplicate { index: 1 }.to_string(), "duplicate entry at index 1");
+        assert_eq!(Single::<u8>::try_new(vec![]).unwrap().into_inner(), vec![]);
+        assert!(Lookup::try_new(BTreeMap::from([(1u8, [1, 2])])).is_ok());
+        assert_eq!(
+            Lookup::<u8>::try_new(BTreeMap::new()).err().unwrap().to_string(),
+            "collection length 0 is out of allowed range"
+        );
+        assert!(Keyed::try_new(vec![1u8, 2]).is_ok());
+        assert!(Keyed::try_new(vec![1u8, 1]).is_err());
+        assert!(KeyedSingle::try_new(vec![1]).is_ok());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn readers_and_writers_resolve_the_callers_items() {
+        let map = BTreeMap::from([(1u8, [1u8, 2])]);
+        let json = serde_json::to_string(&map).unwrap();
+        let lookup: Lookup<u8> = serde_json::from_str(&json).unwrap();
+        assert_eq!(lookup.as_inner(), &map);
+        assert_eq!(serde_json::to_string(&lookup).unwrap(), json);
+        assert!(serde_json::from_str::<Lookup<u8>>("{}").is_err());
+        let rows: Rows<u8> = serde_json::from_str("[[1,[1,2]]]").unwrap();
+        assert_eq!(serde_json::to_string(&rows).unwrap(), "[[1,[1,2]]]");
+        assert!(serde_json::from_str::<Plain>("[]").is_err());
+        assert!(serde_json::from_str::<Count>("3").is_err());
+        assert!(serde_json::from_str::<Text>("\"abc\"").is_err());
+    }
+}
+
+/// Generated code binds parameters to the domain's own name without lint noise.
+#[forbid(nonstandard_style, unused_variables)]
+mod domain_own_name {
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Color {
+        Red,
+    }
+    impl verin::Value for Color {}
+    #[verin::domain(len(0..=1), no_proptest, no_serde, no_schemars)]
+    struct Red<T>(Vec<(T, byte!())>);
+    #[verin::domain(len(0..=1), no_proptest, no_serde, no_schemars)]
+    struct Paint<T>(Vec<(T, byte!())>);
+
+    const LIMIT: usize = 2;
+
+    #[test]
+    fn domain_can_share_name_with_enum_variant() {
+        let mut red = Red::try_new(vec![]).unwrap();
+        assert!(red.try_push((Color::Red, 1)).is_ok());
+        assert_eq!(red.try_push((Color::Red, 1)).err().unwrap(), RedError::Len { actual: LIMIT });
+        assert!(Paint::try_new(vec![(1u8, 1)]).is_ok());
+    }
+}
+
+/// Raw and non-raw identifiers (`r#Rows` and `Rows`) refer to the same name.
+mod raw_parameters {
+    use std::collections::BTreeMap;
+
+    macro_rules! byte {
+        () => {
+            u8
+        };
+    }
+    #[verin::domain(len(1..=4), no_proptest)]
+    struct Rows<r#Rows>(Vec<(r#Rows, byte!())>);
+    #[verin::domain(len(1..=4), no_proptest)]
+    struct Group<r#GroupError>(Vec<(r#GroupError, byte!())>);
+    #[verin::domain(len_entries(1..=4), no_proptest)]
+    struct r#Map<Map>(BTreeMap<u8, (Map, byte!())>);
+    #[verin::domain(len_entries(1..=4), no_proptest)]
+    struct Table<r#TableError>(BTreeMap<u8, (r#TableError, byte!())>);
+
+    #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+    mod keyword {
+        #[verin::domain(len(1..=4), no_proptest)]
+        pub struct r#type<T>(Vec<(T, byte!())>);
+    }
+
+    #[test]
+    fn domain_can_use_raw_keyword_name() {
+        assert!(keyword::r#type::try_new(vec![(1u8, 2)]).is_ok());
+    }
+
+    #[test]
+    fn raw_type_param_can_shadow_domain_or_error_name() {
+        assert!(Rows::try_new(vec![(1u8, 2)]).is_ok());
+        assert_eq!(Group::<u8>::try_new(vec![]).err().unwrap(), GroupError::Len { actual: 0 });
+        assert!(Map::try_new(BTreeMap::from([(1, (2u8, 3))])).is_ok());
+        assert_eq!(
+            Table::<u8>::try_new(BTreeMap::new()).err().unwrap(),
+            TableError::Len { actual: 0 }
+        );
+    }
+}

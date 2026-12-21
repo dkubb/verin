@@ -18,7 +18,6 @@ fn emit_json_schema_impl(
         &syn::Generics::default(),
         &[],
         gen_param,
-        &TokenStream::new(),
         body,
         inline,
     )
@@ -30,7 +29,6 @@ fn emit_json_schema_impl_with_generics(
     generics: &syn::Generics,
     extra_where: &[TokenStream],
     gen_param: Option<&Ident>,
-    outer_defs: &TokenStream,
     body: &TokenStream,
     inline: bool,
 ) -> TokenStream {
@@ -93,23 +91,11 @@ fn emit_json_schema_impl_with_generics(
             }
         }
     };
-    if outer_defs.is_empty() {
-        quote! {
-            const _: () = {
-                #self_alias_def
-                #inner_impl
-            };
-        }
-    } else {
-        quote! {
-            const _: () = {
-                #outer_defs
-                #self_alias_def
-                const _: () = {
-                    #inner_impl
-                };
-            };
-        }
+    quote! {
+        const _: () = {
+            #self_alias_def
+            #inner_impl
+        };
     }
 }
 
@@ -245,25 +231,11 @@ pub fn emit_vec_json_schema(
     max_items: Option<&TokenStream>,
     unique_items: bool,
 ) -> TokenStream {
-    let mut reserved = std::collections::BTreeSet::new();
-    reserved.insert(crate::unraw_ident(name));
-    crate::collect_generics_idents(generics, &mut reserved);
-    crate::verus_emit::collect_token_idents(
-        quote!(#elem_ty #min_items #max_items #(#struct_extra_where)*),
-        &mut reserved,
+    let owner = crate::owner_binding(name, proc_macro2::Span::mixed_site());
+    let max_items = max_items.map_or_else(
+        || quote! { ::core::option::Option::None },
+        |max| quote! { ::core::option::Option::Some(#max) },
     );
-    let gen_param = crate::fresh_hygienic_ident("__verin_generator", &reserved);
-    let min_const = crate::fresh_hygienic_ident("__VERIN_SCHEMA_MIN", &reserved);
-    let max_const = crate::fresh_hygienic_ident("__VERIN_SCHEMA_MAX", &reserved);
-    let max_expr = if let Some(m) = max_items {
-        quote! { ::core::option::Option::Some(#m) }
-    } else {
-        quote! { ::core::option::Option::None }
-    };
-    let outer_defs = quote! {
-        const #min_const: ::core::primitive::usize = #min_items;
-        const #max_const: ::core::option::Option<::core::primitive::usize> = #max_expr;
-    };
     let mut extra_where = struct_extra_where.to_vec();
     if !generics.params.is_empty() {
         extra_where.push(quote! { #elem_ty: ::verin::__private::schemars::JsonSchema + 'static });
@@ -272,15 +244,14 @@ pub fn emit_vec_json_schema(
         name,
         generics,
         &extra_where,
-        Some(&gen_param),
-        &outer_defs,
+        Some(&owner),
         &quote! {
-            ::verin::__private::model_schema_guarded::<Self>(#gen_param, |#gen_param| {
+            ::verin::__private::model_schema_guarded::<Self>(#owner, |#owner| {
                 ::verin::__private::domain_seq_schemars::<#elem_ty>(
-                    #min_const,
-                    #max_const,
+                    #min_items,
+                    #max_items,
                     #unique_items,
-                    ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(#gen_param),
+                    ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(#owner),
                 )
             })
         },
@@ -312,20 +283,7 @@ pub fn emit_map_json_schema(
     min_entries: &TokenStream,
     max_entries: &TokenStream,
 ) -> TokenStream {
-    let mut reserved = std::collections::BTreeSet::new();
-    reserved.insert(crate::unraw_ident(name));
-    crate::collect_generics_idents(generics, &mut reserved);
-    crate::verus_emit::collect_token_idents(
-        quote!(#map_ty #min_entries #max_entries #(#struct_extra_where)*),
-        &mut reserved,
-    );
-    let gen_param = crate::fresh_hygienic_ident("__verin_generator", &reserved);
-    let min_const = crate::fresh_hygienic_ident("__VERIN_SCHEMA_MIN", &reserved);
-    let max_const = crate::fresh_hygienic_ident("__VERIN_SCHEMA_MAX", &reserved);
-    let outer_defs = quote! {
-        const #min_const: ::core::primitive::usize = #min_entries;
-        const #max_const: ::core::primitive::usize = #max_entries;
-    };
+    let owner = crate::owner_binding(name, proc_macro2::Span::mixed_site());
     let mut extra_where = struct_extra_where.to_vec();
     if !generics.params.is_empty() {
         extra_where.push(quote! {
@@ -339,14 +297,13 @@ pub fn emit_map_json_schema(
         name,
         generics,
         &extra_where,
-        Some(&gen_param),
-        &outer_defs,
+        Some(&owner),
         &quote! {
-            ::verin::__private::model_schema_guarded::<Self>(#gen_param, |#gen_param| {
+            ::verin::__private::model_schema_guarded::<Self>(#owner, |#owner| {
                 ::verin::__private::model_map_schemars_for::<
                     <#map_ty as ::verin::__private::MapCarrier>::Key,
                     <#map_ty as ::verin::__private::MapCarrier>::Value,
-                >(#min_const, #max_const, #gen_param)
+                >(#min_entries, #max_entries, #owner)
             })
         },
         false,
@@ -1230,16 +1187,7 @@ mod tests {
             {
                 assert!(rendered.contains("model_schema_guarded"));
                 assert!(rendered.contains("model_map_schemars_for"));
-                assert!(
-                    rendered.contains(
-                        "const __VERIN_SCHEMA_MIN : :: core :: primitive :: usize = 1usize"
-                    )
-                );
-                assert!(
-                    rendered.contains(
-                        "const __VERIN_SCHEMA_MAX : :: core :: primitive :: usize = 8usize"
-                    )
-                );
+                assert!(rendered.contains("(1usize , 8usize , Headers)"));
                 assert!(rendered.contains("MapCarrier > :: Key"));
                 assert!(rendered.contains("MapCarrier > :: Value"));
                 assert!(generic.contains("Headers_for_{}_and_{}"));
@@ -1413,10 +1361,7 @@ mod tests {
                 assert!(distinct.contains("vec_distinct_domain_strategy"));
                 assert!(distinct_by.contains("vec_distinct_by_domain_strategy"));
                 assert!(distinct_by.contains("Item :: id"));
-                assert!(
-                    gen_plain.contains("type __VerinSelf < __VerinP0 > = Items < __VerinP0 > ;")
-                );
-                assert!(gen_plain.contains("Arbitrary for __VerinSelf < T >"));
+                assert!(gen_plain.contains("Arbitrary for Items < T >"));
                 assert!(gen_ord.contains("Ord"));
                 assert!(gen_by.contains("vec_distinct_by_domain_strategy"));
             }
@@ -1470,10 +1415,7 @@ mod tests {
             {
                 assert!(rendered.contains("Arbitrary for Headers"));
                 assert!(rendered.contains("map_domain_strategy"));
-                assert!(generic.contains(
-                    "type __VerinSelf < __VerinP0 , __VerinP1 > = Headers < __VerinP0 , __VerinP1 > ;"
-                ));
-                assert!(generic.contains("Arbitrary for __VerinSelf < K , V >"));
+                assert!(generic.contains("Arbitrary for Headers < K , V >"));
             }
             #[cfg(not(feature = "proptest"))]
             {
@@ -1994,13 +1936,11 @@ mod proptests {
                         .to_string();
                 #[cfg(feature = "schemars")]
                 {
-                    let min_frag = format!("const __VERIN_SCHEMA_MIN : :: core :: primitive :: usize = {min}usize");
-                    let max_frag = format!("const __VERIN_SCHEMA_MAX : :: core :: primitive :: usize = {max}usize");
+                    let limits = format!("({min}usize , {max}usize , {name})");
                     let needle = "_for_{}_and_{}";
                     prop_assert!(rendered.contains("model_schema_guarded"));
                     prop_assert!(rendered.contains("model_map_schemars_for"));
-                    prop_assert!(rendered.contains(&min_frag));
-                    prop_assert!(rendered.contains(&max_frag));
+                    prop_assert!(rendered.contains(&limits));
                     prop_assert!(rendered.contains("MapCarrier > :: Key"));
                     prop_assert!(rendered.contains("MapCarrier > :: Value"));
                     prop_assert!(generic.contains(needle));
