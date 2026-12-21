@@ -2,7 +2,8 @@
 
 use core::fmt::{self, Display, Formatter};
 
-use serde::de;
+use serde::de::value::Error as Native;
+use serde::de::{self, Error as _};
 
 /// Stack-allocated field-path label threaded through Verin's generated Serde
 /// readers so nominal domains, custom [`crate::DeserializeRule`]s, and nested
@@ -55,6 +56,38 @@ impl<'a> FieldLabel<'a> {
         match self {
             Self::None => E::custom(err),
             Self::Single(_) | Self::Nested(_, _) => E::custom(format_args!("{self}{err}")),
+        }
+    }
+
+    /// Return Serde's `missing_field` error, prefixed with `self` when labeled.
+    #[inline]
+    #[must_use]
+    pub fn missing_field<E: de::Error>(self, field: &'static str) -> E {
+        match self {
+            Self::None => E::missing_field(field),
+            Self::Single(_) | Self::Nested(_, _) => self.format_err(Native::missing_field(field)),
+        }
+    }
+
+    /// Return Serde's `duplicate_field` error, prefixed with `self` when labeled.
+    #[inline]
+    #[must_use]
+    pub fn duplicate_field<E: de::Error>(self, field: &'static str) -> E {
+        match self {
+            Self::None => E::duplicate_field(field),
+            Self::Single(_) | Self::Nested(_, _) => self.format_err(Native::duplicate_field(field)),
+        }
+    }
+
+    /// Return Serde's `unknown_field` error, prefixed with `self` when labeled.
+    #[inline]
+    #[must_use]
+    pub fn unknown_field<E: de::Error>(self, field: &str, expected: &'static [&'static str]) -> E {
+        match self {
+            Self::None => E::unknown_field(field, expected),
+            Self::Single(_) | Self::Nested(_, _) => {
+                self.format_err(Native::unknown_field(field, expected))
+            }
         }
     }
 }
@@ -124,6 +157,33 @@ mod tests {
                 let parent = FieldLabel::Single("a");
                 let nested: TestErr = parent.child("b").format_err("boom");
                 assert_eq!(nested.0, "field `a`: field `b`: boom");
+            }
+        }
+
+        mod field_errors {
+            use super::super::super::FieldLabel;
+            use crate::boundary::serde::test_support::TestErr;
+
+            #[test]
+            fn prefix_the_text_of_serde_only_when_labeled() {
+                let outer = FieldLabel::Single("a");
+
+                for (label, prefix) in [
+                    (FieldLabel::None, ""),
+                    (outer, "field `a`: "),
+                    (outer.child("b"), "field `a`: field `b`: "),
+                ] {
+                    let missing: TestErr = label.missing_field("x");
+                    let duplicate: TestErr = label.duplicate_field("x");
+                    let unknown: TestErr = label.unknown_field("y", &["x"]);
+
+                    assert_eq!(missing.0, alloc::format!("{prefix}missing field `x`"));
+                    assert_eq!(duplicate.0, alloc::format!("{prefix}duplicate field `x`"));
+                    assert_eq!(
+                        unknown.0,
+                        alloc::format!("{prefix}unknown field `y`, expected `x`")
+                    );
+                }
             }
         }
 

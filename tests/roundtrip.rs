@@ -2788,3 +2788,61 @@ mod normalized_length {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod nested_field_errors {
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Window {
+        #[verin(1..=100)]
+        start: u8,
+        #[verin(1..=100)]
+        end: u8,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Schedule {
+        morning: Window,
+        evening: Window,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Week {
+        #[verin(len(1..=2))]
+        days: Vec<Schedule>,
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::{Schedule, Week, Window};
+
+            const CASES: [(&str, &str); 3] = [
+                (r#"{"start":3}"#, "missing field `end`"),
+                (r#"{"start":3,"start":4}"#, "duplicate field `start`"),
+                (r#"{"start":3,"stop":4}"#, "unknown field `stop`, expected `start` or `end`"),
+            ];
+
+            #[test]
+            fn names_the_fields_around_a_wrong_field() {
+                for (window, error) in CASES {
+                    let schedule =
+                        format!(r#"{{"morning":{{"start":1,"end":2}},"evening":{window}}}"#);
+                    let week = format!(r#"{{"days":[{schedule}]}}"#);
+
+                    let root = serde_json::from_str::<Window>(window).unwrap_err();
+                    let nested = serde_json::from_str::<Schedule>(&schedule).unwrap_err();
+                    let deep = serde_json::from_str::<Week>(&week).unwrap_err();
+
+                    let starts = |text: String, prefix: &str| {
+                        assert!(text.starts_with(&format!("{prefix}{error} at line 1")), "{text}");
+                    };
+                    starts(root.to_string(), "");
+                    starts(nested.to_string(), "field `evening`: ");
+                    starts(deep.to_string(), "field `days`: field `evening`: ");
+                }
+            }
+        }
+    }
+}

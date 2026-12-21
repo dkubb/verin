@@ -947,7 +947,7 @@ pub fn emit_model_serde(
                 #key => {
                     if ::core::option::Option::is_some(&#local) {
                         return ::core::result::Result::Err(
-                            ::verin::__private::serde::de::Error::duplicate_field(#key),
+                            ::verin::__private::FieldLabel::duplicate_field(self.label, #key),
                         );
                     }
                     #local = ::core::option::Option::Some(
@@ -965,7 +965,7 @@ pub fn emit_model_serde(
             let key = crate::unraw_ident(f.ident);
             quote! {
                 let #local = ::core::option::Option::ok_or_else(#local, || {
-                    ::verin::__private::serde::de::Error::missing_field(#key)
+                    ::verin::__private::FieldLabel::missing_field(self.label, #key)
                 })?;
             }
         })
@@ -1137,7 +1137,8 @@ pub fn emit_model_serde(
                                         #(#match_arms)*
                                         #other_var => {
                                             return ::core::result::Result::Err(
-                                                ::verin::__private::serde::de::Error::unknown_field(
+                                                ::verin::__private::FieldLabel::unknown_field(
+                                                    self.label,
                                                     #other_var,
                                                     #fields_const,
                                                 ),
