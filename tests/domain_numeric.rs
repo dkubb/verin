@@ -1215,4 +1215,25 @@ mod hash {
             })
             .unwrap();
     }
+
+    fn map([a, b]: [u8; 2]) {
+        use super::TestTier::{Basic, Pro};
+        let map = verin::TotalMap::try_new([(Pro, b), (Basic, a)]).unwrap();
+        assert_eq!(writes(&map), writes(&[a, b]));
+    }
+
+    #[test]
+    fn map_hashes_both_values_in_declaration_order() {
+        map([17, 231]);
+    }
+
+    #[test]
+    fn map_matches_slice_hash_input() {
+        runner()
+            .run(&proptest::prelude::any::<[u8; 2]>(), |values| {
+                map(values);
+                Ok(())
+            })
+            .unwrap();
+    }
 }
