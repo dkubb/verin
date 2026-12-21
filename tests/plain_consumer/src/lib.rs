@@ -65,7 +65,7 @@ pub struct UploadPath(String);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GitOid(String);
 
-/// HTTPS webhook URL.
+/// HTTP or HTTPS webhook URL.
 #[verin::domain(http_url)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookUrl(url::Url);
