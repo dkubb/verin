@@ -1,0 +1,11 @@
+error: invalid Gregorian date `2025-13-01`
+ --> tests/ui/reject_invalid_date.rs:3:18
+  |
+3 |     #[verin(2025-13-01..=2030-12-31)]
+  |                  ^^
+
+error: invalid Gregorian date `2025-02-29`
+ --> tests/ui/reject_invalid_date.rs:9:34
+  |
+9 |     #[verin(2025-01-01..=2025-02-29)]
+  |                                  ^^

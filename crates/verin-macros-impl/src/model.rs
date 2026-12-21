@@ -162,8 +162,10 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
     crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
     let day: u32 = day_lit.base10_parse()?;
     if !is_valid_gregorian_ymd(year, month, day) {
+        // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.
+        let invalid = if (1..=12).contains(&month) { &day_lit } else { &month_lit };
         return Err(syn::Error::new(
-            span,
+            invalid.span(),
             format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"),
         ));
     }
