@@ -115,6 +115,16 @@ fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
     let mut edges = alloc::vec![min_len, span_hi, mid];
     if max_len > span_hi && max_len <= MAX_COLLECTION_EXACT_UPPER {
         edges.push(max_len);
+        // Keep nested collections small. Sample the missing interior
+        // occasionally, preserving the usual 1:3 edge to window ratio.
+        return CollectionLenPlan::Bounded(ranks_in_order(
+            min_len,
+            proptest::prop_oneof![
+                32 => proptest::sample::select(edges),
+                96 => min_len..=span_hi,
+                1 => min_len..=max_len,
+            ],
+        ));
     }
     CollectionLenPlan::Bounded(ranks_in_order(
         min_len,
@@ -3114,8 +3124,11 @@ mod test_support {
             vec_distinct_by_domain_strategy, vec_distinct_domain_strategy,
         };
         use super::{PredSchema, TestDom};
-        use crate::{And, Distinct, DomainType, LenBytes, LenChars, LenItems, Refined, StrRule};
-        use alloc::{string::String, vec::Vec};
+        use crate::{
+            And, CharLiteral, Distinct, DomainType, EachChar, LenBytes, LenChars, LenItems,
+            Refined, StrRule,
+        };
+        use alloc::{collections::BTreeSet, string::String, vec::Vec};
         use proptest::{
             arbitrary::any,
             strategy::{Strategy, ValueTree},
@@ -3286,6 +3299,30 @@ mod test_support {
                 bounded_vec_strategy::<u8>(1, 1).new_tree(&mut r).unwrap().current().len(),
                 1
             );
+        }
+
+        pub fn finite_lengths(seed: u64) {
+            type Atom = Refined<String, StrRule<And<LenBytes<0, 17>, EachChar<CharLiteral<'a'>>>>>;
+            let mut r = runner(seed);
+            let keys = bounded_map_strategy::<Atom, u8>(18, 18).new_tree(&mut r).unwrap().current();
+            assert!(keys.keys().enumerate().all(|(i, k)| *k.as_inner() == "a".repeat(i)));
+            let wide = bounded_vec_strategy::<()>(0, 64);
+            let draws: usize =
+                (0..4096).map(|_| wide.new_tree(&mut r).unwrap().current().len()).sum();
+            assert!((10 * 4096..13 * 4096).contains(&draws), "{draws}");
+            let vecs = bounded_vec_strategy::<()>(0, 18);
+            let maps = bounded_map_strategy::<u8, ()>(0, 18);
+            let mut lengths = [BTreeSet::new(), BTreeSet::new()];
+            for _ in 0..131_072 {
+                lengths[0].insert(vecs.new_tree(&mut r).unwrap().current().len());
+                lengths[1].insert(maps.new_tree(&mut r).unwrap().current().len());
+                if lengths.iter().all(|s| s.len() == 19) {
+                    break;
+                }
+            }
+            for seen in lengths {
+                assert_eq!(seen, (0..=18).collect());
+            }
         }
     }
 
@@ -8813,7 +8850,7 @@ mod tests {
                 failure_persistence: None,
                 ..Config::default()
             };
-            // The ordinary span is 16. Only maxima through 64 get a distant edge.
+            // Maxima through 64 use the full interval. Larger ones use a span of 16.
             for (lo, hi, expected_max) in
                 [(1, 4, 4), (0, 17, 17), (2, 64, 64), (2, 65, 18), (2, 1000, 18)]
             {
@@ -8824,8 +8861,7 @@ mod tests {
                 });
                 assert!(lengths.contains(&lo));
                 assert!(lengths.contains(&expected_max));
-                let ordinary = lo..=hi.min(lo + 16);
-                assert!(lengths.iter().all(|n| *n == expected_max || ordinary.contains(n)));
+                assert!(lengths.iter().all(|n| (lo..=expected_max).contains(n)));
             }
             let mut runner = TestRunner::new(cfg());
             let mut empty_tree = proptest::strategy::Strategy::new_tree(
@@ -8978,8 +9014,9 @@ mod tests {
         fn starts_and_later_draws_keep_their_weights() {
             let strategy = (bounded_vec_strategy::<u8>(0, 40), any::<u64>());
             let weighted = proptest::prop_oneof![
-                2 => proptest::sample::select(alloc::vec![0, 16, 8, 40]),
-                6 => 0_usize..=16,
+                32 => proptest::sample::select(alloc::vec![0, 16, 8, 40]),
+                96 => 0_usize..=16,
+                1 => 0_usize..=40,
             ]
             .prop_flat_map(|len| proptest::collection::vec(any::<u8>(), len..=len));
 
@@ -9571,6 +9608,13 @@ mod tests {
             for seed in 0..16 {
                 map_shrinks(seed, 3);
             }
+        }
+
+        #[test]
+        fn samples_finite_key_and_collection_lengths() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::finite_lengths(818_491);
         }
 
         #[test]
@@ -13031,12 +13075,11 @@ mod proptests {
                 prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 1);
 
                 // Both maxima exceed the ordinary span, on opposite sides of the cutoff.
-                let ordinary = lo..=lo + 16;
                 [64 - span, 65 + span].into_iter().try_for_each(|max| {
                     let len = bounded_vec_strategy::<u8>(lo, max)
                         .new_tree(&mut runner).unwrap().current().len();
-                    let edge = (max <= 64).then_some(max);
-                    prop_assert!((edge == Some(len)) | ordinary.contains(&len));
+                    let upper = if max <= 64 { max } else { lo + 16 };
+                    prop_assert!((lo..=upper).contains(&len));
                     Ok(())
                 })?;
             }
@@ -13519,6 +13562,13 @@ mod proptests {
                 map_shrinks(seed, len);
                 Ok(())
             });
+        }
+
+        #[test]
+        fn samples_finite_key_and_collection_lengths() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::vary(sampling::finite_lengths);
         }
 
         proptest! {
