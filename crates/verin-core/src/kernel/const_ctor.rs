@@ -986,7 +986,9 @@ vstd::prelude::verus! {
             &v[v.len() - 1]
         }
 
-        /// Verified length-preserving clone for `LenItems<MIN, MAX>` domains.
+        /// Verified clone for `LenItems<MIN, MAX>` domains: preserves length,
+        /// per-index `cloned` relation, and full sequence equality when
+        /// `obeys_clone_eq::<T>()` holds.
         #[inline]
         #[must_use]
         pub fn verus_clone_len(&self) -> (out: Self)
@@ -994,8 +996,20 @@ vstd::prelude::verus! {
                 T: Clone,
             ensures
                 out.spec_inner()@.len() == self.spec_inner()@.len(),
+                forall|j: int| 0 <= j < self.spec_inner()@.len() ==>
+                    vstd::pervasive::cloned(self.spec_inner()@[j], #[trigger] out.spec_inner()@[j]),
+                vstd::pervasive::obeys_clone_eq::<T>() ==>
+                    out.spec_inner()@ == self.spec_inner()@,
         {
-            Self::from_proven(self.as_inner().clone())
+            let cloned = self.as_inner().clone();
+            proof {
+                assert forall|j: int| 0 <= j < self.spec_inner()@.len() implies
+                    vstd::pervasive::cloned(self.spec_inner()@[j], #[trigger] cloned@[j]) by {}
+                if vstd::pervasive::obeys_clone_eq::<T>() {
+                    assert(cloned@ =~= self.spec_inner()@);
+                }
+            }
+            Self::from_proven(cloned)
         }
         /// Verified checked constructor for `LenItems<MIN, MAX>`.
         #[inline]

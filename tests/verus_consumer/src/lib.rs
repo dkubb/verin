@@ -132,6 +132,11 @@ pub struct SmallIds(Vec<u16>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NonEmptyTags(Vec<String>);
 
+/// Bounded `Vec<u16>` domain without `distinct` (`len(1..=4)`).
+#[verin::domain(len(1..=4))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Readings(Vec<u16>);
+
 /// Verified unbounded pairwise-distinct `Vec<u32>` domain (`distinct`).
 #[verin::domain(distinct)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -892,6 +897,14 @@ verin::verus! {
         let cloned = tags.clone();
         let _first = cloned.first();
         cloned.as_inner().len()
+    }
+
+    /// Proves that cloning a bounded numeric vector preserves exact sequence equality.
+    pub fn same_readings(readings: &Readings) -> (out: Readings)
+        ensures
+            out@ == readings@,
+    {
+        readings.clone()
     }
 
     /// Downstream proof exercising verified `distinct` on `Vec<u32>`.
@@ -1787,6 +1800,17 @@ verin::verus! {
             out is Ok ==> final(ctx)@.len() == old(ctx)@.len() + 1,
     {
         ctx.try_push(item)
+    }
+
+    /// Proves that cloning a generic bounded vector preserves the per-index `cloned` relation.
+    pub fn generic_context_clone<Item: verin::Value + Clone>(
+        ctx: &GenericContext<Item>,
+    ) -> (out: GenericContext<Item>)
+        ensures
+            out@.len() == ctx@.len(),
+            forall|i: int| 0 <= i < ctx@.len() ==> vstd::pervasive::cloned(ctx@[i], #[trigger] out@[i]),
+    {
+        ctx.clone()
     }
 
     /// Proves that a generic `BTreeMap<u32, V>` domain carries `self@.len() <= 16` into Z3.

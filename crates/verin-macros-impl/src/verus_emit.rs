@@ -3002,6 +3002,14 @@ pub fn emit_vec_verus(
                     fn clone(&self) -> (#out_var: Self)
                         ensures
                             #out_var@.len() == self@.len(),
+                            forall|#j_var: ::verin::__private::vstd::prelude::int|
+                                0 <= #j_var && #j_var < self@.len() #imp
+                                ::verin::__private::vstd::pervasive::cloned(
+                                    self@[#j_var],
+                                    #[trigger] #out_var@[#j_var],
+                                ),
+                            ::verin::__private::vstd::pervasive::obeys_clone_eq::<#elem_ty>() #imp
+                                #out_var@ == self@,
                     {
                         proof {
                             ::verin::__private::vstd::prelude::use_type_invariant(self);
