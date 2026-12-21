@@ -53,20 +53,22 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         to pass a typed `Byte` constant when `type Byte = u8;`. Unrecognized
         carriers default to `i128`. Any integer primitive except `u128` is
         supported, and carrier and range checks still apply.
-    - On fixed-width integers and their `NonZero*` forms, partial ranges pinning
-        one endpoint to the carrier limit (such as `0..=MAX` on `u8` or
+    - On fixed-width integers and their `NonZero*` forms, ranges with exactly
+        one literal carrier limit (such as `0..=MAX` on `u8` or
         `1..=MAX` on `NonZeroU8`) auto-canonicalize to `AtMost<MAX>` /
         `AtLeast<MIN>` (dropping the unreachable error arm). On `NonZero*`
         domains, `const_new<const N: prim>()` defaults to the underlying
         primitive integer for recognized spellings and rejects `0` and
         out-of-range constants at compile time; signed `NonZeroI*` ranges
         spanning `0` emit `not: { const: 0 }` in JSON Schema and sample
-        zero-free in `proptest`. Full fixed-width ranges and aliased/opaque
-        carrier spellings keep both endpoints unless written with one-sided
-        syntax (`..=MAX` / `MIN..`). For pointer-sized domains and model fields,
-        the macro recognizes only the unsigned floor (`0` for `usize`, `1` for
-        `NonZeroUsize`), and only beside a literal; use one-sided syntax to omit
-        a target-dependent limit or the floor beside a named bound (`..=CAP`).
+        zero-free in `proptest`. A named limit keeps its error even at the
+        carrier extreme; use `..=100` instead of `FLOOR..=100` for `FLOOR = 0`
+        on `u8`. Full ranges with two literal or two named endpoints and
+        ranges on aliased/opaque carriers keep both endpoints. For
+        pointer-sized domains and model fields, the macro recognizes only the
+        unsigned floor (`0` for `usize`, `1` for `NonZeroUsize`), and only
+        beside a literal; use one-sided syntax to omit a target-dependent
+        limit or the floor beside a named bound (`..=CAP`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
         numeric and index `Implies` edges; invalid widenings fail to compile.
         For `Duration` domains (e.g. `RetryBackoff` -> `RequestTimeout` in
@@ -87,7 +89,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
     view (`as_domain_ref()`), `no_proptest` when writing a custom `Arbitrary`
     impl, and `error_copy` when a custom predicate error implements
-    `Copy + Hash`.
+    `Copy + Hash`. After `chars` or `bytes` with a positive literal minimum,
+    the macro drops a redundant `non_empty`; a named minimum alone leaves the
+    trailing check and its `Empty` variant in place.
 1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`, `d`) such
     as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
     their errors, including `BelowMin` for `0ms..` and `AboveMax` for an
@@ -98,8 +102,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `pub struct BoundedItems<T>(Vec<T>);` and
     `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. Map domains and model
     fields keep the length error even when the range covers every possible size
-    (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). When `min >= 1`,
-    `.first()` and `.last()` return `&T` without `Option`.
+    (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). A positive
+    literal vector minimum gives `.first()` and `.last()` returning `&T`; for
+    a positive named minimum, import `verin::DomainType` and call them on
+    `.as_refined()`. Only a literal cap of zero or one removes the `Duplicate`
+    error of `distinct` and `distinct_by` (elements then need no `Ord` for
+    `distinct`, while the key of `distinct_by` still needs it).
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level

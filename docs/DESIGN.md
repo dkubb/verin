@@ -27,9 +27,11 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     two-sided ranges pinned at exactly one known primitive integer or `Duration`
     limit auto-canonicalize into one-sided `AtMost`/`AtLeast` predicates, and
     redundant trailing `non_empty` clauses after an earlier non-empty guarantee
-    are pruned. Because proc macros inspect written type syntax rather than
-    resolved aliases, use explicit one-sided bounds (`..=100` or `1..`) on
-    integer type aliases such as `type Octet = u8`. For pointer-sized carriers,
+    are pruned. Named bounds alone establish neither a carrier limit nor a
+    positive minimum during macro expansion. Because proc macros inspect
+    written type syntax rather than resolved aliases, use explicit one-sided
+    bounds (`..=100` or `1..`) on integer type aliases such as
+    `type Octet = u8`. For pointer-sized carriers,
     only the unsigned minimum (`0` for `usize`, `1` for `NonZeroUsize`) is
     known, and only beside a literal, so write `..=CAP` rather than `0..=CAP`.
     Error variants can remain for bounds covering the entire carrier,
