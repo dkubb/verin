@@ -4322,6 +4322,117 @@ fn s14_3_proptest_shrink_and_schema_ref_refinements() {
     }
 }
 
+#[cfg(feature = "serde")]
+mod conditional_keys {
+    use schemars::{JsonSchema, Schema, SchemaGenerator};
+    use serde_json::{Value, json};
+    use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
+
+    thread_local! {
+        static SOURCE: RefCell<Value> = const { RefCell::new(Value::Null) };
+    }
+
+    #[derive(
+        Debug,
+        Clone,
+        Eq,
+        Ord,
+        PartialEq,
+        PartialOrd,
+        serde::Serialize,
+        serde::Deserialize,
+        verin::Value,
+    )]
+    enum Letter {
+        A,
+        C,
+    }
+
+    impl JsonSchema for Letter {
+        fn schema_name() -> Cow<'static, str> {
+            "Letter".into()
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            SOURCE.with_borrow(|v| Schema::try_from(v.clone()).unwrap())
+        }
+    }
+
+    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Letters(BTreeMap<Letter, u8>);
+
+    fn check(depth: u8, otherwise: bool, mask: u8) {
+        let b = if mask & 1 == 0 { json!({"const":"B"}) } else { json!({"$ref":"#/$defs/B"}) };
+        let deny = if mask & 2 == 0 { json!(false) } else { json!({"$ref":"#/$defs/Deny"}) };
+        let mut key = json!({"type":"string","enum":["A","B","C"]});
+        if otherwise {
+            key["if"] = json!({"not":b});
+            key["else"] = deny;
+        } else {
+            key["if"] = b;
+            key["then"] = deny;
+        }
+        let mut defs = json!({"B":{"const":"B"},"Deny":{"not":{}}});
+        for i in 0..depth {
+            defs[i.to_string()] = key;
+            key = json!({"$ref":format!("#/$defs/{i}")});
+        }
+        key["$defs"] = defs;
+        key["$id"] = json!("https://example.org/letter");
+        SOURCE.with_borrow_mut(|v| *v = key.clone());
+        let direct = jsonschema::validator_for(&key).unwrap();
+        let map = jsonschema::validator_for(&Value::from(schemars::schema_for!(Letters))).unwrap();
+        for name in ["A", "C", "Z", "B"] {
+            let wire = json!({(name):1});
+            let typed = serde_json::from_str::<Letters>(&wire.to_string()).is_ok();
+            assert_eq!(typed, matches!(name, "A" | "C"));
+            assert_eq!(direct.is_valid(&json!(name)), typed);
+            assert_eq!(map.is_valid(&wire), typed);
+        }
+    }
+
+    mod tests {
+        mod model_map_schemars_for {
+            use super::super::*;
+
+            #[test]
+            fn fixed_cases() {
+                for depth in 0..=2 {
+                    for otherwise in [false, true] {
+                        for mask in 0..4 {
+                            check(depth, otherwise, mask);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod model_map_schemars_for {
+            use super::super::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn generated_cases() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(0u8..=3, proptest::bool::ANY, 0u8..4), |case| {
+                        check(case.0, case.1, case.2);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 fn referenced_map_key_with_tighter_sibling_max_length_rejects_wider_keys() {
     #[verin::domain(chars(1..=3), each_char(ascii_uppercase))]

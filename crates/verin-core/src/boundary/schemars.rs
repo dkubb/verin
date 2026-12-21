@@ -695,7 +695,7 @@ fn resolve_key_object(
                 merged.remove("definitions");
                 let mut target_iso = Map::new();
                 merged.retain(|k, v| {
-                    if value_contains_ref(v) {
+                    if matches!(k.as_str(), "if" | "then" | "else") || value_contains_ref(v) {
                         target_iso.insert(k.clone(), core::mem::replace(v, Value::Null));
                         false
                     } else {
