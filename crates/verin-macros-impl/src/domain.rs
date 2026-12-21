@@ -210,21 +210,11 @@ impl Parse for DomainArgs {
                             map_len = Some(parse_usize_bound_range(input)?);
                         }
                         "distinct" => {
-                            if vec_distinct.is_some() {
-                                return Err(syn::Error::new(
-                                    ident.span(),
-                                    "duplicate `distinct` clause in `#[verin::domain]`",
-                                ));
-                            }
+                            reject_second_distinct(vec_distinct.as_ref(), &ident)?;
                             vec_distinct = Some(VecDistinct::Ord);
                         }
                         "distinct_by" => {
-                            if vec_distinct.is_some() {
-                                return Err(syn::Error::new(
-                                    ident.span(),
-                                    "duplicate `distinct` / `distinct_by` clause in `#[verin::domain]`",
-                                ));
-                            }
+                            reject_second_distinct(vec_distinct.as_ref(), &ident)?;
                             let content;
                             parenthesized!(content in input);
                             let inner_tokens = crate::drain_tokens(&content);
@@ -451,6 +441,22 @@ impl Parse for DomainArgs {
         }
         Ok(Self { const_param, kind, emit })
     }
+}
+
+/// Reject a second `distinct` or `distinct_by` clause, distinguishing exact
+/// duplication from combining the two mutually exclusive forms.
+fn reject_second_distinct(first: Option<&VecDistinct>, ident: &Ident) -> syn::Result<()> {
+    let Some(first) = first else { return Ok(()) };
+    let first_name = match first {
+        VecDistinct::Ord => "distinct",
+        VecDistinct::By { .. } => "distinct_by",
+    };
+    let message = if ident == first_name {
+        format!("duplicate `{first_name}` clause in `#[verin::domain]`")
+    } else {
+        "cannot combine `distinct` and `distinct_by` in one `#[verin::domain]`".to_owned()
+    };
+    Err(syn::Error::new(ident.span(), message))
 }
 
 fn decimal_range(
@@ -1939,9 +1945,19 @@ mod tests {
                         "duplicate `len_entries(...)`",
                     ),
                     (quote!(len_entries("bad")), ""),
-                    (quote!(distinct, distinct), "duplicate `distinct`"),
-                    (quote!(distinct_by(Item::id), distinct), "duplicate `distinct`"),
-                    (quote!(distinct, distinct_by(Item::id)), "duplicate `distinct`"),
+                    (quote!(distinct, distinct), "duplicate `distinct` clause"),
+                    (
+                        quote!(distinct_by(Item::id), distinct_by(Item::id)),
+                        "duplicate `distinct_by` clause",
+                    ),
+                    (
+                        quote!(distinct_by(Item::id), distinct),
+                        "cannot combine `distinct` and `distinct_by`",
+                    ),
+                    (
+                        quote!(distinct, distinct_by(Item::id)),
+                        "cannot combine `distinct` and `distinct_by`",
+                    ),
                     (quote!(distinct_by(Item::id extra)), "unexpected extra tokens"),
                     (quote!(distinct_by(Item::id, bogus)), "unknown `distinct_by` option"),
                     (quote!(distinct_by(Item::id, 123)), ""),
@@ -3284,7 +3300,7 @@ mod proptests {
                         (quote!(#version, error_copy), "unsupported modifier clause on boundary"),
                         (quote!(widens_to(#target_a), index_below(0)), "must be > 0"),
                         (quote!(len(0..=#idx), distinct, distinct), "duplicate `distinct`"),
-                        (quote!(distinct, distinct_by(#target_a::id)), "duplicate `distinct`"),
+                        (quote!(distinct, distinct_by(#target_a::id)), "cannot combine `distinct`"),
                         (quote!(distinct_by(#target_a::id #unknown)), "unexpected extra tokens"),
                         (
                             quote!(distinct_by(#target_a::id, #unknown)),
