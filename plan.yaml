@@ -149,7 +149,7 @@ tasks:
     - L198 | Tests and execution costs | Model error tests miss the case where only the expected-tags name collides.
     - L199 | Tests and execution costs | Closed-set tests can confuse the wire trait method with its inherent forwarding method.
     - L200 | Tests and execution costs | The closed-set property can miss an incorrect first differing byte.
-    - L280 | Tests and execution costs | The standalone Verus consumer still fails its formatting check.
+    - L280 | Tests and execution costs after the S15–S21 plan | The standalone Verus consumer still fails its formatting check.
     - L311 | Review documentation | The new milestone reference points to a different review item.
     - L313 | Review documentation | The published S16 backlog omits every unfinished task title.
 
