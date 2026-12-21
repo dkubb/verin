@@ -2979,3 +2979,222 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         }
     }
 }
+
+/// Model `Deserialize` for tuple and `Result` fields mixing constrained values
+/// with ordinary siblings across every supported width and arm.
+#[cfg(feature = "serde")]
+mod deserialize {
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
+    #[verin::domain(1..=5)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Port(u8);
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Cell {
+        socket: Port,
+    }
+
+    /// Plain string newtype implementing `Value` without `DeserializeLabeled`.
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+    #[serde(transparent)]
+    pub struct Name(String);
+    impl verin::Value for Name {}
+
+    /// Layout `a` places `Port` on even indices and `b` on odd indices so both
+    /// fields together exercise every position at widths 2..=8.
+    #[allow(dead_code)]
+    mod siblings {
+        use super::{Name, Port};
+
+        macro_rules! sibling_model {
+            ($model:ident, $s:ty) => {
+                #[verin::model(no_proptest, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                pub struct $model {
+                    w2a: (Port, $s),
+                    w2b: ($s, Port),
+                    w3a: (Port, $s, Port),
+                    w3b: ($s, Port, $s),
+                    w4a: (Port, $s, Port, $s),
+                    w4b: ($s, Port, $s, Port),
+                    w5a: (Port, $s, Port, $s, Port),
+                    w5b: ($s, Port, $s, Port, $s),
+                    w6a: (Port, $s, Port, $s, Port, $s),
+                    w6b: ($s, Port, $s, Port, $s, Port),
+                    w7a: (Port, $s, Port, $s, Port, $s, Port),
+                    w7b: ($s, Port, $s, Port, $s, Port, $s),
+                    w8a: (Port, $s, Port, $s, Port, $s, Port, $s),
+                    w8b: ($s, Port, $s, Port, $s, Port, $s, Port),
+                    ok: Result<Port, $s>,
+                    err: Result<$s, Port>,
+                }
+            };
+        }
+
+        sibling_model!(StringSiblings, String);
+        sibling_model!(BoxedSiblings, Box<str>);
+        sibling_model!(NameSiblings, Name);
+    }
+
+    use siblings::{BoxedSiblings, NameSiblings, StringSiblings};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Target {
+        Slot { width: usize, pos: usize },
+        Arm { ok: bool },
+    }
+
+    fn document(port: u8, text: &str, port_arm: bool) -> Value {
+        let mut doc = serde_json::Map::new();
+        for width in 2..=8 {
+            for (layout, even) in [("a", true), ("b", false)] {
+                let slot = |pos: usize| {
+                    if pos.is_multiple_of(2) == even { json!(port) } else { json!(text) }
+                };
+                doc.insert(format!("w{width}{layout}"), (0..width).map(slot).collect());
+            }
+        }
+        let (ok, err) = if port_arm {
+            (json!({ "Ok": port }), json!({ "Err": port }))
+        } else {
+            (json!({ "Err": text }), json!({ "Ok": text }))
+        };
+        doc.insert("ok".to_owned(), ok);
+        doc.insert("err".to_owned(), err);
+        Value::Object(doc)
+    }
+
+    fn corrupt(doc: &mut Value, target: Target, bad: u8) -> String {
+        match target {
+            Target::Slot { width, pos } => {
+                let field = format!("w{width}{}", if pos % 2 == 0 { "a" } else { "b" });
+                doc[&field][pos] = json!(bad);
+                field
+            }
+            Target::Arm { ok } => {
+                let (field, tag) = if ok { ("ok", "Ok") } else { ("err", "Err") };
+                doc[field] = json!({ tag: bad });
+                field.to_owned()
+            }
+        }
+    }
+
+    fn error_of<M: DeserializeOwned + std::fmt::Debug>(doc: Value) -> String {
+        serde_json::from_value::<M>(doc).unwrap_err().to_string()
+    }
+
+    fn round_trips<M: DeserializeOwned + Serialize + PartialEq + std::fmt::Debug>(
+        doc: &Value,
+    ) -> bool {
+        let typed: M = serde_json::from_value(doc.clone()).unwrap();
+        let wire = serde_json::to_value(&typed).unwrap();
+        wire == *doc && serde_json::from_value::<M>(wire).unwrap() == typed
+    }
+
+    const ERRORS: [fn(Value) -> String; 3] =
+        [error_of::<StringSiblings>, error_of::<BoxedSiblings>, error_of::<NameSiblings>];
+
+    const ROUND_TRIPS: [fn(&Value) -> bool; 3] =
+        [round_trips::<StringSiblings>, round_trips::<BoxedSiblings>, round_trips::<NameSiblings>];
+
+    fn cause(bad: u8) -> String {
+        if bad == 0 {
+            "BelowMin { value: 0 }".to_owned()
+        } else {
+            format!("AboveMax {{ value: {bad} }}")
+        }
+    }
+
+    #[test]
+    fn every_tuple_slot_and_result_arm_keeps_path_for_every_sibling_kind() {
+        let slots =
+            (2..=8).flat_map(|width| (0..width).map(move |pos| Target::Slot { width, pos }));
+        let targets: Vec<Target> =
+            slots.chain([true, false].map(|ok| Target::Arm { ok })).collect();
+        let cases = ERRORS.iter().enumerate().flat_map(|(kind, error)| {
+            targets.iter().flat_map(move |&target| [0, 6].map(|bad| (kind, error, target, bad)))
+        });
+
+        let wrong: Vec<_> = cases
+            .filter_map(|(kind, error, target, bad)| {
+                let mut doc = document(3, "k", true);
+                let field = corrupt(&mut doc, target, bad);
+                let found = error(doc);
+                (found != format!("field `{field}`: {}", cause(bad)))
+                    .then_some((kind, target, bad, found))
+            })
+            .collect();
+
+        assert!(wrong.is_empty(), "{} cases lost the path: {wrong:?}", wrong.len());
+    }
+
+    #[test]
+    fn ordinary_sibling_keeps_path_of_nested_model() {
+        #[verin::model(no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Picks {
+            cells: (Name, u8, Cell),
+            pick: Result<Name, Cell>,
+        }
+        let docs = [
+            json!({ "cells": ["k", 1, { "socket": 0 }], "pick": { "Ok": "k" } }),
+            json!({ "cells": ["k", 1, { "socket": 3 }], "pick": { "Err": { "socket": 0 } } }),
+        ];
+
+        let errors = docs.map(error_of::<Picks>);
+
+        assert_eq!(
+            errors,
+            [
+                "field `cells`: field `socket`: BelowMin { value: 0 }",
+                "field `pick`: field `socket`: BelowMin { value: 0 }",
+            ]
+        );
+    }
+
+    #[test]
+    fn valid_documents_round_trip_for_every_sibling_kind() {
+        let docs = [document(1, "", true), document(5, "xyz", false)];
+
+        let observed = ROUND_TRIPS.map(|check| docs.each_ref().map(check));
+
+        assert_eq!(observed, [[true; 2]; 3]);
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn every_tuple_slot_and_result_arm_keeps_field_path() {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        let slot = (2_usize..=8)
+            .prop_flat_map(|width| (Just(width), 0..width))
+            .prop_map(|(width, pos)| Target::Slot { width, pos });
+        let target = prop_oneof![slot, any::<bool>().prop_map(|ok| Target::Arm { ok })];
+        let bad = prop_oneof![Just(0_u8), 6_u8..=u8::MAX];
+        let draws = (0_usize..ERRORS.len(), 1_u8..=5, "[a-z]{0,3}", any::<bool>(), target, bad);
+        let config = Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+
+        TestRunner::new(config)
+            .run(&draws, |(kind, port, text, port_arm, target, bad)| {
+                let mut doc = document(port, &text, port_arm);
+                let field = corrupt(&mut doc, target, bad);
+
+                let error = ERRORS[kind](doc);
+
+                prop_assert_eq!(error, format!("field `{field}`: {}", cause(bad)));
+                Ok(())
+            })
+            .unwrap();
+    }
+}

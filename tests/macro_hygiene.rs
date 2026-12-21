@@ -2482,6 +2482,24 @@ mod s17_a_hygiene_and_singleton_wire_regressions {
         c: key_seed_ty!(),
     }
 
+    // Per-element tuple seeds must not shadow macro-hidden caller types or the
+    // generated `__VerinFieldElem*` aliases.
+    type __VerinFieldElem0_0 = u8;
+
+    macro_rules! elem_ty {
+        () => {
+            __VerinFieldElem0_0
+        };
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MacroSerdeTupleModel {
+        a: (elem_ty!(), access_ty!()),
+        b: (key_seed_ty!(), visitor_ty!(), access_ty!()),
+        c: elem_ty!(),
+    }
+
     // --- L72: collection type parameter shadowing struct name, error name, or distinct checker ---
     // Note: std `#[derive(...)]` itself rejects `struct Batch<Batch>`, so omit std derives on
     // self-named type parameters to verify Verin's own generated impls compile cleanly.
@@ -2816,6 +2834,9 @@ mod s17_a_hygiene_and_singleton_wire_regressions {
                 serde_json::from_str::<MacroSerdeCheckedModel>(&j1).unwrap().into_parts(),
                 (1, 2, 3)
             );
+            let tuples = MacroSerdeTupleModel::new((4, 5), (6, 7, 8), 9);
+            let tuples_json = serde_json::to_string(&tuples).unwrap();
+            assert_eq!(serde_json::from_str::<MacroSerdeTupleModel>(&tuples_json).unwrap(), tuples);
             let j2 = serde_json::to_string(&MacroSerdeCompositeModel::new(4, 5, 6)).unwrap();
             assert_eq!(
                 serde_json::from_str::<MacroSerdeCompositeModel>(&j2).unwrap().into_parts(),

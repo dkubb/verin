@@ -181,6 +181,22 @@ fn emit_copy_dispatch_seed(
     }
 }
 
+/// Maximum tuple arity supported by `verin::Value`.
+#[cfg(feature = "serde")]
+const MAX_TUPLE_WIDTH: usize = 8;
+
+/// Returns the tuple arity when `ty` (after peeling outer parentheses/groups)
+/// is a tuple supported by `verin::Value` (widths `2..=8`), or `0` otherwise.
+#[cfg(feature = "serde")]
+fn tuple_width(ty: &TokenStream) -> usize {
+    syn::parse2::<Type>(ty.clone()).map_or(0, |ty| match crate::peel_type_wrappers(&ty) {
+        Type::Tuple(tuple) if (2..=MAX_TUPLE_WIDTH).contains(&tuple.elems.len()) => {
+            tuple.elems.len()
+        }
+        _ => 0,
+    })
+}
+
 /// Emit transparent `Serialize` + `Deserialize` delegating to `self.0`
 /// (`Refined<<Self as DomainType>::Raw, <Self as DomainType>::Predicate>`)
 /// when the `serde` feature is enabled.
@@ -987,21 +1003,58 @@ pub fn emit_model_serde(
                         }
                     })
                 }
-                _ => Some(quote! {
-                    struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
-                    impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #seed_ident<'_> {
-                        type Value = #ty;
-
-                        #[inline]
-                        fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
-                            self,
-                            #deserializer: #key_de_ty,
-                        ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
+                _ => {
+                    // Dispatch each element of a written tuple individually so one plain
+                    // sibling cannot drop field labels for constrained elements, while
+                    // resolving element types through the field alias to stay macro-hygienic.
+                    let width = tuple_width(&f.ty);
+                    let body = if width == 0 {
+                        quote! {
                             let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #ty>::new();
                             #dispatch_var.__verin_read_labeled(#deserializer, self.0)
                         }
-                    }
-                }),
+                    } else {
+                        let fresh = |prefix: &str, pos: usize| {
+                            crate::fresh_hygienic_ident(&format!("{prefix}{idx}_{pos}"), &reserved)
+                        };
+                        let elems: Vec<Ident> =
+                            (0..width).map(|pos| fresh("__VerinFieldElem", pos)).collect();
+                        let seeds: Vec<Ident> =
+                            (0..width).map(|pos| fresh("__VerinElemSeed", pos)).collect();
+                        let slots = (0..width).map(proc_macro2::Literal::usize_unsuffixed);
+                        let seed_defs = seeds.iter().zip(&elems).map(|(seed, elem)| {
+                            emit_copy_dispatch_seed(
+                                seed,
+                                elem,
+                                &item_de_ty,
+                                &deserializer,
+                                &dispatch_var,
+                            )
+                        });
+                        quote! {
+                            #(type #elems = <#ty as ::verin::__private::TupleElem<#slots>>::Elem;)*
+                            #(#seed_defs)*
+                            ::verin::__private::serde::de::DeserializeSeed::deserialize(
+                                ::verin::__private::TupleSeeds((#(#seeds(self.0),)*)),
+                                #deserializer,
+                            )
+                        }
+                    };
+                    Some(quote! {
+                        struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
+                        impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de> for #seed_ident<'_> {
+                            type Value = #ty;
+
+                            #[inline]
+                            fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                                self,
+                                #deserializer: #key_de_ty,
+                            ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
+                                #body
+                            }
+                        }
+                    })
+                }
             }
         })
         .collect();
@@ -1327,6 +1380,71 @@ pub fn emit_model_serde(
     _is_infallible: bool,
 ) -> TokenStream {
     TokenStream::new()
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod test_support {
+    use quote::{format_ident, quote};
+
+    use super::{ModelSerdeField, emit_model_serde};
+
+    /// Compact representation (no whitespace) of one per-element seed reader:
+    /// `SEED` dispatches `ELEM` through `SpecDispatch` and forwards `self.0`.
+    const SEED_READER: &str = "structSEED<'a>(::verin::__private::FieldLabel<'a>);\
+        impl<'de>::verin::__private::serde::de::DeserializeSeed<'de>forSEED<'_>{\
+        typeValue=ELEM;#[inline]\
+        fndeserialize<__VerinItemDe:::verin::__private::serde::Deserializer<'de>>\
+        (self,__verin_deserializer:__VerinItemDe,)\
+        ->::core::result::Result<Self::Value,__VerinItemDe::Error>{\
+        let__verin_dispatch=::verin::__private::SpecDispatch::<'de,ELEM>::new();\
+        __verin_dispatch.__verin_read_labeled(__verin_deserializer,self.0)";
+
+    /// Expands a model with `before` plain fields followed by a tuple field of
+    /// `width` elements, returning `(observed, expected)` snapshots for the
+    /// element type aliases, per-element seed structs, and `TupleSeeds` tuple.
+    pub fn tuple_readers(before: usize, width: usize) -> (Vec<String>, Vec<String>) {
+        let idents: Vec<_> = (0..=before).map(|idx| format_ident!("f{idx}")).collect();
+        let written = (0..width).map(|pos| format_ident!("T{pos}"));
+        let tuple = quote!((#(#written,)*));
+        let fields: Vec<_> = idents
+            .iter()
+            .enumerate()
+            .map(|(idx, ident)| {
+                let ty = if idx == before { tuple.clone() } else { quote!(u8) };
+                ModelSerdeField { ident, ty, reader: None }
+            })
+            .collect();
+        let out: String = emit_model_serde(&format_ident!("Picks"), &fields, false, false)
+            .to_string()
+            .split_whitespace()
+            .collect();
+        let found = [
+            ("type__VerinFieldElem", ";"),
+            ("struct__VerinElemSeed", "}}"),
+            ("TupleSeeds(", ",))"),
+        ]
+        .iter()
+        .flat_map(|&(start, end)| {
+            out.split(start)
+                .skip(1)
+                .map(move |rest| format!("{start}{}", rest.split(end).next().unwrap_or_default()))
+        })
+        .collect();
+        let supported = if (2..=8).contains(&width) { width } else { 0 };
+        let elem = |pos: usize| format!("__VerinFieldElem{before}_{pos}");
+        let seed = |pos: usize| format!("__VerinElemSeed{before}_{pos}");
+        let source = format!("<__VerinFieldTy{before}as::verin::__private::TupleElem");
+        let mut expected: Vec<String> =
+            (0..supported).map(|pos| format!("type{}={source}<{pos}>>::Elem", elem(pos))).collect();
+        expected.extend(
+            (0..supported)
+                .map(|pos| SEED_READER.replace("SEED", &seed(pos)).replace("ELEM", &elem(pos))),
+        );
+        let order: Vec<String> =
+            (0..supported).map(|pos| format!("{}(self.0)", seed(pos))).collect();
+        expected.extend((supported > 0).then(|| format!("TupleSeeds(({}", order.join(","))));
+        (found, expected)
+    }
 }
 
 #[cfg(test)]
@@ -1672,6 +1790,23 @@ mod tests {
         use quote::{format_ident, quote};
 
         use super::super::{ModelSerdeField, RefinedReader, emit_model_serde};
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn reads_every_slot_of_every_tuple_width_with_its_own_reader() {
+            use super::super::test_support::tuple_readers;
+
+            let cases = (0..=1).flat_map(|before| (1..=9).map(move |width| (before, width)));
+
+            let wrong: Vec<_> = cases
+                .filter(|&(before, width)| {
+                    let (found, expected) = tuple_readers(before, width);
+                    found != expected
+                })
+                .collect();
+
+            assert_eq!(wrong, []);
+        }
 
         #[test]
         fn emits_model_serde_for_predicated_plain_empty_and_date_models() {
@@ -2107,6 +2242,32 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::{ModelSerdeField, RefinedReader, emit_model_serde};
+
+        /// `verin::Value` supports tuple widths 2..=8: each slot receives its
+        /// own element seed reader, while unsupported widths emit none.
+        #[cfg(feature = "serde")]
+        #[test]
+        fn reads_each_element_of_any_supported_tuple_with_its_own_reader() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let config = Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            };
+
+            TestRunner::new(config)
+                .run(&(0_usize..4, 1_usize..=9), |(before, width)| {
+                    let (found, expected) =
+                        super::super::test_support::tuple_readers(before, width);
+
+                    prop_assert_eq!(found, expected);
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
