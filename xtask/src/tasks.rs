@@ -68,17 +68,6 @@ pub enum RtiScope {
     AllFunctions,
 }
 
-#[cfg(test)]
-impl proptest::arbitrary::Arbitrary for RtiScope {
-    type Parameters = ();
-    type Strategy = proptest::strategy::BoxedStrategy<Self>;
-
-    fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-        use proptest::strategy::Strategy;
-        proptest::sample::select(vec![Self::DiffScoped, Self::AllFunctions]).boxed()
-    }
-}
-
 #[verin::domain(len(1..=512), distinct)]
 #[derive(Debug, Clone)]
 struct TrackedMarkdownFiles(Vec<RepoRelPath>);
@@ -716,7 +705,8 @@ pub fn verus_mutants(
     runner.run_status(&vm_bin, &arg_refs, &envs, &[], StdinMode::Inherit, Some(repo_root))
 }
 
-/// Opt-in diff-scoped per-function isolated coverage/mutation audit via RTI.
+/// Runs the isolated audit with scope and coverage flags first.
+/// Forward caller arguments verbatim, leaving duplicate handling to RTI.
 pub fn rti(
     repo_root: &Path,
     scope: RtiScope,
@@ -1595,6 +1585,24 @@ mod tests {
         use super::super::{RtiScope, rti};
         use crate::cmd::test_support::FakeRunner;
         use crate::cmd::{EnvVar, ExtraArgs};
+
+        #[test]
+        fn forwards_duplicate_flags_after_task_owned_prefix() {
+            let flags = ["--all-functions".to_owned(), "--coverage".to_owned()];
+            for forwarded in [&flags[..1], &flags[..]] {
+                let extra = ExtraArgs::parse(forwarded).unwrap();
+                for (scope, prefix) in [
+                    (RtiScope::DiffScoped, &["--coverage"][..]),
+                    (RtiScope::AllFunctions, &["--all-functions", "--coverage"][..]),
+                ] {
+                    let mut runner = FakeRunner::default();
+                    rti(Path::new("/repo"), scope, &extra, &mut runner).unwrap();
+                    let (owned, tail) = runner.status_calls[0].args.split_at(prefix.len());
+                    assert_eq!(owned, prefix);
+                    assert_eq!(tail, forwarded);
+                }
+            }
+        }
 
         #[test]
         fn invokes_rti_for_diff_and_all_functions_scopes_with_override_support() {
@@ -2573,30 +2581,42 @@ mod proptests {
         use crate::cmd::test_support::FakeRunner;
         use crate::cmd::{CliArg, EnvVar, ExtraArgs};
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn invokes_rti_with_scope_flag_and_extra_args() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            TestRunner::new(Config {
                 cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
+                ..Config::default()
+            })
+            .run(&any::<CliArg>(), |flag| {
+                let flags =
+                    ["--all-functions".to_owned(), flag.into_inner(), "--coverage".to_owned()];
+                let diff = (RtiScope::DiffScoped, &["--coverage"][..]);
+                let all = (RtiScope::AllFunctions, &["--all-functions", "--coverage"][..]);
+                for (forwarded, (scope, prefix)) in [
+                    (&flags[1..2], diff),
+                    (&flags[1..2], all),
+                    (&flags[..], diff),
+                    (&flags[..], all),
+                ] {
+                    let extra = ExtraArgs::parse(forwarded).unwrap();
+                    let mut r = FakeRunner::default();
+                    rti(Path::new("/repo"), scope, &extra, &mut r).unwrap();
+                    let (owned, tail) = r.status_calls[0].args.split_at(prefix.len());
+                    prop_assert_eq!(owned, prefix);
+                    prop_assert_eq!(tail, forwarded);
 
-            #[test]
-            fn invokes_rti_with_scope_flag_and_extra_args(
-                scope in any::<RtiScope>(),
-                flag in any::<CliArg>(),
-            ) {
-                let all = scope == RtiScope::AllFunctions;
-                let extra = ExtraArgs::parse(std::slice::from_ref(flag.as_inner())).unwrap();
-                let mut r = FakeRunner::default();
-                rti(Path::new("/repo"), scope, &extra, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls[0].args.contains(&"--all-functions".to_owned()), all);
-                prop_assert!(r.status_calls[0].args.contains(&"--coverage".to_owned()));
-                prop_assert!(r.status_calls[0].args.contains(flag.as_inner()));
-
-                let mut err_r = FakeRunner::default();
-                err_r.set_env_err(EnvVar::RtiBin, "e");
-                prop_assert!(rti(Path::new("/repo"), scope, &extra, &mut err_r).is_err());
-            }
+                    let mut err_r = FakeRunner::default();
+                    err_r.set_env_err(EnvVar::RtiBin, "e");
+                    prop_assert!(rti(Path::new("/repo"), scope, &extra, &mut err_r).is_err());
+                }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
