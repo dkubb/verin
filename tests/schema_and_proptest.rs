@@ -211,6 +211,153 @@ fn three_way_differential_oracle_floats_slugs_and_collections() {
     assert!(!hdr_validator.is_valid(&json!({"a": 123})));
 }
 
+#[cfg(feature = "serde")]
+mod wide_keys {
+    use schemars::JsonSchema;
+    use serde_json::{Value, json};
+    use std::{collections::BTreeMap, num::NonZeroI128};
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Dict<K: Ord>(BTreeMap<K, u8>);
+
+    macro_rules! key {
+        ($name:ident, $($bounds:tt)+) => {
+            #[verin::domain($($bounds)+)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+            struct $name(NonZeroI128);
+        };
+    }
+
+    key!(Positive, 18446744073709551616..=18446744073709551871);
+    key!(Negative, -9223372036854776064..=-9223372036854775809);
+    key!(Spanning, -9223372036854775809..=18446744073709551616);
+    key!(Adjacent, 18446744073709551615..=18446744073709551615);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Signed {
+        #[verin(len_entries(1..=2))]
+        positive: BTreeMap<Positive, u8>,
+        #[verin(len_entries(1..=2))]
+        negative: BTreeMap<Negative, u8>,
+    }
+
+    fn check<K: Ord + JsonSchema + verin::Value>(valid: i128, wrong_sign: i128)
+    where
+        Dict<K>: JsonSchema + serde::de::DeserializeOwned,
+    {
+        let scalar = Value::from(schemars::schema_for!(K));
+        assert!(!jsonschema::validator_for(&scalar).unwrap().is_valid(&json!(0)));
+        let map = Value::from(schemars::schema_for!(Dict<K>));
+        let validator = jsonschema::validator_for(&map).unwrap();
+        for n in [valid, wrong_sign, 0] {
+            let wire = json!({(n.to_string()): 1});
+            let typed = serde_json::from_str::<Dict<K>>(&wire.to_string()).is_ok();
+            assert_eq!(typed, n == valid);
+            assert_eq!(validator.is_valid(&wire), typed);
+        }
+    }
+
+    fn referenced_bounds(positive: &str, negative: &str) {
+        let unknown = schemars::json_schema!({"type": "integer", "minimum": "unknown"});
+        let map = verin::__private::model_map_schemars(
+            0,
+            2,
+            &unknown,
+            &serde_json::Map::new(),
+            schemars::Schema::from(true),
+        );
+        let validator = jsonschema::validator_for(map.as_value()).unwrap();
+        for name in [positive, negative, "0"] {
+            assert!(validator.is_valid(&json!({(name): 1})));
+        }
+
+        for (bound, wide, valid, opposite) in [
+            ("minimum", 1.844_674_407_370_955_2e19, positive, "-1"),
+            ("maximum", -9.223_372_036_854_776e18, negative, "1"),
+        ] {
+            for (target, sibling) in [
+                (json!({"type": "integer"}), json!(wide)),
+                (json!({"type": "integer", (bound): wide}), json!(0)),
+            ] {
+                let key = schemars::Schema::try_from(json!({
+                    "$ref": "#/$defs/K", (bound): sibling
+                }))
+                .unwrap();
+                let defs = serde_json::Map::from_iter([("K".to_owned(), target)]);
+                let map = verin::__private::model_map_schemars(
+                    0,
+                    2,
+                    &key,
+                    &defs,
+                    schemars::Schema::from(true),
+                );
+                let validator = jsonschema::validator_for(map.as_value()).unwrap();
+                for name in [valid, "0", opposite] {
+                    assert_eq!(validator.is_valid(&json!({(name): 1})), name == valid, "{map:?}");
+                }
+            }
+        }
+    }
+
+    fn signs(offset: u8) {
+        let p = (i128::from(u64::MAX) + 1 + i128::from(offset)).to_string();
+        let n = (i128::from(i64::MIN) - 1 - i128::from(offset)).to_string();
+        let schema = Value::from(schemars::schema_for!(Signed));
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        for (positive, negative) in [(&p[..], &n[..]), ("0", &n), (&p, "0")] {
+            let wire = json!({"positive": {(positive): 1}, "negative": {(negative): 1}});
+            let typed = serde_json::from_str::<Signed>(&wire.to_string()).is_ok();
+            assert_eq!(typed, positive != "0" && negative != "0");
+            assert_eq!(validator.is_valid(&wire), typed);
+        }
+        check::<Positive>(i128::from(u64::MAX) + 1 + i128::from(offset), -1);
+        check::<Negative>(i128::from(i64::MIN) - 1 - i128::from(offset), 1);
+        for valid in [-1, 1, i128::from(i64::MIN) - 1, i128::from(u64::MAX) + 1] {
+            check::<Spanning>(valid, 0);
+        }
+        referenced_bounds(&p, &n);
+        check::<Adjacent>(i128::from(u64::MAX), -1);
+    }
+
+    mod tests {
+        mod model_map_schemars_for {
+            use super::super::*;
+
+            #[test]
+            fn fixed_cases() {
+                signs(0);
+                signs(255);
+            }
+        }
+    }
+
+    mod proptests {
+        mod model_map_schemars_for {
+            use super::super::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn generated_cases() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(0u8..=255), |case| {
+                        signs(case);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 fn signed_key_membership_matches_the_integer_interval() {
     use proptest::prelude::{Just, any, prop_oneof};

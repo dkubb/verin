@@ -462,8 +462,17 @@ fn merge_u64_bound(base: &mut Map<String, Value>, key: &str, incoming: u64, take
     base.insert(String::from(key), Value::from(merged));
 }
 
+// For an inexact endpoint keep only what its sign proves about integer keys.
+// Apply the same rule to the target and every sibling before intersecting.
+fn integer_bound(value: &Value, lower: bool) -> Option<i128> {
+    json_int_i128(value).or_else(|| {
+        let n = value.as_f64()?;
+        if lower { (n > 0.0).then_some(1) } else { (n < 0.0).then_some(-1) }
+    })
+}
+
 fn merge_i128_bound(base: &mut Map<String, Value>, key: &str, incoming: i128, take_max: bool) {
-    let merged = match base.get(key).and_then(json_int_i128) {
+    let merged = match base.get(key).and_then(|v| integer_bound(v, take_max)) {
         Some(existing) if take_max => existing.max(incoming),
         Some(existing) => existing.min(incoming),
         None => incoming,
@@ -661,10 +670,10 @@ fn merge_sibling_layer(
         return;
     }
     if is_integer {
-        if let Some(n) = layer.get("minimum").and_then(json_int_i128) {
+        if let Some(n) = layer.get("minimum").and_then(|v| integer_bound(v, true)) {
             merge_i128_bound(base, "minimum", n, true);
         }
-        if let Some(n) = layer.get("maximum").and_then(json_int_i128) {
+        if let Some(n) = layer.get("maximum").and_then(|v| integer_bound(v, false)) {
             merge_i128_bound(base, "maximum", n, false);
         }
         if !base.contains_key("not")
@@ -807,8 +816,8 @@ fn key_schema_to_property_names(
                 Some(Value::Object(pn))
             }
             "integer" => {
-                let min = obj.get("minimum").and_then(json_int_i128);
-                let max = obj.get("maximum").and_then(json_int_i128);
+                let min = obj.get("minimum").and_then(|v| integer_bound(v, true));
+                let max = obj.get("maximum").and_then(|v| integer_bound(v, false));
                 let mut pn = Map::new();
                 pn.insert(String::from("type"), Value::from("string"));
                 if let Some(not_pn) = integer_not_property_names(&obj) {
