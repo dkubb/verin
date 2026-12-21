@@ -355,10 +355,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `ascii_hexdigit_upper`, top-level `printable_line`, `normal_relative_path`,
     `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
     view (`as_domain_ref()`), `no_proptest` when writing a custom `Arbitrary`
-    impl, and `error_copy` when a custom predicate error implements
-    `Copy + Hash`. After `chars` or `bytes` with a positive literal minimum,
-    the macro drops a redundant `non_empty`; a named minimum alone leaves the
-    trailing check and its `Empty` variant in place.
+    impl, and `error_copy` to make the generated error `Copy + Hash`. A custom
+    predicate error must implement `Debug`, `Clone`, `PartialEq`, `Eq`, and
+    `Display`, plus `Copy` and `Hash` with `error_copy` (`core::error::Error`
+    is not required). Declare both the predicate and its error at least as
+    visible as the domain (or Rust reports `E0446`; a `pub` type in a private
+    module suffices for a `pub` domain). After `chars` or `bytes` with a
+    positive literal minimum, the macro drops a redundant `non_empty`; a named
+    minimum alone leaves the trailing check and its `Empty` variant in place.
 1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`, `d`) such
     as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
     their errors, including `BelowMin` for `0ms..` and `AboveMax` for an

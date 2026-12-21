@@ -56,6 +56,14 @@ impl Gate for AlwaysValidGate {
 )]
 pub trait Predicate<T: ?Sized> {
     /// Exact error returned when `value` violates this predicate.
+    ///
+    /// Although the trait itself places no bounds on `Error`, using
+    /// `predicate(Custom)` inside `#[verin::domain]` embeds `Error` in the
+    /// domain's generated error enum, which requires `Debug`, `Clone`,
+    /// `PartialEq`, `Eq`, and `Display` (plus `Copy` and `Hash` when
+    /// `error_copy` is enabled; [`core::error::Error`] is not required). Both
+    /// the predicate type and `Error` must be at least as visible as the
+    /// domain type.
     type Error;
 
     /// Check whether `value` satisfies this invariant.
