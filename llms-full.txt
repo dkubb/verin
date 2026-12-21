@@ -140,6 +140,28 @@ Reach for the smallest tool that expresses your invariant:
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
 | `verus` | Optional `vstd` bridge for `cargo verus verify` (never pulled by plain builds) |
 
+### Decimal Wire Formats
+
+With `decimal-serde`, `rust_decimal` owns serialization and its Cargo features
+select the wire format. Because Cargo unifies features across every dependent
+of one `rust_decimal` version, another dependency can alter your domain wire
+format. Measured with `rust_decimal` 1.43.0 and Bincode 1.3.3:
+
+| `rust_decimal` features | JSON output | JSON input | Bincode round trip |
+| --- | --- | --- | --- |
+| *(none of these)* | string | string or rounded number | fails on read |
+| `serde-arbitrary-precision` | string | string or exact number | fails on read |
+| `serde-str`, with or without `serde-arbitrary-precision` | string | string only | exact |
+| `serde-float` | rounded number | string or rounded number | fails on read |
+| `serde-float` and `serde-arbitrary-precision` | exact number | string or exact number | fails on read |
+| `serde-str` and `serde-float` | rounded number | rounded number only | rounded |
+| all three | exact number | rounded number only | fails on read |
+
+Strings are always exact, whereas rounded numbers pass through `f64` (~17
+significant digits; on input this affects fractions and exponents).
+`serde-bincode` aliases `serde-str`. For exact values in both JSON and Bincode,
+enable `serde-str` without `serde-float` and exchange decimals as strings.
+
 ## JSON Round-Trip Limits
 
 Serde and each type's codec decide how a value looks in JSON. These values do
