@@ -221,19 +221,18 @@ fn path_is_ident_raw(path: &syn::Path, target: &str) -> bool {
     path.get_ident().is_some_and(|id| ident_name(id) == target)
 }
 
+/// Returns whether any `#[doc(...)]` attribute contains a bare `hidden` entry,
+/// parsing each entry as a full `syn::Meta` so valued entries (`alias = ...` or
+/// `alias(...)`) do not stop scanning before `hidden`. Malformed lists fail closed.
 fn has_doc_hidden(attrs: &[syn::Attribute]) -> bool {
+    let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
     attrs.iter().any(|attr| {
-        if !path_is_ident_raw(attr.path(), "doc") {
-            return false;
-        }
-        let mut found = false;
-        drop(attr.parse_nested_meta(|meta| {
-            if path_is_ident_raw(&meta.path, "hidden") {
-                found = true;
-            }
-            Ok(())
-        }));
-        found
+        path_is_ident_raw(attr.path(), "doc")
+            && attr.parse_args_with(parser).is_ok_and(|entries| {
+                entries.iter().any(|entry| {
+                    matches!(entry, syn::Meta::Path(path) if path_is_ident_raw(path, "hidden"))
+                })
+            })
     })
 }
 
@@ -2090,6 +2089,76 @@ mod tests {
             );
         }
 
+        type GateDiagnostic = (&'static str, &'static str);
+
+        const DOC_HIDDEN_ENTRY_CASES: &[(&str, &[GateDiagnostic])] = &[
+            ("#[doc(alias = \"a\", hidden)] pub use verin_core::EqUseGate;", &[]),
+            ("#[doc(hidden, alias = \"a\")] pub use verin_core::EqUseGate;", &[]),
+            ("#[doc(alias(\"a\", \"b\"), hidden)] pub use verin_core::ListUseGate;", &[]),
+            ("#[doc(hidden, alias(\"a\", \"b\"))] pub use verin_core::ListUseGate;", &[]),
+            ("#[doc(alias = \"a\", hidden)] pub struct EqItemGate;", &[]),
+            ("#[r#doc(alias = \"a\", r#hidden)] pub struct RawItemGate;", &[]),
+            ("#[doc(alias(\"a\", \"b\"), hidden)] pub struct ListItemGate;", &[]),
+            ("#[doc(hidden, alias(\"a\", \"b\"))] pub struct ListItemGate;", &[]),
+            ("#[doc(alias = \"m\", hidden)] pub mod eq_mod { pub struct InnerGate; }", &[]),
+            ("#[doc(hidden, alias = \"m\")] pub mod eq_mod { pub struct InnerGate; }", &[]),
+            ("#[doc(alias(\"m\", \"n\"), hidden)] pub mod list_mod { pub struct InnerGate; }", &[]),
+            ("#[doc(hidden, alias(\"m\", \"n\"))] pub mod list_mod { pub struct InnerGate; }", &[]),
+            ("#[doc(inline, hidden)] pub use verin_core::InlineGate;", &[]),
+            ("#[doc(alias = \"a\", hidden, no_inline)] pub use verin_core::NoInlineGate;", &[]),
+            (
+                "#[doc(test(attr(deny(warnings))), hidden)] pub mod test_mod { pub struct InnerGate; }",
+                &[],
+            ),
+            (
+                "#[doc(hidden)] pub use verin_core::OnlyGate;\n#[doc(hidden)] pub struct OnlyItemGate;",
+                &[],
+            ),
+            (
+                "#[doc(alias = \"a\")] #[doc(hidden)] pub use verin_core::SplitGate;\n#[doc(alias(\"a\", \"b\"))] #[doc(hidden)] pub struct SplitItemGate;",
+                &[],
+            ),
+            (
+                "#[doc(alias = \"a\")] pub use verin_core::AliasGate;\n#[doc(alias(\"a\", \"b\"))] pub struct AliasItemGate;",
+                &[("export", "AliasGate"), ("item", "AliasItemGate")],
+            ),
+            (
+                "#[doc(alias = \"hidden\")] pub use verin_core::QuotedGate;\n#[doc(alias(\"hidden\"))] #[doc = \"hidden\"] pub struct QuotedItemGate;",
+                &[("export", "QuotedGate"), ("item", "QuotedItemGate")],
+            ),
+            (
+                "#[doc(inline)] pub use verin_core::VisibleGate;\npub struct VisibleItemGate;\n#[doc(alias = \"m\")] pub mod visible_mod { pub struct ScannedGate; }",
+                &[("export", "VisibleGate"), ("item", "VisibleItemGate"), ("item", "ScannedGate")],
+            ),
+            (
+                "#[doc(hidden, \"lit\")] pub use verin_core::LitGate;\n#[doc(hidden = \"x\")] pub struct ValueItemGate;",
+                &[("export", "LitGate"), ("item", "ValueItemGate")],
+            ),
+        ];
+
+        #[test]
+        fn reads_every_doc_entry_for_hidden_not_only_those_before_a_value() {
+            let repo = create_valid_fixture_repo("verin_v_doc_hidden");
+            for (i, &(snippet, _)) in DOC_HIDDEN_ENTRY_CASES.iter().enumerate() {
+                write_file(repo.path(), &format!("src/hidden_{i}.rs"), snippet);
+            }
+            let err = run(repo.path()).unwrap_err();
+            for (i, &(snippet, expected)) in DOC_HIDDEN_ENTRY_CASES.iter().enumerate() {
+                let rel = format!("src/hidden_{i}.rs");
+                let prefix = format!("{rel}:");
+                let got: Vec<&str> = err.lines().filter(|line| line.starts_with(&prefix)).collect();
+                let want: Vec<String> = expected
+                    .iter()
+                    .map(|&(kind, name)| {
+                        format!(
+                            "{rel}: forbidden public `*Gate` {kind} `{name}` (keep inside `__private`)"
+                        )
+                    })
+                    .collect();
+                assert_eq!(got, want, "snippet `{snippet}`, got:\n{err}");
+            }
+        }
+
         #[test]
         fn rejects_tcb_drift_missing_roots_empty_roots_and_filesystem_errors() {
             // TCB count drift + stale TCB entry.
@@ -2275,7 +2344,7 @@ mod proptests {
                     clean.path(),
                     "src/lib.rs",
                     &format!(
-                        "#![allow(dead_code)]\n#[doc = \"d\"]\n#[allow(dead_code)] #[doc(alias = \"ok\")] pub struct DocOther;\n#[doc(hidden)] pub mod __private {{ pub use verin_core::WithinGate; pub struct InnerGate; }}\n#[doc(hidden)] pub use verin_core::HiddenGate;\nuse verin_core::PrivGate;\npub use verin_core::{{OkA, OkB as OkC}};\npub struct S_{ident};\npub enum E_{ident} {{ A }}\npub union U_{ident} {{ a: u8 }}\npub type T_{ident} = u8;\npub trait Tr_{ident} {{}}\npub trait Ta_{ident} = Clone;\npub const C_{ident}: u8 = 0;\npub static ST_{ident}: u8 = 0;\npub fn f_{ident}() {{}}\nstruct PrivGate2;\npub mod m_{ident} {{ pub fn ok() {{}} }}\npub mod ext_{ident};\nmod pm_{ident} {{ pub struct GGate; }}\nimpl S_{ident} {{}}\n"
+                        "#![allow(dead_code)]\n#[doc = \"d\"]\n#[allow(dead_code)] #[doc(alias = \"ok\")] pub struct DocOther;\n#[doc(hidden)] pub mod __private {{ pub use verin_core::WithinGate; pub struct InnerGate; }}\n#[doc(hidden)] pub use verin_core::HiddenGate;\n#[doc(alias = \"a\", hidden, no_inline)] pub use verin_core::AliasHiddenGate;\n#[doc(alias(\"a\", \"b\"), hidden)] pub mod __alias {{ pub struct AliasInnerGate; }}\nuse verin_core::PrivGate;\n#[doc(inline)] pub use verin_core::{{OkA, OkB as OkC}};\npub struct S_{ident};\npub enum E_{ident} {{ A }}\npub union U_{ident} {{ a: u8 }}\npub type T_{ident} = u8;\npub trait Tr_{ident} {{}}\npub trait Ta_{ident} = Clone;\npub const C_{ident}: u8 = 0;\npub static ST_{ident}: u8 = 0;\npub fn f_{ident}() {{}}\nstruct PrivGate2;\npub mod m_{ident} {{ pub fn ok() {{}} }}\npub mod ext_{ident};\nmod pm_{ident} {{ pub struct GGate; }}\nimpl S_{ident} {{}}\n"
                     ),
                 );
                 write_file(
@@ -2418,6 +2487,7 @@ mod proptests {
                     ("src/ex.rs", "pub use verin_core::{OkA, BadGate};", "`BadGate`"),
                     ("src/ex.rs", "pub use verin_core::WithinGate as PubG;", "WithinGate as PubG"),
                     ("src/ex.rs", "pub use verin_core::OkA as BadGate;", "OkA as BadGate"),
+                    ("src/ex.rs", "#[doc(alias = \"hidden\")] pub use verin_core::AliasGate;", "`AliasGate`"),
                     ("src/ex.rs", "pub use verin_core::*;", "glob re-export"),
                     ("src/ex.rs", "pub mod p { pub use crate::*; }", "glob re-export"),
                     ("src/ex.rs", "pub struct r#LeakGate;", "`LeakGate`"),
@@ -2430,6 +2500,7 @@ mod proptests {
                     ("src/ex.rs", "pub static SGate: u8 = 0;", "`SGate`"),
                     ("src/ex.rs", "pub fn fGate() {}", "`fGate`"),
                     ("src/ex.rs", "pub mod MGate {}", "`MGate`"),
+                    ("src/ex.rs", "#[doc(hidden = \"x\")] pub struct ValueGate;", "`ValueGate`"),
                     ("tests/plain_consumer/src/ex.rs", "#[derive(Deserialize)]\n#[verin::closed_set]\npub enum T { A }", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(all(), derive(Deserialize))]\n#[domain(1..=2)]\npub struct S(u8);", "`Deserialize`"),
                     ("tests/plain_consumer/src/ex.rs", "#[cfg_attr(true, derive(Deserialize))]\n#[domain(1..=2)]\npub struct STrue(u8);", "`Deserialize`"),
