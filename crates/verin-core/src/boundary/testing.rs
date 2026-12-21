@@ -1009,6 +1009,34 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
         }
     };
     let filtered_lits = filter_non_ascii_literals(hint);
+    // A representative pool needlessly caps the cardinality of a single
+    // unrestricted scalar. The range strategy skips the surrogate gap.
+    if min_c == 1
+        && max_c == Some(1)
+        && max_b == Some(min_b)
+        && charset.allow_non_ascii
+        && *hint == StrSampleHint::default()
+    {
+        let limits = match min_b {
+            2 => Some(('\u{80}', '\u{7ff}')),
+            3 => Some(('\u{800}', '\u{ffff}')),
+            4 => Some(('\u{10000}', char::MAX)),
+            _ => None,
+        };
+        if let Some((lo, hi)) = limits {
+            let range = proptest::char::range(lo, hi);
+            if matches!(schema, Schema::Str { opaque: true, .. }) {
+                let pools = utf8_pools(charset, None, false, StrTrimMode::None);
+                let examples = proptest::sample::select(pools.mid_pools[min_b - 1].clone());
+                let starts = proptest::prop_oneof![3 => examples, 1 => range];
+                // Count scalar values so shrinking skips the surrogate gap.
+                return ranks_in_order(0, starts.prop_map(move |ch| (lo..ch).count()))
+                    .prop_map(move |rank| String::from((lo..=hi).nth(rank).unwrap_or(lo)))
+                    .boxed();
+            }
+            return range.prop_map(String::from).boxed();
+        }
+    }
     let plan =
         utf8_pools(charset, filtered_lits.as_deref(), hint.is_normal_relative_path, hint.trim_mode);
     dp_str_strategy(min_c, max_c, min_b, max_b, hint.discrete_byte_lens.as_deref(), plan)
@@ -3125,7 +3153,7 @@ mod test_support {
         };
         use super::{PredSchema, TestDom};
         use crate::{
-            And, CharLiteral, Distinct, DomainType, EachChar, LenBytes, LenChars, LenItems,
+            And, CharLiteral, CharOr, Distinct, DomainType, EachChar, LenBytes, LenChars, LenItems,
             Refined, StrRule,
         };
         use alloc::{collections::BTreeSet, string::String, vec::Vec};
@@ -3323,6 +3351,91 @@ mod test_support {
             for seen in lengths {
                 assert_eq!(seen, (0..=18).collect());
             }
+        }
+
+        pub fn scalars(seed: u64) {
+            type Five = Refined<
+                String,
+                StrRule<
+                    And<
+                        LenChars<1, 1>,
+                        And<
+                            LenBytes<2, 2>,
+                            EachChar<
+                                CharOr<
+                                    CharLiteral<'é'>,
+                                    CharOr<
+                                        CharLiteral<'Ω'>,
+                                        CharOr<
+                                            CharLiteral<'ü'>,
+                                            CharOr<CharLiteral<'λ'>, CharLiteral<'ñ'>>,
+                                        >,
+                                    >,
+                                >,
+                            >,
+                        >,
+                    >,
+                >,
+            >;
+            fn width<const N: usize>(r: &mut TestRunner) {
+                type Key<const B: usize> =
+                    Refined<String, StrRule<And<LenChars<1, 1>, LenBytes<B, B>>>>;
+                let keys = bounded_map_strategy::<Key<N>, u8>(5, 5).new_tree(r).unwrap().current();
+                assert_eq!(keys.len(), 5);
+                assert!(
+                    keys.keys()
+                        .all(|k| (k.as_inner().chars().count(), k.as_inner().len()) == (1, N))
+                );
+                let items = Vec::<Key<N>>::refined_strategy::<And<LenItems<5, 5>, Distinct>>()
+                    .new_tree(r)
+                    .unwrap()
+                    .current();
+                assert_eq!(items.as_inner().iter().collect::<BTreeSet<_>>().len(), 5);
+            }
+            let mut r = runner(seed);
+            let schema = crate::Schema::Str {
+                min_chars: 1,
+                max_chars: Some(1),
+                min_bytes: 4,
+                max_bytes: Some(4),
+                charset: crate::CharSet::ANY,
+                opaque: true,
+            };
+            let opaque = super::super::raw_str_strategy_with_hint(
+                &schema,
+                &super::super::StrSampleHint::default(),
+            );
+            let mut crabs = 0;
+            let mut samples = BTreeSet::new();
+            for _ in 0..512 {
+                let mut tree = opaque.new_tree(&mut r).unwrap();
+                let word = tree.current();
+                let mut previous = word.clone();
+                while tree.simplify() {
+                    let smaller = tree.current();
+                    assert!(smaller < previous, "{smaller:?} after {previous:?}");
+                    previous = smaller;
+                }
+                assert_eq!(previous, "\u{10000}");
+                let mut rollback = opaque.new_tree(&mut r).unwrap();
+                let start = rollback.current();
+                rollback.simplify();
+                while rollback.complicate() {}
+                assert_eq!(rollback.current(), start);
+                crabs += usize::from(word == "🦀");
+                samples.insert(word);
+            }
+            assert!(crabs >= 24, "{crabs}");
+            assert!(samples.len() > 4);
+            width::<1>(&mut r);
+            width::<2>(&mut r);
+            width::<3>(&mut r);
+            width::<4>(&mut r);
+            let keys = bounded_map_strategy::<Five, u8>(5, 5).new_tree(&mut r).unwrap().current();
+            assert_eq!(
+                keys.keys().map(|k| k.as_inner().as_str()).collect::<BTreeSet<_>>(),
+                BTreeSet::from(["é", "Ω", "ü", "λ", "ñ"])
+            );
         }
     }
 
@@ -9618,6 +9731,13 @@ mod tests {
         }
 
         #[test]
+        fn samples_unicode_scalars_with_and_without_trimming() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::scalars(818_491);
+        }
+
+        #[test]
         fn generates_maps_within_entry_bounds() {
             let cfg = || Config {
                 cases: 16,
@@ -13569,6 +13689,13 @@ mod proptests {
             use crate::boundary::testing::test_support::sampling;
 
             sampling::vary(sampling::finite_lengths);
+        }
+
+        #[test]
+        fn samples_unicode_scalars_with_and_without_trimming() {
+            use crate::boundary::testing::test_support::sampling;
+
+            sampling::vary(sampling::scalars);
         }
 
         proptest! {
