@@ -123,6 +123,48 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for Or<A, B> {
 pub trait IdempotentChain<T, B: Normalize<T>>: Normalize<T> {}
 
 /// Sequential composition of two ingress [`Normalize`] stages (`A` then `B`).
+///
+/// `verin` certifies selected pairs of built-in string stages:
+///
+/// ```
+/// use verin_core::Chain;
+/// use verin_core::kernel::Normalize;
+/// use verin_core::primitive::{ToAsciiUppercase, Trim};
+///
+/// type Code = Chain<Trim, ToAsciiUppercase>;
+/// assert_eq!(Code::normalize(" ab ".to_owned()), "AB");
+/// ```
+///
+/// Nested `Chain<Chain<...>, ...>` compositions are not automatically
+/// certified even when idempotent:
+///
+/// ```compile_fail,E0277
+/// use verin_core::Chain;
+/// use verin_core::kernel::Normalize;
+/// use verin_core::primitive::{ToAsciiUppercase, Trim, TrimAscii};
+///
+/// type Code = Chain<Chain<TrimAscii, Trim>, ToAsciiUppercase>;
+/// let _ = <Code as Normalize<String>>::normalize(String::new());
+/// ```
+///
+/// Drop any stage already subsumed by another (`Trim` subsumes `TrimAscii`), or
+/// write a single custom idempotent [`Normalize`] implementation that applies
+/// all stages:
+///
+/// ```
+/// use verin_core::kernel::Normalize;
+/// use verin_core::primitive::{ToAsciiUppercase, Trim, TrimAscii};
+///
+/// struct Code;
+///
+/// impl Normalize<String> for Code {
+///     fn normalize(raw: String) -> String {
+///         ToAsciiUppercase::normalize(Trim::normalize(TrimAscii::normalize(raw)))
+///     }
+/// }
+///
+/// assert_eq!(Code::normalize(" ab ".to_owned()), "AB");
+/// ```
 pub struct Chain<A, B>(PhantomData<fn() -> (A, B)>);
 
 impl<T, A: IdempotentChain<T, B>, B: Normalize<T>> Normalize<T> for Chain<A, B> {
