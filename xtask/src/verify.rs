@@ -1239,6 +1239,14 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
                 }
             };
             let path = entry.path();
+            // WalkDir does not follow directory symlinks, whereas `mod name;` would.
+            if entry.path_is_symlink() && path.is_dir() {
+                all_errors.push(format!(
+                    "{root_str}: forbidden directory symlink `{}` (its files would not be audited)",
+                    path.display()
+                ));
+                continue;
+            }
             if path.extension().is_none_or(|ext| ext != "rs") {
                 continue;
             }
@@ -1298,7 +1306,7 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
 mod tests {
     mod run {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         use super::super::run;
         use crate::cmd::test_support::{create_valid_fixture_repo, verus_directives, write_file};
@@ -2482,6 +2490,23 @@ mod tests {
         }
 
         #[test]
+        fn rejects_directory_symlinks_and_audits_linked_files() {
+            let repo = create_valid_fixture_repo("verin_v_link");
+            let root = repo.path();
+            write_file(root, "src/lib.rs", "pub mod linked;\n");
+            write_file(root, "shared/mod.rs", "pub unsafe fn unchecked() {}\n");
+            symlink("../shared/mod.rs", root.join("src/linked.rs")).unwrap();
+            let file_err = run(root).unwrap_err();
+            assert!(file_err.contains("src/linked.rs: forbidden `unsafe`"));
+
+            fs::remove_file(root.join("src/linked.rs")).unwrap();
+            symlink("../shared", root.join("src/linked")).unwrap();
+            let dir_err = run(root).unwrap_err();
+            assert!(dir_err.contains("src: forbidden directory symlink"));
+            assert!(dir_err.contains("src/linked`"));
+        }
+
+        #[test]
         fn rejects_tcb_drift_missing_roots_empty_roots_and_filesystem_errors() {
             // TCB count drift + stale TCB entry.
             let repo = create_valid_fixture_repo("verin_v_tcb");
@@ -2526,14 +2551,15 @@ mod tests {
 mod proptests {
     mod run {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         use proptest::collection::vec;
         use proptest::prelude::*;
         use proptest::sample::select;
 
         use super::super::{
-            ForbiddenSoundnessToken, ForbiddenVerifierDirective, TcbDirective, VerinItemMacro, run,
+            AuditRoot, ForbiddenSoundnessToken, ForbiddenVerifierDirective, TcbDirective,
+            VerinItemMacro, run,
         };
         use crate::cmd::test_support::{create_valid_fixture_repo, verus_directives, write_file};
 
@@ -2607,6 +2633,39 @@ mod proptests {
                         let diagnostic = format!("src/item_{i}.rs: forbidden");
                         prop_assert_eq!(errors.matches(&diagnostic).count(), *expected);
                     }
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn rejects_directory_symlinks() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let repo = create_valid_fixture_repo("verin_link_prop");
+            write_file(repo.path(), "shared/mod.rs", "pub fn ok() {}\n");
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(any::<AuditRoot>(), "x[a-z]{1,8}"), |(root, name)| {
+                    let dir = repo.path().join(root.as_str());
+                    let (linked_dir, linked_file) =
+                        (dir.join(&name), dir.join(format!("{name}.rs")));
+                    symlink(repo.path().join("shared"), &linked_dir).unwrap();
+                    let refused = run(repo.path());
+                    fs::remove_file(&linked_dir).unwrap();
+                    symlink(repo.path().join("shared/mod.rs"), &linked_file).unwrap();
+                    let accepted = run(repo.path());
+                    fs::remove_file(&linked_file).unwrap();
+
+                    let diagnostic = format!("{}: forbidden directory symlink", root.as_str());
+                    prop_assert!(refused.unwrap_err().contains(&diagnostic));
+                    prop_assert_eq!(accepted, Ok(()));
                     Ok(())
                 })
                 .unwrap();
