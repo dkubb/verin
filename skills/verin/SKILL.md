@@ -111,7 +111,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
-    cross-field checks. Models composed solely of already-validated `verin`
+    cross-field checks. Inline integer ranges and `len`, `len_entries`,
+    `chars`, and `bytes` require literal bounds; for named constants, define a
+    domain with that constraint and use it as the field type. Models composed
+    solely of already-validated `verin`
     domain types (no inline `#[verin(...)]` or `#[verin::check]` clauses)
     expand directly to infallible `new(...)` constructors, getters,
     `into_parts()`, strict `serde`, `schemars`, `proptest`, and Verus `View` /
