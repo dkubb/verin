@@ -151,7 +151,7 @@ pub mod __private {
     #[cfg(feature = "serde")]
     pub use verin_core::boundary::serde::serde;
     #[cfg(feature = "proptest")]
-    pub use verin_core::boundary::testing::proptest;
+    pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};
     #[cfg(feature = "url")]
     pub use verin_core::boundary::url::Url;
     #[cfg(all(feature = "proptest", feature = "chrono"))]

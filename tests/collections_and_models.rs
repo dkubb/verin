@@ -4457,3 +4457,630 @@ mod model_fields {
         }
     }
 }
+
+#[cfg(feature = "proptest")]
+mod recursive_models {
+    use proptest::arbitrary::{Arbitrary, any};
+    use proptest::strategy::{Just, NewTree, Strategy, ValueTree};
+    use proptest::test_runner::{Config, TestRunner};
+    use std::cell::Cell;
+
+    thread_local! {
+        static BUILDS: Cell<usize> = const { Cell::new(0) };
+        static DRAWS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, verin::Value)]
+    struct Marker(usize);
+
+    impl Arbitrary for Marker {
+        type Parameters = ();
+        type Strategy = Self;
+        fn arbitrary_with((): ()) -> Self {
+            BUILDS.set(BUILDS.get() + 1);
+            assert!(BUILDS.get() <= 5);
+            Self(0)
+        }
+    }
+
+    impl Strategy for Marker {
+        type Tree = Just<Self>;
+        type Value = Self;
+        fn new_tree(&self, _: &mut TestRunner) -> NewTree<Self> {
+            DRAWS.set(DRAWS.get() + 1);
+            assert!(DRAWS.get() <= 1 + 4 + 4 * 8);
+            Ok(Just(Self(DRAWS.get())))
+        }
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug, PartialEq)]
+    struct Node {
+        marker: Marker,
+        #[verin(len(0..=4))]
+        children: Vec<Self>,
+    }
+
+    impl Node {
+        fn depth(&self) -> usize {
+            let _ = self.marker();
+            assert!(self.children().len() <= 4);
+            self.children().iter().map(Self::depth).max().unwrap_or(0) + 1
+        }
+    }
+
+    fn runner(cases: u32) -> TestRunner {
+        TestRunner::new(Config {
+            cases,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Slot {
+        #[verin(wire = "one")]
+        One,
+    }
+
+    type Slots<T> = verin::TotalMap<Slot, Option<T>>;
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Chain {
+        marker: Marker,
+        children: Slots<Box<Self>>,
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Left {
+        marker: Marker,
+        children: Slots<Option<Box<Right>>>,
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Right {
+        children: Slots<Box<Left>>,
+    }
+
+    fn chains(rng: &mut TestRunner) {
+        BUILDS.set(0);
+        let chain = any::<Chain>();
+        assert_eq!(BUILDS.get(), 1);
+        let mut depths = [false; 5];
+        for _ in 0..512 {
+            DRAWS.set(0);
+            let value = chain.new_tree(rng).unwrap().current();
+            let mut node = &value;
+            let mut edges = 0;
+            while let Some(next) = &node.children()[Slot::One] {
+                edges += 1;
+                node = next;
+            }
+            assert_eq!(node.marker().0, edges + 1);
+            depths[edges] = true;
+        }
+        assert_eq!(depths, [true; 5]);
+        assert_eq!(BUILDS.get(), 5);
+
+        BUILDS.set(0);
+        let pair = any::<Left>();
+        let mut shapes = [false; 3];
+        for _ in 0..512 {
+            DRAWS.set(0);
+            let value = pair.new_tree(rng).unwrap().current();
+            match &value.children()[Slot::One] {
+                None => shapes[0] = true,
+                Some(None) => shapes[1] = true,
+                Some(Some(right)) => {
+                    shapes[2] = true;
+                    if let Some(left) = &right.children()[Slot::One] {
+                        assert_eq!(left.marker().0, 2);
+                    }
+                }
+            }
+            assert!(DRAWS.get() <= 5);
+        }
+        assert_eq!(shapes, [true; 3]);
+    }
+
+    #[derive(Debug, Clone, Copy, verin::Value)]
+    struct Reenter;
+
+    impl Arbitrary for Reenter {
+        type Parameters = ();
+        type Strategy = Self;
+
+        fn arbitrary_with((): ()) -> Self {
+            Self
+        }
+    }
+
+    impl Strategy for Reenter {
+        type Tree = Just<Self>;
+        type Value = Self;
+
+        fn new_tree(&self, rng: &mut TestRunner) -> NewTree<Self> {
+            DRAWS.set(DRAWS.get() + 1);
+            if DRAWS.get() < 6 {
+                let mut config = runner(64).config().clone();
+                config.rng_seed =
+                    proptest::test_runner::RngSeed::Fixed(any::<u64>().new_tree(rng)?.current());
+                reenter(&mut TestRunner::new(config));
+            }
+            Ok(Just(Self))
+        }
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Nested {
+        #[verin(len(0..=1))]
+        items: Vec<Reenter>,
+    }
+
+    fn reenter(rng: &mut TestRunner) {
+        let strategy = any::<Nested>();
+        assert!((0..64).any(|_| !strategy.new_tree(rng).unwrap().current().items().is_empty()));
+    }
+
+    fn sample(rng: &mut TestRunner) {
+        BUILDS.set(0);
+        let model = any::<Node>();
+        assert_eq!(BUILDS.get(), 1);
+        let mut roots = [false; 5];
+        let mut deepest = 0;
+        for _ in 0..64 {
+            DRAWS.set(0);
+            let mut tree = model.new_tree(rng).unwrap();
+            let value = tree.current();
+            roots[value.children().len()] = true;
+            deepest = deepest.max(value.depth());
+            let draws = DRAWS.get();
+            assert!(draws <= 1 + 4 + 4 * 8);
+            if !value.children().is_empty() {
+                let builds = BUILDS.get();
+                assert!(tree.simplify());
+                assert!(tree.current().children().len() < value.children().len());
+                for _ in 0..3 {
+                    if tree.current() == value {
+                        break;
+                    }
+                    assert!(tree.complicate());
+                }
+                assert_eq!(tree.current(), value);
+                assert_eq!((BUILDS.get(), DRAWS.get()), (builds, draws));
+                DRAWS.set(0);
+                let mut tree = model.new_tree(rng).unwrap();
+                let draws = DRAWS.get();
+                for _ in 0..3 {
+                    tree.simplify();
+                }
+                assert_eq!(tree.current().children().as_slice(), []);
+                assert_eq!(DRAWS.get(), draws);
+            }
+        }
+        assert!(roots[0] && roots[4]);
+        assert_eq!(deepest, 5);
+        assert_eq!(BUILDS.get(), 5);
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Three {
+        marker: Marker,
+        #[verin(len(3..=3))]
+        children: Vec<Option<Box<Self>>>,
+    }
+
+    impl Three {
+        fn size(&self, depth: usize) -> usize {
+            assert!(depth <= 5);
+            assert_eq!(self.children().len(), 3);
+            1 + self.children().iter().flatten().map(|child| child.size(depth + 1)).sum::<usize>()
+        }
+    }
+
+    fn triples(rng: &mut TestRunner) {
+        BUILDS.set(0);
+        let strategy = any::<Three>();
+        assert_eq!(BUILDS.get(), 1);
+        let mut largest = 0;
+        for _ in 0..64 {
+            DRAWS.set(0);
+            let root = strategy.new_tree(rng).unwrap().current();
+            assert_eq!(root.marker().0, 1);
+            assert_eq!(root.size(1), DRAWS.get());
+            assert!(DRAWS.get() <= 1 + 3 + 3 * 8);
+            largest = largest.max(DRAWS.get());
+        }
+        assert!(largest > 5);
+        assert_eq!(BUILDS.get(), 5);
+    }
+
+    thread_local! {
+        static LEFT: Cell<usize> = const { Cell::new(5) };
+    }
+
+    #[derive(Debug, Clone, Copy, verin::Value)]
+    struct Countdown(usize);
+
+    impl Arbitrary for Countdown {
+        type Parameters = ();
+        type Strategy = Self;
+        fn arbitrary_with((): ()) -> Self {
+            Self(0)
+        }
+    }
+
+    impl Strategy for Countdown {
+        type Tree = Just<Self>;
+        type Value = Self;
+        fn new_tree(&self, rng: &mut TestRunner) -> NewTree<Self> {
+            let left = LEFT.get();
+            if left == 0 {
+                return Ok(Just(Self(0)));
+            }
+            LEFT.set(left - 1);
+            let children =
+                verin::__private::bounded_vec_strategy::<Self>(0, 1).new_tree(rng)?.current();
+            LEFT.set(left);
+            Ok(Just(Self(children.first().map_or(0, |child| child.0 + 1))))
+        }
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Row {
+        #[verin(len(0..=32))]
+        items: Vec<Countdown>,
+    }
+
+    fn countdowns(rng: &mut TestRunner) {
+        let row = any::<Row>();
+        let mut depths = [false; 6];
+        let mut late = false;
+        for _ in 0..128 {
+            let value = row.new_tree(rng).unwrap().current();
+            for (index, item) in value.items().iter().enumerate() {
+                depths[item.0] = true;
+                late |= index >= 8 && item.0 > 0;
+            }
+        }
+        assert!(late);
+        assert_eq!(depths, [true; 6]);
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Forest {
+        marker: Marker,
+        #[verin(len(3..=3))]
+        children: Vec<Slots<Box<Self>>>,
+    }
+
+    impl Forest {
+        fn size(&self, depth: usize) -> usize {
+            assert!(depth <= 5);
+            assert_eq!(self.children().len(), 3);
+            1 + self
+                .children()
+                .iter()
+                .filter_map(|map| map[Slot::One].as_ref())
+                .map(|child| child.size(depth + 1))
+                .sum::<usize>()
+        }
+    }
+
+    fn forests(rng: &mut TestRunner) {
+        BUILDS.set(0);
+        let strategy = any::<Forest>();
+        let mut largest = 0;
+        for _ in 0..64 {
+            DRAWS.set(0);
+            let root = strategy.new_tree(rng).unwrap().current();
+            assert_eq!(root.marker().0, 1);
+            assert_eq!(root.size(1), DRAWS.get());
+            largest = largest.max(DRAWS.get());
+        }
+        assert!((6..=28).contains(&largest));
+        assert_eq!(BUILDS.get(), 5);
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Timed {
+        clock: Countdown,
+        #[verin(len(0..=1))]
+        children: Vec<Self>,
+    }
+
+    fn clocks(rng: &mut TestRunner) {
+        let strategy = any::<Timed>();
+        let mut longest = 0;
+        for _ in 0..2048 {
+            let root = strategy.new_tree(rng).unwrap().current();
+            let mut node = &root;
+            for depth in 1..=5 {
+                if depth == 5 {
+                    assert!(node.children().is_empty());
+                    longest = longest.max(node.clock().0);
+                }
+                let Some(next) = node.children().first() else { break };
+                node = next;
+            }
+        }
+        assert!(longest > 0);
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug, PartialEq)]
+    struct Endless {
+        guard: Guard,
+        #[verin(len(1..=1))]
+        children: Vec<Self>,
+    }
+
+    #[derive(Debug, Clone, Copy, verin::Value, PartialEq)]
+    struct Guard;
+
+    impl Arbitrary for Guard {
+        type Parameters = ();
+        type Strategy = Just<Self>;
+        fn arbitrary_with((): ()) -> Self::Strategy {
+            BUILDS.set(BUILDS.get() + 1);
+            assert!(BUILDS.get() <= 34);
+            Just(Self)
+        }
+    }
+
+    fn endless(rng: &mut TestRunner) {
+        BUILDS.set(0);
+        let error = any::<Endless>().new_tree(rng).err().unwrap();
+        assert!(error.to_string().contains("recursive_models::Endless`"));
+        assert!(error.to_string().contains("custom strategy"));
+        assert_eq!(BUILDS.get(), 34);
+    }
+
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Chain9 {
+        #[verin(len(1..=1))]
+        links: Vec<Link>,
+    }
+
+    /// Draws the model again until the ninth link.
+    #[derive(Debug, Clone, Copy, verin::Value)]
+    struct Link;
+
+    impl Arbitrary for Link {
+        type Parameters = ();
+        type Strategy = Self;
+        fn arbitrary_with((): ()) -> Self {
+            Self
+        }
+    }
+
+    impl Strategy for Link {
+        type Tree = Just<Self>;
+        type Value = Self;
+
+        fn new_tree(&self, rng: &mut TestRunner) -> NewTree<Self> {
+            DRAWS.set(DRAWS.get() + 1);
+            if DRAWS.get() < 9 {
+                let inner = any::<Chain9>().new_tree(rng)?.current();
+                assert_eq!(inner.links().len(), 1);
+            }
+            Ok(Just(Self))
+        }
+    }
+
+    fn finite_chain(rng: &mut TestRunner) {
+        DRAWS.set(0);
+        assert_eq!(any::<Chain9>().new_tree(rng).unwrap().current().links().len(), 1);
+        assert_eq!(DRAWS.get(), 9);
+    }
+
+    /// A limited model draws a vector on another runner, which has no limit.
+    #[verin::model(no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Outer {
+        probe: Probe,
+        #[verin(len(0..=1))]
+        children: Vec<Self>,
+    }
+
+    #[derive(Debug, Clone, Copy, verin::Value)]
+    struct Probe(bool);
+
+    impl Arbitrary for Probe {
+        type Parameters = ();
+        type Strategy = Self;
+        fn arbitrary_with((): ()) -> Self {
+            Self(false)
+        }
+    }
+
+    impl Strategy for Probe {
+        type Tree = Just<Self>;
+        type Value = Self;
+
+        fn new_tree(&self, _: &mut TestRunner) -> NewTree<Self> {
+            let strategy = any::<Leaves>();
+            let mut other = runner(64);
+            let full = (0..64)
+                .any(|_| !strategy.new_tree(&mut other).unwrap().current().as_inner().is_empty());
+            Ok(Just(Self(full)))
+        }
+    }
+
+    #[verin::domain(len(0..=1), no_serde, no_schemars)]
+    #[derive(Debug)]
+    struct Leaves(Vec<u8>);
+
+    fn separate_limits(rng: &mut TestRunner) {
+        let strategy = any::<Outer>();
+        let mut deepest = 0;
+        for _ in 0..512 {
+            let root = strategy.new_tree(rng).unwrap().current();
+            let (mut node, mut depth) = (&root, 1);
+            loop {
+                assert!(node.probe().0);
+                let Some(next) = node.children().first() else { break };
+                (node, depth) = (next, depth + 1);
+            }
+            deepest = deepest.max(depth);
+        }
+        assert_eq!(deepest, 5);
+    }
+
+    mod caller {
+        use super::*;
+
+        trait Extension {
+            fn with_model_leaf(self, _: u8);
+            fn bounded_vec_strategy(self, _: u8);
+        }
+
+        impl<T> Extension for T {
+            fn with_model_leaf(self, _: u8) {}
+            fn bounded_vec_strategy(self, _: u8) {}
+        }
+
+        #[verin::model(no_serde, no_schemars)]
+        #[derive(Debug)]
+        struct Plain {
+            value: u8,
+            #[verin(len(1..=1))]
+            bytes: Vec<u8>,
+        }
+
+        pub(super) fn check(rng: &mut TestRunner) {
+            let plain = any::<Plain>().new_tree(rng).unwrap().current();
+            ().with_model_leaf(*plain.value());
+            ().bounded_vec_strategy(0);
+            assert_eq!(plain.bytes().len(), 1);
+        }
+    }
+
+    mod tests {
+        mod arbitrary_with {
+            use super::super::*;
+            #[test]
+            fn nested_maps() {
+                forests(&mut runner(64));
+            }
+            #[test]
+            fn handwritten_field() {
+                clocks(&mut runner(2048));
+            }
+            #[test]
+            fn required_cycle() {
+                endless(&mut runner(1));
+            }
+            #[test]
+            fn finite_handwritten_cycle() {
+                finite_chain(&mut runner(1));
+            }
+            #[test]
+            fn nested_runner() {
+                separate_limits(&mut runner(512));
+            }
+            #[test]
+            fn blanket_methods() {
+                caller::check(&mut runner(1));
+            }
+            #[test]
+            fn releases_frames_on_unwind() {
+                use std::panic::{AssertUnwindSafe, catch_unwind};
+
+                let mut rng = runner(64);
+                BUILDS.set(0);
+                let strategy = any::<Node>();
+                for _ in 0..4 {
+                    DRAWS.set(37);
+                    assert!(
+                        catch_unwind(AssertUnwindSafe(|| strategy.new_tree(&mut rng))).is_err()
+                    );
+                }
+                assert!((0..64).any(|_| {
+                    DRAWS.set(0);
+                    !strategy.new_tree(&mut rng).unwrap().current().children().is_empty()
+                }));
+            }
+
+            #[test]
+            fn fills_required_vectors_at_limit() {
+                triples(&mut runner(64));
+            }
+
+            #[test]
+            fn preserves_finite_draws() {
+                countdowns(&mut runner(128));
+            }
+
+            #[test]
+            fn reaches_five_handwritten_steps() {
+                let mut rng = runner(1024);
+                let mut steps = [false; 6];
+                for _ in 0..1024 {
+                    steps[Countdown(0).new_tree(&mut rng).unwrap().current().0] = true;
+                }
+                assert_eq!(steps, [true; 6]);
+            }
+
+            #[test]
+            fn completes_optional_total_maps() {
+                chains(&mut runner(512));
+            }
+
+            #[test]
+            fn keeps_nested_runners_independent() {
+                DRAWS.set(0);
+                reenter(&mut runner(64));
+                assert_eq!(DRAWS.get(), 6);
+            }
+
+            #[test]
+            fn shares_children_and_shrinks_to_leaf() {
+                sample(&mut runner(64));
+            }
+        }
+    }
+
+    mod proptests {
+        mod arbitrary_with {
+            use super::super::*;
+            use proptest::test_runner::RngSeed;
+
+            #[test]
+            fn bounds_recursive_work() {
+                runner(16)
+                    .run(&any::<u64>(), |seed| {
+                        let mut config = runner(64).config().clone();
+                        config.rng_seed = RngSeed::Fixed(seed);
+                        let mut rng = TestRunner::new(config);
+                        sample(&mut rng);
+                        triples(&mut rng);
+                        forests(&mut rng);
+                        clocks(&mut rng);
+                        endless(&mut rng);
+                        finite_chain(&mut rng);
+                        caller::check(&mut rng);
+                        countdowns(&mut rng);
+                        chains(&mut rng);
+                        DRAWS.set(0);
+                        reenter(&mut rng);
+                        assert_eq!(DRAWS.get(), 6);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}

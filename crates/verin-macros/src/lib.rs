@@ -73,6 +73,17 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Explicit text limits use a 65-count window and a light tail through
 /// 65,536 characters when the window ends earlier. Collection maxima
 /// through 64 use the full interval; larger maxima use the first 17 counts.
+/// A model may expand four times on one path. Repeated models share eight
+/// expansions per root draw on the same runner. At either limit, collections
+/// with a length limit that allows zero draw empty. Total maps ending in an option
+/// fill every key with a leaf, recursively down to `None`. Length-constrained
+/// vectors of options or such maps draw their minimum length with those leaves.
+/// Other required fields, such as maps with a minimum size, keep drawing
+/// normally. A draw returns an error if eight draws of the same model are
+/// active and models under the root have repeated 32 times. Use a custom
+/// strategy for such cycles, and for a field `Vec<Self>` without a length
+/// limit, whose own strategy builds its child at once.
+/// Handwritten calls to `bounded_vec_strategy` keep their usual length sampling.
 /// For selective checks, use `#[verin::model(no_proptest)]` and implement
 /// `Arbitrary` with a strategy that maps known inputs through `try_new`.
 #[proc_macro_attribute]

@@ -5759,18 +5759,21 @@ fn s15_11_to_14_shrinking_monotonicity_and_child_setup_reuse() {
         struct FixedOneBy(Vec<CountedChild>);
 
         let mut r = seeded_runner(7, 8);
-        for strat in [
+        for (index, strat) in [
             any::<CapOneOrd>().prop_map(|v| v.as_inner().len()).boxed(),
             any::<FixedOneOrd>().prop_map(|v| v.as_inner().len()).boxed(),
             any::<CapOneBy>().prop_map(|v| v.as_inner().len()).boxed(),
             any::<FixedOneBy>().prop_map(|v| v.as_inner().len()).boxed(),
-        ] {
-            let before = BUILDS.load(Ordering::SeqCst);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(BUILDS.load(Ordering::SeqCst), index);
             for _ in 0..32 {
                 let t = strat.new_tree(&mut r).unwrap();
                 assert!(t.current() <= 1);
             }
-            assert_eq!(BUILDS.load(Ordering::SeqCst), before);
+            assert_eq!(BUILDS.load(Ordering::SeqCst), index + 1);
         }
         assert_eq!(BUILDS.load(Ordering::SeqCst), 4);
     }

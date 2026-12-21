@@ -512,7 +512,11 @@ fn constraint_tokens(
 
 fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) -> ModelArbField {
     let fallback_any = || ModelArbField {
-        strat_expr: quote! { ::verin::__private::proptest::arbitrary::any::<#field_ty>() },
+        strat_expr: quote! {
+            ::verin::__private::ModelField::<#field_ty>::SELECT.__verin_with_model_leaf(
+                ::verin::__private::proptest::arbitrary::any::<#field_ty>()
+            )
+        },
     };
     let Some(c) = constraint else {
         return fallback_any();
@@ -536,9 +540,9 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
         FieldConstraint::LenItems(range) => {
             let (min, max) = (range.min(), range.max());
             quote! {
-                ::verin::__private::bounded_vec_strategy::<
+                ::verin::__private::ModelField::<
                     <#field_ty as ::verin::__private::SeqCarrier>::Elem,
-                >(#min, #max)
+                >::SELECT.__verin_bounded_vec_strategy(#min, #max)
             }
         }
         FieldConstraint::LenEntries(range) => {

@@ -777,7 +777,7 @@ pub fn emit_model_arbitrary(
     emit_arbitrary_impl(
         name,
         &quote! {
-            ::verin::__private::proptest::strategy::Strategy::boxed(#mapped_strat)
+            ::verin::__private::model_strategy(#mapped_strat)
         },
     )
 }

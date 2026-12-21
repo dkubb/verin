@@ -1878,6 +1878,212 @@ where
     http_url_raw_strategy().prop_filter_map("admissible http url", |u| D::try_new(u).ok()).boxed()
 }
 
+// Each generated model draw owns one frame until new_tree returns or unwinds.
+// Compare live runner addresses only, so nested runners have separate budgets.
+extern crate std;
+
+struct Frame {
+    runner: *const TestRunner,
+    model: core::any::TypeId,
+    draws: usize,
+    repeats: usize,
+    limited: bool,
+}
+
+std::thread_local! {
+    static PATH: core::cell::RefCell<Vec<Frame>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+struct Draw;
+
+impl Draw {
+    fn enter(runner: &TestRunner, model: core::any::TypeId, name: &str) -> Result<Self, Reason> {
+        PATH.with_borrow_mut(|path| {
+            let mut active = path.iter_mut().filter(|f| core::ptr::eq(f.runner, runner));
+            let mut limited = false;
+            if let Some(root) = active.next() {
+                let depth =
+                    usize::from(root.model == model) + active.filter(|f| f.model == model).count();
+                // A handwritten chain of nine levels may still finish. Stop only
+                // if models under this root also repeated 32 times.
+                if depth >= 8 && root.draws >= 32 {
+                    return Err(Reason::from(alloc::format!(
+                        "recursive model `{name}` reached the recursion limit. Use #[verin::model(no_proptest)] and a custom strategy"
+                    )));
+                }
+                if depth > 0 {
+                    root.draws += 1;
+                    limited = depth >= 4 || root.repeats >= 8;
+                    root.repeats += usize::from(!limited);
+                }
+            }
+            path.push(Frame { runner, model, draws: 0, repeats: 0, limited });
+            Ok(Self)
+        })
+    }
+}
+
+impl Drop for Draw {
+    fn drop(&mut self) {
+        PATH.with_borrow_mut(|path| {
+            path.pop();
+        });
+    }
+}
+
+#[derive(Debug)]
+struct Model<S>(S);
+
+impl<S: Strategy<Value: 'static>> Strategy for Model<S> {
+    type Tree = S::Tree;
+    type Value = S::Value;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        let _draw = Draw::enter(
+            runner,
+            core::any::TypeId::of::<S::Value>(),
+            core::any::type_name::<S::Value>(),
+        )?;
+        self.0.new_tree(runner)
+    }
+}
+
+/// Track recursive draws of the generated model on this runner.
+#[doc(hidden)]
+pub fn model_strategy<S: Strategy<Value: 'static> + 'static>(
+    strategy: S,
+) -> BoxedStrategy<S::Value> {
+    Model(strategy).boxed()
+}
+
+#[derive(Debug)]
+struct WithLeaf<T>(BoxedStrategy<T>, usize, fn(usize) -> T);
+
+impl<T: core::fmt::Debug + 'static> Strategy for WithLeaf<T> {
+    type Tree = <BoxedStrategy<T> as Strategy>::Tree;
+    type Value = T;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        let limited = PATH.with_borrow(|path| {
+            path.iter().rev().find(|f| core::ptr::eq(f.runner, runner)).is_some_and(|f| f.limited)
+        });
+        if limited {
+            proptest::strategy::Just(self.1).prop_map(self.2).boxed().new_tree(runner)
+        } else {
+            self.0.new_tree(runner)
+        }
+    }
+}
+
+fn optional<T: Default + core::fmt::Debug + 'static>(
+    strategy: BoxedStrategy<T>,
+    min_len: usize,
+) -> BoxedStrategy<T> {
+    if min_len == 0 { WithLeaf(strategy, 0, |_| T::default()).boxed() } else { strategy }
+}
+
+// The expansion knows the concrete type, even through aliases. Inherent
+// methods specialize before deref. Prefix both names to avoid caller traits.
+#[doc(hidden)]
+pub struct ModelField<T>(DefaultField<T>);
+
+#[doc(hidden)]
+pub struct DefaultField<T>(core::marker::PhantomData<T>);
+
+impl<T> ModelField<T> {
+    /// Select a strategy for this field or element type.
+    pub const SELECT: Self = Self(DefaultField(core::marker::PhantomData));
+}
+
+impl<T> core::ops::Deref for ModelField<T> {
+    type Target = DefaultField<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: Arbitrary> DefaultField<T> {
+    /// Preserve the field's own strategy and shrink tree.
+    pub fn __verin_with_model_leaf(&self, strategy: T::Strategy) -> T::Strategy {
+        strategy
+    }
+
+    /// Generate a length-constrained vector of ordinary elements.
+    pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>>
+    where
+        T: 'static,
+    {
+        optional(bounded_vec_strategy(min, max), min)
+    }
+}
+
+// A leaf needs no random draws. Total maps can compose these through
+// aliases and any number of nested maps without inspecting macro tokens.
+#[doc(hidden)]
+pub trait ModelLeaf {
+    /// Construct a value without drawing a child.
+    fn leaf() -> Self;
+}
+
+impl<T> ModelLeaf for Option<T> {
+    fn leaf() -> Self {
+        None
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
+    fn leaf() -> Self {
+        Self::from_ordered_values((0..K::COUNT).map(|_| V::leaf()).collect())
+    }
+}
+
+impl<T: Arbitrary + ModelLeaf + 'static> ModelField<T> {
+    /// Fill the minimum number of slots without drawing any children.
+    pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>> {
+        WithLeaf(bounded_vec_strategy(min, max), min, |len| (0..len).map(|_| T::leaf()).collect())
+            .boxed()
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K, V> ModelField<TotalMap<K, V>>
+where
+    K: ClosedSet + core::fmt::Debug + 'static,
+    V: Arbitrary + ModelLeaf + 'static,
+{
+    /// At the limit, construct a leaf for every key.
+    pub fn __verin_with_model_leaf(
+        &self,
+        strategy: BoxedStrategy<TotalMap<K, V>>,
+    ) -> BoxedStrategy<TotalMap<K, V>> {
+        WithLeaf(strategy, 0, |_| TotalMap::leaf()).boxed()
+    }
+}
+
+#[derive(Debug)]
+struct Child<T: Arbitrary>(core::cell::OnceCell<T::Strategy>);
+
+fn child<T: Arbitrary>() -> alloc::rc::Rc<Child<T>> {
+    alloc::rc::Rc::new(Child(core::cell::OnceCell::new()))
+}
+
+impl<T: Arbitrary> Child<T> {
+    fn strategy(&self) -> &T::Strategy {
+        self.0.get_or_init(proptest::arbitrary::any::<T>)
+    }
+}
+
+impl<T: Arbitrary> Strategy for Child<T> {
+    type Tree = <T::Strategy as Strategy>::Tree;
+    type Value = T;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.strategy().new_tree(runner)
+    }
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -1911,7 +2117,8 @@ impl<S: Strategy> Strategy for PrefixVecStrategy<S> {
             }
             let _fork = runner.new_rng();
             Ok(PrefixVecTree {
-                len: Some(len),
+                // A positive draw mapped to zero has no shorter prefix to offer.
+                len: (count != 0).then_some(len),
                 items: VecItems { trees: items, shrink: SubsetShrink::new(0, self.min_len) },
             })
         })
@@ -1977,12 +2184,10 @@ where
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
         CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        CollectionLenPlan::Fixed(len) => {
-            proptest::collection::vec(proptest::arbitrary::any::<T>(), len..=len).boxed()
-        }
+        CollectionLenPlan::Fixed(len) => proptest::collection::vec(child::<T>(), len..=len).boxed(),
         CollectionLenPlan::Bounded(lens) => {
-            let items = proptest::arbitrary::any::<T>();
-            let lens = feasible_lengths(lens, min_len, known_empty::<T>(&items));
+            let items = child::<T>();
+            let lens = feasible_lengths(lens, min_len, &items);
             PrefixVecStrategy { lens, items, min_len }.boxed()
         }
     }
@@ -1995,7 +2200,7 @@ where
     D: DomainType<Raw = Vec<T>> + core::fmt::Debug + 'static,
     T: Arbitrary + core::fmt::Debug + 'static,
 {
-    bounded_vec_strategy::<T>(min_len, max_len)
+    optional(bounded_vec_strategy::<T>(min_len, max_len), min_len)
         .prop_filter_map("admissible vec domain", |v| D::try_new(v).ok())
         .boxed()
 }
@@ -2042,12 +2247,18 @@ impl<T: core::fmt::Debug + 'static> Strategy for RefinedStrategy<T> {
     }
 }
 
-fn feasible_lengths(
+fn feasible_lengths<T: Arbitrary + 'static>(
     lens: BoxedStrategy<usize>,
     min_len: usize,
-    empty_child: bool,
+    child: &alloc::rc::Rc<Child<T>>,
 ) -> BoxedStrategy<usize> {
-    if min_len == 0 && empty_child { proptest::strategy::Just(0).boxed() } else { lens }
+    let child = child.clone();
+    lens.prop_map(move |len| feasible_length(len, min_len, &|| known_empty::<T>(child.strategy())))
+        .boxed()
+}
+
+fn feasible_length(len: usize, min_len: usize, empty: &dyn Fn() -> bool) -> usize {
+    if min_len == 0 && len > 0 && empty() { 0 } else { len }
 }
 
 fn known_empty<T: Arbitrary + 'static>(child: &T::Strategy) -> bool {
@@ -2480,12 +2691,14 @@ where
         }
         DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
         DistinctLenPlan::Len(len_strat) => {
-            let items = proptest::arbitrary::any::<T>();
-            let len_strat = feasible_lengths(len_strat, min_len, known_empty::<T>(&items));
+            let items = child::<T>();
+            let len_strat = feasible_lengths(len_strat, min_len, &items);
             DistinctVecStrategy { len_strat, elem_strat: items.boxed(), min_len }.boxed()
         }
     };
-    raw_strat.prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok()).boxed()
+    optional(raw_strat, min_len)
+        .prop_filter_map("admissible distinct vec domain", |v| D::try_new(v).ok())
+        .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for key-distinct `Vec<T>`
@@ -2511,8 +2724,8 @@ where
         }
         DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
         DistinctLenPlan::Len(len_strat) => {
-            let items = proptest::arbitrary::any::<T>();
-            let len_strat = feasible_lengths(len_strat, min_len, known_empty::<T>(&items));
+            let items = child::<T>();
+            let len_strat = feasible_lengths(len_strat, min_len, &items);
             DistinctByVecStrategy {
                 len_strat,
                 elem_strat: items.boxed(),
@@ -2523,7 +2736,9 @@ where
             .boxed()
         }
     };
-    raw_strat.prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok()).boxed()
+    optional(raw_strat, min_len)
+        .prop_filter_map("admissible distinct-by vec domain", |v| D::try_new(v).ok())
+        .boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
@@ -2537,17 +2752,20 @@ where
         DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
         DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
         DistinctLenPlan::Len(len_strat) => {
-            let keys = proptest::arbitrary::any::<K>();
-            let values = proptest::arbitrary::any::<V>();
-            let empty = known_empty::<K>(&keys) | known_empty::<V>(&values);
-            let len_strat = feasible_lengths(len_strat, min_len, empty);
-            DistinctMapStrategy {
-                len_strat,
-                key_strat: keys.boxed(),
-                val_strat: values.boxed(),
+            let keys = child::<K>();
+            let values = child::<V>();
+            let len_strat = feasible_lengths(len_strat, min_len, &keys);
+            let len_strat = feasible_lengths(len_strat, min_len, &values);
+            optional(
+                DistinctMapStrategy {
+                    len_strat,
+                    key_strat: keys.boxed(),
+                    val_strat: values.boxed(),
+                    min_len,
+                }
+                .boxed(),
                 min_len,
-            }
-            .boxed()
+            )
         }
     }
 }
@@ -2684,7 +2902,7 @@ where
     type Strategy = BoxedStrategy<Self>;
 
     fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-        proptest::collection::vec(proptest::arbitrary::any::<V>(), K::COUNT..=K::COUNT)
+        proptest::collection::vec(child::<V>(), K::COUNT..=K::COUNT)
             .prop_map(Self::from_ordered_values)
             .boxed()
     }
@@ -2861,21 +3079,24 @@ where
             DistinctLenPlan::Reject => rejecting_strategy("empty distinct vec length interval"),
             DistinctLenPlan::Zero => empty_vec_strategy::<T>(),
             DistinctLenPlan::Len(len_strat) => {
-                let items = proptest::arbitrary::any::<T>();
-                let len_strat = feasible_lengths(len_strat, min_len, known_empty::<T>(&items));
-                DistinctPredVecStrategy::<T> {
-                    len_strat,
-                    elem_strat: items.boxed(),
+                let items = child::<T>();
+                let len_strat = feasible_lengths(len_strat, min_len, &items);
+                optional(
+                    DistinctPredVecStrategy::<T> {
+                        len_strat,
+                        elem_strat: items.boxed(),
+                        min_len,
+                        multiple,
+                        is_fresh,
+                        is_valid,
+                    }
+                    .boxed(),
                     min_len,
-                    multiple,
-                    is_fresh,
-                    is_valid,
-                }
-                .boxed()
+                )
             }
         }
     } else {
-        bounded_vec_strategy::<T>(min_len, max_len)
+        optional(bounded_vec_strategy::<T>(min_len, max_len), min_len)
     }
 }
 
@@ -3520,7 +3741,9 @@ mod test_support {
                 let keys = bounded_map_strategy::<Empty, u8>(0, hi);
                 let values = bounded_map_strategy::<u8, Empty>(0, hi);
                 for _ in 0..16 {
-                    assert_eq!(plain.new_tree(&mut r).unwrap().current().as_slice(), []);
+                    let mut tree = plain.new_tree(&mut r).unwrap();
+                    assert_eq!(tree.current().as_slice(), []);
+                    assert!(!tree.simplify());
                     assert_eq!(
                         ordered.new_tree(&mut r).unwrap().current().as_inner().as_slice(),
                         []
@@ -9740,7 +9963,7 @@ mod tests {
             assert!(saw_descent);
             BUILDS.store(0, Ordering::SeqCst);
             let cap_one = bounded_vec_strategy::<CountedUnit>(0, 1);
-            assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+            assert_eq!(BUILDS.load(Ordering::SeqCst), 0);
             let mut r = TestRunner::new(cfg());
             for _ in 0..16 {
                 drop(proptest::strategy::Strategy::new_tree(&cap_one, &mut r).unwrap());
@@ -10625,8 +10848,9 @@ mod tests {
 
             // Positive control: `max_len == 1` builds both key and value strategies once.
             let pos_map = bounded_map_strategy::<CountingKey, CountingKey>(1, 1);
-            assert_eq!(CHILD_SETUPS.load(core::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(CHILD_SETUPS.load(core::sync::atomic::Ordering::SeqCst), 0);
             let pos_tree = proptest::strategy::Strategy::new_tree(&pos_map, &mut runner).unwrap();
+            assert_eq!(CHILD_SETUPS.load(core::sync::atomic::Ordering::SeqCst), 2);
             assert_eq!(proptest::strategy::ValueTree::current(&pos_tree).len(), 1);
         }
 
@@ -14000,11 +14224,12 @@ mod proptests {
                 prop_assert_eq!(previous, [0]);
                 PROP_BUILDS.store(0, Ordering::SeqCst);
                 let cap_one = bounded_vec_strategy::<PropCounted>(0, 1);
-                prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 1);
+                prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 0);
+                let mut demanded = false;
                 for _ in 0..4 {
-                    drop(proptest::strategy::Strategy::new_tree(&cap_one, &mut runner).unwrap());
+                    demanded |= !cap_one.new_tree(&mut runner).unwrap().current().is_empty();
+                    prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), usize::from(demanded));
                 }
-                prop_assert_eq!(PROP_BUILDS.load(Ordering::SeqCst), 1);
 
                 // Both maxima exceed the ordinary span, on opposite sides of the cutoff.
                 [64 - span, 65 + span].into_iter().try_for_each(|max| {
