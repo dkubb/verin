@@ -4,8 +4,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::cmd::parse_repo_rel_path;
-
 #[verin::domain(bytes(1..=131_072))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SourceDocText(String);
@@ -25,6 +23,17 @@ struct ExampleRelPath(String);
 #[verin::domain(len(1..=64), distinct)]
 #[derive(Debug, Clone)]
 struct ExamplePaths(Vec<ExampleRelPath>);
+
+// A directory entry is one path component; a literal backslash must never turn
+// into a path separator when constructing the bundle label.
+fn example_label(path: &Path) -> Result<ExampleRelPath, String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("invalid example filename `{}`", path.display()))?;
+    ExampleRelPath::try_new(format!("examples/{name}"))
+        .map_err(|e| format!("invalid example relative path `{}`: {e}", path.display()))
+}
 
 #[verin::closed_set]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,21 +94,18 @@ fn build_bundle(repo_root: &Path) -> Result<LlmsBundle, String> {
 
     let mut validated_paths = Vec::new();
     for path in collect_rs_paths(&repo_root.join("examples")).map_err(io_err)? {
-        let valid = parse_repo_rel_path(repo_root, &path).and_then(|rel| {
-            ExampleRelPath::try_new(rel.into_inner())
-                .map_err(|e| format!("invalid example relative path `{}`: {e}", path.display()))
-        })?;
-        validated_paths.push(valid);
+        validated_paths.push((example_label(&path)?, path));
     }
     validated_paths.sort();
 
-    let examples = ExamplePaths::try_new(validated_paths)
+    let (labels, paths): (Vec<_>, Vec<_>) = validated_paths.into_iter().unzip();
+    let examples = ExamplePaths::try_new(labels)
         .map_err(|e| format!("examples/ must contain 1..=64 distinct .rs files: {e}"))?;
 
     out.push_str("## Runnable Examples\n\n");
-    for rel in examples.as_inner() {
+    for (rel, path) in examples.as_inner().iter().zip(paths) {
         let rel_str = rel.as_inner();
-        let content = read_source_doc(&repo_root.join(rel_str), rel_str)?;
+        let content = read_source_doc(&path, rel_str)?;
         let _ = writeln!(out, "### `{rel_str}`\n\n```rust");
         out.push_str(content.as_inner().trim_end());
         out.push_str("\n```\n\n");
@@ -240,7 +246,50 @@ mod tests {
                 run(empty_ex.path(), LlmsFullMode::Write).unwrap_err().contains("read README.md")
             );
         }
+
+        #[test]
+        fn literal_backslash() {
+            crate::llms_full::check_literal_backslash("a");
+        }
     }
+}
+
+#[cfg(test)]
+fn check_literal_backslash(value: &str) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let repo = crate::cmd::test_support::create_valid_fixture_repo("literal");
+    let root = repo.path();
+    let nested = root.join(format!("examples/{value}/b.rs"));
+    fs::create_dir(nested.parent().unwrap()).unwrap();
+    fs::write(&nested, "// nested").unwrap();
+    run(root, LlmsFullMode::Write).unwrap();
+    let bundle = root.join("llms-full.txt");
+    let original = fs::read_to_string(&bundle).unwrap();
+    assert!(original.contains("examples/demo.rs"));
+    assert!(!original.contains("// nested"));
+    fs::write(&nested, "// changed nested").unwrap();
+    run(root, LlmsFullMode::Check).unwrap();
+    let top = root.join(format!(r"examples/{value}\b.rs"));
+    let rejects_and_keeps_bundle = || {
+        for mode in [LlmsFullMode::Write, LlmsFullMode::Check] {
+            assert!(run(root, mode).unwrap_err().contains("invalid example"));
+            assert_eq!(fs::read_to_string(&bundle).unwrap(), original);
+        }
+    };
+    for body in ["// top", "// changed"] {
+        fs::write(&top, body).unwrap();
+        rejects_and_keeps_bundle();
+    }
+    fs::remove_file(nested).unwrap();
+    rejects_and_keeps_bundle();
+    fs::remove_file(top).unwrap();
+    let invalid = Path::new(std::ffi::OsStr::from_bytes(b"bad\xff.rs"));
+    assert!(example_label(invalid).unwrap_err().contains("invalid example filename"));
+    let unicode = root.join("examples/café.rs");
+    fs::write(&unicode, "// unsupported").unwrap();
+    assert!(run(root, LlmsFullMode::Write).unwrap_err().contains("invalid example"));
+    fs::remove_file(unicode).unwrap();
+    run(root, LlmsFullMode::Check).unwrap();
 }
 
 #[cfg(test)]
@@ -343,6 +392,24 @@ mod proptests {
                 fs::remove_file(dir.path().join("README.md")).unwrap();
                 prop_assert!(run(dir.path(), LlmsFullMode::Write).is_err());
             }
+        }
+
+        #[test]
+        fn literal_backslash() {
+            use proptest::test_runner::{Config, TestRunner};
+            let mut runner = TestRunner::new(Config {
+                cases: 12,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("[a-z]{1,10}"), |value| {
+                    crate::llms_full::check_literal_backslash(&value);
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 }
