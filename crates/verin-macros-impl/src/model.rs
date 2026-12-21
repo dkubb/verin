@@ -2334,6 +2334,26 @@ mod tests {
         }
 
         #[test]
+        fn checks_value_bound_on_every_field() {
+            for check in [quote!(), quote!(#[verin::check(Bad, "bad", Self::valid)])] {
+                let out = expand(
+                    &quote!(),
+                    quote! {
+                        #check
+                        struct Triple { first: A, middle: B, last: C }
+                    },
+                )
+                .unwrap()
+                .to_string();
+                for ty in [quote!(A), quote!(B), quote!(C)] {
+                    let assertion =
+                        quote!(let () = <#ty as ::verin::__private::AssertValue>::CHECK;);
+                    assert!(out.contains(&assertion.to_string()));
+                }
+            }
+        }
+
+        #[test]
         fn bounds_verified_model_clone_by_clone_eq_law_of_each_map_key() {
             const LAW: &str = ":: verin :: __private :: __verus_internal :: VerusCloneEq";
             let out = expand(
@@ -3919,6 +3939,43 @@ mod proptests {
                 Ok(())
             })
             .unwrap();
+        }
+
+        #[test]
+        fn checks_value_bound_at_any_field_position() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(1_usize..9, 0_u16..1000), |(len, suffix)| {
+                    let fields = (0..len).map(|i| format_ident!("field_{i}")).collect::<Vec<_>>();
+                    let types =
+                        (0..len).map(|i| format_ident!("T{suffix}_{i}")).collect::<Vec<_>>();
+                    for check in [quote!(), quote!(#[verin::check(Bad, "bad", Self::valid)])] {
+                        let out = expand(
+                            &quote!(),
+                            quote! {
+                                #check
+                                struct Record { #(#fields: #types,)* }
+                            },
+                        )
+                        .unwrap()
+                        .to_string();
+                        for ty in &types {
+                            let assertion =
+                                quote!(let () = <#ty as ::verin::__private::AssertValue>::CHECK;);
+                            prop_assert!(out.contains(&assertion.to_string()));
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
         }
 
         #[test]
