@@ -480,6 +480,7 @@ vstd::prelude::verus! {
             out.0 <= out.1 && out.1 <= bytes@.len(),
             forall|i: int| 0 <= i && i < out.0 ==> spec_is_ascii_ws(#[trigger] bytes@[i]),
             forall|i: int| out.1 <= i && i < bytes@.len() ==> spec_is_ascii_ws(#[trigger] bytes@[i]),
+            out.0 < bytes@.len() ==> !spec_is_ascii_ws(bytes@[out.0 as int]),
             out.0 < out.1 ==> (
                 !spec_is_ascii_ws(bytes@[out.0 as int])
                 && !spec_is_ascii_ws(bytes@[out.1 as int - 1])

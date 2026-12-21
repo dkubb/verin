@@ -1926,6 +1926,19 @@ pub fn proof_real_normalizers_idempotent(bytes: &[u8])
     }
 }
 
+/// Proves that [`crate::primitive::normalize::verus_trim_ascii_bounds`] returns
+/// `(bytes.len(), bytes.len())` when every byte is ASCII whitespace.
+pub fn proof_real_trim_bounds_of_whitespace(bytes: &[u8]) -> (out: (usize, usize))
+    requires
+        forall|i: int| 0 <= i < bytes@.len() ==>
+            crate::primitive::normalize::spec_is_ascii_ws(#[trigger] bytes@[i]),
+    ensures
+        out.0 == bytes@.len(),
+        out.1 == bytes@.len(),
+{
+    crate::primitive::normalize::verus_trim_ascii_bounds(bytes)
+}
+
 /// Proves any path accepted by the real `NormalRelativePath` specification is
 /// non-empty, non-rooted, drive-free, and contains no backslash or NUL/control bytes.
 pub proof fn lemma_relative_path_forbids_roots_and_controls(bytes: Seq<u8>, idx: int)
