@@ -625,6 +625,144 @@ fn decimal_text_and_json_round_trips() {
     assert_eq!(serde_json::from_str::<Price>(&canonical).unwrap(), from_num);
 }
 
+#[cfg(feature = "decimal-serde")]
+mod decimal_zero {
+    use rust_decimal::Decimal;
+
+    #[verin::domain(-1.00..=1.00, max_scale = 28, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Price(Decimal);
+
+    mod tests {
+        mod deserialize {
+            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+            use super::super::{Decimal, Price};
+
+            impl Price {
+                fn sign_key(&self) -> &bool {
+                    if self.as_inner().is_sign_negative() { &true } else { &false }
+                }
+            }
+
+            #[verin::domain(
+                len(1..=2),
+                distinct_by(Price::sign_key, wire_key_preserving),
+                no_proptest
+            )]
+            #[derive(Debug, PartialEq, Eq)]
+            struct Pair(Vec<Price>);
+
+            #[verin::model(no_proptest)]
+            #[verin::check(Debit, "debit must be marked negative", |m: &Self| m.price().as_inner().is_sign_negative())]
+            #[derive(Debug, PartialEq, Eq)]
+            struct Debit {
+                price: Price,
+            }
+
+            #[test]
+            fn negative_zero_compares_equal_but_changes_text() {
+                let zero = Decimal::new(0, 2);
+                let mut negative = zero;
+                negative.set_sign_negative(true);
+                assert_eq!(negative, zero);
+                assert_eq!(negative.cmp(&zero), std::cmp::Ordering::Equal);
+                let hash = BuildHasherDefault::<DefaultHasher>::default();
+                assert_eq!(hash.hash_one(negative), hash.hash_one(zero));
+                assert_eq!(negative.to_string(), "-0.00");
+                assert!(!"-0.00".parse::<Decimal>().unwrap().is_sign_negative());
+
+                let price = Price::try_new(negative).unwrap();
+                assert!(price.as_inner().is_sign_negative());
+                assert_eq!(price.to_string(), "-0.00");
+                let parsed = price.to_string().parse::<Price>().unwrap();
+                assert!(!parsed.as_inner().is_sign_negative());
+                assert_eq!(parsed.to_string(), "0.00");
+
+                let wire = serde_json::to_string(&price).unwrap();
+                assert_eq!(wire, r#""-0.00""#);
+                let decoded: Price = serde_json::from_str(&wire).unwrap();
+                assert_eq!(decoded, price);
+                assert!(!decoded.as_inner().is_sign_negative());
+                assert_eq!(serde_json::to_string(&decoded).unwrap(), r#""0.00""#);
+            }
+
+            #[test]
+            fn only_negative_cent_survives_sign_dependent_checks() {
+                for cents in [0, 1] {
+                    let positive = Decimal::new(cents, 2);
+                    let mut negative = positive;
+                    negative.set_sign_negative(true);
+                    let price = Price::try_new(negative).unwrap();
+                    let pair =
+                        Pair::try_new(vec![price, Price::try_new(positive).unwrap()]).unwrap();
+                    let debit = Debit::try_new(price).unwrap();
+                    let pair_wire = serde_json::to_string(&pair).unwrap();
+                    let debit_wire = serde_json::to_string(&debit).unwrap();
+                    assert_eq!(pair_wire, format!(r#"["-0.0{cents}","0.0{cents}"]"#));
+                    assert_eq!(debit_wire, format!(r#"{{"price":"-0.0{cents}"}}"#));
+                    let prices = serde_json::from_str::<Pair>(&pair_wire);
+                    let model = serde_json::from_str::<Debit>(&debit_wire);
+                    if cents == 0 {
+                        assert!(prices.unwrap_err().to_string().contains("DuplicateError"));
+                        assert!(
+                            model
+                                .unwrap_err()
+                                .to_string()
+                                .contains("debit must be marked negative")
+                        );
+                    } else {
+                        assert_eq!(prices.unwrap(), pair);
+                        assert_eq!(model.unwrap(), debit);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod deserialize {
+            use proptest::test_runner::{Config, TestRunner};
+
+            use super::super::{Decimal, Price};
+
+            #[test]
+            fn zero_keeps_scale_and_decodes_positive() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 128,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(0..=28_u32), |scale| {
+                        let text = format!("{:.*}", scale as usize, 0.0_f64);
+                        for sign in [false, true] {
+                            let mut zero = Decimal::new(0, scale);
+                            zero.set_sign_negative(sign);
+                            let price = Price::try_new(zero).unwrap();
+                            assert_eq!(price.as_inner().is_sign_negative(), sign);
+                            let prefix = if sign { "-" } else { "" };
+                            let wire = serde_json::to_string(&price).unwrap();
+                            assert_eq!(wire, format!(r#""{prefix}{text}""#));
+                            let decoded: Price = serde_json::from_str(&wire).unwrap();
+                            assert!(!decoded.as_inner().is_sign_negative());
+                            assert_eq!(decoded.as_inner().scale(), scale);
+                            assert_eq!(
+                                serde_json::to_string(&decoded).unwrap(),
+                                format!(r#""{text}""#)
+                            );
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[cfg(feature = "chrono-serde")]
 #[test]
 fn chrono_date_four_digit_and_extended_year_json_round_trips() {
