@@ -866,17 +866,23 @@ fn expand_vec_domain(
     let lt = &generics.lt_token;
     let params = &generics.params;
     let gt = &generics.gt_token;
+    let field_pred = match spec {
+        VecSpec::Len(_, _, Some(VecDistinct::By { .. }))
+        | VecSpec::DistinctOnly(VecDistinct::By { .. }) => {
+            quote!(<Self as ::verin::DomainType>::Predicate)
+        }
+        _ => pred_ty.clone(),
+    };
     let plain_struct_and_impl = quote! {
         #allow_dep
         #(#attrs)*
         #[repr(transparent)]
-        #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
+        #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #field_pred>) #struct_where;
 
         #allow_dep
         const _: () = {
             #self_alias_def
             type #err_alias = #err_name;
-            type #pred_alias = #pred_ty;
 
             #[allow(clippy::same_name_method)]
             impl #impl_generics #self_ref #ty_generics #struct_where {
@@ -909,7 +915,7 @@ fn expand_vec_domain(
                     /// Returns an error variant when `raw` violates any collection constraint.
                     #[inline]
                     #vis fn try_new(#raw_var: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
-                        match ::verin::Refined::<#inner_ty, #pred_alias>::try_new(#raw_var) {
+                        match ::verin::Refined::try_new(#raw_var) {
                             ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
                             ::core::result::Result::Err(#err_var) => ::core::result::Result::Err(#map_err_expr),
                         }
@@ -954,14 +960,7 @@ fn expand_vec_domain(
     let serde_impls = crate::wrap_deprecated_allow(is_deprecated, serde_impls);
     let schema_impls = crate::wrap_deprecated_allow(is_deprecated, schema_impls);
     let arb_impl = crate::wrap_deprecated_allow(is_deprecated, arb_impl);
-    quote! {
-        #vec_gates
-        #(#helper_items)*
-
-        #err_enum_decl
-        #struct_and_impl
-        #verus_block
-
+    let trait_impls = quote! {
         #allow_dep
         const _: () = {
             #self_alias_def
@@ -1057,8 +1056,19 @@ fn expand_vec_domain(
                 }
             };
         };
+    };
+    quote! {
+        #vec_gates
+        #err_enum_decl
+        #struct_and_impl
+        #verus_block
 
-        #serde_impls
+        const _: () = {
+            #(#helper_items)*
+            #trait_impls
+            #serde_impls
+        };
+
         #schema_impls
         #arb_impl
     }
