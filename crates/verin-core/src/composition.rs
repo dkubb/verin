@@ -88,7 +88,13 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for And<A, B> {
 
     #[inline]
     fn __check_vec_len_before_push(existing_len: usize) -> Result<(), Self::Error> {
-        A::__check_vec_len_before_push(existing_len).map_err(Either::Left)
+        A::__check_vec_len_before_push(existing_len).map_err(Either::Left)?;
+        // `Vec::push` panics at `usize::MAX`, so let `B` reject before pushing.
+        // At smaller lengths `B` still runs after `A` inspects the pushed item.
+        if existing_len == usize::MAX {
+            return B::__check_vec_len_before_push(existing_len).map_err(Either::Right);
+        }
+        Ok(())
     }
 
     #[inline]
@@ -243,6 +249,36 @@ mod tests {
             assert_eq!(room.as_inner(), &[7]);
             room.try_push(8).unwrap();
             assert_eq!(room.as_inner(), &[7, 8]);
+        }
+
+        /// Accepts every vector, rejecting a pre-push check only at length `N`.
+        struct NoPushAt<const N: usize>;
+
+        impl<T, const N: usize> Predicate<Vec<T>> for NoPushAt<N> {
+            type Error = usize;
+
+            fn check(_: &Vec<T>) -> Result<(), usize> {
+                Ok(())
+            }
+
+            fn __check_vec_len_before_push(existing_len: usize) -> Result<(), usize> {
+                if existing_len == N { Err(existing_len) } else { Ok(()) }
+            }
+        }
+
+        #[test]
+        fn checks_second_predicate_before_push_at_usize_max() {
+            type Rule = And<NoPushAt<2>, LenItems<0, { usize::MAX }>>;
+            let push = |len| {
+                let mut items = Refined::<Vec<()>, Rule>::try_new(vec![(); len]).unwrap();
+                let result = items.try_push(());
+                (result, items.as_inner().len())
+            };
+            let full = LenError { actual: usize::MAX };
+
+            assert_eq!(push(1), (Ok(()), 2));
+            assert_eq!(push(2), (Err(Either::Left(2)), 2));
+            assert_eq!(push(usize::MAX), (Err(Either::Right(full)), usize::MAX));
         }
 
         #[test]
