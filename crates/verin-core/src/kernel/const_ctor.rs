@@ -1644,11 +1644,17 @@ mod tests {
 
                     #[test]
                     fn adds_within_bounds_and_returns_none_on_overflow_or_out_of_range() {
+                        type Wide = Refined<usize, IndexBelow<{ usize::MAX }>>;
                         const ADD_OK: Option<Idx4> = match Idx4::const_try_new(1) {
                             Ok(v) => v.checked_add(2),
                             Err(_) => None,
                         };
                         assert_eq!(*ADD_OK.unwrap().as_inner(), 3);
+
+                        let high = Wide::const_try_new(usize::MAX - 1).unwrap();
+                        assert_eq!(high.checked_add(0), Some(high));
+                        assert_eq!(high.checked_add(1), None);
+                        assert_eq!(high.checked_add(2), None);
 
                         let idx = Idx4::const_try_new(1).unwrap();
                         assert_eq!(*idx.checked_add(0).unwrap().as_inner(), 1);
@@ -2065,19 +2071,27 @@ mod proptests {
 
                     type Idx8 = Refined<core::primitive::usize, IndexBelow<8>>;
 
-                    proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
+                    #[test]
+                    fn matches_checked_bounded_addition() {
+                        use proptest::test_runner::{Config, TestRunner};
 
-                        #[test]
-                        fn matches_checked_bounded_addition(
-                            idx in any::<Idx8>(),
-                            delta in 0_usize..16_usize,
-                        ) {
+                        TestRunner::new(Config {
+                            cases: 32,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        })
+                        .run(&(any::<Idx8>(), 0_usize..16_usize), |(idx, delta)| {
+                            type Wide = Refined<usize, IndexBelow<{ usize::MAX }>>;
                             let base = *idx.as_inner();
+                            let high = usize::MAX - 1 - base;
+                            let wide = Wide::const_try_new(high).unwrap();
+                            let expected = high.checked_add(delta).filter(|&n| n < usize::MAX);
+                            prop_assert_eq!(
+                                wide.checked_add(delta).map(Refined::into_inner),
+                                expected
+                            );
                             let sum = base + delta;
                             if sum < 8 {
                                 prop_assert_eq!(
@@ -2088,10 +2102,15 @@ mod proptests {
                                 prop_assert_eq!(idx.checked_add(delta), None);
                             }
 
-                            prop_assert_eq!(idx.checked_add(0).map(Refined::into_inner), Some(base));
+                            prop_assert_eq!(
+                                idx.checked_add(0).map(Refined::into_inner),
+                                Some(base)
+                            );
                             prop_assert_eq!(idx.checked_add(8), None);
                             prop_assert_eq!(idx.checked_add(core::primitive::usize::MAX), None);
-                        }
+                            Ok(())
+                        })
+                        .unwrap();
                     }
                 }
 
