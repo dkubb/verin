@@ -197,19 +197,23 @@ impl<F: Copy> CopyFields for F {}
 /// Zero-sized un-derivable seal for `#[verin::model]` structs carrying `&Self`
 /// `#[verin::check]` predicates.
 ///
-/// Intentionally implements neither `Clone` nor `Copy` so a `&Self` check
-/// callback can never copy or clone an unvalidated candidate before rejecting
-/// it (regardless of attribute ordering, `cfg_attr`, or manual `impl Copy`):
+/// Intentionally implements neither `Clone` nor `Copy`, so a model that derives
+/// one of them does not compile, and a `&Self` check callback cannot use the
+/// derive to keep a rejected candidate. Attribute ordering and `cfg_attr` make
+/// no difference, and a manual `impl Copy` fails for the same reason:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use verin_core::kernel::SelfRefModelSeal;
 ///
-/// #[derive(Clone, Copy)]
-/// struct BadSpan {
-///     lo: u8,
-///     hi: u8,
-///     seal: SelfRefModelSeal,
-/// }
+/// fn require_clone<T: Clone>() {}
+/// require_clone::<SelfRefModelSeal>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use verin_core::kernel::SelfRefModelSeal;
+///
+/// fn require_copy<T: Copy>() {}
+/// require_copy::<SelfRefModelSeal>();
 /// ```
 ///
 /// Models needing `Clone` or `Copy` should use borrowed-field checks
