@@ -1268,6 +1268,9 @@ mod tests {
             assert!(!is_rust_float_suffix(""));
             assert!(!is_rust_float_suffix("u8"));
             assert!(!is_rust_float_suffix("ms"));
+            assert!(!is_rust_float_suffix("f32y"));
+            assert!(!is_rust_float_suffix("f64_"));
+            assert!(!is_rust_float_suffix("f320"));
         }
     }
 
@@ -1792,7 +1795,7 @@ mod tests {
             ] {
                 assert!(is_rust_int_suffix(ok));
             }
-            for bad in ["", "s", "ms", "f32", "f64", "foo"] {
+            for bad in ["", "s", "ms", "f32", "f64", "foo", "u8y", "i32q", "usize_", "u160"] {
                 assert!(!is_rust_int_suffix(bad));
             }
         }
@@ -1822,9 +1825,10 @@ mod tests {
             assert!(reject_non_rust_int_suffix("", Span::call_site(), "ctx").is_ok());
             assert!(reject_non_rust_int_suffix("u8", Span::call_site(), "ctx").is_ok());
             assert!(reject_non_rust_int_suffix("usize", Span::call_site(), "ctx").is_ok());
-            let err =
-                reject_non_rust_int_suffix("s", Span::call_site(), "ctx").unwrap_err().to_string();
-            assert!(err.contains("`s`"));
+            for bad in ["s", "i32q", "usize_", "u160"] {
+                let err = reject_non_rust_int_suffix(bad, Span::call_site(), "ctx").unwrap_err();
+                assert_eq!(err.to_string(), format!("unexpected literal suffix `{bad}` in ctx"));
+            }
         }
     }
 
@@ -1838,8 +1842,9 @@ mod tests {
             for ok in ["", "f32", "f64"] {
                 assert!(reject_non_rust_float_suffix(ok, Span::call_site(), "ctx").is_ok());
             }
-            for bad in ["u8", "foo", "f16"] {
-                assert!(reject_non_rust_float_suffix(bad, Span::call_site(), "ctx").is_err());
+            for bad in ["u8", "foo", "f16", "f32b", "f64x", "f320", "f64_"] {
+                let err = reject_non_rust_float_suffix(bad, Span::call_site(), "ctx").unwrap_err();
+                assert_eq!(err.to_string(), format!("unexpected literal suffix `{bad}` in ctx"));
             }
         }
     }
@@ -2699,10 +2704,39 @@ mod proptests {
         }
     }
 
+    const INT_SUFFIXES: &[&str] =
+        &["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
+
+    fn check_extended_suffixes(prefixes: &'static [&'static str], check: impl Fn(&str)) {
+        use proptest::test_runner::{Config, TestRunner};
+
+        let mut runner = TestRunner::new(Config {
+            cases: 32,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let prefixes = proptest::sample::select(prefixes);
+        runner
+            .run(&(prefixes, "[a-z0-9_]{1,4}"), |(prefix, tail)| {
+                check(&format!("{prefix}{tail}"));
+                Ok(())
+            })
+            .unwrap();
+    }
+
     mod is_rust_float_suffix {
         use proptest::prelude::*;
 
         use super::super::is_rust_float_suffix;
+
+        #[test]
+        fn rejects_trailing_characters() {
+            super::check_extended_suffixes(&["f32", "f64"], |suffix| {
+                assert!(!is_rust_float_suffix(suffix));
+            });
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2759,6 +2793,13 @@ mod proptests {
 
         use super::super::is_rust_int_suffix;
 
+        #[test]
+        fn rejects_trailing_characters() {
+            super::check_extended_suffixes(super::INT_SUFFIXES, |suffix| {
+                assert!(!is_rust_int_suffix(suffix));
+            });
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 32,
@@ -2810,6 +2851,14 @@ mod proptests {
 
         use super::super::reject_non_rust_int_suffix;
 
+        #[test]
+        fn rejects_trailing_characters() {
+            super::check_extended_suffixes(super::INT_SUFFIXES, |suffix| {
+                let err = reject_non_rust_int_suffix(suffix, Span::call_site(), "ctx").unwrap_err();
+                assert_eq!(err.to_string(), format!("unexpected literal suffix `{suffix}` in ctx"));
+            });
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 32,
@@ -2838,6 +2887,15 @@ mod proptests {
         use proptest::prelude::*;
 
         use super::super::reject_non_rust_float_suffix;
+
+        #[test]
+        fn rejects_trailing_characters() {
+            super::check_extended_suffixes(&["f32", "f64"], |suffix| {
+                let err =
+                    reject_non_rust_float_suffix(suffix, Span::call_site(), "ctx").unwrap_err();
+                assert_eq!(err.to_string(), format!("unexpected literal suffix `{suffix}` in ctx"));
+            });
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {

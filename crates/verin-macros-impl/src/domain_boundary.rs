@@ -1460,6 +1460,7 @@ mod tests {
                 (quote!("x"..=1.0), "expected a numeric bound literal"),
                 (quote!(0.0..="x"), "expected a numeric bound literal"),
                 (quote!(0.0foo..=1.0), "unexpected literal suffix"),
+                (quote!(0.0f32b..=1.0), "unexpected literal suffix `f32b` in float/decimal bound"),
                 (quote!(0foo..=1.0), "unexpected literal suffix"),
                 (quote!(-0.5foo..=1.0), "unexpected literal suffix"),
                 (quote!(-1foo..=1.0), "unexpected literal suffix"),
