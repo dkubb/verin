@@ -590,6 +590,30 @@ verin::verus! {
         }
     }
 
+    /// Proves that string domain errors report the exact UTF-8 byte length.
+    pub fn code_length_error(raw: String) -> (out: Option<usize>)
+        ensures
+            out matches Some(actual) ==> actual as int == encode_utf8(raw@).len(),
+            encode_utf8(raw@).len() < 2 ==> out.is_some(),
+    {
+        match FlightCode::try_new(raw) {
+            Err(FlightCodeError::ByteLen { actual }) => Some(actual),
+            _ => None,
+        }
+    }
+
+    /// Proves the same exact byte-length error contract on the borrowed view.
+    pub fn code_ref_length_error(raw: &str) -> (out: Option<usize>)
+        ensures
+            out matches Some(actual) ==> actual as int == encode_utf8(raw@).len(),
+            encode_utf8(raw@).len() < 2 ==> out.is_some(),
+    {
+        match FlightCodeRef::try_new(raw) {
+            Err(FlightCodeError::ByteLen { actual }) => Some(actual),
+            _ => None,
+        }
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires

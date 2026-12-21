@@ -2451,6 +2451,19 @@ pub fn emit_str_verus(
             #norm_spec_expr
         ),
     };
+    // Propagate the exact kernel error reason into the domain's Err postcondition.
+    let rejected = |pred: &TokenStream, chars: &TokenStream, mapped: &TokenStream| {
+        let pred = quote!(<#pred as ::verin::__private::__verus_internal::VerusStrPred>);
+        quote! {
+            #out_var matches ::core::result::Result::Err(#res_var) #imp (
+                exists|#err_var: #pred::VerusErr|
+                    #![trigger #pred::spec_str_err(#chars, #err_var)]
+                    #pred::spec_str_err(#chars, #err_var) && #res_var == (#mapped)
+            ),
+        }
+    };
+    let try_new_rejected =
+        rejected(user_pred_ty, &norm_spec_expr, &quote!(match #err_var { #(#map_arms)* }));
     let norm_stmts = quote! {
         #(let #raw_var = #norm_exec_fns(#raw_var);)*
     };
@@ -2502,6 +2515,10 @@ pub fn emit_str_verus(
                 },
             )
         };
+        // With an implied-post witness, borrowed validation checks only the user predicate.
+        let borrowed_pred =
+            if implied_post_witness.is_some() { user_pred_ty } else { &inner_pred_ty };
+        let borrowed_rejected = rejected(borrowed_pred, &quote!(#raw_var@), &borrowed_err_match);
         (
             quote! {
                 /// Zero-allocation, `Copy` borrowed view preserving this domain invariant.
@@ -2547,6 +2564,7 @@ pub fn emit_str_verus(
                             #out_var matches ::core::result::Result::Err(_) #imp !<#inner_pred_ty as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds(
                                 #raw_var@
                             ),
+                            #borrowed_rejected
                     {
                         match #borrowed_try_new_call {
                             ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
@@ -2648,6 +2666,7 @@ pub fn emit_str_verus(
                         #vis fn try_new(#raw_var: ::verin::__private::String) -> (#out_var: ::core::result::Result<Self, #err_name>)
                             ensures
                                 #try_new_ensures
+                                #try_new_rejected
                         {
                             #norm_stmts
                             match #verus_try_new_call {
