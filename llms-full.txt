@@ -183,6 +183,18 @@ significant digits; on input this affects fractions and exponents).
 `serde-bincode` aliases `serde-str`. For exact values in both JSON and Bincode,
 enable `serde-str` without `serde-float` and exchange decimals as strings.
 
+`serde_json`'s `arbitrary_precision` feature also affects decoding, and any
+dependency in the graph can enable it via Cargo feature unification. When it is
+active and both `serde-with-arbitrary-precision` and `serde-str` are off, JSON
+numbers with a fraction or exponent are rejected (`serde-float` alone cannot
+read back the `1.25` it wrote). Enable `rust_decimal/serde-arbitrary-precision`
+to turn on `serde-with-arbitrary-precision` and make `serde-float` output exact.
+
+With `serde-with-arbitrary-precision` on and `serde-str` off, `rust_decimal`
+also decodes a JSON object carrying `serde_json`'s private number key (such as
+`{"$serde_json::private::Number":"1.25"}`), even though the exported schema
+allows only strings and numbers.
+
 ## JSON Round-Trip Limits
 
 Serde and each type's codec decide how a value looks in JSON. These values do
