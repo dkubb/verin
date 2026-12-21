@@ -5118,6 +5118,18 @@ mod tests {
                         ranges: [(1, 3), (5, 8), (0, 0), (0, 0)],
                     }
                 );
+                // Six intervals need two merges; neither smallest gap is first.
+                let four = StrLenCap::BytesIntervals {
+                    count: 4,
+                    ranges: [(1, 1), (10, 10), (12, 12), (20, 20)],
+                };
+                assert_eq!(
+                    four.union(StrLenCap::BytesPair(30, 33)),
+                    StrLenCap::BytesIntervals {
+                        count: 4,
+                        ranges: [(1, 1), (10, 12), (20, 20), (30, 33)],
+                    }
+                );
                 // Exceeding 4 disjoint intervals soundly merges the smallest gap:
                 let three = StrLenCap::BytesIntervals {
                     count: 3,
@@ -5332,6 +5344,24 @@ mod tests {
                     use super::super::super::super::super::DeserializeRule;
                     use super::super::super::super::super::test_support::TestErr;
                     use crate::primitive::{LenBytes, LenBytesEither, NonEmpty, StrRule};
+
+                    #[test]
+                    fn accepts_all_six_disjoint_lengths_and_rejects_gaps() {
+                        use crate::composition::Or;
+                        use crate::kernel::Refined;
+
+                        type Four = Or<LenBytesEither<1, 3>, LenBytesEither<5, 7>>;
+                        type Six = Refined<String, StrRule<Or<Four, LenBytesEither<9, 11>>>>;
+                        for len in 0..=12 {
+                            let raw = "a".repeat(len);
+                            let wire = serde_json::to_string(&raw).unwrap();
+                            let result = serde_json::from_str::<Six>(&wire);
+                            assert_eq!(result.is_ok(), len % 2 == 1);
+                            if let Ok(value) = result {
+                                assert_eq!(value.into_inner(), raw);
+                            }
+                        }
+                    }
 
                     #[test]
                     fn delegates_to_capped_string_deserialization() {
@@ -8772,6 +8802,18 @@ mod proptests {
                 .run(
                     &(0_usize..=20, 0_usize..=20, 0_usize..=20, 0_usize..=20),
                     |(a1, b1, a2, b2)| {
+                        let four = StrLenCap::BytesIntervals {
+                            count: 4,
+                            ranges: [(0, 0), (8, 8), (16, 16), (19, 19)],
+                        };
+                        let last = 27 + a1;
+                        prop_assert_eq!(
+                            four.union(StrLenCap::BytesPair(last, last + 2)),
+                            StrLenCap::BytesIntervals {
+                                count: 4,
+                                ranges: [(0, 0), (8, 8), (16, 19), (last, last + 2)],
+                            }
+                        );
                         let disjoint_iv = StrLenCap::BytesIntervals {
                             count: 3,
                             ranges: [(1, 2), (10, 11), (20, 21), (0, 0)],
@@ -8975,21 +9017,36 @@ mod proptests {
                     use super::super::super::super::super::test_support::TestErr;
                     use crate::primitive::{LenBytes, StrRule};
 
-                    proptest! {
-                        #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        })]
+                    #[test]
+                    fn enforces_str_rule_cap_on_arbitrary_lengths() {
+                        use proptest::test_runner::{Config, TestRunner};
 
-                        #[test]
-                        fn enforces_str_rule_cap_on_arbitrary_lengths(len in 0_usize..=8_usize) {
+                        TestRunner::new(Config {
+                            cases: 32,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        })
+                        .run(&(0_usize..=8_usize, 0_usize..=12), |(len, n)| {
+                            use crate::composition::Or;
+                            use crate::kernel::Refined;
+                            use crate::primitive::LenBytesEither;
+
+                            type Four = Or<LenBytesEither<1, 3>, LenBytesEither<5, 7>>;
+                            type Six = Refined<String, StrRule<Or<Four, LenBytesEither<9, 11>>>>;
+                            let raw = "b".repeat(n);
+                            let wire = serde_json::to_string(&raw).unwrap();
+                            let result = serde_json::from_str::<Six>(&wire);
+                            prop_assert_eq!(result.is_ok(), n % 2 == 1);
                             let s = "a".repeat(len);
                             let res = <StrRule<LenBytes<1, 4>> as DeserializeRule<'_, String>>::deserialize_raw(
                                 IntoDeserializer::<TestErr>::into_deserializer(s.as_str()),
                             );
                             prop_assert_eq!(res.is_ok(), len <= 4);
-                        }
+                            Ok(())
+                        })
+                        .unwrap();
                     }
                 }
             }
