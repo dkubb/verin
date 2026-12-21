@@ -7,8 +7,9 @@
 //! `recommends`, `opens_invariants`, `no_unwind`), loop clauses (`invariant`,
 //! `invariant_except_break`, `invariant_ensures`, `ensures`, `decreases`),
 //! named return bindings (`-> (out: T)`), ghost (`spec`/`proof`/`ghost`/`tracked`)
-//! items and fields, `#[verifier::...]` attributes, and standalone Verus
-//! `proof { ... }` statements while preserving all Rust attributes, macro
+//! items and fields, `#[verifier::...]` attributes, standalone Verus
+//! `proof { ... }` statements, and `let ghost`, `let tracked`, `assert(...)`,
+//! `assert forall`, and `assume(...)` statements while preserving all Rust attributes, macro
 //! definitions/invocations, type signatures, `where` bounds, and Rust struct
 //! patterns named `proof`. Use `r#proof {}` for an empty struct literal.
 //!
@@ -17,7 +18,7 @@
 //! `#[allow(missing_docs)]` when `enum` items are present so Verus-synthesized
 //! `is_*`/`arrow_*` helpers stay clean under `#![deny(missing_docs)]`.
 
-use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Punct, Spacing, Span, TokenStream, TokenTree};
 use quote::quote;
 use syn::Token;
 use syn::ext::IdentExt;
@@ -403,7 +404,13 @@ fn consume_verus_spec_path(input: ParseStream<'_>) -> syn::Result<()> {
         } else if peek_turbofish_angles(input) {
             drop(input.parse::<Token![::]>());
             consume_balanced_angles(input)?;
-        } else if input.peek(syn::token::Paren) {
+        } else if input.peek(syn::token::Paren)
+            && matches!(
+                seg.to_string().as_str(),
+                "spec_fn" | "FnSpec" | "proof_fn" | "Fn" | "FnMut" | "FnOnce"
+            )
+        {
+            // After any other name (e.g. `x as int (y)`), parentheses are not part of the type.
             drop(input.parse::<Group>());
             if input.parse::<Token![->]>().is_ok() {
                 consume_verus_spec_type(input)?;
@@ -768,6 +775,145 @@ fn find_match_head(tokens: &[TokenTree], brace_idx: usize) -> Option<usize> {
     None
 }
 
+/// Whether a statement can start after `prev` in a block (brackets can end an attribute).
+fn can_start_statement(prev: Option<&TokenTree>) -> bool {
+    match prev {
+        None => true,
+        Some(TokenTree::Punct(p)) => p.as_char() == ';',
+        Some(TokenTree::Group(g)) => {
+            matches!(g.delimiter(), Delimiter::Brace | Delimiter::Bracket)
+        }
+        Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
+    }
+}
+
+fn is_group(token: Option<&TokenTree>, delimiter: Delimiter) -> bool {
+    matches!(token, Some(TokenTree::Group(g)) if g.delimiter() == delimiter)
+}
+
+fn is_word(token: Option<&TokenTree>, word: &str) -> bool {
+    matches!(token, Some(TokenTree::Ident(id)) if id == word)
+}
+
+fn is_semi(token: Option<&TokenTree>) -> bool {
+    matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ';')
+}
+
+/// Whether `tokens` contains an assignment operator (which cannot occur in specs
+/// and therefore indicates a following statement after a missing semicolon).
+fn has_assignment(tokens: &[TokenTree]) -> bool {
+    let lets = tokens.iter().filter(|token| is_word(Some(token), "let")).count();
+    let joint = |k: usize, chars: &str| {
+        matches!(tokens.get(k), Some(TokenTree::Punct(p))
+            if p.spacing() == Spacing::Joint && chars.contains(p.as_char()))
+    };
+    let assigns = (1..tokens.len()).filter(|&k| {
+        let TokenTree::Punct(p) = &tokens[k] else { return false };
+        // Adjacent punctuation can make `=` part of `<=`, `..=`, `=~=`, `=>`, etc.
+        let continues = joint(k, "=")
+            && matches!(&tokens.get(k + 1), Some(TokenTree::Punct(p)) if "=~>".contains(p.as_char()));
+        p.as_char() == '=' && !joint(k - 1, "=<>!~.") && !continues
+    });
+    assigns.count() > lets
+}
+
+/// Whether `tokens[start..end]` is a complete Verus expression (`start >= 1`).
+fn is_verus_expr(tokens: &[TokenTree], start: usize, end: usize) -> bool {
+    if has_assignment(&tokens[start..end]) {
+        return false;
+    }
+    let mut slice = tokens[start - 1..end].to_vec();
+    slice.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+    spec_expr_end(&slice, 1, ExprPart::Value) == Some(slice.len() - 1)
+}
+
+/// Length of `let ghost|tracked pat[: Type][ = expr];` including its semicolon.
+/// `let ... else { ... }` is left intact so any diverging control flow is never dropped.
+fn ghost_let_len(words: &[TokenTree]) -> Option<usize> {
+    let is_punct =
+        |k: usize, c| matches!(words.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    let mut end = prefix_end(words, 2, syn::Pat::parse_single)?;
+    if is_punct(end, ':') {
+        end = prefix_end(words, end + 1, consume_verus_spec_type)?;
+    }
+    let semi = end + words[end..].iter().position(|token| is_semi(Some(token)))?;
+    (semi == end || is_punct(end, '=') && is_verus_expr(words, end + 1, semi)).then_some(semi + 1)
+}
+
+/// Length of `assert forall|...| p [implies q] by { ... }`.
+fn assert_forall_len(words: &[TokenTree]) -> Option<usize> {
+    let positions =
+        |word: &'static str, end: usize| (2..end).filter(move |k| is_word(words.get(*k), word));
+    let by = positions("by", words.len()).find(|by| {
+        is_group(words.get(by + 1), Delimiter::Brace)
+            && (is_verus_expr(words, 1, *by)
+                || positions("implies", *by).any(|implies| {
+                    is_verus_expr(words, 1, implies) && is_verus_expr(words, implies + 1, *by)
+                }))
+    })?;
+    Some(by + 2)
+}
+
+/// Index at the end of `assert(...) by (...) requires ...` conditions.
+fn assert_requires_end(words: &[TokenTree], start: usize) -> Option<usize> {
+    let semi = words.iter().position(|token| is_semi(Some(token))).unwrap_or(words.len());
+    let mut slice = words[..semi].to_vec();
+    slice.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+    let mut next = start;
+    while next < semi && !is_group(words.get(next), Delimiter::Brace) {
+        let end = spec_expr_end(&slice, next, ExprPart::Condition)?;
+        if has_assignment(&slice[next..end]) {
+            return None;
+        }
+        if is_group(slice.get(end), Delimiter::Brace) {
+            return Some(end);
+        }
+        if is_loop_clause_token(&slice[end]) {
+            return None;
+        }
+        next = end + 1;
+    }
+    Some(next.min(semi))
+}
+
+/// Length of a Verus ghost statement (`let ghost`, `let tracked`, `assert(...)`,
+/// `assert forall`, or `assume(...)`) at `tokens[i]`, or `None` to leave intact.
+fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
+    if ctx != BraceContext::Block
+        || !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx)))
+    {
+        return None;
+    }
+    let words = &tokens[i..];
+    let at = |k: usize| words.get(k);
+    let assert = is_word(at(0), "assert");
+    let len = if is_word(at(0), "let") && (is_word(at(1), "ghost") || is_word(at(1), "tracked")) {
+        return ghost_let_len(words);
+    } else if assert && is_word(at(1), "forall") {
+        assert_forall_len(words)?
+    } else if !(assert || is_word(at(0), "assume")) || !is_group(at(1), Delimiter::Parenthesis) {
+        return None;
+    } else if assert && is_word(at(2), "by") {
+        let prover = is_group(at(3), Delimiter::Parenthesis);
+        let mut end = if prover { 4 } else { 3 };
+        if is_word(at(end), "requires") {
+            end = assert_requires_end(words, end + 1)?;
+        }
+        if is_group(at(end), Delimiter::Brace) {
+            end + 1
+        } else if prover && (is_semi(at(end)) || at(end).is_none()) {
+            end
+        } else {
+            return None;
+        }
+    } else if is_semi(at(2)) || at(2).is_none() {
+        2
+    } else {
+        return None;
+    };
+    Some(len + usize::from(is_semi(at(len))))
+}
+
 fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
     if ctx != BraceContext::Block {
         return None;
@@ -779,16 +925,7 @@ fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Op
     if id != "proof" || group.delimiter() != Delimiter::Brace {
         return None;
     }
-    let prev = i.checked_sub(1).and_then(|idx| tokens.get(idx));
-    let allowed_prev = match prev {
-        None => true,
-        Some(TokenTree::Punct(p)) => p.as_char() == ';',
-        Some(TokenTree::Group(g)) => {
-            matches!(g.delimiter(), Delimiter::Brace | Delimiter::Bracket)
-        }
-        Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
-    };
-    if !allowed_prev {
+    if !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx))) {
         return None;
     }
     // At a statement boundary Verus treats `proof {}` as a proof statement,
@@ -868,7 +1005,7 @@ fn clause_operator_len(tokens: &[TokenTree]) -> usize {
         }
         [TokenTree::Punct(first), ..] => {
             // In `i < <T>::MAX`, the first `<` is not joint so `<<` must not match.
-            let joint = first.spacing() == proc_macro2::Spacing::Joint;
+            let joint = first.spacing() == Spacing::Joint;
             let mut punct = String::new();
             for token in tokens.iter().take(4) {
                 let TokenTree::Punct(p) = token else { break };
@@ -887,20 +1024,100 @@ fn clause_operator_len(tokens: &[TokenTree]) -> usize {
 }
 
 fn clause_expr_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
+    spec_expr_end(tokens, start, ExprPart::LoopClause)
+}
+
+// Whether the trailing operand is a path, so braces can hold struct literal fields.
+fn ends_in_path(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Path(_) => true,
+        syn::Expr::Binary(binary) => ends_in_path(&binary.right),
+        syn::Expr::Reference(reference) => ends_in_path(&reference.expr),
+        syn::Expr::Unary(unary) => ends_in_path(&unary.expr),
+        syn::Expr::Closure(closure) => ends_in_path(&closure.body),
+        _ => false,
+    }
+}
+
+// Whether a brace group begins like struct fields rather than a block.
+fn holds_fields(group: &Group) -> bool {
+    let is_punct = |token: &TokenTree, c| matches!(token, TokenTree::Punct(p) if p.as_char() == c);
+    let tokens: Vec<TokenTree> = group.stream().into_iter().take(3).collect();
+    let Some((first, rest)) = tokens.split_first() else { return true };
+    if is_punct(first, '.') {
+        return true;
+    }
+    syn::parse2::<syn::Member>(first.clone().into()).is_ok()
+        && match rest {
+            [] => true,
+            [next, after @ ..] => {
+                let path = matches!(next, TokenTree::Punct(p) if p.spacing() == Spacing::Joint)
+                    && after.first().is_some_and(|token| is_punct(token, ':'));
+                is_punct(next, ',') || (is_punct(next, ':') && !path)
+            }
+        }
+}
+
+/// Context in which [`spec_expr_end`] scans a Verus specification expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExprPart {
+    /// Loop specification clause where a brace after a path opens the loop body.
+    LoopClause,
+    /// `assert(...) by (...) requires` condition where a brace opens the proof block.
+    Condition,
+    /// Complete ghost statement value where a brace after a path is a struct literal.
+    Value,
+}
+
+// Whether a bracket group holds a single Verus index expression.
+fn is_index(group: &Group) -> bool {
+    let mut tokens = vec![TokenTree::Punct(Punct::new(',', Spacing::Alone))];
+    tokens.extend(group.stream());
+    is_verus_expr(&tokens, 1, tokens.len())
+}
+
+/// Prefix that may only appear before an operand (attribute, quantifier binders,
+/// or `proof_fn` closure marker), returning the next index and placeholder tokens.
+fn operand_prefix(tokens: &[TokenTree], i: usize) -> Option<(usize, TokenStream)> {
+    let is_punct =
+        |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    if is_punct(i, '#') {
+        let group = i + 1 + usize::from(is_punct(i + 1, '!'));
+        let complete = matches!(tokens.get(group), Some(TokenTree::Group(_)));
+        return Some((if complete { group + 1 } else { tokens.len() }, TokenStream::new()));
+    }
+    let TokenTree::Ident(id) = &tokens[i] else { return None };
+    if !is_punct(i + 1, '|') || is_punct(i - 1, '.') {
+        return None;
+    }
+    match id.to_string().as_str() {
+        "forall" | "choose" | "exists" => {
+            let close = (i + 2..tokens.len()).find(|k| is_punct(*k, '|'));
+            Some((close.map_or(tokens.len(), |close| close + 1), quote!(||)))
+        }
+        "proof_fn" => Some((i + 1, TokenStream::new())),
+        _ => None,
+    }
+}
+
+fn spec_expr_end(tokens: &[TokenTree], start: usize, part: ExprPart) -> Option<usize> {
     let mut i = start;
     let mut operand = TokenStream::new();
     while let Some(token) = tokens.get(i) {
-        // Parse quantifiers as closures, skipping parameter types which may use
-        // Verus-only types like `spec_fn`. After `.`, the same identifier is a field.
-        if matches!(token, TokenTree::Ident(id) if matches!(id.to_string().as_str(), "forall" | "choose" | "exists"))
-            && matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '|')
-            && !matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '.')
+        if let Some((end, seen)) = operand_prefix(tokens, i) {
+            if expr_remainder(operand.clone()) == Some(0) {
+                return None;
+            }
+            operand.extend(seen);
+            i = end;
+            continue;
+        }
+        if part == ExprPart::Value
+            && unwrap_brace_group(token).is_some_and(|group| holds_fields(&group))
+            && syn::parse2(operand.clone()).is_ok_and(|operand| ends_in_path(&operand))
         {
-            let params = &tokens[i + 2..];
-            i += 3 + params
-                .iter()
-                .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == '|'))?;
-            operand.extend(quote!(||));
+            operand.extend(quote!(()));
+            i += 1;
             continue;
         }
         let op = clause_operator_len(&tokens[i..]);
@@ -920,11 +1137,21 @@ fn clause_expr_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
             }
             i += op;
             operand = TokenStream::new();
-            if matches!(token, TokenTree::Ident(id) if id == "matches") {
-                // Consume the whole pattern, including struct patterns like `E::V {}`.
-                i = prefix_end(tokens, i, syn::Pat::parse_single)?;
-                operand.extend(quote!(()));
+            i = match &tokens[i - 1] {
+                TokenTree::Ident(id) if id == "matches" => {
+                    prefix_end(tokens, i, syn::Pat::parse_single)?
+                }
+                TokenTree::Ident(id) if id == "is" || id == "isnt" => {
+                    prefix_end(tokens, i, <syn::Ident as syn::parse::Parse>::parse)?
+                }
+                _ => continue,
+            };
+            if is_group(tokens.get(i), Delimiter::Parenthesis)
+                || is_group(tokens.get(i), Delimiter::Bracket)
+            {
+                return None;
             }
+            operand.extend(quote!(()));
             continue;
         }
         match token {
@@ -953,20 +1180,17 @@ fn clause_expr_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
                 operand.extend(quote!(()));
             }
             TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
+                // After a complete operand, a bracket group must be a single index expression.
+                if part != ExprPart::LoopClause
+                    && expr_remainder(operand.clone()) == Some(0)
+                    && !is_index(g)
+                {
+                    return None;
+                }
                 operand.extend(quote!([0]));
             }
             // Model Verus postfix `@` view as postfix `?` for expression-end detection.
             TokenTree::Punct(p) if p.as_char() == '@' => operand.extend(quote!(?)),
-            // Skip attributes like `#[trigger]` or `#![auto]` attached to operands.
-            TokenTree::Punct(p) if p.as_char() == '#' => {
-                i += 1;
-                if matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == '!') {
-                    i += 1;
-                }
-                if !matches!(tokens.get(i), Some(TokenTree::Group(_))) {
-                    return None;
-                }
-            }
             _ => operand.extend([skeletonize_token(token)]),
         }
         i += 1;
@@ -1197,7 +1421,9 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
             i += mac_len;
             continue;
         }
-        if let Some(proof_len) = is_verus_proof_block(&tokens, i, ctx) {
+        let ghost_len =
+            is_verus_proof_block(&tokens, i, ctx).or_else(|| ghost_statement_len(&tokens, i, ctx));
+        if let Some(proof_len) = ghost_len {
             pop_trailing_outer_attrs(&mut out);
             erased_proof = true;
             i += proof_len;
@@ -2795,6 +3021,172 @@ mod tests {
                 }
             }
             super::super::assert_clause_boundaries(&quote!(valid));
+        }
+
+        fn plain_body(body: &proc_macro2::TokenStream) -> String {
+            let expanded = expand(&quote!(fn f() { #body })).unwrap().to_string();
+            let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+            plain.trim().to_owned()
+        }
+
+        fn kept(body: &proc_macro2::TokenStream) -> String {
+            quote!(::verin::__verin_if_not_verus! { fn f() { #body } }).to_string()
+        }
+
+        #[test]
+        fn erases_ghost_statements() {
+            for statement in [
+                quote!(let ghost before = x;),
+                quote!(let ghost mut before: int = 0;),
+                quote!(let ghost (a, _) = if let Some(y) = x { y } else { (0, 1) };),
+                quote!(let ghost big = x > 0 && let Some(_) = y;),
+                quote!(let tracked token = make();),
+                quote!(let ghost &before = value;),
+                quote!(let ghost S { a, .. } = s;),
+                quote!(let ghost late: Seq<spec_fn(int) -> int>;),
+                quote!(let ghost a = f as spec_fn(int) -> int;),
+                quote!(let ghost s: S<u8> = S::<u8> { a: 1, ..old };),
+                quote!(let ghost all = forall|i: int| p(i) ==> q(i)@;),
+                quote!(let ghost f = |x: int| x + 1;),
+                quote!(let ghost a = { x };),
+                quote!(let ghost a = b == S { c, d: 1 };),
+                quote!(let ghost a = &S {};),
+                quote!(let ghost a = S { x: ::core::u8::MAX };),
+                "let ghost a = S { x:-1 };".parse().unwrap(),
+                quote!(let ghost a = !S { b }.valid();),
+                quote!(let ghost a = b + S { ..c };),
+                quote!(let ghost a = S { b };),
+                quote!(let ghost a = v@;),
+                quote!(let ghost a = 0..=n;),
+                quote!(let ghost a = x isnt Some || x.forall | b;),
+                quote!(let ghost a = x is Some && y matches Some(b) ==> b is None;),
+                quote!(let ghost a = v[0] == [b, c][1];),
+                quote!(let ghost a = v[pick::<A, B>()][b..];),
+                quote!(let ghost a = b <= c && d != e;),
+                "let ghost a = b<=-c && d==-e && f=~=g ==>h;".parse().unwrap(),
+                quote!(let tracked f = proof_fn |x: int| { assert(x == x); };),
+                quote!(#[allow(unused)] let ghost before = x;),
+                quote!(assert(x == x);),
+                "assume(x == x);".parse().unwrap(),
+                quote!(assert(x ==> x) by { lemma(x); }),
+                quote!(assert(x ==> x) by { lemma(x); };),
+                quote!(assert(x & 1 <= 1) by (bit_vector);),
+                quote!(assert(x * y >= 0) by (nonlinear_arith) requires x >= 0, y >= 0;),
+                quote!(assert(x * y >= 0) by (nonlinear_arith) requires x >= 0 { lemma(x); }),
+                quote!(assert(x) by requires x {}),
+                quote!(assert(x) by (nonlinear_arith) requires x, { lemma(x); }),
+                quote!(assert(x) by (nonlinear_arith) requires if b { x } else { true } {}),
+                quote!(assert forall|i: int| #[trigger] p(i) implies q(i) by { lemma(i); }),
+                quote!(assert forall|i: int| p(i) by { lemma(i); };),
+                quote!(assert forall|by: int| by == by by {}),
+                quote!(assert forall|implies: int| implies == 1 implies q(implies) by {}),
+                quote!(assert forall|i: int| #![auto] p(S { i }) by {}),
+                quote!(assert forall|i: int| S { x: i }.valid() by {}),
+            ] {
+                assert_eq!(plain_body(&quote!(g(); #statement h())), kept(&quote!(g(); h())));
+                assert_eq!(plain_body(&statement), kept(&quote!()));
+                assert_eq!(
+                    plain_body(&quote!(loop { #statement if b { #statement } })),
+                    kept(&quote!(loop {
+                        if b {}
+                    }))
+                );
+            }
+            for last in [
+                quote!(assert(x)),
+                "assume(x)".parse().unwrap(),
+                quote!(assert(x == y) by (bit_vector)),
+                quote!(assert(x) by (nonlinear_arith) requires y),
+            ] {
+                assert_eq!(plain_body(&quote!(g(); #last)), kept(&quote!(g();)));
+            }
+        }
+
+        #[test]
+        fn finds_loop_bodies_before_ghost_statements() {
+            for next in [
+                quote!(let ghost after = i;),
+                quote!(assert(i == 10) by {}),
+                quote!(proof { p(); }),
+            ] {
+                for clauses in [
+                    quote!(invariant i <= 10, decreases 10 - i,),
+                    quote!(invariant i <= 10),
+                    quote!(invariant),
+                ] {
+                    assert_eq!(
+                        plain_body(&quote!(while i < 10 #clauses { i += 1; } #next g();)),
+                        kept(&quote!(while i < 10 { i += 1; } g();))
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn keeps_statements_that_are_not_ghost() {
+            for body in [
+                quote!(let ghost = 1; let tracked: u8 = 2; f(ghost, tracked)),
+                quote!(assert!(x); debug_assert!(y);),
+                "s.assert(x); m::assume(x); let a = assert; let b = s.assume;".parse().unwrap(),
+                quote!(let ghost a = x let b = g();),
+                quote!(let ghost a = x g();),
+                quote!(let ghost a = x s.b = 1;),
+                quote!(let ghost a = if b { x } else { y } g();),
+                quote!(let ghost a = S { b } g();),
+                quote!(let ghost a: u8 g();),
+                quote!(let ghost a = v@ { v.push(1); };),
+                quote!(let ghost a = v { v.push(1); };),
+                quote!(let ghost a = *x *x = 7;),
+                quote!(let ghost a: = 1;),
+                quote!(let ghost a = x [b, c].into_iter().for_each(g);),
+                quote!(let ghost a = x [0u8; 32].hash(h);),
+                quote!(let ghost a = x is Some (s.f)();),
+                quote!(let ghost a = x is(b, c);),
+                quote!(let ghost a = !x { v.push(1); };),
+                quote!(let ghost a = x as int (g(), h());),
+                quote!(let ghost a = x as int [g()];),
+                quote!(let ghost a: int (g());),
+                quote!(let ghost a = x is m::g();),
+                quote!(let ghost a = x !is Some (s.f)();),
+                quote!(let ghost a = x #[allow(unused)] (s.f)();),
+                "let ghost a = x # g();".parse().unwrap(),
+                quote!(let ghost a = x forall|i| (i);),
+                quote!(let ghost a = forall|i;),
+                quote!(let ghost a = x proof_fn|i| g();),
+                quote!(let ghost a = x isnt Some [b].len();),
+                quote!(let ghost a = x matches Some(_) (s.f)();),
+                quote!(let tracked f = proof_fn.x g();),
+                quote!(let ghost a = x [g(),].into_iter().for_each(h);),
+                quote!(assert(x) by (nonlinear_arith) requires y [g(), h()].len();),
+                quote!(assert(x) by (nonlinear_arith) requires y *x = 7;),
+                quote!(let ghost a = x { return };),
+                quote!(let tracked f = proof_fn x;),
+                quote!(let ghost a = *x *x += 7;),
+                quote!(let ghost a = *x *x=-7;),
+                quote!(let ghost a = *x *x-=-7;),
+                quote!(let ghost a = v { m::push(1); };),
+                quote!(let ghost a = v { (1, 2) };),
+                quote!(let ghost a = v@ { b };),
+                quote!(let ghost Some(a) = b else { return; };),
+                quote!(let ghost a = x),
+                quote!(let ghost;),
+                quote!(assert(x) g();),
+                quote!(assert(x) by g();),
+                quote!(assert(x) by (bit_vector) g();),
+                quote!(assert(x) by (nonlinear_arith) requires y g();),
+                quote!(assert(x) by (nonlinear_arith) requires y invariant(z);),
+                quote!(assert(x) by (nonlinear_arith) requires y, ensures z;),
+                quote!(assert(x) by requires y;),
+                quote!(assert forall|i: int| p(i); let by = { g() };),
+                quote!(assert forall|i: int| p(i) by g();),
+                quote!(assert forall|i: int| p(i); { g() }),
+                quote!(assert forall|i: int| p(i); h(); by { g() }),
+                "assume(x) by { g() }".parse().unwrap(),
+                quote!(assert forall|i: int| p(i)),
+                "assume x;".parse().unwrap(),
+            ] {
+                assert_eq!(plain_body(&body), kept(&body));
+            }
         }
 
         #[test]

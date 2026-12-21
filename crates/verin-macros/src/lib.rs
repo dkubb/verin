@@ -123,6 +123,14 @@ pub fn derive_value(input: TokenStream) -> TokenStream {
 /// verify under `cargo verus verify` and compile cleanly under plain `cargo`
 /// with zero Verus dependency and zero runtime overhead.
 ///
+/// Plain `cargo` also erases the statements `let ghost ..;`, `let tracked ..;`,
+/// `assert(..);` (including `by`), `assert forall .. by { .. }`, and
+/// `assume(..);`. Because Verus gives unqualified `assert(..)` and `assume(..)`
+/// proof semantics, call any local function of those names via a path such as
+/// `self::assert(..)`. Place other ghost calls (such as `reveal(f)`) inside
+/// `proof { ... }`. This macro does not define `Ghost` or `Tracked` in plain
+/// Rust, and leaves rare forms such as `let ghost .. else { .. }` intact.
+///
 /// In a block, `proof {}` starts a proof statement even at the end of the
 /// block or before an array (for example, `proof {} [7].len()` evaluates to
 /// `1`). In expression position, `(proof {})` evaluates to `()`. To construct

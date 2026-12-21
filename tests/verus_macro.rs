@@ -13,6 +13,34 @@ pub struct DiscountRate(u8);
 pub struct LedgerBucket(usize);
 
 verin::verus! {
+    fn ghost_statements(start: u8) -> (out: u8)
+        requires
+            start < 255,
+        ensures
+            out == start + 1,
+    {
+        let mut next = start;
+        let ghost before = next;
+        let tracked _token = ();
+        next += 1;
+        assert(next == before + 1);
+        assert(next > before) by {
+            assert(before < before + 1);
+        }
+        let mut steps: u8 = 0;
+        while steps < 2
+            invariant
+                steps <= 2,
+                next == before + 1,
+            decreases 2 - steps,
+        {
+            let ghost seen = steps;
+            steps += 1;
+            assert(steps == seen + 1);
+        }
+        next
+    }
+
     fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
         ensures
             out <= price_cents,
@@ -2298,4 +2326,9 @@ mod empty_proof_positions {
         grouped();
         assert_eq!(values(), ([7].len(), 7, [pick::<u8, u16>()].len(), proof {}[7][0]));
     }
+}
+
+#[test]
+fn erases_ghost_statements_in_body() {
+    assert_eq!([0, 7, 254].map(ghost_statements), [1, 8, 255]);
 }

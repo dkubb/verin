@@ -233,7 +233,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `struct`s, `enum`s, `const`s, or `ghost struct`s with
     `verin::verus! { ... }` (including `while` / `for` / `loop` specification
     clauses `invariant`, `ensures`, and `decreases`). Under plain `cargo`,
-    specs, loop clauses, ghost structs, and `proof { ... }` blocks are stripped.
+    specs, loop clauses, ghost structs, `proof { ... }` blocks, and the
+    statements `let ghost`, `let tracked`, `assert(...)`, and `assume(...)`
+    are stripped.
     Without the `verus` feature, `verin` pulls zero `vstd` dependency. Under
     `cargo verus verify` (with `features = ["verus"]`), Verus-eligible
     `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`, plus

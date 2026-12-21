@@ -448,6 +448,35 @@ verin::verus! {
         status.verus_index()
     }
 
+    /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
+    pub fn ghost_statements(start: u8) -> (out: u8)
+        requires
+            start < 255,
+        ensures
+            out == start + 1,
+    {
+        let mut next = start;
+        let ghost before = next;
+        let tracked _token = ();
+        next += 1;
+        assert(next == before + 1);
+        assert(next > before) by {
+            assert(before < before + 1);
+        }
+        let mut steps: u8 = 0;
+        while steps < 2
+            invariant
+                steps <= 2,
+                next == before + 1,
+            decreases 2 - steps,
+        {
+            let ghost seen = steps;
+            steps += 1;
+            assert(steps == seen + 1);
+        }
+        next
+    }
+
     /// Downstream proof matching `examples/16_verus_ledger_proof.rs`:
     /// Z3 proves `discount <= price_cents` and zero underflow with ZERO `requires`.
     pub fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
