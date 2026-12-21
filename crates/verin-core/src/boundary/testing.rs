@@ -1558,14 +1558,18 @@ pub fn date_range_strategy(min_days: i32, max_days: i32) -> BoxedStrategy<chrono
     let near_hi = hi.saturating_sub(1).max(lo);
     let local_lo_hi = lo.saturating_add(36_500).min(hi);
     let local_hi_lo = hi.saturating_sub(36_500).max(lo);
-    proptest::prop_oneof![
+    let starts = proptest::prop_oneof![
         2 => proptest::sample::select(alloc::vec![lo, hi, mid, near_lo, near_hi]),
         2 => lo..=local_lo_hi,
         2 => local_hi_lo..=hi,
         4 => lo..=hi,
-    ]
-    .prop_filter_map("admissible NaiveDate", NaiveDate::from_num_days_from_ce_opt)
-    .boxed()
+    ];
+    let nearest = i128::from(0.clamp(lo, hi));
+    ints_in_order(starts.prop_map(i128::from), move |_| nearest)
+        .prop_filter_map("admissible NaiveDate", |days| {
+            i32::try_from(days).ok().and_then(NaiveDate::from_num_days_from_ce_opt)
+        })
+        .boxed()
 }
 
 /// Constructive `proptest` strategy for RFC 9562 versioned UUID [`DomainType`]s
@@ -7123,6 +7127,7 @@ mod tests {
         use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::date_range_strategy;
+        use super::super::test_support::{first_moved_start, lost_minima};
         use crate::boundary::date::ymd_to_ce_days;
 
         #[test]
@@ -7197,6 +7202,59 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+
+        #[test]
+        fn shrink_reaches_day_nearest_zero() {
+            for (lo, hi, expected) in [(1, 3, 1), (-8, -5, -5)] {
+                let returned = super::super::test_support::returned_failures(
+                    &date_range_strategy(lo, hi),
+                    Datelike::num_days_from_ce,
+                    |_| false,
+                );
+                assert_eq!(returned, [expected]);
+            }
+        }
+
+        #[test]
+        fn shrink_keeps_earliest_failure_seen() {
+            let strategy = date_range_strategy(1, 3);
+
+            let lost = lost_minima(
+                &strategy,
+                |date| usize::try_from(date.num_days_from_ce()).unwrap(),
+                |day| day == 3,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn shrink_across_day_zero_keeps_failure_seen_nearest_zero() {
+            let strategy = date_range_strategy(-3, 2);
+
+            let lost = lost_minima(
+                &strategy,
+                |date| usize::try_from(date.num_days_from_ce().unsigned_abs()).unwrap(),
+                |distance| distance == 2,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn starts_keep_their_weights() {
+            let days = date_range_strategy(1, 100_000).prop_map(|date| date.num_days_from_ce());
+            let weighted = proptest::prop_oneof![
+                2 => proptest::sample::select(alloc::vec![1, 100_000, 50_000, 2, 99_999]),
+                2 => 1..=36_501,
+                2 => 63_500..=100_000,
+                4 => 1..=100_000,
+            ];
+
+            let moved = first_moved_start(&days, &weighted);
+
+            assert_eq!(moved, None);
         }
     }
 
@@ -10829,6 +10887,7 @@ mod proptests {
         use proptest::test_runner::{Config, TestRunner};
 
         use super::super::date_range_strategy;
+        use super::super::test_support::{check, witnessed_minimum};
         use crate::boundary::date::ymd_to_ce_days;
 
         proptest! {
@@ -10865,6 +10924,43 @@ mod proptests {
                 let reason = inverted.new_tree(&mut runner).err().unwrap();
                 prop_assert_eq!(reason.message(), "empty NaiveDate interval");
             }
+        }
+
+        #[test]
+        fn shrink_reaches_day_nearest_zero_when_every_day_fails() {
+            check(&any::<u64>(), |seed| {
+                for (lo, hi, expected) in [(1, 3, 1), (-8, -5, -5), (-3, 2, 0)] {
+                    let strategy = date_range_strategy(lo, hi);
+                    let (_, returned) = super::super::test_support::failures(
+                        seed,
+                        &strategy,
+                        Datelike::num_days_from_ce,
+                        |_| false,
+                    );
+                    prop_assert_eq!(returned, expected);
+                }
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn shrink_never_loses_failure_seen_nearest_day_zero() {
+            let inputs = (any::<u64>(), -9_i32..=5, 1_i32..=9, any::<u16>());
+            check(&inputs, |(seed, lo, extra, passing)| {
+                let hi = lo + extra;
+                let strategy = date_range_strategy(lo, hi);
+                let least = usize::try_from(0.clamp(lo, hi).unsigned_abs()).unwrap();
+
+                let lost = witnessed_minimum(
+                    seed,
+                    &strategy,
+                    |date| usize::try_from(date.num_days_from_ce().unsigned_abs()).unwrap(),
+                    |distance| distance != least && passing >> distance & 1 == 1,
+                );
+
+                prop_assert_eq!(lost, None);
+                Ok(())
+            });
         }
     }
 
