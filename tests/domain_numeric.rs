@@ -1161,3 +1161,58 @@ mod typed_constants {
         }
     }
 }
+
+mod hash {
+    use std::hash::{Hash, Hasher};
+    use verin::{AtLeast, Refined};
+
+    #[derive(Default)]
+    struct Recorder(Vec<Vec<u8>>);
+
+    impl Hasher for Recorder {
+        fn finish(&self) -> u64 {
+            0
+        }
+
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.push(bytes.to_vec());
+        }
+    }
+
+    fn writes(value: &impl Hash) -> Vec<Vec<u8>> {
+        let mut recorder = Recorder::default();
+        value.hash(&mut recorder);
+        recorder.0
+    }
+
+    fn runner() -> proptest::test_runner::TestRunner {
+        use proptest::test_runner::{Config, TestRunner};
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+    }
+
+    fn refined(value: u8) {
+        let wrapped = Refined::<u8, AtLeast<0>>::try_new(value).unwrap();
+        assert_eq!(writes(&wrapped), writes(&value));
+    }
+
+    #[test]
+    fn refined_hashes_only_the_value() {
+        refined(17);
+    }
+
+    #[test]
+    fn refined_matches_raw_hash_input() {
+        runner()
+            .run(&(0..=u8::MAX), |value| {
+                refined(value);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
