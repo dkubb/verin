@@ -1313,6 +1313,11 @@ impl Schema {
     }
 
     /// Denotation oracle for finite float schemas.
+    ///
+    /// For `Float32Interval` this checks numeric bounds only. For example,
+    /// `0.1_f64` lies in `[0, 1]`, but no `f32` equals it. Mixed intersections
+    /// retain only representable values, so test their membership law with
+    /// values widened from `f32`.
     #[must_use]
     pub fn denotes_f64(&self, value: f64) -> bool {
         value.is_finite()
@@ -2043,6 +2048,26 @@ impl<T: ?Sized, L: PredicateSchema<T>, R: PredicateSchema<T>> PredicateSchema<T>
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod check {
+        use crate::{FloatInRange, Predicate, PredicateSchema, Schema};
+
+        #[test]
+        fn excludes_outward_neighbors_of_seven_and_eight_tenths() {
+            type Range = FloatInRange<7, 10, 8, 10>;
+            let min = 0.7_f32.next_up();
+            let max = 0.8_f32.next_down();
+            assert_eq!(
+                <Range as PredicateSchema<f32>>::schema(),
+                Schema::Float32Interval { min, max }
+            );
+            for (x, inside) in
+                [(min.next_down(), false), (min, true), (max, true), (max.next_up(), false)]
+            {
+                assert_eq!(Range::check(&x).is_ok(), inside);
+            }
+        }
+    }
+
     mod min_opt {
         use super::super::min_opt;
 
@@ -2257,6 +2282,38 @@ mod tests {
             use alloc::vec;
 
             use super::super::super::{CharSet, Schema};
+
+            #[test]
+            fn mixed_intersection_retains_only_representable_points() {
+                let unit = Schema::Float32Interval { min: 0.0, max: 1.0 };
+                for x in [0.1, 0.7, 1e-46] {
+                    let point = Schema::FloatInterval { min: x, max: x };
+                    assert!(unit.denotes_f64(x));
+                    assert!(point.denotes_f64(x));
+                    assert_eq!(unit.intersect(&point), Schema::Empty);
+                    assert_eq!(point.intersect(&unit), Schema::Empty);
+                }
+                for x in [0.5_f32, f32::from_bits(1)] {
+                    let point = Schema::FloatInterval { min: x.into(), max: x.into() };
+                    let expected = Schema::Float32Interval { min: x, max: x };
+                    assert_eq!(unit.intersect(&point), expected);
+                    assert_eq!(point.intersect(&unit), expected);
+                }
+                let raw = Schema::FloatInterval { min: 0.7, max: 0.8 };
+                let expected =
+                    Schema::Float32Interval { min: 0.7_f32.next_up(), max: 0.8_f32.next_down() };
+                assert_eq!(unit.intersect(&raw), expected);
+                assert_eq!(raw.intersect(&unit), expected);
+            }
+
+            #[test]
+            fn clips_unbounded_intersections_to_finite_values() {
+                let all = Schema::Float32Interval { min: f32::NEG_INFINITY, max: f32::INFINITY };
+                assert_eq!(
+                    all.intersect(&all),
+                    Schema::Float32Interval { min: f32::MIN, max: f32::MAX }
+                );
+            }
 
             fn mk_str(
                 min_chars: usize,
@@ -3987,6 +4044,44 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
+    mod check {
+        use crate::{FloatInRange, Predicate, PredicateSchema};
+
+        #[test]
+        fn compares_signed_fractions_before_rounding() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(
+                &(0_usize..4, 0_u32..=48, proptest::arbitrary::any::<bool>()),
+                |(limit, offset, negative)| {
+                    fn accepts<P: Predicate<f32> + PredicateSchema<f32>>(x: f32) -> (bool, bool) {
+                        (P::check(&x).is_ok(), P::schema().denotes_f64(x.into()))
+                    }
+                    type Check = fn(f32) -> (bool, bool);
+                    let (above, below, accepts) = [
+                        (8.0_f32, 10.0_f32, accepts::<FloatInRange<-8, 10, 8, 10>> as Check),
+                        (7.0, 9.0, accepts::<FloatInRange<-7, 9, 7, 9>>),
+                        (1.0, 3.0, accepts::<FloatInRange<-1, 3, 1, 3>>),
+                        (22.0, 7.0, accepts::<FloatInRange<-22, 7, 22, 7>>),
+                    ][limit];
+                    let magnitude = f32::from_bits((above / below).to_bits() - 24 + offset);
+                    let x = if negative { -magnitude } else { magnitude };
+                    // Both products are exact in f64.
+                    let expected = f64::from(magnitude) * f64::from(below) <= f64::from(above);
+                    assert_eq!(accepts(x), (expected, expected));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+    }
+
     mod min_opt {
         use super::super::min_opt;
 
@@ -4323,6 +4418,51 @@ mod proptests {
             use alloc::vec;
 
             use super::super::super::{CharSet, Schema};
+
+            #[test]
+            fn matches_direct_containment_between_adjacent_floats() {
+                use proptest::test_runner::{Config, TestRunner};
+                TestRunner::new(Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(i16::MIN..=i16::MAX, -3_i32..=3, -3_i32..=3), |(n, a, b)| {
+                    use crate::FloatCarrier;
+                    let x = f32::from(n);
+                    let points = [x.next_down(), x, x.next_up()];
+                    let narrow = Schema::Float32Interval { min: points[0], max: points[2] };
+                    let center = f64::from(x);
+                    let cut = |offset: i32| {
+                        let neighbor = if offset < 0 { points[0] } else { points[2] };
+                        center + (f64::from(neighbor) - center) * f64::from(offset.abs()) / 4.0
+                    };
+                    let lo = cut(a.min(b));
+                    let hi = cut(a.max(b));
+                    let wide = Schema::FloatInterval { min: lo, max: hi };
+                    let common = narrow.intersect(&wide);
+                    assert_eq!(common, wide.intersect(&narrow));
+                    let bounds = f32::clamp_range_inward(lo, hi);
+                    let inside =
+                        points.map(f64::from).into_iter().filter(|y| (lo..=hi).contains(y));
+                    let ends = inside.fold(None, |ends: Option<(f64, f64)>, y| {
+                        Some((ends.map_or(y, |(first, _)| first), y))
+                    });
+                    assert_eq!(Some(bounds).filter(|(min, max)| min <= max), ends);
+                    for point in points {
+                        let y = f64::from(point);
+                        let expected = (lo..=hi).contains(&y);
+                        assert_eq!(common.denotes_f64(y), expected);
+                        assert_eq!((bounds.0..=bounds.1).contains(&y), expected);
+                    }
+                    assert_eq!(bounds.0 > bounds.1, !wide.denotes_f64(center));
+                    assert_eq!(common == Schema::Empty, !wide.denotes_f64(center));
+                    Ok(())
+                })
+                .unwrap();
+            }
 
             proptest::proptest! {
                 #![proptest_config(proptest::test_runner::Config {

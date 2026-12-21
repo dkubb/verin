@@ -2712,6 +2712,18 @@ mod tests {
         use crate::algebra::Schema;
 
         #[test]
+        fn rounds_before_projecting_and_keeps_exact_lower_limit() {
+            let raw = Schema::FloatInterval { min: 0.7, max: 0.8 };
+            let rounded =
+                Schema::Float32Interval { min: 0.7_f32.next_up(), max: 0.8_f32.next_down() };
+            assert_eq!(float_domain_schemars::<f32>(&raw), crate::schema_to_schemars(&rounded));
+            let point = Schema::Float32Interval { min: 0.7, max: 0.7 };
+            let json = Value::from(crate::schema_to_schemars(&point));
+            assert_eq!(json["minimum"].as_f64(), Some(f64::from(0.7_f32)));
+            assert_eq!(json["maximum"].as_f64(), Some(0.7));
+        }
+
+        #[test]
         fn widens_f32_endpoints_to_include_ryu_wire_values_and_delegates_f64_and_non_float() {
             // Ratio 0.1..=1.0 on f32: minimum must admit JSON 0.1 (serialized 0.1_f32).
             let ratio_schema = Schema::FloatInterval { min: f64::from(0.1_f32), max: 1.0 };
@@ -6094,6 +6106,46 @@ mod proptests {
 
         use super::super::float_domain_schemars;
         use crate::algebra::Schema;
+
+        #[test]
+        fn admits_both_wire_and_widened_values_in_single_point_windows() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 256,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(0x3f00_0000_u32..0x4000_0000), |bits| {
+                let x = f32::from_bits(bits);
+                let y = f64::from(x);
+                let raw = Schema::FloatInterval {
+                    min: f64::from(x.next_down()).next_up(),
+                    max: f64::from(x.next_up()).next_down(),
+                };
+                let point = Schema::Float32Interval { min: x, max: x };
+                let schema = crate::schema_to_schemars(&point);
+                assert_eq!(float_domain_schemars::<f32>(&raw), schema);
+                let gap = Schema::FloatInterval {
+                    min: y.next_up(),
+                    max: f64::from(x.next_up()).next_down(),
+                };
+                let gap = Value::from(float_domain_schemars::<f32>(&gap));
+                assert!(gap["minimum"].as_f64().unwrap() > gap["maximum"].as_f64().unwrap());
+                let json = Value::from(schema);
+                let wire =
+                    serde_json::from_str::<f64>(&serde_json::to_string(&x).unwrap()).unwrap();
+                let bounds = json["minimum"].as_f64().unwrap()..=json["maximum"].as_f64().unwrap();
+                for value in [y, wire] {
+                    assert!(bounds.contains(&value));
+                }
+                assert!(!bounds.contains(&f64::from(x.next_down())));
+                assert!(!bounds.contains(&f64::from(x.next_up())));
+                Ok(())
+            })
+            .unwrap();
+        }
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {

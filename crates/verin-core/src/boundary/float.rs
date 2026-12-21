@@ -802,6 +802,18 @@ impl<
 }
 
 /// Predicate requiring a finite float in `[MIN_NUM / MIN_DEN, MAX_NUM / MAX_DEN]`.
+///
+/// Both endpoints can round to the same nearest `f32` outside the interval.
+///
+/// ```compile_fail,E0080
+/// use verin_core::{FloatCarrierRangeGate, Gate};
+/// const _: () = FloatCarrierRangeGate::<f32, 100_000_001, 100_000_000, 100_000_002, 100_000_000>::VALID;
+/// ```
+///
+/// ```compile_fail,E0080
+/// use verin_core::{FloatCarrierRangeGate, Gate};
+/// const _: () = FloatCarrierRangeGate::<f32, 1, 10, 1, 10>::VALID;
+/// ```
 pub struct FloatInRange<
     const MIN_NUM: i64,
     const MIN_DEN: u64,
@@ -844,6 +856,25 @@ impl<
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod clamp_range_inward {
+        use crate::{FloatCarrier, FloatCarrierRangeGate, force_gate};
+
+        #[test]
+        fn excludes_nearest_value_outside_a_singleton() {
+            force_gate::<FloatCarrierRangeGate<f64, 1, 10, 1, 10>>();
+            force_gate::<
+                FloatCarrierRangeGate<f64, 100_000_001, 100_000_000, 100_000_002, 100_000_000>,
+            >();
+            force_gate::<FloatCarrierRangeGate<f32, 1, 2, 1, 2>>();
+            let above = 0.1_f32;
+            assert_eq!(
+                f32::clamp_range_inward(0.1, 0.1),
+                (f64::from(above), f64::from(above.next_down()))
+            );
+            assert_eq!(f64::clamp_range_inward(0.1, 0.1), (0.1, 0.1));
+        }
+    }
+
     mod reduce_decimal_to_rational {
         use crate::boundary::float::{DecimalRationalError, reduce_decimal_to_rational};
         use crate::kernel::Refined;
