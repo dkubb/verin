@@ -2663,9 +2663,7 @@ where
 
     fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
         proptest::collection::vec(proptest::arbitrary::any::<V>(), K::COUNT..=K::COUNT)
-            .prop_filter_map("admissible total map", |vals| {
-                Self::try_new(K::members().iter().copied().zip(vals)).ok()
-            })
+            .prop_map(Self::from_ordered_values)
             .boxed()
     }
 }
@@ -3810,6 +3808,63 @@ mod test_support {
                 keys.keys().map(|k| k.as_inner().as_str()).collect::<BTreeSet<_>>(),
                 BTreeSet::from(["é", "Ω", "ü", "λ", "ñ"])
             );
+        }
+
+        pub fn ordered_slots(seed: u64) {
+            extern crate std;
+            use crate::{ClosedSet, TotalMap, Value};
+            use core::cell::Cell;
+
+            std::thread_local! { static CALLS: Cell<usize> = const { Cell::new(0) }; }
+
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            enum Key {
+                A,
+                B,
+                C,
+            }
+            impl Value for Key {}
+            fn check(tree: &impl ValueTree<Value = TotalMap<Key, u16>>, expected: &[u16]) {
+                let map = tree.current();
+                assert_eq!(CALLS.take(), 0);
+                assert_eq!(tree.current(), map);
+                assert_eq!(CALLS.take(), 0);
+                assert_eq!(
+                    Key::members().iter().map(|&key| map[key]).collect::<Vec<_>>(),
+                    expected
+                );
+                CALLS.set(0);
+            }
+            impl ClosedSet for Key {
+                const COUNT: usize = 3;
+                fn members() -> &'static [Self] {
+                    &[Self::A, Self::B, Self::C]
+                }
+                fn index(self) -> usize {
+                    CALLS.set(CALLS.get() + 1);
+                    self as usize
+                }
+                fn as_str(self) -> &'static str {
+                    ["a", "b", "c"][self as usize]
+                }
+            }
+
+            assert_eq!(Key::A.as_str(), "a");
+            let mut r = runner(seed);
+            let mut control = r.clone();
+            let mut values =
+                proptest::collection::vec(any::<u16>(), 3..=3).new_tree(&mut control).unwrap();
+            CALLS.set(0);
+            let mut tree = any::<TotalMap<Key, u16>>().new_tree(&mut r).unwrap();
+            assert_eq!(CALLS.take(), 0);
+            check(&tree, &values.current());
+            assert_eq!(tree.simplify(), values.simplify());
+            check(&tree, &values.current());
+            while values.complicate() {
+                assert!(tree.complicate());
+                check(&tree, &values.current());
+            }
+            assert!(!tree.complicate());
         }
 
         pub fn placements(seed: u64) {
@@ -10730,6 +10785,11 @@ mod tests {
     mod total_map {
         pub mod arbitrary {
             pub mod arbitrary_with {
+                #[test]
+                fn samples_ordered_slots() {
+                    super::super::super::super::test_support::sampling::ordered_slots(818_491);
+                }
+
                 use proptest::arbitrary::Arbitrary;
                 use proptest::test_runner::{Config, TestRunner};
 
@@ -14513,6 +14573,12 @@ mod proptests {
     mod total_map {
         pub mod arbitrary {
             pub mod arbitrary_with {
+                #[test]
+                fn samples_ordered_slots() {
+                    use super::super::super::super::test_support::sampling;
+                    sampling::vary(sampling::ordered_slots);
+                }
+
                 use proptest::prelude::*;
 
                 use super::super::super::super::test_support::TestTier;

@@ -86,6 +86,13 @@ impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {}
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V> TotalMap<K, V> {
+    /// Fixed-size generation already produces one value per declaration index.
+    #[cfg(any(test, feature = "proptest"))]
+    pub(crate) fn from_ordered_values(values: Vec<V>) -> Self {
+        assert_eq!(values.len(), K::COUNT);
+        Self { values, _key: PhantomData }
+    }
+
     /// Construct a total map from an exact set of `(K, V)` pairs.
     ///
     /// Rejects duplicate keys immediately and missing keys after draining
