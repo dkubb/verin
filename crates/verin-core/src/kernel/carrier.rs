@@ -1258,11 +1258,18 @@ mod tests {
 
                 #[test]
                 fn delegates_partial_ordering_to_inner_value() {
+                    type One = Refined<alloc::vec::Vec<f32>, crate::primitive::LenItems<1, 1>>;
                     let a = Refined::<i32, Within<0, 10>>::try_new(2).unwrap();
                     let b = Refined::<i32, Within<0, 10>>::try_new(5).unwrap();
                     assert_eq!(a.partial_cmp(&b), Some(Ordering::Less));
                     assert_eq!(a.partial_cmp(&a), Some(Ordering::Equal));
                     assert_eq!(b.partial_cmp(&a), Some(Ordering::Greater));
+
+                    let nan = One::try_new(alloc::vec![f32::NAN]).unwrap();
+                    let finite = One::try_new(alloc::vec![1.0]).unwrap();
+                    assert_eq!(nan.partial_cmp(&finite), None);
+                    assert_eq!(finite.partial_cmp(&nan), None);
+                    assert_eq!(nan.partial_cmp(&nan), None);
                 }
             }
         }
@@ -2258,20 +2265,40 @@ mod proptests {
                 use crate::kernel::Refined;
                 use crate::primitive::Within;
 
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
+                #[test]
+                fn agrees_with_inner_partial_cmp() {
+                    use proptest::test_runner::{Config, TestRunner};
 
-                    #[test]
-                    fn agrees_with_inner_partial_cmp(
-                        ra in any::<Refined<i32, Within<-100, 100>>>(),
-                        rb in any::<Refined<i32, Within<-100, 100>>>(),
-                    ) {
-                        prop_assert_eq!(ra.partial_cmp(&rb), ra.as_inner().partial_cmp(rb.as_inner()));
-                    }
+                    TestRunner::new(Config {
+                        cases: 32,
+                        max_local_rejects: 0,
+                        max_global_rejects: 0,
+                        failure_persistence: None,
+                        ..Config::default()
+                    })
+                    .run(
+                        &(
+                            any::<Refined<i32, Within<-100, 100>>>(),
+                            any::<Refined<i32, Within<-100, 100>>>(),
+                        ),
+                        |(ra, rb)| {
+                            type One =
+                                Refined<alloc::vec::Vec<f64>, crate::primitive::LenItems<1, 1>>;
+                            prop_assert_eq!(
+                                ra.partial_cmp(&rb),
+                                ra.as_inner().partial_cmp(rb.as_inner())
+                            );
+                            let left = One::try_new(alloc::vec![f64::NAN]).unwrap();
+                            let right =
+                                One::try_new(alloc::vec![f64::from(*rb.as_inner())]).unwrap();
+                            prop_assert_eq!(
+                                left.partial_cmp(&right),
+                                left.as_inner().partial_cmp(right.as_inner())
+                            );
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
                 }
             }
         }
