@@ -217,7 +217,8 @@ sign keys never violate `wire_key_preserving`.
 
 ## Runnable Examples
 
-Every feature in `verin` is backed by a runnable example executed in CI:
+These examples cover selected features. The `regex` and `unicode` adapters are
+optional and unused here.
 
 | Example | Demonstrates |
 | --- | --- |

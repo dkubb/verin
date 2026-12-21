@@ -1,8 +1,6 @@
 # `verin` Examples (Design-by-Example)
 
-Each file in this directory demonstrates **one focused aspect** of `verin` using
-concrete Domain-Driven Design (DDD) value objects, entities, and boundaries.
-Every example is self-contained and follows the same four-part flow:
+Each example focuses on one aspect of `verin`. Most follow this pattern:
 
 1. **Invariant & least-power choice** — why this constraint is the weakest
    sufficient shape for the domain.
@@ -11,7 +9,7 @@ Every example is self-contained and follows the same four-part flow:
 1. **Pure domain logic** — functions that consume refined types directly with
    no defensive `assert!` or re-validation.
 1. **Boundary assertions** — valid construction, ergonomic access/conversions,
-   and exact structured error matching on invalid inputs.
+   and, where relevant, structured errors on invalid inputs.
 
 ## Problem-to-Example Index
 
