@@ -730,3 +730,36 @@ mod date_endpoint_models {
         assert_eq!(draw, Ok((NaiveDate::MAX, false)));
     }
 }
+
+mod bytes_eq {
+    use verin::bytes_eq;
+
+    #[test]
+    fn interior_difference() {
+        assert!(!bytes_eq(b"abc", b"axc"));
+        assert!(bytes_eq(b"abc", b"abc"));
+    }
+
+    #[test]
+    fn one_changed_byte() {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+        TestRunner::new(Config {
+            cases: 256,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        })
+        .run(
+            &(prop::collection::vec(any::<u8>(), 3..=128), any::<prop::sample::Index>(), 1..=255u8),
+            |(raw, slot, delta)| {
+                let mut changed = raw.clone();
+                changed[slot.index(raw.len())] ^= delta;
+                assert_eq!(bytes_eq(&raw, &changed), raw == changed);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+}
