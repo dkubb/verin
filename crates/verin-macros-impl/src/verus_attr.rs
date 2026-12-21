@@ -182,7 +182,10 @@ fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
         }
         Ok(TokenTree::Ident(id)) => {
             let s = id.to_string();
-            s == "else" || s == "as" || s == "matches" || s == "is" || is_verus_clause(&s)
+            matches!(s.as_str(), "else" | "as" | "matches" | "is" | "isnt" | "has" | "hasnt")
+                // Do not mistake an associated macro item (e.g. `has! { .. }`) for a clause operator.
+                && input.fork().parse::<syn::ImplItemMacro>().is_err()
+                || is_verus_clause(&s)
         }
         _ => false,
     }
@@ -3363,7 +3366,16 @@ mod tests {
         #[test]
         fn finds_the_body_after_a_block_in_a_clause() {
             let expected = quote!(::verin::__verin_if_not_verus! { fn f() { g() } }).to_string();
-            for suffix in [quote!(@), quote!(@.len()), quote!([0]), quote!((x))] {
+            for suffix in [
+                quote!(@),
+                quote!(@.len()),
+                quote!([0]),
+                quote!((x)),
+                quote!(is None),
+                quote!(isnt None),
+                quote!(has x),
+                quote!(hasnt x),
+            ] {
                 let clause = quote!(x == if b { y } else { z } #suffix);
                 for items in [
                     quote!(fn f() ensures #clause { g() }),
@@ -3374,6 +3386,36 @@ mod tests {
                     let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
                     assert_eq!(plain.trim(), expected);
                 }
+            }
+        }
+
+        #[test]
+        fn distinguishes_word_operators_from_impl_macros() {
+            let mut cases = vec![
+                (
+                    "fn f() ensures if a { b } else { c } has !(d) { 1 }".to_owned(),
+                    "fn f() { 1 }".to_owned(),
+                ),
+                (
+                    "fn f() ensures if a { b } else { c } has !d { 1 }".to_owned(),
+                    "fn f() { 1 }".to_owned(),
+                ),
+            ];
+            for word in ["is", "isnt", "has", "hasnt", "matches"] {
+                for group in ["{ 2 }", "(2);", "[2];"] {
+                    cases.push((
+                        format!("impl S {{ fn f() ensures true {{ 1 }} {word}! {group} }}"),
+                        format!("impl S {{ fn f() {{ 1 }} {word}! {group} }}"),
+                    ));
+                }
+            }
+            for (verus, rust) in cases {
+                let [verus, rust] =
+                    [verus, rust].map(|code| code.parse::<proc_macro2::TokenStream>().unwrap());
+                let expanded = expand(&verus).unwrap().to_string();
+                let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+                let expected = quote!(::verin::__verin_if_not_verus! { #rust }).to_string();
+                assert_eq!(plain.trim(), expected);
             }
         }
 
@@ -6453,6 +6495,16 @@ mod proptests {
                         loop 123;
                         i
                     }
+                    fn clause_end(flag: bool) -> u8
+                        ensures
+                            if flag { a } else { b } isnt None,
+                            if flag { c } else { d } has #bound,
+                            if flag { c } else { d } hasnt #bound,
+                    { 1 }
+                    impl WordMacro {
+                        fn one() -> u8 ensures true { 1 }
+                        has! { #bound }
+                    }
                     fn eof_while() { while a }
                     fn eof_for() { for x }
                     fn eof_for_expr() { for x in xs }
@@ -6466,6 +6518,10 @@ mod proptests {
                 prop_assert!(s12_plain.contains(&exec_named.to_string()));
                 let exec_tuple = quote!(struct ExecTup(#seen_ty, ::m::A, <u8 as T>::A, exec,););
                 prop_assert!(s12_plain.contains(&exec_tuple.to_string()));
+                let clause_end = "fn clause_end (flag : bool) -> u8 { 1 }";
+                prop_assert!(s12_plain.contains(clause_end));
+                let word_macro = quote!(fn one() -> u8 { 1 } has! { #bound });
+                prop_assert!(s12_plain.contains(&word_macro.to_string()));
                 prop_assert!(!s12_plain.contains("SPEC_BOUND"));
                 prop_assert!(!s12_plain.contains("GhostS"));
                 prop_assert!(!s12_plain.contains("verifier"));

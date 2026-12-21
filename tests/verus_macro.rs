@@ -103,6 +103,15 @@ verin::verus! {
         if first { a.len() } else { b.len() }
     }
 
+    fn one_or_two(first: bool) -> (out: u8)
+        ensures
+            if first { Some(out) } else { None } isnt None <==> first,
+            if first { Set::empty().insert(1u8) } else { Set::empty().insert(2u8) } has out,
+            if first { Set::empty().insert(2u8) } else { Set::empty().insert(1u8) } hasnt out,
+    {
+        if first { 1 } else { 2 }
+    }
+
     fn split_halves(x: u8) -> ((low, high): (u8, u8))
         ensures
             low + high == x,
@@ -2439,6 +2448,11 @@ fn keeps_exec_fields() {
 #[test]
 fn finds_body_after_conditional_view_in_clause() {
     assert_eq!([true, false].map(|first| selected_len(first, &[1], &[2, 3])), [1, 2]);
+}
+
+#[test]
+fn finds_body_after_word_operator_in_clause() {
+    assert_eq!([true, false].map(one_or_two), [1, 2]);
 }
 
 #[test]

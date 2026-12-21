@@ -533,6 +533,16 @@ verin::verus! {
         if first { a.len() } else { b.len() }
     }
 
+    /// Exercises `isnt`, `has`, and `hasnt` word operators after an `if`/`else` block (`tests/verus_macro.rs` runs the same body).
+    pub fn one_or_two(first: bool) -> (out: u8)
+        ensures
+            if first { Some(out) } else { None } isnt None <==> first,
+            if first { vstd::set::Set::empty().insert(1u8) } else { vstd::set::Set::empty().insert(2u8) } has out,
+            if first { vstd::set::Set::empty().insert(2u8) } else { vstd::set::Set::empty().insert(1u8) } hasnt out,
+    {
+        if first { 1 } else { 2 }
+    }
+
     /// Splits a byte into two named halves (`tests/verus_macro.rs` runs the same body).
     pub fn split_halves(x: u8) -> ((low, high): (u8, u8))
         ensures
