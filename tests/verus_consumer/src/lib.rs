@@ -506,6 +506,25 @@ verin::verus! {
         x + 1
     }
 
+    /// Struct with an explicit `exec` field mode.
+    pub struct Gauge {
+        /// Current level.
+        pub exec level: u8,
+    }
+
+    /// Tuple struct with an explicit `exec` mode before a rooted path type.
+    pub struct Rise(pub exec ::core::primitive::u8);
+
+    /// Adds [`Gauge`] and [`Rise`] (`tests/verus_macro.rs` runs the same body).
+    pub fn raised(gauge: &Gauge, rise: &Rise) -> (out: u8)
+        requires
+            gauge.level + rise.0 <= 255,
+        ensures
+            out == gauge.level + rise.0,
+    {
+        gauge.level + rise.0
+    }
+
     /// Length of the selected slice (`tests/verus_macro.rs` runs the same body).
     pub fn selected_len(first: bool, a: &[u8], b: &[u8]) -> (out: usize)
         ensures

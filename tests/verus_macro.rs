@@ -81,6 +81,21 @@ verin::verus! {
         x + 1
     }
 
+    struct Gauge {
+        exec level: u8,
+    }
+
+    struct Rise(exec ::core::primitive::u8);
+
+    fn raised(gauge: &Gauge, rise: &Rise) -> (out: u8)
+        requires
+            gauge.level + rise.0 <= 255,
+        ensures
+            out == gauge.level + rise.0,
+    {
+        gauge.level + rise.0
+    }
+
     fn selected_len(first: bool, a: &[u8], b: &[u8]) -> (out: usize)
         ensures
             out == if first { a } else { b }@.len(),
@@ -2414,6 +2429,11 @@ fn erases_checked_spec_function() {
 #[test]
 fn erases_ghost_struct_impl() {
     assert_eq!([0, 254].map(step_counter), [1, 255]);
+}
+
+#[test]
+fn keeps_exec_fields() {
+    assert_eq!([0, 7].map(|level| raised(&Gauge { level }, &Rise(2))), [2, 9]);
 }
 
 #[test]

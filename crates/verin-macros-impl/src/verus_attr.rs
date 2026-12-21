@@ -1689,12 +1689,12 @@ fn slice_consumed(start: &syn::parse::ParseBuffer<'_>, end: ParseStream<'_>) -> 
     ts
 }
 
-fn is_ghost_field_modifier(input: ParseStream<'_>, is_named: bool) -> bool {
+/// Returns `true` when `keyword` is a Verus field mode rather than a field name
+/// or type. Following Verus syntax, a tuple field type after a mode may start
+/// with `::` or `<T as Trait>::`.
+fn is_field_modifier(input: ParseStream<'_>, keyword: &str, is_named: bool) -> bool {
     let fork = input.fork();
-    let Ok(id) = fork.parse::<syn::Ident>() else {
-        return false;
-    };
-    if id != "ghost" && id != "tracked" {
+    if !fork.parse::<syn::Ident>().is_ok_and(|id| id == keyword) {
         return false;
     }
     if is_named {
@@ -1702,10 +1702,25 @@ fn is_ghost_field_modifier(input: ParseStream<'_>, is_named: bool) -> bool {
     } else {
         !fork.is_empty()
             && !fork.peek(Token![,])
-            && !fork.peek(Token![::])
-            && !fork.peek(Token![<])
             && !fork.peek(Token![!])
+            && !peek_turbofish_angles(&fork)
+            && (!fork.peek(Token![<]) || fork.parse::<syn::TypePath>().is_ok())
     }
+}
+
+/// Strips a Verus field mode: drops the entire field for `ghost`/`tracked` and
+/// returns `true`, or strips only the `exec` keyword and returns `false`.
+fn skip_ghost_field(content: ParseStream<'_>, is_named: bool) -> bool {
+    if is_field_modifier(content, "exec", is_named) {
+        drop(content.parse::<syn::Ident>());
+        return false;
+    }
+    let is_ghost =
+        ["ghost", "tracked"].iter().any(|mode| is_field_modifier(content, mode, is_named));
+    if is_ghost {
+        consume_until_comma_or_end(content);
+    }
+    is_ghost
 }
 
 fn consume_until_comma_or_end(content: ParseStream<'_>) {
@@ -1741,9 +1756,7 @@ fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
     while !content.is_empty() {
         let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
         let field_vis: syn::Visibility = content.parse()?;
-        if is_ghost_field_modifier(content, true) {
-            drop(content.parse::<syn::Ident>());
-            consume_until_comma_or_end(content);
+        if skip_ghost_field(content, true) {
             continue;
         }
         let name: syn::Ident = content.parse()?;
@@ -1767,9 +1780,7 @@ fn parse_plain_tuple_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
     while !content.is_empty() {
         let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
         let field_vis: syn::Visibility = content.parse()?;
-        if is_ghost_field_modifier(content, false) {
-            drop(content.parse::<syn::Ident>());
-            consume_until_comma_or_end(content);
+        if skip_ghost_field(content, false) {
             continue;
         }
         let ty: syn::Type = parse_with_stripped_type_braces(content, true)?;
@@ -3326,6 +3337,30 @@ mod tests {
         }
 
         #[test]
+        fn strips_exec_mode_from_fields() {
+            for (verus, rust) in [
+                (
+                    "struct S { pub exec a: u8, exec b: u8, ghost c: int }",
+                    "struct S { pub a: u8, b: u8, }",
+                ),
+                ("struct S { exec: u8, b: u8 }", "struct S { exec: u8, b: u8, }"),
+                ("struct S(pub exec u8, ghost int);", "struct S(pub u8,);"),
+                ("struct S(exec, exec<u8>, exec!(u8));", "struct S(exec, exec<u8> , exec!(u8),);"),
+                ("struct S(tracked::<u8>);", "struct S(tracked:: <u8> ,);"),
+                ("struct S(exec ::m::A, exec <u8 as T>::A);", "struct S(::m::A, <u8 as T> ::A,);"),
+                ("struct S(u8, ghost ::m::A, tracked <u8 as T>::A);", "struct S(u8,);"),
+                ("enum E { A { exec a: u8 }, B(exec u8) }", "enum E { A { a: u8, }, B(u8,), }"),
+            ] {
+                let [verus, rust] =
+                    [verus, rust].map(|code| code.parse::<proc_macro2::TokenStream>().unwrap());
+                let expanded = expand(&verus).unwrap().to_string();
+                let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+                let expected = quote!(::verin::__verin_if_not_verus! { #rust }).to_string();
+                assert_eq!(plain.trim(), expected);
+            }
+        }
+
+        #[test]
         fn finds_the_body_after_a_block_in_a_clause() {
             let expected = quote!(::verin::__verin_if_not_verus! { fn f() { g() } }).to_string();
             for suffix in [quote!(@), quote!(@.len()), quote!([0]), quote!((x))] {
@@ -4487,7 +4522,9 @@ mod tests {
             assert!(!plain_part.contains("verifier"));
             assert!(!plain_part.contains("Tracked"));
             assert!(plain_part.contains("pub x : T , pub ghost : bool , last : u8 ,"));
-            assert!(plain_part.contains("pub struct TupleStruct < T > (pub T , ghost , ghost :: Inner , ghost < u8 > ,) where T : Copy ;"));
+            assert!(plain_part.contains(
+                "pub struct TupleStruct < T > (pub T , ghost , ghost < u8 > ,) where T : Copy ;"
+            ));
             assert!(plain_part.contains("pub struct OnlyGhostField (ghost ,) ;"));
             assert!(plain_part.contains("pub struct UnitStruct ;"));
             assert!(plain_part.contains("pub enum Action < T > where T : Copy"));
@@ -6343,6 +6380,7 @@ mod proptests {
                 prop_assert!(extra_plain.contains(&expected_fwd));
                 prop_assert!(extra_plain.contains(needle_cast));
 
+                let seen_ty = if after { quote!(u16) } else { quote!([u8; 2]) };
                 let step = quote!(i += #bound;);
                 let body = if after { quote!(#step proof {}) } else { quote!(proof {} #step) };
                 let s12_items = quote! {
@@ -6364,6 +6402,8 @@ mod proptests {
                     }
                     pub struct Tup<T>(pub T, ghost int, tracked Tracked<u8>, ghost, ghost::Inner, ghost<u8>) where T: Copy;
                     pub struct OnlyGhostTup(ghost);
+                    struct ExecNamed { pub exec seen: #seen_ty, exec: u8 }
+                    struct ExecTup(exec #seen_ty, exec ::m::A, ghost ::m::A, exec <u8 as T>::A, exec);
                     pub struct UnitS;
                     pub enum Act<T> where T: Copy {
                         Idle = 0,
@@ -6422,6 +6462,10 @@ mod proptests {
                     s12_out.split_once(":: verin :: __verin_if_verus !").unwrap();
                 let expected_const = format!("pub const MAX_BOUND : u64 = {{ {bound}u64 }} ;");
                 prop_assert!(s12_plain.contains(&expected_const));
+                let exec_named = quote!(struct ExecNamed { pub seen: #seen_ty, exec: u8, });
+                prop_assert!(s12_plain.contains(&exec_named.to_string()));
+                let exec_tuple = quote!(struct ExecTup(#seen_ty, ::m::A, <u8 as T>::A, exec,););
+                prop_assert!(s12_plain.contains(&exec_tuple.to_string()));
                 prop_assert!(!s12_plain.contains("SPEC_BOUND"));
                 prop_assert!(!s12_plain.contains("GhostS"));
                 prop_assert!(!s12_plain.contains("verifier"));
