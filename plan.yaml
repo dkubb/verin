@@ -3146,119 +3146,136 @@ tasks:
 - id: NH-368
   title: '421de384: Fix `exec` fields refused by verin::verus!'
   description: 'Reference: 421de384 [WIP] Fix `exec` fields refused by verin::verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-367
+  evidence: Commit 23433125 (ref 421de384); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-369
   title: 'becd628b: Fix clauses that use `isnt` or `has` after a condition'
   description: 'Reference: becd628b [WIP] Fix clauses that use `isnt` or `has` after a condition'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-368
+  evidence: Commit 0321b179 (ref becd628b); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-370
   title: 'bd7da66d: Fix `try_push` panic when `And` has its length rule second'
   description: 'Reference: bd7da66d [WIP] Fix `try_push` panic when `And` has its length rule second'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-369
+  evidence: Commit d0168ed2 (ref bd7da66d); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-371
   title: 'ffedd7a6: Fix the claim that `try_from_str` never allocates on failure'
   description: 'Reference: ffedd7a6 [WIP] Fix the claim that `try_from_str` never allocates on failure'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-370
+  evidence: Commit 0dfd8ef2 (ref ffedd7a6); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-372
   title: 'dafabb0a: Fix the docs of `WireInjective` that include float domains'
   description: 'Reference: dafabb0a [WIP] Fix the docs of `WireInjective` that include float domains'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-371
+  evidence: Commit dbad833e (ref dafabb0a); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-373
   title: '35b469d8: Fix the wrong length reported for a model with too many values'
   description: 'Reference: 35b469d8 [WIP] Fix the wrong length reported for a model with too many values'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-372
+  evidence: Commit dbbe17da (ref 35b469d8); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-374
   title: '6f4c5931: Fix macros that emit code for features `verin` does not have'
   description: 'Reference: 6f4c5931 [WIP] Fix macros that emit code for features `verin` does not have'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-373
+  evidence: Commit 0326e6de (ref 6f4c5931); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-375
   title: 'e9a6899c: Add docs on using `verin` under another dependency name'
   description: 'Reference: e9a6899c [WIP] Add docs on using `verin` under another dependency name'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-374
+  evidence: Commit fb81cc7b (ref e9a6899c); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-376
   title: '379539d1: Fix unreachable path errors after an alphabet check'
   description: 'Reference: 379539d1 [WIP] Fix unreachable path errors after an alphabet check'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-375
+  evidence: Commit d43f532e (ref 379539d1); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-377
   title: '90339fef: Fix an unreachable `CharLen` after a byte length check'
   description: 'Reference: 90339fef [WIP] Fix an unreachable `CharLen` after a byte length check'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-376
+  evidence: Commit cfe19c9c (ref 90339fef); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-378
   title: '0cca4a8d: Fix deprecation warnings from a domain''s field type'
   description: 'Reference: 0cca4a8d [WIP] Fix deprecation warnings from a domain''s field type'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-377
+  evidence: Commit 220cf897 (ref 0cca4a8d); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-379
   title: 'fcd8eda9: Fix the error for a misspelled suffix on a range bound'
   description: 'Reference: fcd8eda9 [WIP] Fix the error for a misspelled suffix on a range bound'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-378
+  evidence: Commit f5cd79c8 (ref fcd8eda9); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-380
   title: '87f2ff21: Fix float and decimal bound errors that mark the struct'
   description: 'Reference: 87f2ff21 [WIP] Fix float and decimal bound errors that mark the struct'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-379
+  evidence: Commit b1691d14 (ref 87f2ff21); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-381
   title: 'fb5f88ea: Fix the position of errors for invalid dates'
   description: 'Reference: fb5f88ea [WIP] Fix the position of errors for invalid dates'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-380
+  evidence: Commit 3007837f (ref fb5f88ea); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-382
   title: 'de4d14fc: Fix the error for `distinct` next to `distinct_by`'
   description: 'Reference: de4d14fc [WIP] Fix the error for `distinct` next to `distinct_by`'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-381
+  evidence: Commit adb633a9 (ref de4d14fc); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-383
   title: '34470892: Fix Clippy failures if a caller forbids some lints'
   description: 'Reference: 34470892 [WIP] Fix Clippy failures if a caller forbids some lints'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-382
+  evidence: Commit 4b34d422 (ref 34470892); verified by all 12 xtask gates + multi-seed proptests
 - id: NH-384
   title: '47a29680: Fix lost targets of absolute references in map key schemas'
   description: 'Reference: 47a29680 [WIP] Fix lost targets of absolute references in map key schemas'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-383
+  evidence: Commit 8c72dfc6 (ref 47a29680); improved schemars-only feature-matrix gating; verified by all 12 xtask gates + multi-seed proptests
