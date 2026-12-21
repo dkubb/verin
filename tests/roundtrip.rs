@@ -2631,3 +2631,37 @@ mod model_key_width {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod closed_set_width {
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum Label {
+        #[verin(wire = "🦀")]
+        Crab,
+        #[verin(wire = "x")]
+        Short,
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::Label;
+
+            #[test]
+            fn accepts_longest_label_first() {
+                for (wire, value) in [
+                    (r#""🦀""#, Label::Crab),
+                    (r#""\ud83e\udd80""#, Label::Crab),
+                    (r#""x""#, Label::Short),
+                ] {
+                    assert_eq!(serde_json::from_str::<Label>(wire).unwrap(), value);
+                    assert_eq!(
+                        serde_json::to_string(&value).unwrap(),
+                        serde_json::to_string(&serde_json::from_str::<String>(wire).unwrap())
+                            .unwrap()
+                    );
+                }
+            }
+        }
+    }
+}

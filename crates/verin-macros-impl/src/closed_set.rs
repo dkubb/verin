@@ -1328,6 +1328,44 @@ mod proptests {
 
         use super::super::expand;
 
+        #[cfg(feature = "serde")]
+        #[test]
+        fn limits_labels_by_longest_utf8_spelling_in_any_position() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(1..=16usize, 0..3usize), |(width, position)| {
+                let longest = "🦀".repeat(width);
+                let mut wires = ["x", "é", "abc"];
+                wires[position] = &longest;
+                let [a, b, c] = wires;
+                let output = expand(
+                    &quote!(),
+                    quote!(
+                        enum Label {
+                            #[verin(wire = #a)]
+                            A,
+                            #[verin(wire = #b)]
+                            B,
+                            #[verin(wire = #c)]
+                            C,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                let cap = format!("StrCap :: Bytes ({}usize)", longest.len());
+                prop_assert!(output.contains(&cap));
+                Ok(())
+            })
+            .unwrap();
+        }
+
         type LowerWire = Refined<String, StrRule<And<LenChars<1, 6>, EachChar<AsciiLowercase>>>>;
 
         /// Extracts brace-delimited bodies following `header` in token-stream string output.
