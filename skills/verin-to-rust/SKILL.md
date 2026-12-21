@@ -274,7 +274,10 @@ impl From<UserPort> for Port {
   simple bounded `Vec<ModelError>` capped at the boundary limit.
 - **Serde:** Beware that `#[derive(Deserialize)]` on a `RawModel` struct
   generates both `visit_map` (JSON objects) and `visit_seq` (positional JSON
-  arrays such as `[4, 6]`), whereas `#[verin::model]` is strictly map-only.
+  arrays such as `[4, 6]`). `#[verin::model]` always requests a struct when
+  decoding, so map-only readers fail. In human-readable formats it writes maps
+  and rejects positional arrays. In compact formats it writes structs and reads
+  either a named map or a field-order sequence, whichever the decoder supplies.
     - When strict object-only JSON wire parity or streaming field caps are
       required at an untrusted boundary, write a `visit_map`-only
       `serde::de::Visitor` rejecting positional arrays, duplicate fields, and

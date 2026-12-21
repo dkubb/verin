@@ -53,6 +53,11 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// decodes as `None` (while a missing field remains an error). When presence
 /// matters, use `#[verin::model(no_serde)]` and decode a tagged format through
 /// the constructor.
+///
+/// Models always ask Serde for a struct. A human-readable format that supports
+/// only maps therefore rejects the map it serialized for a model. Requesting a
+/// struct provides `#[serde(flatten)]` with the field names it needs to forward
+/// only the model's own keys to its deserializer.
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::model::expand(&attr.into(), item.into())

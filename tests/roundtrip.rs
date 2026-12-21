@@ -1955,3 +1955,203 @@ mod model_wire {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod model_dispatch {
+    use super::compact_seq_codec::{HumanMapOnlySer, from_compact_seq, to_compact_seq};
+    use serde::de::Visitor;
+    use serde::{Deserialize, Deserializer, Serialize};
+    use std::collections::BTreeMap;
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq)]
+    struct Row {
+        #[verin(1..=9)]
+        n: u8,
+    }
+
+    #[derive(Debug, Deserialize, Serialize)]
+    struct Plain {
+        n: u8,
+    }
+
+    struct Strict<'a>(&'a str, bool);
+
+    impl<'de> Deserializer<'de> for Strict<'de> {
+        type Error = serde_json::Error;
+
+        fn is_human_readable(&self) -> bool {
+            self.1
+        }
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("unexpected entry point"))
+        }
+
+        fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            if self.1 {
+                serde_json::Deserializer::from_str(self.0).deserialize_map(visitor)
+            } else {
+                self.deserialize_any(visitor)
+            }
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            name: &'static str,
+            fields: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            if self.1 {
+                Err(serde::de::Error::custom("struct requested"))
+            } else {
+                serde_json::Deserializer::from_str(self.0).deserialize_struct(name, fields, visitor)
+            }
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct enum identifier ignored_any
+        }
+    }
+
+    #[verin::model(no_proptest)]
+    struct Other {
+        #[verin(1..=9)]
+        m: u8,
+    }
+
+    #[derive(Deserialize)]
+    struct Two<T> {
+        #[serde(flatten)]
+        row: T,
+        #[serde(flatten)]
+        other: Other,
+    }
+
+    #[derive(Deserialize)]
+    struct Loose<T> {
+        id: u8,
+        #[serde(flatten)]
+        row: T,
+    }
+
+    #[derive(Deserialize)]
+    struct Rest<T> {
+        #[serde(flatten)]
+        row: T,
+        #[serde(flatten)]
+        rest: BTreeMap<String, u8>,
+    }
+
+    fn check_rest(n: u8, x: u8) {
+        let text = format!(r#"{{"n":{n},"x":{x}}}"#);
+        let expected = BTreeMap::from([("x".to_owned(), x)]);
+        let plain: Rest<Plain> = serde_json::from_str(&text).unwrap();
+        assert_eq!(plain.row.n, n);
+        assert_eq!(plain.rest, expected);
+        let model: Rest<Row> = serde_json::from_str(&text).unwrap();
+        assert_eq!(*model.row.n(), n);
+        assert_eq!(model.rest, expected);
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::{
+                BTreeMap, Deserialize, HumanMapOnlySer, Loose, Plain, Row, Serialize, Strict, Two,
+                check_rest, from_compact_seq, to_compact_seq,
+            };
+
+            #[test]
+            fn map_only_reader_refuses_struct_requests() {
+                let mut map = serde_json::Map::new();
+                Row::try_new(2).unwrap().serialize(HumanMapOnlySer(&mut map)).unwrap();
+                let wire = serde_json::Value::Object(map).to_string();
+                assert_eq!(wire, r#"{"n":2}"#);
+                assert_eq!(
+                    BTreeMap::<String, u8>::deserialize(Strict(&wire, true)).unwrap(),
+                    BTreeMap::from([("n".to_owned(), 2)])
+                );
+                assert!(
+                    Plain { n: 2 }.serialize(HumanMapOnlySer(&mut serde_json::Map::new())).is_err()
+                );
+                assert_eq!(
+                    Plain::deserialize(Strict(&wire, true)).unwrap_err().to_string(),
+                    "struct requested"
+                );
+                assert_eq!(
+                    Row::deserialize(Strict(&wire, true)).unwrap_err().to_string(),
+                    "struct requested"
+                );
+            }
+
+            #[test]
+            fn positional_rows_require_compact_input() {
+                let row = Row::try_new(2).unwrap();
+                let named = r#"{"n":2}"#;
+                assert_eq!(serde_json::to_string(&row).unwrap(), named);
+                assert_eq!(serde_json::from_str::<Row>(named).unwrap(), row);
+                assert!(serde_json::from_str::<Row>("[2]").is_err());
+                assert_eq!(to_compact_seq(&row), "[2]");
+                assert_eq!(from_compact_seq::<Row>(named).unwrap(), row);
+                assert_eq!(Row::deserialize(Strict("[2]", false)).unwrap(), row);
+            }
+
+            #[test]
+            fn flatten_two_models() {
+                let text = r#"{"n":1,"m":2}"#;
+                let plain: Two<Plain> = serde_json::from_str(text).unwrap();
+                assert_eq!((plain.row.n, *plain.other.m()), (1, 2));
+                let model: Two<Row> = serde_json::from_str(text).unwrap();
+                assert_eq!((*model.row.n(), *model.other.m()), (1, 2));
+            }
+
+            fn check_loose(text: &str) {
+                let plain: Loose<Plain> = serde_json::from_str(text).unwrap();
+                assert_eq!((plain.id, plain.row.n), (7, 1));
+                let model: Loose<Row> = serde_json::from_str(text).unwrap();
+                assert_eq!((model.id, *model.row.n()), (7, 1));
+            }
+
+            #[test]
+            fn flatten_beside_named_field() {
+                check_loose(r#"{"id":7,"n":1}"#);
+            }
+
+            #[test]
+            fn flatten_beside_unknown_key() {
+                check_loose(r#"{"id":7,"n":1,"x":3}"#);
+            }
+
+            #[test]
+            fn flatten_beside_map() {
+                check_rest(1, 3);
+            }
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod proptests {
+        mod deserialize {
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn flatten_leaves_only_unclaimed_fields_in_map() {
+                let config = Config {
+                    cases: 256,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                };
+                TestRunner::new(config)
+                    .run(&(1..=9u8, 0..=u8::MAX), |(n, x)| {
+                        super::super::check_rest(n, x);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
