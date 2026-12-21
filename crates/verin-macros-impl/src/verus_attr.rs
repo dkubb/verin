@@ -1150,6 +1150,7 @@ fn spec_expr_end(tokens: &[TokenTree], start: usize, part: ExprPart) -> Option<u
         } else if (op > 0
             || unwrap_brace_group(token).is_some()
             || is_loop_clause_token(token)
+            || is_word(Some(token), "opens_invariants")
             || matches!(token, TokenTree::Punct(p) if p.as_char() == ','))
             && expr_remainder(operand.clone()) == Some(0)
         {
@@ -1404,6 +1405,124 @@ fn rewrite_loop(
     Some(body_idx + 1)
 }
 
+/// Returns whether the plain Rust tokens emitted so far in a block end with a
+/// statement that does not require a trailing semicolon (e.g. `if`, `match`,
+/// item, or macro block), so the following token starts a new statement.
+fn ends_block_statement(tokens: &[TokenTree]) -> bool {
+    tokens.last().is_some_and(|last| unwrap_brace_group(last).is_some())
+        && syn::parse::Parser::parse2(
+            syn::Block::parse_within,
+            tokens.iter().map(skeletonize_token).collect(),
+        )
+        .is_ok_and(|statements| {
+            matches!(
+                statements.last(),
+                Some(
+                    syn::Stmt::Expr(
+                        syn::Expr::Block(_)
+                            | syn::Expr::Const(_)
+                            | syn::Expr::ForLoop(_)
+                            | syn::Expr::If(_)
+                            | syn::Expr::Loop(_)
+                            | syn::Expr::Match(_)
+                            | syn::Expr::Unsafe(_)
+                            | syn::Expr::While(_),
+                        None
+                    ) | syn::Stmt::Item(_)
+                        | syn::Stmt::Macro(_)
+                )
+            )
+        })
+}
+
+/// Strips a Verus closure contract (`|x: u8| -> (y: u8) requires ..., { .. }`)
+/// down to plain Rust (`|x: u8| -> u8 { .. }`). Plain closures and malformed
+/// contracts are left untouched for the Rust compiler to handle.
+fn rewrite_closure(
+    tokens: &[TokenTree],
+    i: usize,
+    ctx: BraceContext,
+    out: &mut Vec<TokenTree>,
+) -> Option<usize> {
+    let is_punct =
+        |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    let is_clause = |k: usize| {
+        ["requires", "ensures", "opens_invariants"].iter().any(|word| is_word(tokens.get(k), word))
+    };
+    let is_operand = match out.last() {
+        None => false,
+        Some(TokenTree::Punct(p)) => match p.as_char() {
+            '>' => !is_fat_arrow_before(out, out.len()),
+            '|' => p.spacing() == Spacing::Joint,
+            c => c == '?',
+        },
+        Some(TokenTree::Ident(id)) => !matches!(
+            id.to_string().as_str(),
+            "move" | "return" | "break" | "async" | "static" | "const"
+        ),
+        Some(_) => true,
+    };
+    if !is_punct(i, '|')
+        || (is_operand && !(ctx == BraceContext::Block && ends_block_statement(out)))
+    {
+        return None;
+    }
+    let params_end = 1 + (i + 1..tokens.len()).find(|k| is_punct(*k, '|'))?;
+    let mut next = params_end;
+    let mut result = TokenStream::new();
+    let mut named = None;
+    if is_punct(next, '-') && is_punct(next + 1, '>') {
+        next += 2;
+        named = tokens.get(next).and_then(|name| {
+            let parse = |input: ParseStream<'_>| Ok(try_parse_named_return(input));
+            syn::parse::Parser::parse2(parse, name.clone().into()).ok().flatten()
+        });
+        result.extend(quote!(->));
+        if let Some(ty) = &named {
+            result.extend(sanitize_plain_type(ty));
+            next += 1;
+        } else {
+            let end = prefix_end(tokens, next, |input| {
+                parse_with_stripped_type_braces::<syn::Type>(input, true)
+            })?;
+            let ty = tokens[next..end].iter().cloned().collect();
+            result.extend(strip_proof_blocks(ty, BraceContext::Type));
+            next = end;
+        }
+    }
+    let has_contract =
+        is_clause(next) && (!result.is_empty() || !is_word(tokens.get(next), "opens_invariants"));
+    let only_named =
+        named.is_some() && tokens.get(next).is_some_and(|t| unwrap_brace_group(t).is_some());
+    if !only_named && !has_contract {
+        return None;
+    }
+    let body = loop {
+        if let Some(body) = tokens.get(next).and_then(unwrap_brace_group) {
+            break body;
+        }
+        if is_word(tokens.get(next), "opens_invariants") {
+            let end = clause_expr_end(tokens, next + 1)?;
+            next = end + usize::from(is_punct(end, ','));
+            break tokens.get(next).and_then(unwrap_brace_group)?;
+        }
+        next = if is_clause(next) {
+            next + 1
+        } else {
+            let end = clause_expr_end(tokens, next)?;
+            end + usize::from(is_punct(end, ','))
+        };
+    };
+    let params = tokens[i..params_end].iter().cloned().collect();
+    out.extend(strip_proof_blocks(params, BraceContext::NonBlock));
+    out.extend(result);
+    let mut rebuilt =
+        Group::new(Delimiter::Brace, strip_proof_blocks(body.stream(), BraceContext::Block));
+    rebuilt.set_span(body.span());
+    out.push(TokenTree::Group(rebuilt));
+    Some(next + 1)
+}
+
 fn strip_type_bracket_group(stream: TokenStream) -> TokenStream {
     let items: Vec<TokenTree> = stream.into_iter().collect();
     if let Some(semi_idx) =
@@ -1452,6 +1571,7 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
         }
         if ctx != BraceContext::Type
             && let Some(next) = rewrite_loop(&tokens, i, ctx, &mut out)
+                .or_else(|| rewrite_closure(&tokens, i, ctx, &mut out))
         {
             i = next;
             continue;
@@ -3237,6 +3357,117 @@ mod tests {
                     plain.trim(),
                     quote!(::verin::__verin_if_not_verus! { fn f() -> #rust { g() } }).to_string()
                 );
+            }
+        }
+
+        #[test]
+        fn strips_the_contracts_of_closures() {
+            for (verus, rust) in [
+                (quote!(|x: u8| -> (y: u8) { x }), quote!(|x: u8| -> u8 { x })),
+                (
+                    quote!(|x: u8| -> (y: u8) requires x < 255, ensures y == x + 1, { x + 1 }),
+                    quote!(|x: u8| -> u8 { x + 1 }),
+                ),
+                (
+                    quote!(|x: u8| -> (y: u8) requires x < 255 ensures y == x + 1 { x + 1 }),
+                    quote!(|x: u8| -> u8 { x + 1 }),
+                ),
+                (
+                    quote!(move |a, (b, c): (u8, u8)| -> S<u8> ensures a == b ==> c == a { d(a) }),
+                    quote!(move |a, (b, c): (u8, u8)| -> S<u8> { d(a) }),
+                ),
+                (quote!(|| requires p(), q() { g() }), quote!(|| { g() })),
+                (quote!(|| -> () opens_invariants { mask }, { g() }), quote!(|| -> () { g() })),
+                (quote!(|| ensures x opens_invariants { a } { g() }), quote!(|| { g() })),
+                (quote!(|| ensures x opens_invariants [a, b] { g() }), quote!(|| { g() })),
+                (quote!(|| ensures x opens_invariants any / [a] { g() }), quote!(|| { g() })),
+                (
+                    quote!(|x: u8| -> ((a, b): (u8, u8)) ensures a == b { (x, x) }),
+                    quote!(|x: u8| -> (u8, u8) { (x, x) }),
+                ),
+                (quote!(|x| ensures x == x opens_invariants none { x }), quote!(|x| { x })),
+                (quote!(|x: u8| -> u8 opens_invariants any { x }), quote!(|x: u8| -> u8 { x })),
+                (quote!(|x| ensures { x }), quote!(|x| { x })),
+                (
+                    quote!(|x| ensures if x { a } else { b }@.len() > 0, { proof { l(x); } x }),
+                    quote!(|x| { x }),
+                ),
+                (
+                    quote!(|x| ensures x, { |y| -> (z: u8) requires y { y } }),
+                    quote!(|x| { |y| -> u8 { y } }),
+                ),
+            ] {
+                for (verus, rust) in [
+                    (quote!(let f = #verus; f(1)), quote!(let f = #rust; f(1))),
+                    (quote!(call(#verus, 1)), quote!(call(#rust, 1))),
+                    (quote!(#verus), quote!(#rust)),
+                    (quote!(return #verus), quote!(return #rust)),
+                    (quote!({ proof { l(); } #verus }), quote!({ #rust })),
+                    (quote!({ if a { g(); } #verus }), quote!({ if a { g(); } #rust })),
+                    (quote!({ m! { a } #verus }), quote!({ m! { a } #rust })),
+                    (
+                        quote!(match x {
+                            A => #verus,
+                        }),
+                        quote!(match x {
+                            A => #rust,
+                        }),
+                    ),
+                ] {
+                    assert_eq!(plain_body(&verus), kept(&rust));
+                }
+            }
+        }
+
+        #[test]
+        fn keeps_closures_without_a_contract() {
+            for body in [
+                quote!(|x: u8| -> u8 { x }),
+                quote!(|x: u8| -> (u8, u8) { (x, x) }),
+                quote!(|x| x + 1),
+                quote!(|| requires),
+                quote!(|x),
+                quote!(|x| -x),
+                quote!([on || requires(x), {
+                    audit();
+                    true
+                }]),
+                quote!([on? | a | requires(x), {
+                    audit();
+                    true
+                }]),
+                quote!([on || a | requires(x), {
+                    audit();
+                    true
+                }]),
+                quote!([on() || requires(x), {
+                    audit();
+                    true
+                }]),
+                quote!([A::<B> || requires(x), {
+                    audit();
+                    true
+                }]),
+                quote!(a | b | c),
+                quote!(a || b),
+                quote!(a | b),
+                quote!(match x {
+                    A | ensures => ensures,
+                }),
+                quote!(|x| requires x < 1),
+                quote!(|x| requires x < 1; { x }),
+                quote!(|x| -> requires),
+                quote!(|x| -> + requires x { x }),
+                quote!(|x| opens_invariants any { x }),
+                quote!((|| -> () opens_invariants { mask })),
+                quote!((|| -> () opens_invariants none, g(), { g() })),
+                quote!((|| -> (r: u8) f(), { g() })),
+                quote!(|| -> () opens_invariants; { g() }),
+                quote!({ S {} | x | requires(y), { z } }),
+                quote!({ a = if b { c } else { d } | x | requires(y), { z } }),
+                quote!((|| -> () opens_invariants { mask }, g())),
+            ] {
+                assert_eq!(plain_body(&body), kept(&body));
             }
         }
 

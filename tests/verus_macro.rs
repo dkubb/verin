@@ -96,6 +96,24 @@ verin::verus! {
         (x / 2, x - x / 2)
     }
 
+    fn add_one_twice(x: u8) -> (out: u8)
+        requires
+            x < 254,
+        ensures
+            out == x + 2,
+    {
+        let add_one = |n: u8| -> (sum: u8)
+            requires
+                n < 255,
+            ensures
+                sum == n + 1,
+        {
+            n + 1
+        };
+        let once = add_one(x);
+        add_one(once)
+    }
+
     fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
         ensures
             out <= price_cents,
@@ -2406,6 +2424,11 @@ fn finds_body_after_conditional_view_in_clause() {
 #[test]
 fn strips_names_in_tuple_return() {
     assert_eq!([0, 7, 255].map(split_halves), [(0, 0), (3, 4), (127, 128)]);
+}
+
+#[test]
+fn strips_closure_contract() {
+    assert_eq!([0, 7, 253].map(add_one_twice), [2, 9, 255]);
 }
 
 #[test]

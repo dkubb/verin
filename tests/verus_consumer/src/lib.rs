@@ -513,6 +513,25 @@ verin::verus! {
         (x / 2, x - x / 2)
     }
 
+    /// Invokes an executable closure carrying a Verus contract (`tests/verus_macro.rs` runs the same body).
+    pub fn add_one_twice(x: u8) -> (out: u8)
+        requires
+            x < 254,
+        ensures
+            out == x + 2,
+    {
+        let add_one = |n: u8| -> (sum: u8)
+            requires
+                n < 255,
+            ensures
+                sum == n + 1,
+        {
+            n + 1
+        };
+        let once = add_one(x);
+        add_one(once)
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires
