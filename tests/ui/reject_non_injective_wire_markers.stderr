@@ -5,7 +5,7 @@ error[E0277]: `SocketAddrV6` does not guarantee wire-injective `serde` serializa
    |                             ^^^^^^^^^^^^ distinct collection `serde` requires wire-injective elements so serialized values round-trip without collapsing into duplicates
    |
    = help: the trait `WireInjective` is not implemented for `SocketAddrV6`
-   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
+   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, `Url` without `HttpUrl`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when a value that is written and read back is always equal to the original
    = help: the following other types implement trait `WireInjective<Marker>`:
              &T
              ()
@@ -29,7 +29,7 @@ error[E0277]: `std::net::SocketAddr` does not guarantee wire-injective `serde` s
    |                             ^^^^^^^^^^ distinct collection `serde` requires wire-injective elements so serialized values round-trip without collapsing into duplicates
    |
    = help: the trait `WireInjective` is not implemented for `std::net::SocketAddr`
-   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
+   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, `Url` without `HttpUrl`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when a value that is written and read back is always equal to the original
    = help: the following other types implement trait `WireInjective<Marker>`:
              &T
              ()
@@ -53,7 +53,7 @@ error[E0277]: `Decimal` does not guarantee wire-injective `serde` serialization 
    |                             ^^^^^^^ distinct collection `serde` requires wire-injective elements so serialized values round-trip without collapsing into duplicates
    |
    = help: the trait `WireInjective` is not implemented for `Decimal`
-   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
+   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, `Url` without `HttpUrl`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when a value that is written and read back is always equal to the original
    = help: the following other types implement trait `WireInjective<Marker>`:
              &T
              ()
@@ -81,7 +81,7 @@ help: the trait `WireInjective` is not implemented for `Price`
    |
  6 | #[verin::domain(0.0..=100.0, no_proptest)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when distinct Rust values always serialize distinctly
+   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, `Url` without `HttpUrl`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when a value that is written and read back is always equal to the original
    = help: the following other types implement trait `WireInjective<Marker>`:
              &T
              ()

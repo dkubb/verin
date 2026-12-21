@@ -42,6 +42,9 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if requires_decimal_serde_feature && !cfg!(feature = "decimal-serde") {
                 return None;
             }
+            if name == "reject_distinct_raw_url.rs" && !cfg!(feature = "url-serde") {
+                return None;
+            }
             let requires_unicode_feature = matches!(name, "reject_non_idempotent_chain.rs");
             if requires_unicode_feature && !cfg!(feature = "unicode") {
                 return None;

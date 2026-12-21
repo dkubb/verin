@@ -390,8 +390,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     than silently overwritten by ordinary `BTreeMap` deserialization.
     Collection `serde` codecs for `distinct` require `WireInjective`
     (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
-    as `Option<Option<T>>`, `Option<()>`, and arbitrary skipped-field structs
-    at compile time (single-layer `Option<T>` works when `T: NonNullWire`).
+    as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an `http_url`
+    domain), and arbitrary skipped-field structs at compile time (single-layer
+    `Option<T>` works when `T: NonNullWire`).
     Use `distinct_by(Item::key)` in memory even when `serde` is enabled; pass
     `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
     when equal keys remain equal and distinct keys remain distinct across

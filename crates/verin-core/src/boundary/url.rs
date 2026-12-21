@@ -1,6 +1,6 @@
 //! Hardened `url::Url` ingress predicate (`HttpUrl`) with pre- and post-parse
-//! 2,048-byte caps, scheme allowlist, host requirement, and userinfo/fragment
-//! rejection.
+//! 2,048-byte caps, scheme allowlist, host requirement, userinfo/fragment
+//! rejection, and canonical round-trip verification.
 
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
@@ -34,6 +34,8 @@ pub enum HttpUrlError {
     HasUserinfo,
     /// URL contained a fragment (`#...`).
     HasFragment,
+    /// Re-parsing the URL's own text fails or produces a different URL.
+    NotCanonical,
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -88,6 +90,8 @@ mod verus_url {
             HasUserinfo,
             /// URL contained a fragment (`#...`).
             HasFragment,
+            /// Re-parsing the URL's own text fails or produces a different URL.
+            NotCanonical,
         }
 
         /// Mathematical specification of the `http` / `https` scheme allowlist.
@@ -159,6 +163,7 @@ impl Display for HttpUrlError {
             Self::UnsupportedScheme => f.write_str("URL scheme must be `http` or `https`"),
             Self::HasUserinfo => f.write_str("URL must not contain embedded credentials"),
             Self::HasFragment => f.write_str("URL must not contain a `#fragment`"),
+            Self::NotCanonical => f.write_str("URL must not change when its own text is parsed"),
         }
     }
 }
@@ -166,21 +171,36 @@ impl Display for HttpUrlError {
 impl Error for HttpUrlError {}
 
 /// Predicate enforcing hardened `http`/`https` URLs (`<= 2,048` bytes, host
-/// required by `http`/`https` parsing, no userinfo, no fragment).
+/// required by `http`/`https` parsing, no userinfo, no fragment) that parse
+/// back identically from their own serialized text.
+///
+/// A [`Url`] mutated in memory can hold text that re-parsing changes (for
+/// example, removing the host of `file://server/example.org/b` and changing
+/// the scheme to `http` leaves `http:///example.org/b`, which parses back as
+/// `http://example.org/b`). Parse [`Url::as_str`] to normalize first.
 pub struct HttpUrl;
+
+#[inline]
+fn check_parts(url: &Url) -> Result<(), HttpUrlError> {
+    check_http_url_parts(
+        url.as_str().len(),
+        url.scheme().as_bytes(),
+        url.username().is_empty(),
+        url.password().is_some(),
+        url.fragment().is_some(),
+    )
+}
 
 impl Predicate<Url> for HttpUrl {
     type Error = HttpUrlError;
 
     #[inline]
     fn check(value: &Url) -> Result<(), Self::Error> {
-        check_http_url_parts(
-            value.as_str().len(),
-            value.scheme().as_bytes(),
-            value.username().is_empty(),
-            value.password().is_some(),
-            value.fragment().is_some(),
-        )
+        check_parts(value)?;
+        // Run after the 2,048-byte cap so re-parsing is bounded.
+        let read = Url::parse(value.as_str()).ok().filter(|read| read == value);
+        // `Url::eq` compares only serialization text, so also re-check parsed parts.
+        check_parts(&read.ok_or(HttpUrlError::NotCanonical)?)
     }
 }
 
@@ -212,7 +232,7 @@ mod tests {
                 use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrlError};
 
                 #[test]
-                fn formats_all_five_error_variants() {
+                fn formats_all_six_error_variants() {
                     assert_eq!(
                         format!("{}", HttpUrlError::TooLong { actual: 2_500 }),
                         format!("URL byte length 2500 exceeds {HTTP_URL_MAX_LEN}-byte limit")
@@ -229,6 +249,10 @@ mod tests {
                     assert_eq!(
                         format!("{}", HttpUrlError::HasFragment),
                         "URL must not contain a `#fragment`"
+                    );
+                    assert_eq!(
+                        format!("{}", HttpUrlError::NotCanonical),
+                        "URL must not change when its own text is parsed"
                     );
                 }
             }
@@ -283,6 +307,108 @@ mod tests {
 
                         let with_frag = Url::parse("https://example.com/hook#section").unwrap();
                         assert_eq!(HttpUrl::check(&with_frag), Err(HttpUrlError::HasFragment));
+                    }
+
+                    #[cfg(unix)]
+                    #[test]
+                    fn rejects_changing_file_path_urls_after_cheaper_rules() {
+                        let from_path = |path: &str| {
+                            let mut url = Url::from_file_path(path).unwrap();
+                            url.set_host(Some("example.org")).unwrap();
+                            url.set_scheme("http").unwrap();
+                            url
+                        };
+                        let dotted = from_path("/a/../b");
+                        assert_eq!(dotted.as_str(), "http://example.org/a/../b");
+                        assert_eq!(HttpUrl::check(&dotted), Err(HttpUrlError::NotCanonical));
+                        assert_eq!(
+                            HttpUrl::check(&from_path("/..")),
+                            Err(HttpUrlError::NotCanonical)
+                        );
+                        let resolved = Url::parse(dotted.as_str()).unwrap();
+                        assert_eq!(resolved.as_str(), "http://example.org/b");
+                        assert_eq!(HttpUrl::check(&resolved), Ok(()));
+                        for path in ["/a/b", "/a b", "/a/..b", "/a/%2e%2e/b", "/C|/x"] {
+                            assert_eq!(HttpUrl::check(&from_path(path)), Ok(()));
+                        }
+
+                        let long = from_path(&format!("/../{}", "a".repeat(HTTP_URL_MAX_LEN)));
+                        assert_eq!(
+                            HttpUrl::check(&long),
+                            Err(HttpUrlError::TooLong { actual: long.as_str().len() })
+                        );
+                        let mut other = dotted.clone();
+                        other.set_scheme("ftp").unwrap();
+                        assert_eq!(HttpUrl::check(&other), Err(HttpUrlError::UnsupportedScheme));
+                        let mut other = dotted.clone();
+                        other.set_username("user").unwrap();
+                        assert_eq!(HttpUrl::check(&other), Err(HttpUrlError::HasUserinfo));
+                        let mut other = dotted;
+                        other.set_fragment(Some("part"));
+                        assert_eq!(HttpUrl::check(&other), Err(HttpUrlError::HasFragment));
+                    }
+
+                    #[test]
+                    fn rejects_urls_without_host_after_cheaper_rules() {
+                        let from_file = |path: &str, scheme: &str| {
+                            let mut url = Url::parse(&format!("file://server{path}")).unwrap();
+                            url.set_host(None).unwrap();
+                            url.set_scheme(scheme).unwrap();
+                            url
+                        };
+                        for (scheme, text, read) in [
+                            ("http", "http:///example.org/b", "http://example.org/b"),
+                            ("https", "https:///example.org/b", "https://example.org/b"),
+                        ] {
+                            let url = from_file("/example.org/b", scheme);
+                            assert_eq!(url.as_str(), text);
+                            assert_eq!(HttpUrl::check(&url), Err(HttpUrlError::NotCanonical));
+                            let parsed = Url::parse(text).unwrap();
+                            assert_eq!(parsed.as_str(), read);
+                            assert_eq!(HttpUrl::check(&parsed), Ok(()));
+                        }
+
+                        let url = from_file("/a b/c", "http");
+                        assert_eq!(url.as_str(), "http:///a%20b/c");
+                        assert!(Url::parse(url.as_str()).is_err());
+                        assert_eq!(HttpUrl::check(&url), Err(HttpUrlError::NotCanonical));
+
+                        let long = from_file(&format!("/{}", "a".repeat(HTTP_URL_MAX_LEN)), "http");
+                        assert_eq!(
+                            HttpUrl::check(&long),
+                            Err(HttpUrlError::TooLong { actual: long.as_str().len() })
+                        );
+                        assert_eq!(
+                            HttpUrl::check(&from_file("/example.org/b", "ftp")),
+                            Err(HttpUrlError::UnsupportedScheme)
+                        );
+                        let mut url = from_file("/example.org/b", "http");
+                        url.set_fragment(Some("part"));
+                        assert_eq!(HttpUrl::check(&url), Err(HttpUrlError::HasFragment));
+                    }
+
+                    #[cfg(all(feature = "url-serde", not(debug_assertions)))]
+                    #[test]
+                    fn rejects_urls_whose_offsets_hide_fragment_or_userinfo() {
+                        for (text, field, offset, expected) in [
+                            ("https://example.org/#x", 9, None, HttpUrlError::HasFragment),
+                            ("https://u@example.org/", 2, Some(7), HttpUrlError::HasUserinfo),
+                            ("https://u:p@example.org/", 2, Some(7), HttpUrlError::HasUserinfo),
+                            ("https://:p@example.org/", 2, Some(7), HttpUrlError::HasUserinfo),
+                        ] {
+                            let honest = Url::parse(text).unwrap();
+                            let mut fields =
+                                honest.serialize_internal(serde_json::value::Serializer).unwrap();
+                            fields[field] = offset.into();
+                            let url = Url::deserialize_internal(fields).unwrap();
+                            assert_eq!(url, honest);
+                            assert_eq!(
+                                (url.username(), url.password(), url.fragment()),
+                                ("", None, None)
+                            );
+                            assert_eq!(HttpUrl::check(&honest), Err(expected));
+                            assert_eq!(HttpUrl::check(&url), Err(expected));
+                        }
                     }
                 }
             }
@@ -353,7 +479,7 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn renders_all_five_variants_accurately(
+                    fn renders_all_six_variants_accurately(
                         actual in (HTTP_URL_MAX_LEN + 1)..=(HTTP_URL_MAX_LEN + 2_000),
                     ) {
                         prop_assert_eq!(
@@ -375,6 +501,10 @@ mod proptests {
                         prop_assert_eq!(
                             format!("{}", HttpUrlError::HasFragment),
                             "URL must not contain a `#fragment`"
+                        );
+                        prop_assert_eq!(
+                            format!("{}", HttpUrlError::NotCanonical),
+                            "URL must not change when its own text is parsed"
                         );
                     }
                 }
@@ -480,6 +610,126 @@ mod proptests {
                                 Err(HttpUrlError::HasFragment)
                             );
                         }
+                    }
+
+                    #[cfg(unix)]
+                    #[test]
+                    fn rejects_file_path_urls_exactly_when_segment_is_dot_dot() {
+                        use alloc::string::String;
+                        use alloc::vec::Vec;
+
+                        use proptest::test_runner::{Config, TestRunner};
+
+                        let mut runner = TestRunner::new(Config {
+                            cases: 256,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        });
+                        let segment = prop_oneof![
+                            2 => Just(String::from("..")),
+                            1 => proptest::sample::select(alloc::vec![".", "...", "..a", "a.."])
+                                .prop_map(String::from),
+                            3 => "[a-z0-9]{1,6}",
+                        ];
+                        let input = (
+                            proptest::collection::vec(segment, 1..=6),
+                            any::<bool>(),
+                            proptest::sample::select(alloc::vec!["http", "https"]),
+                        );
+                        runner
+                            .run(&input, |(segments, directory, scheme)| {
+                                let path = format!("/{}", segments.join("/"));
+                                let mut url = if directory {
+                                    Url::from_directory_path(path)
+                                } else {
+                                    Url::from_file_path(path)
+                                }
+                                .unwrap();
+                                url.set_host(Some("example.org")).unwrap();
+                                url.set_scheme(scheme).unwrap();
+
+                                let dotted = segments.iter().any(|segment| segment == "..");
+                                let expected =
+                                    if dotted { Err(HttpUrlError::NotCanonical) } else { Ok(()) };
+                                prop_assert_eq!(HttpUrl::check(&url), expected);
+
+                                let mut kept = Vec::new();
+                                for segment in &segments {
+                                    match segment.as_str() {
+                                        ".." => {
+                                            kept.pop();
+                                        }
+                                        "." => {}
+                                        name => kept.push(name),
+                                    }
+                                }
+                                let read = Url::parse(url.as_str()).unwrap();
+                                prop_assert_eq!(HttpUrl::check(&read), Ok(()));
+                                let names: Vec<_> = read
+                                    .path_segments()
+                                    .unwrap()
+                                    .filter(|name| !name.is_empty())
+                                    .collect();
+                                prop_assert_eq!(names, kept);
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+
+                    #[test]
+                    fn rejects_web_urls_exactly_when_host_was_removed() {
+                        use proptest::test_runner::{Config, TestRunner};
+
+                        let mut runner = TestRunner::new(Config {
+                            cases: 256,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            failure_persistence: None,
+                            ..Config::default()
+                        });
+                        let input = (
+                            "[a-z]{1,8}",
+                            "[a-z0-9]{1,6}",
+                            any::<bool>(),
+                            proptest::sample::select(alloc::vec!["http", "https"]),
+                            0_u8..6,
+                        );
+                        runner
+                            .run(&input, |(host, name, removed, scheme, fault)| {
+                                let name = if fault == 0 { name.repeat(2_048) } else { name };
+                                let scheme = if fault == 1 { "ftp" } else { scheme };
+                                let text = format!("file://server/{host}.org/{name}");
+                                let mut url = Url::parse(&text).unwrap();
+                                if removed {
+                                    url.set_host(None).unwrap();
+                                }
+                                url.set_scheme(scheme).unwrap();
+                                if fault == 2 {
+                                    url.set_fragment(Some(&name));
+                                }
+
+                                let expected = match fault {
+                                    0 => Err(HttpUrlError::TooLong { actual: url.as_str().len() }),
+                                    1 => Err(HttpUrlError::UnsupportedScheme),
+                                    2 => Err(HttpUrlError::HasFragment),
+                                    _ if removed => Err(HttpUrlError::NotCanonical),
+                                    _ => Ok(()),
+                                };
+                                prop_assert_eq!(HttpUrl::check(&url), expected);
+
+                                let read = Url::parse(url.as_str()).unwrap();
+                                let (read_host, path) = if removed {
+                                    (format!("{host}.org"), format!("/{name}"))
+                                } else {
+                                    ("server".into(), format!("/{host}.org/{name}"))
+                                };
+                                prop_assert_eq!(read.host_str(), Some(read_host.as_str()));
+                                prop_assert_eq!(read.path(), path);
+                                Ok(())
+                            })
+                            .unwrap();
                     }
                 }
             }
