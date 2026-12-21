@@ -8,11 +8,13 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::{
     NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
     NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
 };
+use core::ops::RangeInclusive;
 use core::time::Duration;
 
 pub use ::proptest;
@@ -32,6 +34,10 @@ const MAX_COLLECTION_SAMPLE_SPAN: usize = 16;
 const MAX_COLLECTION_EXACT_UPPER: usize = 64;
 const MAX_STR_SAMPLE_SPAN: usize = 64;
 const MAX_STR_EXACT_UPPER: usize = 256;
+/// Greatest length drawn past the dense window; the dense window itself may pass it.
+const MAX_STR_TAIL_LEN: usize = 1 << 16;
+/// Greatest least character count accepted by the UTF-8 string planner.
+const MAX_STR_FORCED_LEN: usize = 1 << 20;
 
 enum CollectionLenPlan {
     Reject,
@@ -123,7 +129,6 @@ fn rejecting_strategy<T: core::fmt::Debug + 'static>(reason: &'static str) -> Bo
     EmptyPlanStrategy { reason, _marker: core::marker::PhantomData }.boxed()
 }
 
-#[derive(Clone)]
 struct Utf8Pools {
     mid_pools: [Vec<char>; 4],
     edge_pools: [Vec<char>; 4],
@@ -196,67 +201,89 @@ fn has_valid_two_byte_path(edge_w1: &[char]) -> bool {
     })
 }
 
-/// Exact backward reachability table for strings of `nc >= 1` characters with
-/// total byte length up to `max_b`.
-///
-/// Entry `dp[rem_c * (max_b + 1) + rem_b]` holds a 2-bit mask:
-/// - bit `0` (`0b01`): suffix is reachable when previous char was NOT `'/'`
-/// - bit `1` (`0b10`): suffix is reachable when previous char WAS `'/'`
-fn build_utf8_dp(plan: &Utf8Pools, nc: usize, max_b: usize) -> Vec<u8> {
-    let stride = max_b + 1;
-    let mut dp = alloc::vec![0_u8; (nc + 1) * stride];
-    let single_w1_ok = plan.edge_pools[0].iter().any(|&c| !plan.is_path || c != '.');
-    let two_w1_seg_ok = !plan.is_path
-        || plan.mid_pools[0].iter().any(|&c| c != '.')
-        || plan.edge_pools[0].iter().any(|&c| c != '.');
-    for w in 1_usize..=4 {
-        if (plan.edge_mask & (1_u8 << (w - 1))) != 0 && w <= max_b {
-            let bits = if w == 1 && !single_w1_ok { u8::from(nc != 1) } else { 0b11 };
-            dp[stride + w] = bits;
-        }
+/// Returns whether `count` characters drawn from the UTF-8 widths in `mask` can
+/// sum to `extra` bytes above `count` copies of the narrowest width.
+fn widths_reach(mask: u8, count: usize, extra: usize) -> bool {
+    match mask >> mask.trailing_zeros() {
+        0b0001 => extra == 0,
+        0b0011 => extra <= count,
+        0b0101 => extra <= count * 2 && extra.is_multiple_of(2),
+        0b0111 => extra <= count * 2,
+        0b1001 => extra <= count * 3 && extra.is_multiple_of(3),
+        0b1011 => extra <= count * 3 && extra + 1 != count * 3,
+        0b1101 => extra <= count * 3 && extra != 1,
+        _ => extra <= count * 3,
     }
-    for rem_c in 2..nc {
-        for b in rem_c..=max_b {
-            let mut bits = 0_u8;
-            for w in 1_usize..=4 {
-                if (plan.mid_mask & (1_u8 << (w - 1))) != 0
-                    && b >= w
-                    && (dp[(rem_c - 1) * stride + (b - w)] & 0b01) != 0
-                {
-                    bits |= 0b11;
-                }
-            }
-            if plan.allow_slash && (dp[(rem_c - 1) * stride + (b - 1)] & 0b10) != 0 {
-                bits |= 0b01;
-            }
-            if rem_c == 2 && b == 2 && !two_w1_seg_ok {
-                bits &= !0b10;
-            }
-            dp[rem_c * stride + b] = bits;
-        }
+}
+
+impl Utf8Pools {
+    fn byte_widths(&self) -> (usize, usize) {
+        let any_mask = self.mid_mask | u8::from(self.allow_slash);
+        ((any_mask.trailing_zeros() as usize) + 1, 8 - (any_mask.leading_zeros() as usize))
     }
-    if nc >= 2 {
-        for b in nc..=max_b {
-            if plan.is_path && nc == 2 && b == 2 && !has_valid_two_byte_path(&plan.edge_pools[0]) {
-                continue;
-            }
-            let ok = (1_usize..=4).any(|w| {
-                (plan.edge_mask & (1_u8 << (w - 1))) != 0
-                    && b >= w
-                    && (dp[(nc - 1) * stride + (b - w)] & 0b01) != 0
-            });
-            if ok {
-                dp[nc * stride + b] = 0b01;
-            }
-        }
+
+    fn byte_range(&self, nc: usize) -> (usize, usize) {
+        let narrowest = self.mid_mask.trailing_zeros() as usize + 1;
+        let slashes = if self.allow_slash { nc.saturating_sub(1) / 2 } else { 0 };
+        (nc * narrowest - slashes * (narrowest - 1), nc * self.byte_widths().1)
     }
-    dp
+
+    fn middle_spans(&self, count: usize, bytes: usize, slashes: usize) -> bool {
+        let narrowest = self.mid_mask.trailing_zeros() as usize + 1;
+        let excess = (count * narrowest).saturating_sub(bytes);
+        let fewest = excess.div_ceil((narrowest - 1).max(1));
+        (fewest..=slashes).take(2).any(|used| {
+            bytes
+                .checked_sub(used + (count - used) * narrowest)
+                .is_some_and(|extra| widths_reach(self.mid_mask, count - used, extra))
+        })
+    }
+
+    fn suffix_spans(&self, rem_c: usize, rem_b: usize, after_slash: bool) -> bool {
+        if rem_c == 0 {
+            return rem_b == 0;
+        }
+        let names_segment = |pool: &[char]| pool.iter().any(|&c| !self.is_path || c != '.');
+        if after_slash
+            && rem_b == rem_c
+            && (rem_c == 1 && !names_segment(&self.edge_pools[0])
+                || rem_c == 2 && !names_segment(&self.mid_pools[0]))
+        {
+            return false;
+        }
+        let slashes = if self.allow_slash { (rem_c - usize::from(after_slash)) / 2 } else { 0 };
+        (1_usize..=4).any(|w| {
+            (self.edge_mask & (1_u8 << (w - 1))) != 0
+                && rem_b >= w
+                && self.middle_spans(rem_c - 1, rem_b - w, slashes)
+        })
+    }
+
+    fn spans(&self, nc: usize, nb: usize) -> bool {
+        if nc < 2 {
+            return self.suffix_spans(nc, nb, true);
+        }
+        if self.is_path && nc == 2 && nb == 2 && !has_valid_two_byte_path(&self.edge_pools[0]) {
+            return false;
+        }
+        (1_usize..=4).any(|w| {
+            (self.edge_mask & (1_u8 << (w - 1))) != 0
+                && nb >= w
+                && self.suffix_spans(nc - 1, nb - w, false)
+        })
+    }
+}
+
+/// Checks whether the text after the last `'/'` in `out` equals `segment`
+/// without scanning earlier bytes of `out`.
+fn last_segment_is(out: &str, segment: &str) -> bool {
+    out.strip_suffix(segment).is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
 }
 
 fn is_path_bad_char(ch: char, nc: usize, idx: usize, out: &str, next_forced_dot: bool) -> bool {
     if ch == '.' {
         return nc == 1
-            || (idx + 1 == nc && matches!(out.rsplit('/').next(), Some("" | ".")))
+            || (idx + 1 == nc && ["", "."].iter().any(|segment| last_segment_is(out, segment)))
             || (next_forced_dot && out.ends_with('/'));
     }
     ch == ':' && idx == 1 && out.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -288,10 +315,10 @@ fn pick_pool_char_clamped(
     (chosen, count.max(1))
 }
 
+// The dp helpers and DpString types query suffix reachability directly via
+// `Utf8Pools::suffix_spans` instead of materializing an `O(nc * nb)` table.
 fn collect_dp_transitions(
     plan: &Utf8Pools,
-    dp: &[u8],
-    stride: usize,
     is_edge: bool,
     rem: (usize, usize),
     prev_was_slash: bool,
@@ -302,12 +329,10 @@ fn collect_dp_transitions(
     let mut all = [(false, 0_usize); 5];
     let mut all_len = 0_usize;
     for w in 1_usize..=4 {
-        let dp_ok = if rem_c == 0 {
-            rem_b == w
-        } else {
-            rem_b >= w && (dp[rem_c * stride + (rem_b - w)] & 0b01) != 0
-        };
-        if (mask & (1_u8 << (w - 1))) != 0 && dp_ok {
+        if (mask & (1_u8 << (w - 1))) != 0
+            && rem_b >= w
+            && plan.suffix_spans(rem_c, rem_b - w, false)
+        {
             all[all_len] = (false, w);
             all_len += 1;
         }
@@ -315,8 +340,8 @@ fn collect_dp_transitions(
     if !is_edge
         && plan.allow_slash
         && !prev_was_slash
-        && (dp[rem_c * stride + (rem_b - 1)] & 0b10) != 0
-        && !matches!(out.rsplit('/').next(), Some("." | ".."))
+        && plan.suffix_spans(rem_c, rem_b - 1, true)
+        && ![".", ".."].iter().any(|segment| last_segment_is(out, segment))
     {
         all[all_len] = (true, 1);
         all_len += 1;
@@ -324,8 +349,7 @@ fn collect_dp_transitions(
     (all, all_len)
 }
 
-fn try_unique_dp_string(nc: usize, nb: usize, plan: &Utf8Pools, dp: &[u8]) -> Option<String> {
-    let stride = nb + 1;
+fn try_unique_dp_string(nc: usize, nb: usize, plan: &Utf8Pools) -> Option<String> {
     let mut out = String::with_capacity(nb);
     let mut rem_c = nc;
     let mut rem_b = nb;
@@ -335,7 +359,7 @@ fn try_unique_dp_string(nc: usize, nb: usize, plan: &Utf8Pools, dp: &[u8]) -> Op
         rem_c -= 1;
         let is_edge = idx == 0 || idx + 1 == nc;
         let (all, all_len) =
-            collect_dp_transitions(plan, dp, stride, is_edge, (rem_c, rem_b), prev_was_slash, &out);
+            collect_dp_transitions(plan, is_edge, (rem_c, rem_b), prev_was_slash, &out);
         if all_len != 1 {
             return None;
         }
@@ -373,8 +397,7 @@ fn draw_bounded_index(runner: &mut TestRunner, len: usize) -> proptest::num::usi
 struct DpStringStrategy {
     nc: usize,
     nb: usize,
-    plan: Utf8Pools,
-    dp: Vec<u8>,
+    plan: Arc<Utf8Pools>,
 }
 
 impl core::fmt::Debug for DpStringStrategy {
@@ -386,8 +409,7 @@ impl core::fmt::Debug for DpStringStrategy {
 struct DpStringTree {
     nc: usize,
     nb: usize,
-    plan: Utf8Pools,
-    dp: Vec<u8>,
+    plan: Arc<Utf8Pools>,
     t_trees: Vec<proptest::num::usize::BinarySearch>,
     c_trees: Vec<proptest::num::usize::BinarySearch>,
     cursor: usize,
@@ -399,7 +421,6 @@ impl Strategy for DpStringStrategy {
     type Value = String;
 
     fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
-        let stride = self.nb + 1;
         let mut out = String::with_capacity(self.nb);
         let mut rem_c = self.nc;
         let mut rem_b = self.nb;
@@ -410,15 +431,8 @@ impl Strategy for DpStringStrategy {
         for idx in 0..self.nc {
             rem_c -= 1;
             let is_edge = idx == 0 || idx + 1 == self.nc;
-            let (all, all_len) = collect_dp_transitions(
-                &self.plan,
-                &self.dp,
-                stride,
-                is_edge,
-                (rem_c, rem_b),
-                prev_was_slash,
-                &out,
-            );
+            let (all, all_len) =
+                collect_dp_transitions(&self.plan, is_edge, (rem_c, rem_b), prev_was_slash, &out);
             let t_tree = draw_bounded_index(runner, all_len);
             let (is_slash, w) = all[t_tree.current()];
             let c_tree = if is_slash {
@@ -463,7 +477,6 @@ impl Strategy for DpStringStrategy {
             nc: self.nc,
             nb: self.nb,
             plan: self.plan.clone(),
-            dp: self.dp.clone(),
             t_trees,
             c_trees,
             cursor: 0,
@@ -476,7 +489,6 @@ impl ValueTree for DpStringTree {
     type Value = String;
 
     fn current(&self) -> Self::Value {
-        let stride = self.nb + 1;
         let mut out = String::with_capacity(self.nb);
         let mut rem_c = self.nc;
         let mut rem_b = self.nb;
@@ -485,15 +497,8 @@ impl ValueTree for DpStringTree {
         for idx in 0..self.nc {
             rem_c -= 1;
             let is_edge = idx == 0 || idx + 1 == self.nc;
-            let (all, all_len) = collect_dp_transitions(
-                &self.plan,
-                &self.dp,
-                stride,
-                is_edge,
-                (rem_c, rem_b),
-                prev_was_slash,
-                &out,
-            );
+            let (all, all_len) =
+                collect_dp_transitions(&self.plan, is_edge, (rem_c, rem_b), prev_was_slash, &out);
             let (is_slash, w) = all[self.t_trees[idx].current().min(all_len - 1)];
             if is_slash {
                 out.push('/');
@@ -557,95 +562,164 @@ impl ValueTree for DpStringTree {
     }
 }
 
-fn collect_discrete_dp_groups(
+/// Draws a length from `starts` and shrinks it monotonically toward `least` on
+/// a single binary-search tree so a shorter failure is never lost.
+#[derive(Debug)]
+struct LenStrategy {
+    least: usize,
+    starts: BoxedStrategy<usize>,
+}
+
+impl Strategy for LenStrategy {
+    type Tree = proptest::num::usize::BinarySearch;
+    type Value = usize;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.starts
+            .new_tree(runner)
+            .map(|start| proptest::num::usize::BinarySearch::new_above(self.least, start.current()))
+    }
+}
+
+/// Returns `(span_hi, hi)` for `lo..=hi`: the end of the dense window and the
+/// greatest sampled length.
+fn len_window(lo: usize, hi: usize) -> (usize, usize) {
+    let window_hi = lo.saturating_add(MAX_STR_SAMPLE_SPAN);
+    (hi.min(window_hi), hi.min(window_hi.max(MAX_STR_TAIL_LEN)))
+}
+
+/// Exponentially growing tail ranges above `span_hi` up to `hi`, keeping long
+/// strings rarer than short ones while covering the full range.
+fn tail_choices(span_hi: usize, hi: usize) -> Vec<RangeInclusive<usize>> {
+    (0..=(hi - span_hi).next_power_of_two().trailing_zeros())
+        .map(|bits| span_hi + 1..=hi.min(span_hi + (1 << bits)))
+        .collect()
+}
+
+/// Nine equally weighted start sources: eight from `window` and one from the tail.
+fn start_choices(
+    window: &BoxedStrategy<usize>,
+    span_hi: usize,
+    hi: usize,
+) -> Vec<BoxedStrategy<usize>> {
+    let tail = proptest::sample::select(tail_choices(span_hi, hi)).prop_ind_flat_map(|reach| reach);
+    let mut choices = alloc::vec![window.clone(); 8];
+    choices.push(tail.boxed());
+    choices
+}
+
+/// Starting lengths from `window`, plus a light tail up to `hi` when `hi > span_hi`.
+fn len_starts(window: BoxedStrategy<usize>, span_hi: usize, hi: usize) -> BoxedStrategy<usize> {
+    if hi == span_hi {
+        return window;
+    }
+    proptest::sample::select(start_choices(&window, span_hi, hi))
+        .prop_ind_flat_map(|starts| starts)
+        .boxed()
+}
+
+/// Feasible character counts for byte lengths in `min_b..=max_b`.
+struct CountPlan {
+    plan: Arc<Utf8Pools>,
+    min_b: usize,
+    max_b: Option<usize>,
+    window: Vec<usize>,
+    span_hi: usize,
+    hi: usize,
+}
+
+impl CountPlan {
+    fn new(
+        plan: &Arc<Utf8Pools>,
+        (lo, hi): (usize, usize),
+        (min_b, max_b): (usize, Option<usize>),
+    ) -> Option<Arc<Self>> {
+        if lo > MAX_STR_FORCED_LEN {
+            return None;
+        }
+        let (span_hi, hi) = len_window(lo, hi);
+        let mut counts = Self { plan: plan.clone(), min_b, max_b, window: Vec::new(), span_hi, hi };
+        let edge = (hi > span_hi && hi <= MAX_STR_EXACT_UPPER).then_some(hi);
+        counts.window = (lo..=span_hi)
+            .chain(edge)
+            .filter(|&nc| counts.byte_lens(nc).next().is_some())
+            .collect();
+        counts.window.first().is_some_and(|&nc| nc <= MAX_STR_FORCED_LEN).then(|| Arc::new(counts))
+    }
+
+    fn byte_lens(&self, nc: usize) -> impl Iterator<Item = usize> {
+        let (least, greatest) = self.plan.byte_range(nc);
+        let greatest = self.max_b.map_or(greatest, |mb| mb.min(greatest));
+        (self.min_b.max(least)..=greatest).filter(move |&nb| self.plan.spans(nc, nb))
+    }
+
+    fn resolve(&self, nc: usize) -> usize {
+        let least = self.window[0];
+        (least..=nc).rev().find(|&count| self.byte_lens(count).next().is_some()).unwrap_or(least)
+    }
+
+    fn counts_from(self: Arc<Self>, starts: BoxedStrategy<usize>) -> BoxedStrategy<usize> {
+        LenStrategy { least: self.window[0], starts }.prop_map(move |nc| self.resolve(nc)).boxed()
+    }
+
+    fn counts(self: Arc<Self>) -> BoxedStrategy<usize> {
+        let window = select_with_edges(self.window.clone());
+        let starts = len_starts(window, self.span_hi, self.hi);
+        self.counts_from(starts)
+    }
+
+    fn strings(&self, nc: usize) -> BoxedStrategy<String> {
+        let nbs: Vec<usize> = self.byte_lens(nc).collect();
+        let plan = self.plan.clone();
+        select_with_edges(nbs)
+            .prop_flat_map(move |nb| dp_fixed_len_strategy(nc, nb, plan.clone()))
+            .boxed()
+    }
+
+    fn strategy(self: Arc<Self>) -> BoxedStrategy<String> {
+        if self.hi == self.span_hi && self.window.len() == 1 {
+            return self.strings(self.window[0]);
+        }
+        self.clone().counts().prop_flat_map(move |nc| self.strings(nc)).boxed()
+    }
+}
+
+fn discrete_count_plans(
     min_c: usize,
     max_c: Option<usize>,
     min_b: usize,
     max_b: Option<usize>,
     lens: &[usize],
-    plan: &Utf8Pools,
-    any_mask: u8,
-) -> Vec<(usize, Vec<usize>)> {
-    let min_bpc = (any_mask.trailing_zeros() as usize) + 1;
-    let max_bpc = 8 - (any_mask.leading_zeros() as usize);
+    plan: &Arc<Utf8Pools>,
+) -> Vec<Arc<CountPlan>> {
+    let (min_w, max_w) = plan.byte_widths();
     let mut sorted = lens.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    let mut groups = Vec::new();
-    for nb in sorted {
-        if nb < min_b || max_b.is_some_and(|mb| nb > mb) {
-            continue;
-        }
-        if nb == 0 {
-            if min_c == 0 {
-                groups.push((0, alloc::vec![0]));
-            }
-            continue;
-        }
-        let nc_lo = min_c.max(nb.div_ceil(max_bpc)).max(1);
-        let nc_hi_raw = max_c.unwrap_or(nb / min_bpc).min(nb / min_bpc);
-        if nc_lo > nc_hi_raw {
-            continue;
-        }
-        let span_hi = nc_hi_raw.min(nc_lo.saturating_add(MAX_STR_SAMPLE_SPAN));
-        let mut cand_ncs: Vec<usize> = (nc_lo..=span_hi).collect();
-        if nc_hi_raw > span_hi && nc_hi_raw <= MAX_STR_EXACT_UPPER {
-            cand_ncs.push(nc_hi_raw);
-        }
-        let mut feasible_ncs = Vec::new();
-        for nc in cand_ncs {
-            let dp = build_utf8_dp(plan, nc, nb);
-            if (dp[nc * (nb + 1) + nb] & 0b01) != 0 {
-                feasible_ncs.push(nc);
-            }
-        }
-        if !feasible_ncs.is_empty() {
-            groups.push((nb, feasible_ncs));
-        }
-    }
-    groups
+    sorted
+        .into_iter()
+        .filter(|&nb| nb >= min_b && max_b.is_none_or(|mb| nb <= mb))
+        .filter_map(|nb| {
+            let lo_c = min_c.max(nb.div_ceil(max_w));
+            let hi_c = max_c.map_or(nb / min_w, |mc| mc.min(nb / min_w));
+            CountPlan::new(plan, (lo_c, hi_c), (nb, Some(nb)))
+        })
+        .collect()
 }
 
-fn collect_dp_groups(
+fn str_count_plan(
     min_c: usize,
     max_c: Option<usize>,
     min_b: usize,
     max_b: Option<usize>,
-    plan: &Utf8Pools,
-    any_mask: u8,
-) -> Vec<(usize, Vec<usize>)> {
-    let min_bpc = (any_mask.trailing_zeros() as usize) + 1;
-    let max_bpc = 8 - (any_mask.leading_zeros() as usize);
-    let mut groups = Vec::new();
-    let lo_c = min_c.max(min_b.div_ceil(max_bpc));
+    plan: &Arc<Utf8Pools>,
+) -> Option<Arc<CountPlan>> {
+    let (min_w, max_w) = plan.byte_widths();
+    let lo_c = min_c.max(min_b.div_ceil(max_w));
     let default_span = if plan.is_path { 31 } else { 16 };
     let hi_c_raw = max_c.unwrap_or_else(|| lo_c.saturating_add(default_span));
-    let hi_c_bytes = max_b.map_or(hi_c_raw, |mb| hi_c_raw.min(mb / min_bpc));
-    if hi_c_bytes < lo_c {
-        return groups;
-    }
-    let span_hi = hi_c_bytes.min(lo_c.saturating_add(MAX_STR_SAMPLE_SPAN));
-    let mut cand_ncs: Vec<usize> = (lo_c..=span_hi).collect();
-    if hi_c_bytes > span_hi && hi_c_bytes <= MAX_STR_EXACT_UPPER {
-        cand_ncs.push(hi_c_bytes);
-    }
-    for nc in cand_ncs {
-        if nc == 0 {
-            groups.push((0, alloc::vec![0]));
-            continue;
-        }
-        let nb_lo = min_b.max(nc.saturating_mul(min_bpc));
-        let nb_hi =
-            max_b.map_or(nc.saturating_mul(max_bpc), |mb| mb.min(nc.saturating_mul(max_bpc)));
-        let dp = build_utf8_dp(plan, nc, nb_hi);
-        let stride = nb_hi + 1;
-        let nbs: Vec<usize> =
-            (nb_lo..=nb_hi).filter(|&b| (dp[nc * stride + b] & 0b01) != 0).collect();
-        if !nbs.is_empty() {
-            groups.push((nc, nbs));
-        }
-    }
-    groups
+    let hi_c = max_b.map_or(hi_c_raw, |mb| hi_c_raw.min(mb / min_w));
+    CountPlan::new(plan, (lo_c, hi_c), (min_b, max_b))
 }
 
 fn select_with_edges<T: Clone + core::fmt::Debug + 'static>(items: Vec<T>) -> BoxedStrategy<T> {
@@ -665,15 +739,11 @@ fn select_with_edges<T: Clone + core::fmt::Debug + 'static>(items: Vec<T>) -> Bo
     .boxed()
 }
 
-fn dp_fixed_len_strategy(nc: usize, nb: usize, plan: Utf8Pools) -> BoxedStrategy<String> {
-    if nc == 0 {
-        return proptest::strategy::Just(String::new()).boxed();
-    }
-    let dp = build_utf8_dp(&plan, nc, nb);
-    if let Some(unique) = try_unique_dp_string(nc, nb, &plan, &dp) {
+fn dp_fixed_len_strategy(nc: usize, nb: usize, plan: Arc<Utf8Pools>) -> BoxedStrategy<String> {
+    if let Some(unique) = try_unique_dp_string(nc, nb, &plan) {
         return proptest::strategy::Just(unique).boxed();
     }
-    DpStringStrategy { nc, nb, plan, dp }.boxed()
+    DpStringStrategy { nc, nb, plan }.boxed()
 }
 
 fn dp_str_strategy(
@@ -684,7 +754,6 @@ fn dp_str_strategy(
     discrete_lens: Option<&[usize]>,
     plan: Utf8Pools,
 ) -> BoxedStrategy<String> {
-    let any_mask = plan.mid_mask | u8::from(plan.allow_slash);
     if plan.edge_mask == 0 {
         let zero_ok =
             min_c == 0 && min_b == 0 && discrete_lens.is_none_or(|lens| lens.contains(&0));
@@ -695,45 +764,18 @@ fn dp_str_strategy(
         };
     }
 
+    let plan = Arc::new(plan);
     if let Some(lens) = discrete_lens {
-        let groups = collect_discrete_dp_groups(min_c, max_c, min_b, max_b, lens, &plan, any_mask);
-        if groups.is_empty() {
-            return rejecting_strategy("empty string length plan");
-        }
-        if groups.len() == 1 && groups[0].1.len() == 1 {
-            return dp_fixed_len_strategy(groups[0].1[0], groups[0].0, plan);
-        }
-        let group_strat = if groups.len() == 1 {
-            proptest::strategy::Just(groups[0].clone()).boxed()
-        } else {
-            proptest::sample::select(groups).boxed()
+        let groups = discrete_count_plans(min_c, max_c, min_b, max_b, lens, &plan);
+        return match groups.len() {
+            0 => rejecting_strategy("empty string length plan"),
+            1 => groups[0].clone().strategy(),
+            count => (0..count).prop_flat_map(move |idx| groups[idx].clone().strategy()).boxed(),
         };
-        return group_strat
-            .prop_flat_map(move |(nb, ncs)| {
-                let p = plan.clone();
-                select_with_edges(ncs)
-                    .prop_flat_map(move |nc| dp_fixed_len_strategy(nc, nb, p.clone()))
-                    .boxed()
-            })
-            .boxed();
     }
 
-    let groups = collect_dp_groups(min_c, max_c, min_b, max_b, &plan, any_mask);
-    if groups.is_empty() {
-        return rejecting_strategy("empty string length plan");
-    }
-    if groups.len() == 1 && groups[0].1.len() == 1 {
-        return dp_fixed_len_strategy(groups[0].0, groups[0].1[0], plan);
-    }
-
-    select_with_edges(groups)
-        .prop_flat_map(move |(nc, nbs)| {
-            let p = plan.clone();
-            select_with_edges(nbs)
-                .prop_flat_map(move |nb| dp_fixed_len_strategy(nc, nb, p.clone()))
-                .boxed()
-        })
-        .boxed()
+    str_count_plan(min_c, max_c, min_b, max_b, &plan)
+        .map_or_else(|| rejecting_strategy("empty string length plan"), CountPlan::strategy)
 }
 
 #[cfg(feature = "unicode")]
@@ -879,17 +921,17 @@ pub fn bounded_str_strategy(
             .prop_map(|chars| chars.into_iter().collect::<String>())
             .boxed();
     }
-    let hi = raw_hi.min(lo.saturating_add(MAX_STR_SAMPLE_SPAN));
-    let mid = lo.midpoint(hi);
-    let mut edges = alloc::vec![lo, hi, mid];
-    if raw_hi > hi && raw_hi <= MAX_STR_EXACT_UPPER {
-        edges.push(raw_hi);
+    let (span_hi, hi) = len_window(lo, raw_hi);
+    let mid = lo.midpoint(span_hi);
+    let mut edges = alloc::vec![lo, span_hi, mid];
+    if hi > span_hi && hi <= MAX_STR_EXACT_UPPER {
+        edges.push(hi);
     }
-    let len_strat = proptest::prop_oneof![
+    let window = proptest::prop_oneof![
         2 => proptest::sample::select(edges),
-        6 => lo..=hi,
+        6 => lo..=span_hi,
     ];
-    len_strat
+    LenStrategy { least: lo, starts: len_starts(window.boxed(), span_hi, hi) }
         .prop_flat_map(move |len| {
             proptest::collection::vec(proptest::sample::select(pool.clone()), len..=len)
         })
@@ -2528,8 +2570,12 @@ mod test_support {
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
+    use core::cell::Cell;
     use core::marker::PhantomData;
     use core::time::Duration;
+
+    use proptest::strategy::Strategy;
+    use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
 
     use crate::algebra::{CharSet, PredicateSchema, Schema};
     use crate::boundary::float::{Finite, FloatInRange};
@@ -2547,6 +2593,42 @@ mod test_support {
     pub struct OpaqueSchema;
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct EmptyCharsetSchema;
+
+    /// Returns `(seed, seen, returned)` for each of 256 fixed seeds whose
+    /// shrinking returned a larger failure than the smallest failure it saw.
+    pub fn lost_minima<S: Strategy>(
+        strategy: &S,
+        size: fn(&S::Value) -> usize,
+        passes: fn(usize) -> bool,
+    ) -> Vec<(u64, usize, usize)> {
+        (0..256)
+            .map(|seed| {
+                let seen = Cell::new(usize::MAX);
+                let returned = Cell::new(0);
+                let _failure = TestRunner::new(Config {
+                    cases: 1024,
+                    max_shrink_iters: 4096,
+                    rng_algorithm: RngAlgorithm::ChaCha,
+                    rng_seed: RngSeed::Fixed(seed),
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(strategy, |value| {
+                    let found = size(&value);
+                    if passes(found) {
+                        return Ok(());
+                    }
+                    seen.set(seen.get().min(found));
+                    returned.set(found);
+                    Err(TestCaseError::fail("size"))
+                })
+                .unwrap_err();
+                assert_ne!(seen.get(), usize::MAX);
+                (seed, seen.get(), returned.get())
+            })
+            .filter(|&(_, seen, returned)| returned > seen)
+            .collect()
+    }
 
     pub struct TestDom<Raw: Value, Pred, S>(Refined<Raw, Pred>, PhantomData<S>);
 
@@ -3143,7 +3225,8 @@ mod tests {
                 false,
                 crate::algebra::schema::StrTrimMode::None,
             );
-            let letter_strat = super::super::dp_fixed_len_strategy(1, 1, letter_plan);
+            let letter_strat =
+                super::super::dp_fixed_len_strategy(1, 1, alloc::sync::Arc::new(letter_plan));
             assert!(alloc::format!("{letter_strat:?}").contains("DpStringStrategy"));
             let mut saw_descent = false;
             for seed in 0_u8..32_u8 {
@@ -3180,7 +3263,8 @@ mod tests {
                 false,
                 crate::algebra::schema::StrTrimMode::None,
             );
-            let mw_strat = super::super::dp_fixed_len_strategy(2, 3, mw_plan);
+            let mw_strat =
+                super::super::dp_fixed_len_strategy(2, 3, alloc::sync::Arc::new(mw_plan));
             let mut saw_width_rollback = false;
             let mut saw_char_rollback = false;
             for seed in 0_u8..64_u8 {
@@ -3264,15 +3348,19 @@ mod tests {
         use alloc::collections::BTreeSet;
         use alloc::format;
         use alloc::string::String;
+        use alloc::sync::Arc;
+        use alloc::vec::Vec;
+        use core::cell::RefCell;
 
-        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::strategy::{BoxedStrategy, Just, Strategy, ValueTree};
         use proptest::test_runner::{
             Config, RngAlgorithm, RngSeed, TestCaseError, TestError, TestRunner,
         };
 
-        use super::super::test_support::{PredSchema, TestDom};
+        use super::super::test_support::{PredSchema, TestDom, lost_minima};
         use super::super::{
-            StrSampleHint, StrTrimMode, build_utf8_dp, raw_str_strategy_with_hint,
+            StrSampleHint, StrTrimMode, Utf8Pools, collect_dp_transitions, discrete_count_plans,
+            dp_str_strategy, is_path_bad_char, raw_str_strategy_with_hint, str_count_plan,
             str_domain_strategy_from_pred, utf8_pools,
         };
         use crate::algebra::{CharSet, Schema};
@@ -3321,7 +3409,6 @@ mod tests {
                 };
                 let plan = utf8_pools(charset, Some(&lits), false, StrTrimMode::None);
                 for nc in 1_usize..=4 {
-                    let dp = build_utf8_dp(&plan, nc, 16);
                     let mut ref_dp = [false; 17];
                     ref_dp[0] = true;
                     for _ in 0..nc {
@@ -3338,11 +3425,7 @@ mod tests {
                         ref_dp = next;
                     }
                     for (nb, &expected) in ref_dp.iter().enumerate() {
-                        assert_eq!(
-                            (dp[nc * 17 + nb] & 0b01) != 0,
-                            expected,
-                            "mask={mask:#b} nc={nc} nb={nb}"
-                        );
+                        assert_eq!(plan.spans(nc, nb), expected, "mask={mask:#b} nc={nc} nb={nb}");
                     }
                 }
             }
@@ -3365,6 +3448,272 @@ mod tests {
                 rng_seed: RngSeed::Fixed(93),
                 ..zero_reject_cfg()
             })
+        }
+
+        fn first_with_chars(strategy: &BoxedStrategy<String>, count: usize) -> Option<String> {
+            let mut runner = hint_sample_runner();
+            (0..4096)
+                .map(|_| strategy.new_tree(&mut runner).unwrap().current())
+                .find(|word| word.chars().count() == count)
+        }
+
+        fn letter_and(wide: &[char]) -> Utf8Pools {
+            let charset = CharSet { allow_non_ascii: !wide.is_empty(), ..CharSet::literal('a') };
+            utf8_pools(charset, Some(wide), false, StrTrimMode::None)
+        }
+
+        #[test]
+        fn unary_char_range_reaches_count_below_distant_maximum() {
+            let strategy = dp_str_strategy(1, Some(67), 0, None, None, letter_and(&[]));
+
+            let witness = first_with_chars(&strategy, 66);
+
+            assert_eq!(witness, Some("a".repeat(66)));
+        }
+
+        #[test]
+        fn discrete_byte_length_reaches_count_below_distant_maximum() {
+            let strategy = dp_str_strategy(0, None, 0, None, Some(&[132]), letter_and(&['é']));
+
+            let witness = first_with_chars(&strategy, 131);
+
+            assert_eq!(witness.map(|word| (word.chars().count(), word.len())), Some((131, 132)));
+        }
+
+        #[test]
+        fn exact_count_keeps_only_feasible_byte_length() {
+            let plan = letter_and(&['中']);
+            let strategy = dp_str_strategy(1366, Some(1366), 4097, Some(4098), None, plan);
+
+            let word = strategy.new_tree(&mut hint_sample_runner()).unwrap().current();
+
+            assert_eq!(word, "中".repeat(1366));
+        }
+
+        #[test]
+        fn max_forced_count_is_planned() {
+            let plan = Arc::new(letter_and(&[]));
+
+            let counts = str_count_plan(1 << 20, Some(1 << 20), 0, None, &plan).unwrap();
+
+            assert_eq!(counts.window, [1 << 20]);
+        }
+
+        #[test]
+        fn count_past_max_forced_limit_is_rejected() {
+            let least = (1 << 20) + 1;
+            let strategy = dp_str_strategy(least, Some(least), 0, None, None, letter_and(&[]));
+
+            let rejection = strategy.new_tree(&mut hint_sample_runner()).err();
+
+            assert_eq!(rejection, Some("empty string length plan".into()));
+        }
+
+        #[test]
+        fn discrete_min_feasible_count_past_forced_limit_is_rejected() {
+            let plan = Arc::new(letter_and(&['🦀']));
+
+            let plans = discrete_count_plans(0, None, 0, None, &[4_194_303], &plan);
+
+            assert_eq!(plans.len(), 0);
+        }
+
+        #[test]
+        fn usize_max_count_is_rejected() {
+            let strategy = dp_str_strategy(usize::MAX, None, 0, None, None, letter_and(&['é']));
+
+            let rejection = strategy.new_tree(&mut hint_sample_runner()).err();
+
+            assert_eq!(rejection, Some("empty string length plan".into()));
+        }
+
+        fn slash_may_follow(out: &str) -> bool {
+            let charset =
+                CharSet::literal('a').union(CharSet::literal('.')).union(CharSet::literal('/'));
+            let plan = utf8_pools(charset, None, true, StrTrimMode::None);
+            let (all, len) = collect_dp_transitions(&plan, false, (2, 3), false, out);
+            all[..len].contains(&(true, 1))
+        }
+
+        #[test]
+        fn slash_never_follows_dot_segment() {
+            let allowed = [".", "..", "a/.", "a/.."].map(slash_may_follow);
+
+            assert_eq!(allowed, [false; 4]);
+        }
+
+        #[test]
+        fn slash_follows_names_ending_in_dots() {
+            let allowed = ["a", "a.", "a..", "...", "a/a.", "a/..."].map(slash_may_follow);
+
+            assert_eq!(allowed, [true; 6]);
+        }
+
+        fn final_dot_may_follow(out: &str) -> bool {
+            !is_path_bad_char('.', out.len() + 1, out.len(), out, false)
+        }
+
+        #[test]
+        fn final_dot_never_completes_dot_segment() {
+            let allowed = ["a/", ".", "a/."].map(final_dot_may_follow);
+
+            assert_eq!(allowed, [false; 3]);
+        }
+
+        #[test]
+        fn final_dot_may_end_longer_name() {
+            let allowed = ["a", "a.", ".."].map(final_dot_may_follow);
+
+            assert_eq!(allowed, [true; 3]);
+        }
+
+        #[test]
+        fn count_past_4096_is_planned() {
+            let counts =
+                str_count_plan(1, Some(4097), 0, None, &Arc::new(letter_and(&[]))).unwrap();
+
+            let resolved = counts.resolve(counts.hi);
+
+            assert_eq!(resolved, 4097);
+        }
+
+        #[test]
+        fn four_width_counts_past_window_resolve_to_themselves() {
+            let plan = Arc::new(letter_and(&['é', '中', '🦀']));
+            let counts = discrete_count_plans(0, None, 0, None, &[6000], &plan).remove(0);
+
+            let changed = (1500..=6000).find(|&count| counts.resolve(count) != count);
+
+            assert_eq!(changed, None);
+        }
+
+        #[test]
+        fn distant_start_keeps_shortest_failure_seen() {
+            let plan = Arc::new(letter_and(&['é', '中', '🦀']));
+            let counts = discrete_count_plans(0, None, 0, None, &[6000], &plan).remove(0);
+            let shrunk = counts.counts_from(Just(4096).boxed());
+
+            let lost =
+                lost_minima(&shrunk, |&count| count, |count| !matches!(count, 1564 | 2200..));
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn distant_start_reaches_least_failing_count() {
+            let plan = Arc::new(letter_and(&['é', '中', '🦀']));
+            let counts = discrete_count_plans(0, None, 0, None, &[6000], &plan).remove(0);
+            let shrunk = counts.counts_from(Just(4096).boxed());
+            let tried = RefCell::new(Vec::new());
+
+            let outcome = hint_sample_runner().run(&shrunk, |count| {
+                tried.borrow_mut().push(count);
+                if count < 2200 { Ok(()) } else { Err(TestCaseError::fail("count")) }
+            });
+
+            assert_eq!(outcome, Err(TestError::Fail("count".into(), 2200)));
+            assert_eq!(tried.borrow()[..3], [4096, 2798, 2149]);
+        }
+
+        #[test]
+        fn discrete_minimum_count_bounds_plan() {
+            let plan = Arc::new(letter_and(&['é', '中', '🦀']));
+
+            let counts = discrete_count_plans(5, None, 0, None, &[8], &plan).remove(0);
+
+            assert_eq!(counts.window, [5, 6, 7, 8]);
+        }
+
+        #[test]
+        fn discrete_plans_share_single_pool_arc() {
+            let plan = Arc::new(letter_and(&['é']));
+
+            let groups = discrete_count_plans(0, None, 0, None, &[3, 4, 5], &plan);
+
+            assert_eq!((groups.len(), Arc::strong_count(&plan)), (3, 4));
+        }
+
+        #[test]
+        fn infeasible_count_resolves_to_nearest_feasible_below() {
+            let plan = Arc::new(letter_and(&['中']));
+            let counts = str_count_plan(0, Some(200), 200, Some(200), &plan).unwrap();
+
+            let resolved = [68, 69, 199, 200].map(|count| counts.resolve(count));
+
+            assert_eq!(resolved, [68, 68, 198, 200]);
+        }
+
+        #[test]
+        fn infeasible_count_resolves_across_widest_gap() {
+            let plan = Arc::new(letter_and(&['🦀']));
+            let counts = str_count_plan(0, Some(200), 200, Some(200), &plan).unwrap();
+
+            let resolved = [197, 198, 199, 200].map(|count| counts.resolve(count));
+
+            assert_eq!(resolved, [197, 197, 197, 200]);
+        }
+
+        #[test]
+        fn infeasible_tail_start_draws_nearest_feasible_below() {
+            let plan = Arc::new(letter_and(&['中']));
+            let counts = str_count_plan(0, Some(200), 200, Some(200), &plan).unwrap();
+            let drawn = counts.counts_from(Just(199).boxed());
+
+            let count = drawn.new_tree(&mut hint_sample_runner()).unwrap().current();
+
+            assert_eq!(count, 198);
+        }
+
+        #[test]
+        fn infeasible_discrete_count_resolves_to_nearest_feasible_below() {
+            let plan = Arc::new(letter_and(&['中']));
+            let counts = discrete_count_plans(0, None, 0, None, &[200], &plan).remove(0);
+
+            let resolved = [68, 69, 199, 200].map(|count| counts.resolve(count));
+
+            assert_eq!(resolved, [68, 68, 198, 200]);
+        }
+
+        #[test]
+        fn count_past_every_feasible_one_resolves_within_window() {
+            let charset = CharSet { allow_non_ascii: true, ..CharSet::literal('/') };
+            let plan = Arc::new(utf8_pools(charset, Some(&['é']), true, StrTrimMode::None));
+            let counts = str_count_plan(1, Some(200), 200, Some(200), &plan).unwrap();
+
+            let count = counts.resolve(200);
+
+            assert_eq!(count, 133);
+        }
+
+        #[test]
+        fn counts_past_every_feasible_one_keep_shortest_failure_seen() {
+            let charset = CharSet { allow_non_ascii: true, ..CharSet::literal('/') };
+            let plan = Arc::new(utf8_pools(charset, Some(&['é']), true, StrTrimMode::None));
+            let counts = discrete_count_plans(1, None, 1, None, &[600], &plan).remove(0);
+
+            let lost =
+                lost_minima(&counts.counts(), |&count| count, |count| count < 380 && count != 364);
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn small_count_range_keeps_shortest_failure_seen() {
+            let strategy = dp_str_strategy(1, Some(3), 0, None, None, letter_and(&[]));
+
+            let lost = lost_minima(&strategy, |word| word.chars().count(), |count| count == 3);
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn count_range_with_gaps_keeps_shortest_failure_seen() {
+            let plan = Arc::new(letter_and(&['中']));
+            let counts = discrete_count_plans(0, None, 0, None, &[200], &plan).remove(0);
+
+            let lost = lost_minima(&counts.counts(), |&count| count, |count| count % 3 == 0);
+
+            assert_eq!(lost, []);
         }
 
         #[test]
@@ -5215,10 +5564,70 @@ mod tests {
     }
 
     mod bounded_str_strategy {
-        use proptest::strategy::ValueTree;
-        use proptest::test_runner::{Config, TestRunner};
+        use alloc::collections::BTreeSet;
+        use alloc::string::String;
+        use alloc::vec::Vec;
 
-        use super::super::bounded_str_strategy;
+        use proptest::strategy::{Just, Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
+
+        use super::super::test_support::lost_minima;
+        use super::super::{bounded_str_strategy, len_window, start_choices, tail_choices};
+
+        fn drawn_lens(strategy: &impl Strategy<Value = usize>) -> BTreeSet<usize> {
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                rng_seed: RngSeed::Fixed(93),
+                failure_persistence: None,
+                ..Config::default()
+            });
+            (0..512).map(|_| strategy.new_tree(&mut runner).unwrap().current()).collect()
+        }
+
+        #[test]
+        fn reaches_maximum_past_exact_upper_edge() {
+            let lens = bounded_str_strategy(192, Some(257), 192, Some(257)).prop_map(|s| s.len());
+
+            let longest = drawn_lens(&lens).last().copied();
+
+            assert_eq!(longest, Some(257));
+        }
+
+        #[test]
+        fn window_extends_past_greatest_tail_length() {
+            let window = len_window(65_536, 65_537);
+
+            assert_eq!(window, (65_537, 65_537));
+        }
+
+        #[test]
+        fn tail_reach_doubles_until_greatest_length() {
+            let reaches = tail_choices(65, 80);
+
+            assert_eq!(reaches, [66..=66, 66..=67, 66..=69, 66..=73, 66..=80]);
+        }
+
+        #[test]
+        fn eight_of_nine_starts_are_window() {
+            let choices = start_choices(&Just(1).boxed(), 65, 66);
+            let mut runner = TestRunner::new(Config::default());
+
+            let starts: Vec<usize> = choices
+                .iter()
+                .map(|starts| starts.new_tree(&mut runner).unwrap().current())
+                .collect();
+
+            assert_eq!(starts, [1, 1, 1, 1, 1, 1, 1, 1, 66]);
+        }
+
+        #[test]
+        fn shrink_keeps_shortest_failure_seen() {
+            let strategy = bounded_str_strategy(1, Some(4), 1, Some(4));
+
+            let lost = lost_minima(&strategy, String::len, |len| len == 4);
+
+            assert_eq!(lost, []);
+        }
 
         #[test]
         fn generates_ascii_strings_within_char_and_byte_bounds() {
@@ -5244,7 +5653,7 @@ mod tests {
                 .unwrap();
             TestRunner::new(cfg())
                 .run(&bounded_str_strategy(1, Some(4096), 1, Some(4096)), |s| {
-                    assert!((1..=65).contains(&s.len()));
+                    assert!((1..=4096).contains(&s.len()));
                     Ok(())
                 })
                 .unwrap();
@@ -7633,7 +8042,8 @@ mod proptests {
                 false,
                 crate::algebra::schema::StrTrimMode::None,
             );
-            let letters = super::super::dp_fixed_len_strategy(1, 1, letter_plan);
+            let letters =
+                super::super::dp_fixed_len_strategy(1, 1, alloc::sync::Arc::new(letter_plan));
             let mut runner = TestRunner::new(Config {
                 cases: 32,
                 max_local_rejects: 0,
@@ -7714,6 +8124,8 @@ mod proptests {
     mod str_domain_strategy_from_pred {
         use alloc::collections::BTreeSet;
         use alloc::string::{String, ToString};
+        use alloc::sync::Arc;
+        use alloc::vec::Vec;
 
         use proptest::prelude::*;
         use proptest::strategy::ValueTree;
@@ -7721,8 +8133,9 @@ mod proptests {
 
         use super::super::test_support::{PredSchema, TestDom};
         use super::super::{
-            StrSampleHint, StrTrimMode, build_utf8_dp, raw_str_strategy_with_hint,
-            str_domain_strategy_from_pred, utf8_pools,
+            CountPlan, StrSampleHint, StrTrimMode, Utf8Pools, discrete_count_plans,
+            raw_str_strategy_with_hint, str_count_plan, str_domain_strategy_from_pred,
+            tail_choices, utf8_pools,
         };
         use crate::algebra::{CharSet, Schema};
         use crate::composition::And;
@@ -7766,7 +8179,6 @@ mod proptests {
                         set.union(CharSet::literal(ch))
                     });
                     let plan = utf8_pools(charset, Some(&[wide]), true, StrTrimMode::None);
-                    let suffix = build_utf8_dp(&plan, max_chars + 1, max_bytes);
                     let mut words = alloc::vec![String::new()];
                     for nc in 1..=max_chars {
                         let mut longer = alloc::vec::Vec::new();
@@ -7783,12 +8195,10 @@ mod proptests {
                         }
                         words = longer;
                         // A complete path and a suffix following '/' obey the same segment rules.
-                        let full = build_utf8_dp(&plan, nc, max_bytes);
                         for nb in 0..=max_bytes {
-                            let idx = nc * (max_bytes + 1) + nb;
                             let possible = lengths.contains(&nb);
-                            prop_assert_eq!(full[idx] & 1 != 0, possible);
-                            prop_assert_eq!(suffix[idx] & 2 != 0, possible);
+                            prop_assert_eq!(plan.spans(nc, nb), possible);
+                            prop_assert_eq!(plan.suffix_spans(nc, nb, true), possible);
                         }
                     }
                 }
@@ -7950,7 +8360,6 @@ mod proptests {
                     allow_non_ascii: !lits.is_empty(),
                 };
                 let plan = utf8_pools(charset, Some(&lits), false, StrTrimMode::None);
-                let dp = build_utf8_dp(&plan, nc, 16);
                 let mut ref_dp = [false; 17];
                 ref_dp[0] = true;
                 for _ in 0..nc {
@@ -7966,7 +8375,7 @@ mod proptests {
                     }
                     ref_dp = next;
                 }
-                prop_assert_eq!((dp[nc * 17 + nb] & 0b01) != 0, ref_dp[nb]);
+                prop_assert_eq!(plan.spans(nc, nb), ref_dp[nb]);
 
                 raw_strings.into_iter().try_for_each(|s| {
                     prop_assert!((1..=2).contains(&s.chars().count()));
@@ -7989,6 +8398,195 @@ mod proptests {
                     Ok(())
                 })?;
             }
+        }
+
+        fn width_plan(widths: u8) -> Arc<Utf8Pools> {
+            let lits: Vec<char> = ['é', '中', '🦀']
+                .into_iter()
+                .filter(|ch| widths & (1 << (ch.len_utf8() - 1)) != 0)
+                .collect();
+            let charset = CharSet {
+                ascii_mask: if widths & 1 != 0 { 1 << b'a' } else { 0 },
+                allow_non_ascii: !lits.is_empty(),
+            };
+            Arc::new(utf8_pools(charset, Some(&lits), false, StrTrimMode::None))
+        }
+
+        fn oracle_pairs(
+            widths: u8,
+            (min_c, max_c): (usize, usize),
+            (min_b, max_b): (usize, usize),
+        ) -> BTreeSet<(usize, usize)> {
+            let mut pairs = BTreeSet::new();
+            let mut totals = BTreeSet::from([0_usize]);
+            for nc in 0..=max_c {
+                if nc >= min_c {
+                    pairs.extend(totals.range(min_b..=max_b).map(|&nb| (nc, nb)));
+                }
+                totals = totals
+                    .iter()
+                    .flat_map(|&total| {
+                        (1..=4).filter(|w| widths & (1 << (w - 1)) != 0).map(move |w| total + w)
+                    })
+                    .collect();
+            }
+            pairs
+        }
+
+        fn planned_pairs(
+            plans: impl IntoIterator<Item = Arc<CountPlan>>,
+        ) -> BTreeSet<(usize, usize)> {
+            let mut runner = TestRunner::new(Config::default());
+            let mut pairs = BTreeSet::new();
+            for plan in plans {
+                let tail = (plan.hi > plan.span_hi).then(|| tail_choices(plan.span_hi, plan.hi));
+                let starts: BTreeSet<usize> = plan
+                    .window
+                    .iter()
+                    .copied()
+                    .chain(tail.into_iter().flatten().flatten())
+                    .collect();
+                for start in starts {
+                    let drawn = plan.clone().counts_from(Just(start).boxed());
+                    let nc = drawn.new_tree(&mut runner).unwrap().current();
+                    let nbs: BTreeSet<usize> = plan.byte_lens(nc).collect();
+                    assert_ne!(nbs.len(), 0);
+                    pairs.extend(nbs.into_iter().map(|nb| (nc, nb)));
+                }
+            }
+            pairs
+        }
+
+        fn check<S: Strategy>(
+            inputs: &S,
+            property: impl Fn(S::Value) -> Result<(), TestCaseError>,
+        ) {
+            TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(inputs, property)
+            .unwrap();
+        }
+
+        #[test]
+        fn plan_spans_match_every_short_width_sequence() {
+            for widths in 1_u8..=15 {
+                let plan = width_plan(widths);
+                let expected = oracle_pairs(widths, (0, 8), (0, 32));
+
+                let spans: BTreeSet<(usize, usize)> = (0..=8)
+                    .flat_map(|nc| (0..=32).map(move |nb| (nc, nb)))
+                    .filter(|&(nc, nb)| plan.spans(nc, nb))
+                    .collect();
+
+                assert_eq!(spans, expected, "widths={widths:#b}");
+            }
+        }
+
+        #[test]
+        fn path_spans_match_every_short_slash_placement() {
+            for widths in 1_u8..=15 {
+                let charset = CharSet {
+                    ascii_mask: (1 << b'/') | if widths & 1 != 0 { 1 << b'a' } else { 0 },
+                    allow_non_ascii: widths != 1,
+                };
+                let lits: Vec<char> = ['é', '中', '🦀']
+                    .into_iter()
+                    .filter(|ch| widths & (1 << (ch.len_utf8() - 1)) != 0)
+                    .collect();
+                let plan = utf8_pools(charset, Some(&lits), true, StrTrimMode::None);
+                let expected: BTreeSet<(usize, usize)> = (1..=8)
+                    .flat_map(|nc| (0..=(nc - 1) / 2).map(move |slashes| (nc, slashes)))
+                    .flat_map(|(nc, slashes)| {
+                        oracle_pairs(widths, (nc - slashes, nc - slashes), (0, 32))
+                            .into_iter()
+                            .map(move |(_, nb)| (nc, nb + slashes))
+                    })
+                    .collect();
+
+                let spans: BTreeSet<(usize, usize)> = (1..=8)
+                    .flat_map(|nc| (0..=35).map(move |nb| (nc, nb)))
+                    .filter(|&(nc, nb)| plan.spans(nc, nb))
+                    .collect();
+
+                assert_eq!(spans, expected, "widths={widths:#b}");
+            }
+        }
+
+        #[test]
+        fn count_plan_spans_every_feasible_char_and_byte_pair() {
+            let inputs = (
+                1_u8..=15,
+                0_usize..=3,
+                0_usize..=80,
+                0_usize..=8,
+                proptest::option::of(0_usize..=320),
+            );
+            check(&inputs, |(widths, min_c, extra_c, min_b, extra_b)| {
+                let plan = width_plan(widths);
+                let max_c = min_c + extra_c;
+                let max_b = extra_b.map(|extra| min_b + extra);
+                let bytes = (min_b, max_b.unwrap_or(usize::MAX));
+                let expected = oracle_pairs(widths, (min_c, max_c), bytes);
+
+                let planned =
+                    planned_pairs(str_count_plan(min_c, Some(max_c), min_b, max_b, &plan));
+
+                prop_assert_eq!(planned, expected);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn discrete_plans_span_every_feasible_count() {
+            let inputs = (
+                1_u8..=15,
+                0_usize..=3,
+                proptest::option::of(0_usize..=90),
+                proptest::collection::vec(0_usize..=100, 1..=2),
+            );
+            check(&inputs, |(widths, min_c, extra_c, lens)| {
+                let max_c = extra_c.map(|extra| min_c + extra);
+                let expected: BTreeSet<(usize, usize)> = lens
+                    .iter()
+                    .flat_map(|&nb| oracle_pairs(widths, (min_c, max_c.unwrap_or(nb)), (nb, nb)))
+                    .collect();
+
+                let planned = planned_pairs(discrete_count_plans(
+                    min_c,
+                    max_c,
+                    0,
+                    None,
+                    &lens,
+                    &width_plan(widths),
+                ));
+
+                prop_assert_eq!(planned, expected);
+                Ok(())
+            });
+        }
+
+        #[test]
+        fn every_count_resolves_to_nearest_feasible_count_below() {
+            let inputs = (1_u8..=15, 8_usize..=10, 0_usize..=120);
+            check(&inputs, |(widths, dozens, steps)| {
+                let nb = dozens * 12;
+                let feasible: BTreeSet<usize> =
+                    oracle_pairs(widths, (0, nb), (nb, nb)).into_iter().map(|(nc, _)| nc).collect();
+                let (least, greatest) = (*feasible.first().unwrap(), *feasible.last().unwrap());
+                let proposal = least + steps % (greatest - least + 1);
+                let counts =
+                    discrete_count_plans(0, None, 0, None, &[nb], &width_plan(widths)).remove(0);
+
+                let nc = counts.resolve(proposal);
+
+                prop_assert_eq!(Some(&nc), feasible.range(..=proposal).next_back());
+                Ok(())
+            });
         }
     }
 
@@ -8734,7 +9332,7 @@ mod proptests {
                     .unwrap();
                 TestRunner::new(cfg())
                     .run(&bounded_str_strategy(lo, Some(4096), lo, Some(4096)), |s| {
-                        prop_assert!((lo..=lo + 64).contains(&s.len()));
+                        prop_assert!((lo..=4096).contains(&s.len()));
                         Ok(())
                     })
                     .unwrap();
