@@ -1006,6 +1006,19 @@ fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool, Ve
     (out, true, relative_clones)
 }
 
+/// Build the HRTB `VerusCloneEq` trait bound and proof lemma call for `ty`.
+///
+/// Proc macros only observe token spellings, so a type alias named like a
+/// primitive (e.g. `type u64 = (u8, u8)`) may hide a non-primitive type.
+/// Bounding `for<'__verin_a> #ty: VerusCloneEq` delegates the decision to the
+/// compiler while the unused higher-ranked lifetime defers failure from the
+/// impl declaration to any call site that invokes `clone()`.
+fn clone_eq_law(ty: &Type) -> (TokenStream, TokenStream) {
+    let law = quote!(::verin::__private::__verus_internal::VerusCloneEq);
+    let lifetime = syn::Lifetime::new("'__verin_a", proc_macro2::Span::mixed_site());
+    (quote!(for<#lifetime> #ty: #law), quote!(<#ty as #law>::lemma_clone_eq();))
+}
+
 /// Verified check pair `(variant, exec_fn, spec_fn)` for `#[verin::model]`.
 pub struct ModelVerusCheck<'a> {
     pub variant: &'a Ident,
@@ -1021,7 +1034,8 @@ pub struct ModelVerusField {
     pub spec_on_arg: TokenStream,
     pub exec_fast: TokenStream,
     pub exec_all: TokenStream,
-    pub requires: Option<TokenStream>,
+    /// Key type for a bounded `BTreeMap` field, used for Verus cmp/clone laws.
+    pub key_ty: Option<Type>,
 }
 
 pub(crate) fn model_verus_reserved(
@@ -1299,15 +1313,14 @@ pub fn emit_model_verus(
     let mod_spec_exprs: Vec<TokenStream> =
         checks.iter().map(|c| crate::replace_self_tokens(c.spec_expr.clone(), name)).collect();
 
-    let field_requires: Vec<&TokenStream> =
-        field_checks.iter().filter_map(|f| f.requires.as_ref()).collect();
-    let (requires_clause, btree_broadcast) = if field_requires.is_empty() {
+    let key_tys: Vec<&Type> = field_checks.iter().filter_map(|f| f.key_ty.as_ref()).collect();
+    let (requires_clause, btree_broadcast) = if key_tys.is_empty() {
         (TokenStream::new(), TokenStream::new())
     } else {
         (
             quote! {
                 requires
-                    #(#field_requires,)*
+                    #(::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<#key_tys>(),)*
             },
             quote! {
                 proof {
@@ -1564,8 +1577,10 @@ pub fn emit_model_verus(
     };
 
     let verified_clone_impl = if emit_verified_clone {
+        let (bounds, laws): (Vec<_>, Vec<_>) = key_tys.iter().map(|ty| clone_eq_law(ty)).unzip();
+        let clone_where = crate::extend_where_clause(None, &bounds);
         quote! {
-            impl ::core::clone::Clone for #name {
+            impl ::core::clone::Clone for #name #clone_where {
                 #[inline]
                 #field_allow
                 fn clone(&self) -> (#out_ident: Self)
@@ -1580,6 +1595,7 @@ pub fn emit_model_verus(
                             ::verin::__private::vstd::laws_eq::group_laws_eq,
                             ::verin::__private::vstd::std_specs::btree::group_btree_axioms,
                         };
+                        #(#laws)*
                         ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self {
@@ -2713,15 +2729,16 @@ pub fn emit_vec_verus(
 
     let verified_clone_impl = if emit_verified_clone {
         if needs_eq {
+            let (bound, law) = clone_eq_law(elem_ty);
             quote! {
-                impl #impl_generics ::core::clone::Clone for #name #ty_generics #clone_where {
+                impl #impl_generics ::core::clone::Clone for #name #ty_generics where #bound {
                     #[inline]
                     fn clone(&self) -> (#out_var: Self)
                         ensures
                             #out_var@ == self@,
                     {
                         proof {
-                            #broadcast_eq
+                            #law
                             ::verin::__private::vstd::prelude::use_type_invariant(self);
                         }
                         Self(self.0.verus_clone_eq())
@@ -3014,6 +3031,7 @@ pub fn emit_map_verus(
     } else {
         TokenStream::new()
     };
+    let (key_bound, key_law) = clone_eq_law(key_ty);
     let clone_where = if is_generic {
         let mut extra: Vec<TokenStream> = generics
             .type_params()
@@ -3025,9 +3043,10 @@ pub fn emit_map_verus(
         extra.push(quote!(#key_ty: ::verin::Value + ::core::clone::Clone));
         extra.push(quote!(#val_ty: ::verin::Value + ::core::clone::Clone));
         extra.push(quote!(#inner_ty: ::verin::Value));
+        extra.push(key_bound);
         crate::extend_where_clause(base_where, &extra)
     } else {
-        TokenStream::new()
+        quote! { where #key_bound }
     };
 
     let reject_recursive_attrs: Vec<TokenStream> = generics
@@ -3048,6 +3067,7 @@ pub fn emit_map_verus(
                         #out_var@.len() == self@.len(),
                 {
                     proof {
+                        #key_law
                         ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self(self.0.verus_clone_map())
@@ -4280,7 +4300,7 @@ mod tests {
                 exec_all: quote!(if start < 1 {
                     ::verin::ValidationCollector::push(&mut __verin_collector, SpanError::Empty);
                 }),
-                requires: None,
+                key_ty: None,
             }];
             let field_checks_with_req = [ModelVerusField {
                 variant: format_ident!("Start"),
@@ -4289,9 +4309,7 @@ mod tests {
                 spec_on_arg: quote!((start@ as int) >= 1),
                 exec_fast: quote!(),
                 exec_all: quote!(),
-                requires: Some(quote!(
-                    ::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<u8>()
-                )),
+                key_ty: Some(syn::parse_quote!(u8)),
             }];
             let usize_ty: syn::Type = syn::parse_quote!(usize);
 
@@ -4715,7 +4733,7 @@ mod tests {
                         return Err(SpanError::SpecErrTag(()));
                     }),
                     exec_all: quote!(if __verin_arg_0 < 1 {}),
-                    requires: None,
+                    key_ty: None,
                 }],
                 &[],
                 &quote!(usize),
@@ -4837,7 +4855,7 @@ mod tests {
                             spec_on_arg: quote!(1 <= (#arg@ as int) && (#arg@ as int) <= 10),
                             exec_fast: quote!(),
                             exec_all: quote!(),
-                            requires: None,
+                            key_ty: None,
                         }
                     })
                     .collect();
@@ -6175,7 +6193,7 @@ mod proptests {
                     spec_on_arg: quote!((#f1@ as int) >= 1),
                     exec_fast: quote!(if #f1 < 1 { return ::core::result::Result::Err(#err_name::#variant); }),
                     exec_all: quote!(if #f1 < 1 { ::verin::ValidationCollector::push(&mut __verin_collector, #err_name::#variant); }),
-                    requires: Some(quote!(::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<u8>())),
+                    key_ty: Some(syn::parse_quote!(u8)),
                 }];
                 let clean1 = [quote!(#f1: usize)];
                 let clean2 = [quote!(#f1: usize), quote!(#f2: usize)];

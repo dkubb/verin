@@ -1772,6 +1772,36 @@ mod tests {
         use super::super::expand;
 
         #[test]
+        fn bounds_verified_clone_by_clone_eq_law_of_element_or_key_type() {
+            const LAW: &str = ":: verin :: __private :: __verus_internal :: VerusCloneEq";
+            let set = quote!(
+                pub struct Item(Vec<r#u64>);
+            );
+            let map = quote!(
+                pub struct Item(BTreeMap<r#u64, u8>);
+            );
+            let generic = quote!(
+                pub struct Item<V>(BTreeMap<r#u64, V>);
+            );
+            for (attr, item) in [
+                (quote!(distinct), set.clone()),
+                (quote!(len(1..=4), distinct), set.clone()),
+                (quote!(len_entries(1..=4)), map),
+                (quote!(len_entries(1..=4)), generic),
+            ] {
+                let out = expand(attr, quote!(#[derive(Clone)] #item)).unwrap().to_string();
+                let (_, clone) = out.split_once("clone :: Clone for Item ").unwrap();
+                let (signature, body) = clone.split_once("ensures").unwrap();
+                assert!(signature.contains(&format!("r#u64 : {LAW}")));
+                let step = format!("proof {{ < r#u64 as {LAW} > :: lemma_clone_eq () ;");
+                assert!(body.contains(&step));
+            }
+
+            let len = expand(quote!(len(1..=4)), quote!(#[derive(Clone)] #set)).unwrap();
+            assert!(!len.to_string().contains(LAW));
+        }
+
+        #[test]
         #[allow(clippy::too_many_lines)]
         fn expands_numeric_duration_string_collection_and_boundary_domains() {
             let pct = expand(
@@ -2703,6 +2733,63 @@ mod proptests {
         use quote::{format_ident, quote};
 
         use super::super::expand;
+
+        #[test]
+        fn bounds_verified_clone_by_clone_eq_law_for_every_scalar_spelling() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let scalars = prop::sample::select(vec![
+                "u8",
+                "i16",
+                "u32",
+                "i64",
+                "u128",
+                "usize",
+                "core::primitive::u64",
+                "::std::primitive::i8",
+                "r#u16",
+            ]);
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("Q[a-z]{1,8}", scalars, 2_u8..=9), |(stem, scalar, max)| {
+                    let name = format_ident!("{stem}");
+                    let ty: syn::Type = syn::parse_str(scalar).unwrap();
+                    let max = proc_macro2::Literal::u8_unsuffixed(max);
+                    let law = quote!(::verin::__private::__verus_internal::VerusCloneEq);
+                    let bound = format!("{} : {law}", quote!(#ty));
+                    let step = quote!(<#ty as #law>::lemma_clone_eq();).to_string();
+                    for (attr, item, laws) in [
+                        (quote!(distinct), quote!(struct #name(Vec<#ty>);), 1),
+                        (quote!(len(1..=#max), distinct), quote!(struct #name(Vec<#ty>);), 1),
+                        (quote!(len(1..=#max)), quote!(struct #name(Vec<#ty>);), 0),
+                        (
+                            quote!(len_entries(1..=#max)),
+                            quote!(struct #name(BTreeMap<#ty, #ty>);),
+                            1,
+                        ),
+                        (
+                            quote!(len_entries(1..=#max)),
+                            quote!(struct #name<V>(BTreeMap<#ty, V>);),
+                            1,
+                        ),
+                    ] {
+                        let plain = expand(attr.clone(), item.clone()).unwrap().to_string();
+                        prop_assert_eq!(plain.matches("VerusCloneEq").count(), 0);
+                        let out = expand(attr, quote!(#[derive(Clone)] #item)).unwrap();
+                        let out = out.to_string();
+                        prop_assert_eq!(out.matches(&bound).count(), laws);
+                        prop_assert_eq!(out.matches(&step).count(), laws);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
 
         fn widen_targets(output: proc_macro2::TokenStream) -> Vec<syn::Ident> {
             fn read<T: syn::parse::Parse>(part: impl quote::ToTokens) -> Option<T> {

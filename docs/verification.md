@@ -187,6 +187,17 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
       identical trait sets. Generic collection verified `Clone` impls also
       require `T: Clone` for every generic type parameter `T`, matching Rust's
       built-in `#[derive(Clone)]` dispatch.
+    - **Verified `Clone` of distinct vectors and maps:** Verin proves that the
+      clone preserves the invariant using `verin::verus_spec::VerusCloneEq`
+      (cloning an element or key returns an equal value). Under Verus, distinct
+      `Vec` domains, bounded `BTreeMap` domains, and models with a checked
+      `BTreeMap` field therefore implement `Clone` only when the resolved
+      element or key type implements `VerusCloneEq` (implemented for primitives,
+      `bool`, `char`, `NonZero` integers, `String`, shared references, and
+      `Option`/`Result`/`Box` thereof). If an alias such as
+      `type u64 = (u8, u8)` hides a non-`VerusCloneEq` type, the domain still
+      verifies while rejecting `clone()` under Verus; crates defining their own
+      types can implement `VerusCloneEq`.
 
 ## Additional Assurance Layers
 

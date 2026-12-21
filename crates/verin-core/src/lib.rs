@@ -171,6 +171,8 @@ pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
 pub mod verus_spec {
     #[cfg(verus_keep_ghost)]
     pub use crate::primitive::total_map::VerusClosedSet;
+    #[cfg(verus_keep_ghost)]
+    pub use crate::verus_proofs::VerusCloneEq;
 }
 
 /// Internal Verus-only re-export namespace used by `verin-macros` expansions.
@@ -188,6 +190,6 @@ pub mod __verus_internal {
     pub use crate::primitive::total_map::VerusClosedSet;
     #[cfg(verus_keep_ghost)]
     pub use crate::verus_proofs::{
-        VerusAsciiCharPred, VerusStrImpliesPost, VerusStrPred, spec_distinct,
+        VerusAsciiCharPred, VerusCloneEq, VerusStrImpliesPost, VerusStrPred, spec_distinct,
     };
 }

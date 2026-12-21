@@ -737,13 +737,10 @@ fn verus_field_spec(
                     );
                 }
             },
-            requires: None,
+            key_ty: None,
         };
 
-    let mk_len_bounds = |min: usize,
-                         max: usize,
-                         len_expr: TokenStream,
-                         requires: Option<TokenStream>| {
+    let mk_len_bounds = |min: usize, max: usize, len_expr: TokenStream, key_ty: Option<Type>| {
         let spec_fn = |expr: &TokenStream| {
             quote! {
                 (#min as ::verin::__private::vstd::prelude::int) <= (#expr)@.len()
@@ -776,7 +773,7 @@ fn verus_field_spec(
                     }
                 }
             },
-            requires,
+            key_ty,
         }
     };
 
@@ -865,9 +862,7 @@ fn verus_field_spec(
                 range.min(),
                 range.max(),
                 quote! { ::verin::__private::BTreeMap::len(&#verus_arg_ident) },
-                Some(
-                    quote! { ::verin::__private::vstd::std_specs::btree::key_obeys_cmp_spec::<#k>() },
-                ),
+                Some(k.clone()),
             ))
         }
         _ => None,
@@ -2275,6 +2270,36 @@ mod tests {
         use quote::quote;
 
         use super::super::expand;
+
+        #[test]
+        fn bounds_verified_model_clone_by_clone_eq_law_of_each_map_key() {
+            const LAW: &str = ":: verin :: __private :: __verus_internal :: VerusCloneEq";
+            let out = expand(
+                &quote!(),
+                quote! {
+                    #[derive(Clone)]
+                    pub struct Item {
+                        #[verin(len_entries(1..=4))]
+                        first: BTreeMap<u64, u8>,
+                        #[verin(len_entries(1..=4))]
+                        second: BTreeMap<u32, u8>,
+                        #[verin(len(1..=4))]
+                        list: Vec<u16>,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            let (_, clone) = out.split_once("Clone for Item where ").unwrap();
+            let (bounds, _) = clone.split_once('{').unwrap();
+            assert!(bounds.contains(&format!("> u64 : {LAW}")));
+            assert!(bounds.contains(&format!("> u32 : {LAW}")));
+            let steps = format!(
+                "< u64 as {LAW} > :: lemma_clone_eq () ; < u32 as {LAW} > :: lemma_clone_eq () ;"
+            );
+            assert!(out.contains(&steps));
+            assert_eq!(out.matches(LAW).count(), 4);
+        }
 
         #[test]
         fn preserves_caller_lints_on_model_field_types() {
@@ -3802,6 +3827,48 @@ mod proptests {
                 Ok(())
             })
             .unwrap();
+        }
+
+        #[test]
+        fn bounds_verified_model_clone_by_clone_eq_law_for_any_map_keys() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let keys = proptest::collection::vec(
+                prop::sample::select(vec!["u8", "i16", "u64", "usize", "core::primitive::i32"]),
+                0..4,
+            );
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("Q[a-z]{1,8}", keys), |(stem, keys)| {
+                    let name = format_ident!("{stem}");
+                    let fields = (0..).zip(&keys).map(|(index, key)| {
+                        let field = format_ident!("field_{index}");
+                        let key: syn::Type = syn::parse_str(key).unwrap();
+                        quote!(#[verin(len_entries(1..=4))] #field: BTreeMap<#key, u8>,)
+                    });
+                    let item = quote!(struct #name { #(#fields)* #[verin(1..=4)] last: u8 });
+                    let plain = expand(&quote!(), item.clone()).unwrap().to_string();
+                    prop_assert_eq!(plain.matches("VerusCloneEq").count(), 0);
+                    let out = expand(&quote!(), quote!(#[derive(Clone)] #item)).unwrap();
+                    let out = out.to_string();
+                    prop_assert_eq!(
+                        out.matches("VerusCloneEq > :: lemma_clone_eq ()").count(),
+                        keys.len()
+                    );
+                    prop_assert_eq!(
+                        out.matches(": :: verin :: __private :: __verus_internal :: VerusCloneEq")
+                            .count(),
+                        keys.len()
+                    );
+                    Ok(())
+                })
+                .unwrap();
         }
 
         #[test]

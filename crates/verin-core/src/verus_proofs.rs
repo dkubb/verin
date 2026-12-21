@@ -856,6 +856,93 @@ proof fn lemma_ascii_bytes_match_chars(chars: Seq<char>)
     }
 }
 
+/// Marker trait for types whose `Clone` implementation is proved to return an
+/// equal value (`vstd::pervasive::obeys_clone_eq::<Self>()`).
+///
+/// Verified `Clone` on distinct `Vec` domains, bounded `BTreeMap` domains, and
+/// models containing bounded `BTreeMap` fields requires this proof for element
+/// or key types. Downstream crates can implement it with an empty proof body
+/// for their own types when Verus can prove `clone` returns an equal value.
+#[diagnostic::on_unimplemented(
+    message = "Verus has no proof that cloning `{Self}` returns an equal value",
+    note = "a distinct `Vec` or bounded `BTreeMap` with this element or key cannot be cloned under Verus",
+    note = "for your own type, implement `verin::verus_spec::VerusCloneEq`"
+)]
+pub trait VerusCloneEq: Clone {
+    /// Proves that cloning any value of `Self` yields an equal value.
+    proof fn lemma_clone_eq()
+        ensures
+            vstd::pervasive::obeys_clone_eq::<Self>(),
+    ;
+}
+
+macro_rules! impl_verus_clone_eq {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            verus! {
+                impl VerusCloneEq for $ty {
+                    proof fn lemma_clone_eq() {}
+                }
+            }
+        )*
+    };
+}
+
+impl_verus_clone_eq!(
+    bool,
+    char,
+    f32,
+    f64,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    core::num::NonZeroI8,
+    core::num::NonZeroI16,
+    core::num::NonZeroI32,
+    core::num::NonZeroI64,
+    core::num::NonZeroI128,
+    core::num::NonZeroIsize,
+    core::num::NonZeroU8,
+    core::num::NonZeroU16,
+    core::num::NonZeroU32,
+    core::num::NonZeroU64,
+    core::num::NonZeroU128,
+    core::num::NonZeroUsize,
+    alloc::string::String,
+);
+
+impl<T: ?Sized> VerusCloneEq for &T {
+    proof fn lemma_clone_eq() {}
+}
+
+impl<T: VerusCloneEq> VerusCloneEq for Option<T> {
+    proof fn lemma_clone_eq() {
+        T::lemma_clone_eq();
+    }
+}
+
+impl<T: VerusCloneEq, E: VerusCloneEq> VerusCloneEq for Result<T, E> {
+    proof fn lemma_clone_eq() {
+        T::lemma_clone_eq();
+        E::lemma_clone_eq();
+    }
+}
+
+impl<T: VerusCloneEq> VerusCloneEq for alloc::boxed::Box<T> {
+    proof fn lemma_clone_eq() {
+        T::lemma_clone_eq();
+    }
+}
+
 /// Verus byte-level postcondition bridge for normalization predicates implied by
 /// ASCII `EachChar` predicates (zero TCB).
 pub trait VerusBytePost: VerusStrPred {

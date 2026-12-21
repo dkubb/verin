@@ -4724,6 +4724,200 @@ pub mod carrier_aliases {
     }
 }
 
+/// Verified `Clone` checks the resolved type via `VerusCloneEq`, even when aliased as `u64`.
+pub mod clone_laws {
+    /// Declare distinct vec, map, and model domains over whichever `u64` is in scope.
+    macro_rules! declare {
+        () => {
+            use alloc::collections::BTreeMap;
+            use alloc::vec::Vec;
+
+            /// Distinct items.
+            #[verin::domain(distinct, no_serde, no_schemars, no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Set(Vec<u64>);
+
+            /// Bounded distinct items.
+            #[verin::domain(len(1..=4), distinct, no_serde, no_schemars, no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Bounded(Vec<u64>);
+
+            /// Bounded map.
+            #[verin::domain(len_entries(1..=4), no_serde, no_schemars, no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Table(BTreeMap<u64, u8>);
+
+            /// Generic bounded map.
+            #[verin::domain(len_entries(1..=4), no_serde, no_schemars, no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Generic<V>(BTreeMap<u64, V>);
+
+            /// Model with a bounded map field.
+            #[verin::model(no_serde, no_schemars, no_proptest)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct Record {
+                #[verin(len_entries(1..=4))]
+                entries: BTreeMap<u64, u8>,
+            }
+
+            verin::verus! {
+                /// Every domain still carries its invariant under Verus.
+                pub fn carried(set: &Set, table: &Table, record: &Record)
+                    ensures
+                        Set::spec_invariant(set@),
+                        Table::spec_invariant(table@),
+                        1 <= record.spec_entries()@.len() <= 4,
+                {
+                    let _ = (set.as_inner(), table.as_inner(), record.entries());
+                }
+            }
+        };
+    }
+
+    /// Exercise verified `Clone` for types satisfying `VerusCloneEq`.
+    macro_rules! clones {
+        () => {
+            verin::verus! {
+                /// Clones preserve sequence items and map key domains.
+                pub fn clones(
+                    set: &Set,
+                    bounded: &Bounded,
+                    table: &Table,
+                    generic: &Generic<u8>,
+                    record: &Record,
+                ) -> (out: (Set, Bounded, Table, Generic<u8>, Record))
+                    ensures
+                        out.0@ == set@,
+                        out.1@ == bounded@,
+                        out.2@.dom() == table@.dom(),
+                        out.3@.dom() == generic@.dom(),
+                        1 <= out.4.spec_entries()@.len() <= 4,
+                {
+                    let out = (
+                        set.clone(),
+                        bounded.clone(),
+                        table.clone(),
+                        generic.clone(),
+                        record.clone(),
+                    );
+                    let _ = out.4.entries();
+                    out
+                }
+            }
+        };
+    }
+
+    /// Plain-Rust parity check for `VerusCloneEq`-satisfying types.
+    macro_rules! matches_plain_rust {
+        ($key:expr) => {
+            #[test]
+            fn matches_plain_rust() {
+                let map = || BTreeMap::from([($key, 1)]);
+                let values = (
+                    Set::try_new(alloc::vec![$key]).unwrap(),
+                    Bounded::try_new(alloc::vec![$key]).unwrap(),
+                    Table::try_new(map()).unwrap(),
+                    Generic::try_new(map()).unwrap(),
+                    Record::try_new(map()).unwrap(),
+                );
+                carried(&values.0, &values.2, &values.4);
+                let out = clones(&values.0, &values.1, &values.2, &values.3, &values.4);
+                assert_eq!(out, values);
+            }
+        };
+    }
+
+    /// Real primitive `u64`.
+    pub mod primitive {
+        declare!();
+        clones!();
+        matches_plain_rust!(7);
+    }
+
+    /// Alias to `NonZeroU8`.
+    pub mod nonzero {
+        #[allow(non_camel_case_types)]
+        type u64 = core::num::NonZeroU8;
+        declare!();
+        clones!();
+        matches_plain_rust!(core::num::NonZeroU8::MIN);
+    }
+
+    /// Alias to `Option<u8>`.
+    pub mod option {
+        #[allow(non_camel_case_types)]
+        type u64 = Option<core::primitive::u8>;
+        declare!();
+        clones!();
+        matches_plain_rust!(Some(7));
+    }
+
+    /// Alias to `String`.
+    pub mod string {
+        #[allow(non_camel_case_types)]
+        type u64 = alloc::string::String;
+        declare!();
+        clones!();
+        matches_plain_rust!(alloc::string::String::from("seven"));
+    }
+
+    /// Alias to `Result<Box<u8>, bool>`.
+    pub mod result {
+        #[allow(non_camel_case_types)]
+        type u64 = Result<alloc::boxed::Box<core::primitive::u8>, bool>;
+        declare!();
+        clones!();
+        matches_plain_rust!(Ok(alloc::boxed::Box::new(7)));
+    }
+
+    /// Caller-defined key with an explicit `VerusCloneEq` proof.
+    pub mod own {
+        verin::verus! {
+            /// Caller-defined key type.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+            pub struct Key(pub core::primitive::u8);
+
+            #[cfg(verus_keep_ghost)]
+            impl verin::verus_spec::VerusCloneEq for Key {
+                proof fn lemma_clone_eq() {}
+            }
+        }
+        impl verin::Value for Key {}
+
+        #[allow(non_camel_case_types)]
+        type u64 = Key;
+        declare!();
+        clones!();
+        matches_plain_rust!(Key(7));
+    }
+
+    /// Alias to a tuple: declarations verify without calling `clone()` under Verus.
+    pub mod tuple {
+        #[allow(non_camel_case_types)]
+        type u64 = (core::primitive::u8, core::primitive::u8);
+        declare!();
+    }
+
+    /// Alias to `Vec<u8>`: declarations verify under Verus and clone in plain Rust.
+    pub mod vector {
+        #[allow(non_camel_case_types)]
+        type u64 = Vec<core::primitive::u8>;
+        declare!();
+
+        #[test]
+        fn clones_in_plain_rust() {
+            let map = || BTreeMap::from([(alloc::vec![7], 1)]);
+            let set = Set::try_new(alloc::vec![alloc::vec![7]]).unwrap();
+            assert_eq!(set.clone(), set);
+            let table = Table::try_new(map()).unwrap();
+            assert_eq!(table.clone(), table);
+            let record = Record::try_new(map()).unwrap();
+            assert_eq!(record.clone(), record);
+            carried(&set, &table, &record);
+        }
+    }
+}
+
 /// Generated references to deprecated members verify when `deprecated` is denied.
 #[deny(deprecated)]
 pub mod deprecated_members {
