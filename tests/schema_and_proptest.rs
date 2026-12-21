@@ -3820,6 +3820,271 @@ fn string_sample_hints_preserve_literals_trim_mode_and_trimmed_path_lookahead() 
     }
 }
 
+#[cfg(feature = "serde")]
+mod recursive_keys {
+    use schemars::{JsonSchema, Schema, SchemaGenerator};
+    use serde_json::{Value, json};
+    use std::{borrow::Cow, collections::BTreeMap};
+
+    #[derive(
+        Debug,
+        Clone,
+        Eq,
+        Ord,
+        PartialEq,
+        PartialOrd,
+        serde::Serialize,
+        serde::Deserialize,
+        verin::Value,
+    )]
+    #[serde(transparent)]
+    struct Alias<T>(T);
+
+    impl<T: JsonSchema> JsonSchema for Alias<T> {
+        fn schema_name() -> Cow<'static, str> {
+            format!("Alias_{}", T::schema_name()).into()
+        }
+        fn json_schema(g: &mut SchemaGenerator) -> Schema {
+            g.subschema_for::<T>()
+        }
+    }
+
+    macro_rules! tree {
+        ($name:ident, $key:ty, $union:literal, $second:tt) => {
+            mod $name {
+                use super::*;
+
+                #[derive(
+                    Debug,
+                    Clone,
+                    Eq,
+                    Ord,
+                    PartialEq,
+                    PartialOrd,
+                    serde::Serialize,
+                    serde::Deserialize,
+                    verin::Value,
+                )]
+                pub(super) enum Key {
+                    Leaf,
+                    Bud,
+                    Branch(Branches),
+                }
+
+                impl JsonSchema for Key {
+                    fn schema_name() -> Cow<'static, str> {
+                        "Key".into()
+                    }
+
+                    fn json_schema(g: &mut SchemaGenerator) -> Schema {
+                        let branch = g.subschema_for::<Branches>();
+                        schemars::json_schema!({
+                            $union: [
+                                {"type": "string", "const": "Leaf"},
+                                $second,
+                                {"type": "object", "required": ["Branch"],
+                                 "properties": {"Branch": branch}}
+                            ]
+                        })
+                    }
+                }
+
+                #[verin::domain(len_entries(0..=2), no_proptest)]
+                #[derive(Debug, Clone, Eq, Ord, PartialEq, PartialOrd)]
+                pub(super) struct Branches(BTreeMap<$key, u8>);
+
+                pub(super) fn orders(inline: bool, name: &str) {
+                    let map = json!({(name): 1});
+                    check_pair::<(Key, Branches)>(
+                        inline,
+                        &json!(["Leaf", map]),
+                        matches!(name, "Leaf" | "Bud"),
+                    );
+                    check_pair::<(Branches, Key)>(
+                        inline,
+                        &json!([map, "Leaf"]),
+                        matches!(name, "Leaf" | "Bud"),
+                    );
+                }
+
+                pub(super) fn empty_branch() {
+                    let branch = serde_json::from_str::<Branches>("{}").unwrap();
+                    assert!(branch.is_empty());
+                    assert_eq!(branch.len(), 0);
+                }
+            }
+        };
+    }
+
+    tree!(bare, Key, "oneOf", {"type": "string", "const": "Bud"});
+    // Both alternatives admit Leaf, which is legal only in `anyOf`.
+    tree!(once, Alias<Key>, "anyOf", {"type": "string", "enum": ["Leaf", "Bud"]});
+    tree!(twice, Alias<Alias<Key>>, "oneOf", {"type": "string", "const": "Bud"});
+
+    /// A key with an anchor, whose schema also mentions a map with that key.
+    #[derive(
+        Debug,
+        Clone,
+        Eq,
+        Ord,
+        PartialEq,
+        PartialOrd,
+        serde::Serialize,
+        serde::Deserialize,
+        verin::Value,
+    )]
+    enum Anchored {
+        Leaf,
+    }
+
+    impl JsonSchema for Anchored {
+        fn schema_name() -> Cow<'static, str> {
+            "Anchored".into()
+        }
+
+        fn json_schema(g: &mut SchemaGenerator) -> Schema {
+            g.subschema_for::<AnchoredMap>();
+            schemars::json_schema!({"type": "string", "$anchor": "leaf", "const": "Leaf"})
+        }
+    }
+
+    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[derive(Debug, Clone, Eq, Ord, PartialEq, PartialOrd)]
+    struct AnchoredMap(BTreeMap<Anchored, u8>);
+
+    fn check_pair<T: JsonSchema + serde::de::DeserializeOwned>(
+        inline: bool,
+        wire: &Value,
+        expected: bool,
+    ) {
+        let schema: Value = schemars::generate::SchemaSettings::default()
+            .with(|s| s.inline_subschemas = inline)
+            .into_generator()
+            .into_root_schema_for::<T>()
+            .into();
+        assert_eq!(serde_json::from_str::<T>(&wire.to_string()).is_ok(), expected);
+        assert_eq!(jsonschema::validator_for(&schema).unwrap().is_valid(wire), expected);
+    }
+
+    fn check<T: JsonSchema + serde::de::DeserializeOwned>(inline: bool, name: &str) {
+        let doc: Value = schemars::generate::SchemaSettings::default()
+            .with(|s| s.inline_subschemas = inline)
+            .into_generator()
+            .into_root_schema_for::<T>()
+            .into();
+        let validator = jsonschema::validator_for(&doc).unwrap();
+        for wire in [json!(name), json!({"Branch": {(name): 1}})] {
+            let typed = serde_json::from_str::<T>(&wire.to_string()).is_ok();
+            assert_eq!(typed, matches!(name, "Leaf" | "Bud"));
+            assert_eq!(validator.is_valid(&wire), typed, "{doc}");
+        }
+    }
+
+    fn layouts(inline: bool, name: &str) {
+        bare::empty_branch();
+        once::empty_branch();
+        twice::empty_branch();
+        bare::orders(inline, name);
+        once::orders(inline, name);
+        twice::orders(inline, name);
+        // An opaque or malformed union must not narrow the map.
+        for source in [
+            json!({}),
+            json!({"oneOf": true}),
+            json!({"anyOf": []}),
+            json!({"oneOf": [{}]}),
+            json!({"oneOf": [{"type": ["string", "integer"]}]}),
+        ] {
+            let map = verin::__private::model_map_schemars(
+                0,
+                2,
+                &Schema::try_from(source).unwrap(),
+                &serde_json::Map::new(),
+                Schema::from(true),
+            );
+            assert!(map.as_value().get("propertyNames").is_none());
+        }
+        // Another branch can add key names. References, identifiers, and anchors
+        // also prevent treating the literal as the complete set of names.
+        for other in [
+            json!({"type": "integer"}),
+            json!({"type": "string", "$ref": "#"}),
+            json!({"type": "string", "$dynamicRef": "#/$defs/L"}),
+            json!({"type": "string", "allOf": [{"$recursiveRef": "#"}]}),
+            json!({"type": "string", "$id": "leaf", "const": "Bud"}),
+            json!({"type": "string", "$anchor": "leaf", "const": "Bud"}),
+            json!({"type": "string", "allOf": [{"$dynamicAnchor": "leaf"}]}),
+        ] {
+            let key = schemars::json_schema!({
+                "$defs": {"L": {"const": "Leaf"}},
+                "anyOf": [{"type": "string", "const": "Leaf"}, other, {"type": "object", "$ref": "#"}]
+            });
+            let map = verin::__private::model_map_schemars(
+                0,
+                2,
+                &key,
+                &serde_json::Map::new(),
+                Schema::from(true),
+            );
+            assert!(map.as_value().get("propertyNames").is_none());
+        }
+        check::<bare::Key>(inline, name);
+        check::<once::Key>(inline, name);
+        check::<twice::Key>(inline, name);
+    }
+
+    mod tests {
+        mod model_map_schemars_for {
+            use super::super::*;
+
+            #[test]
+            fn leaves_anchor_of_key_in_one_place() {
+                assert_eq!(serde_json::from_str::<AnchoredMap>(r#"{"Leaf":1}"#).unwrap().len(), 1);
+                let doc: Value =
+                    SchemaGenerator::default().into_root_schema_for::<Anchored>().into();
+                assert_eq!(doc["$anchor"], "leaf");
+                assert!(!doc["$defs"]["AnchoredMap"].to_string().contains("$anchor"));
+                assert_eq!(doc["$defs"]["AnchoredMap"]["maxProperties"], 2);
+            }
+
+            #[test]
+            fn fixed_cases() {
+                for inline in [false, true] {
+                    for name in ["Leaf", "Bud", "k"] {
+                        layouts(inline, name);
+                    }
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod model_map_schemars_for {
+            use super::super::*;
+            use proptest::test_runner::{Config, TestRunner};
+
+            #[test]
+            fn generated_cases() {
+                let mut runner = TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                runner
+                    .run(&(proptest::bool::ANY, "[a-z]{0,5}"), |case| {
+                        layouts(case.0, &case.1);
+                        layouts(case.0, "Leaf");
+                        layouts(case.0, "Bud");
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
 #[cfg(all(feature = "schemars", feature = "serde"))]
 #[test]
 fn recursive_vec_boxed_key_escaped_refs_and_mixed_f32_schema_regressions() {

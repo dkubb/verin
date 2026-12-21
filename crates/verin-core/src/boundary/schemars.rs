@@ -540,9 +540,21 @@ fn mask_to_json_type(mask: u8) -> Option<Value> {
 }
 
 fn value_contains_ref(val: &Value) -> bool {
+    value_contains_key(val, &["$ref", "$dynamicRef", "$recursiveRef"])
+}
+
+// A copied identifier or anchor could clash with another one in the document.
+fn is_self_contained(val: &Value) -> bool {
+    !value_contains_ref(val) && !value_contains_key(val, &["$id", "$anchor", "$dynamicAnchor"])
+}
+
+fn value_contains_key(val: &Value, keys: &[&str]) -> bool {
     match val {
-        Value::Object(map) => map.contains_key("$ref") || map.values().any(value_contains_ref),
-        Value::Array(arr) => arr.iter().any(value_contains_ref),
+        Value::Object(map) => {
+            keys.iter().any(|key| map.contains_key(*key))
+                || map.values().any(|v| value_contains_key(v, keys))
+        }
+        Value::Array(arr) => arr.iter().any(|v| value_contains_key(v, keys)),
         _ => false,
     }
 }
@@ -743,6 +755,25 @@ fn resolve_key_object(
     }
 }
 
+// Only copy self-contained string alternatives. Object branches may refer to
+// the map under construction; other key types can introduce their own wire names.
+fn string_union_names(obj: &Map<String, Value>) -> Option<Value> {
+    let branches = obj.get("oneOf").or_else(|| obj.get("anyOf"))?.as_array()?;
+
+    let mut strings = Vec::new();
+    for branch in branches {
+        match branch.get("type")?.as_str()? {
+            "object" | "array" | "null" => {}
+            "string" if is_self_contained(branch) => strings.push(branch.clone()),
+            _ => return None,
+        }
+    }
+    let mut names = Map::new();
+    strings.first()?;
+    names.insert(String::from("anyOf"), Value::Array(strings));
+    Some(Value::Object(names))
+}
+
 fn key_schema_to_property_names(
     key_schema: &JsonSchemaVal,
     defs: &Map<String, Value>,
@@ -815,7 +846,7 @@ fn key_schema_to_property_names(
             _ => None,
         };
     }
-    None
+    string_union_names(&obj)
 }
 
 fn is_proved_injective_json_type_id(target: TypeId) -> bool {
@@ -1349,14 +1380,22 @@ fn model_map_schemars_with_prefix(
     allow_ref_bool_false: bool,
     val_schema: JsonSchemaVal,
 ) -> JsonSchemaVal {
+    let names = key_schema_to_property_names(key_schema, defs, ref_prefix, allow_ref_bool_false);
+    map_with_names(min_entries, max_entries, names, val_schema)
+}
+
+fn map_with_names(
+    min_entries: usize,
+    max_entries: usize,
+    names: Option<Value>,
+    val_schema: JsonSchemaVal,
+) -> JsonSchemaVal {
     let mut obj = Map::new();
     obj.insert(String::from("type"), Value::from("object"));
     obj.insert(String::from("minProperties"), Value::from(min_entries));
     obj.insert(String::from("maxProperties"), Value::from(max_entries));
     obj.insert(String::from("additionalProperties"), Value::from(val_schema));
-    if let Some(prop_names) =
-        key_schema_to_property_names(key_schema, defs, ref_prefix, allow_ref_bool_false)
-    {
+    if let Some(prop_names) = names {
         obj.insert(String::from("propertyNames"), prop_names);
     }
     JsonSchemaVal::from(obj)
@@ -1390,18 +1429,10 @@ fn model_map_schemars_for_impl(
         let _guard = FalseKeyProbeGuard;
         let mut probe_gen = SchemarsGenerator::new(generator.settings().clone());
         let probed = probe_k(&mut probe_gen);
-        if key_schema_to_property_names(&probed, probe_gen.definitions(), &ref_prefix, true)
-            == Some(Value::Bool(false))
-        {
-            return model_map_schemars_with_prefix(
-                min_entries,
-                max_entries,
-                &JsonSchemaVal::from(false),
-                generator.definitions(),
-                &ref_prefix,
-                false,
-                val_schema,
-            );
+        let names =
+            key_schema_to_property_names(&probed, probe_gen.definitions(), &ref_prefix, true);
+        if let Some(names) = names.filter(is_self_contained) {
+            return map_with_names(min_entries, max_entries, Some(names), val_schema);
         }
     }
     model_map_schemars_with_prefix(
@@ -2525,8 +2556,8 @@ mod tests {
             let mut ext_gen = SchemarsGenerator::default();
             drop(ext_gen.subschema_for::<ExternalRecKey>());
             assert_eq!(
-                ext_gen.definitions()["ExternalRecKey"]["oneOf"][1].get("propertyNames"),
-                None
+                ext_gen.definitions()["ExternalRecKey"]["oneOf"][1]["propertyNames"]["anyOf"][0]["type"],
+                Value::from("string")
             );
 
             // S15-7 (L111): transparent alias to `false` and referenced `anyOf`/`oneOf` with
