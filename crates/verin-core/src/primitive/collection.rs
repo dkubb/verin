@@ -343,6 +343,22 @@ mod tests {
                 Err(DuplicateError { index: 2 })
             );
         }
+
+        #[test]
+        fn rejects_tail_matching_key_after_larger_key() {
+            assert_eq!(
+                check_distinct_last_by(&[(2, 10), (1, 20), (1, 30)], first_key),
+                Err(DuplicateError { index: 2 })
+            );
+        }
+
+        #[test]
+        fn rejects_tail_matching_key_before_smaller_key() {
+            assert_eq!(
+                check_distinct_last_by(&[(2, 10), (1, 20), (2, 30)], first_key),
+                Err(DuplicateError { index: 2 })
+            );
+        }
     }
 
     mod distinct {
@@ -364,6 +380,28 @@ mod tests {
                     fn rejects_duplicate_element() {
                         assert_eq!(
                             Distinct::check(&vec![1_u8, 2, 1]),
+                            Err(DuplicateError { index: 2 })
+                        );
+                    }
+                }
+            }
+
+            mod check_after_push {
+                mod vec {
+                    use super::super::super::super::{Distinct, DuplicateError, Predicate, vec};
+
+                    #[test]
+                    fn rejects_tail_matching_value_after_larger_value() {
+                        assert_eq!(
+                            Distinct::__check_after_push(&vec![2_u8, 1, 1]),
+                            Err(DuplicateError { index: 2 })
+                        );
+                    }
+
+                    #[test]
+                    fn rejects_tail_matching_value_before_smaller_value() {
+                        assert_eq!(
+                            Distinct::__check_after_push(&vec![2_u8, 1, 2]),
                             Err(DuplicateError { index: 2 })
                         );
                     }
@@ -495,10 +533,21 @@ mod proptests {
     use alloc::format;
     use alloc::vec::Vec;
 
+    use proptest::arbitrary::any;
+    use proptest::sample::Index;
+    use proptest::strategy::{Just, Strategy};
+
     use super::*;
 
     fn first_key(pair: &(u8, u8)) -> &u8 {
         &pair.0
+    }
+
+    /// Two to seven distinct keys in shuffled draw order plus one tail drawn from
+    /// either the prefix or the next unused key, with zero rejections.
+    fn draw_order_prefix_and_tail() -> impl Strategy<Value = (Vec<u8>, u8)> {
+        (Just((0_u8..16).collect::<Vec<u8>>()).prop_shuffle(), 2_usize..8, any::<Index>())
+            .prop_map(|(keys, len, tail)| (keys[..len].to_vec(), keys[tail.index(len + 1)]))
     }
 
     struct FirstKey;
@@ -549,29 +598,36 @@ mod proptests {
     mod check_distinct_last_by {
         use proptest::prelude::*;
 
-        use super::{DuplicateError, Vec, check_distinct_last_by, first_key};
+        use super::{
+            BTreeSet, DuplicateError, Vec, check_distinct_last_by, draw_order_prefix_and_tail,
+            first_key,
+        };
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 32,
                 failure_persistence: None,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 ..proptest::test_runner::Config::default()
             })]
 
             #[test]
             fn matches_tail_membership_against_prefix(
-                prefix_keys in proptest::collection::btree_set(0_u8..16, 0..8),
-                tail_key in 0_u8..16,
+                (prefix_keys, tail_key) in draw_order_prefix_and_tail(),
                 tail_val in any::<u8>(),
             ) {
+                let members: BTreeSet<u8> = prefix_keys.iter().copied().collect();
+                let expected = members
+                    .contains(&tail_key)
+                    .then_some(DuplicateError { index: prefix_keys.len() })
+                    .map_or(Ok(()), Err);
                 let mut items: Vec<(u8, u8)> = prefix_keys.iter().map(|&k| (k, 0)).collect();
-                let expected = if prefix_keys.contains(&tail_key) {
-                    Err(DuplicateError { index: items.len() })
-                } else {
-                    Ok(())
-                };
                 items.push((tail_key, tail_val));
-                prop_assert_eq!(check_distinct_last_by(&items, first_key), expected);
+
+                let result = check_distinct_last_by(&items, first_key);
+
+                prop_assert_eq!(result, expected);
                 prop_assert_eq!(check_distinct_last_by(&[], first_key), Ok(()));
                 prop_assert_eq!(check_distinct_last_by(&[(tail_key, tail_val)], first_key), Ok(()));
             }
@@ -617,6 +673,43 @@ mod proptests {
                                 Distinct::check(&with_dup),
                                 Err(DuplicateError { index: 4 })
                             );
+                        }
+                    }
+                }
+            }
+
+            mod check_after_push {
+                mod vec {
+                    use proptest::prelude::*;
+
+                    use super::super::super::super::{
+                        BTreeSet, Distinct, DuplicateError, Predicate, draw_order_prefix_and_tail,
+                    };
+
+                    proptest! {
+                        #![proptest_config(proptest::test_runner::Config {
+                            cases: 32,
+                            failure_persistence: None,
+                            max_local_rejects: 0,
+                            max_global_rejects: 0,
+                            ..proptest::test_runner::Config::default()
+                        })]
+
+                        #[test]
+                        fn matches_tail_membership_against_prefix(
+                            (prefix, tail) in draw_order_prefix_and_tail(),
+                        ) {
+                            let members: BTreeSet<u8> = prefix.iter().copied().collect();
+                            let expected = members
+                                .contains(&tail)
+                                .then_some(DuplicateError { index: prefix.len() })
+                                .map_or(Ok(()), Err);
+                            let mut values = prefix;
+                            values.push(tail);
+
+                            let result = Distinct::__check_after_push(&values);
+
+                            prop_assert_eq!(result, expected);
                         }
                     }
                 }
