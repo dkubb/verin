@@ -54,6 +54,9 @@ impl Error for PathError {}
 /// Rejects empty strings, backslashes, NUL/control bytes, leading `/` or
 /// Windows drive prefixes (`C:...`), empty segments (`a//b`, trailing `/`),
 /// `.` segments, and `..` traversal segments.
+///
+/// This check inspects only the path text and never touches the filesystem; a
+/// joined path can still escape its base directory through a symbolic link.
 pub struct NormalRelativePath;
 
 impl Sealed for NormalRelativePath {}

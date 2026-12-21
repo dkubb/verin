@@ -20,7 +20,7 @@ Each example focuses on one aspect of `verin`. Most follow this pattern:
 | Human-readable duration bounds | [03_retry_backoff.rs](03_retry_backoff.rs) | `250ms..=30s`, compile-time `const_from_secs` |
 | Fixed-point currency & tax rates | [04_money_invoice.rs](04_money_invoice.rs) | `Decimal` range, `max_scale` |
 | Probability / ML score without `NaN` | [05_confidence_score.rs](05_confidence_score.rs) | Finite float range `0.0..=1.0`, rejects `NaN` / `±inf` |
-| Safe relative file upload path | [06_upload_path.rs](06_upload_path.rs) | `normal_relative_path` blocking `..`, roots, NUL |
+| Relative file upload path without `..` | [06_upload_path.rs](06_upload_path.rs) | `normal_relative_path` blocking `..`, roots, NUL (does not inspect symlinks) |
 | SSRF-hardened webhook URL | [07_webhook_url.rs](07_webhook_url.rs) | `http_url` (`<= 2048` bytes, no userinfo/fragment) |
 | Finite wire enum + exhaustive pricing table | [08_cabin_class_fares.rs](08_cabin_class_fares.rs) | `#[verin::closed_set]` + `TotalMap<K, V>` |
 | Non-empty unique order line items | [09_order_line_items.rs](09_order_line_items.rs) | `len(1..=64)`, `distinct_by`, `.first()`, `try_push`, `#[verin::model]` |
