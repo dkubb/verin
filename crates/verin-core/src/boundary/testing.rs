@@ -717,8 +717,8 @@ fn str_count_plan(
     let (min_w, max_w) = plan.byte_widths();
     let lo_c = min_c.max(min_b.div_ceil(max_w));
     let default_span = if plan.is_path { 31 } else { 16 };
-    let hi_c_raw = max_c.unwrap_or_else(|| lo_c.saturating_add(default_span));
-    let hi_c = max_b.map_or(hi_c_raw, |mb| hi_c_raw.min(mb / min_w));
+    let hi_c = crate::algebra::schema::min_opt(max_c, max_b.map(|mb| mb / min_w))
+        .unwrap_or_else(|| lo_c.saturating_add(default_span));
     CountPlan::new(plan, (lo_c, hi_c), (min_b, max_b))
 }
 
@@ -3143,14 +3143,40 @@ mod tests {
     }
 
     mod str_domain_strategy {
-        use proptest::test_runner::{Config, TestRunner};
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 
         use super::super::str_domain_strategy;
         use super::super::test_support::{
             AsciiBoundedStr, BothBoundedOptStr, ByteBoundedStr, EmptyCharsetStr, OpaqueSchemaStr,
-            UnboundedNonEmptyStr, Utf8DenseStr,
+            UnboundedNonEmptyStr, Utf8DenseStr, WideByteStr,
         };
         use crate::kernel::DomainType;
+
+        fn draws_wide_word(pick: fn(&str) -> bool) -> bool {
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                rng_seed: RngSeed::Fixed(818_491),
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let strategy = str_domain_strategy::<WideByteStr>();
+            (0..4096).any(|_| pick(strategy.new_tree(&mut runner).unwrap().current().as_inner()))
+        }
+
+        #[test]
+        fn byte_limit_alone_admits_eighteen_character_word() {
+            let drawn = draws_wide_word(|word| word.chars().count() == 18);
+
+            assert!(drawn);
+        }
+
+        #[test]
+        fn byte_limit_alone_admits_word_past_sixty_eight_bytes() {
+            let drawn = draws_wide_word(|word| word.len() > 68);
+
+            assert!(drawn);
+        }
 
         #[test]
         fn generates_admissible_strings_across_all_schema_shapes() {
@@ -3695,6 +3721,34 @@ mod tests {
                 lost_minima(&counts.counts(), |&count| count, |count| count < 380 && count != 364);
 
             assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn byte_limit_alone_sets_greatest_count() {
+            let plan = Arc::new(letter_and(&['é', '中', '🦀']));
+
+            let counts = str_count_plan(0, None, 1, Some(4096), &plan).unwrap();
+
+            assert_eq!((counts.window[0], counts.hi), (1, 4096));
+        }
+
+        #[test]
+        fn tighter_byte_limit_caps_planned_ascii_count() {
+            let plan = Arc::new(letter_and(&[]));
+
+            let counts = str_count_plan(1, Some(100), 0, Some(40), &plan).unwrap();
+
+            assert_eq!((counts.window[0], counts.hi), (1, 40));
+        }
+
+        #[test]
+        fn tighter_byte_limit_caps_planned_two_byte_count() {
+            let charset = CharSet { ascii_mask: 0, allow_non_ascii: true };
+            let plan = Arc::new(utf8_pools(charset, Some(&['é']), false, StrTrimMode::None));
+
+            let counts = str_count_plan(1, Some(100), 0, Some(40), &plan).unwrap();
+
+            assert_eq!((counts.window[0], counts.hi), (1, 20));
         }
 
         #[test]
@@ -4724,6 +4778,27 @@ mod tests {
             RelPathStr, ShortRelPathStr, UpperRelPathStr,
         };
         use crate::kernel::DomainType;
+
+        #[test]
+        fn byte_limit_alone_admits_every_character_count() {
+            let mut runner = TestRunner::new(Config {
+                rng_algorithm: RngAlgorithm::ChaCha,
+                rng_seed: RngSeed::Fixed(818_491),
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            let strategy = normal_relative_path_strategy::<LongRelPathStr>();
+
+            let counts: BTreeSet<usize> = (0..2048)
+                .map(|_| {
+                    strategy.new_tree(&mut runner).unwrap().current().as_inner().chars().count()
+                })
+                .collect();
+
+            assert_eq!(counts, (10..=80).collect());
+        }
 
         #[test]
         fn generates_valid_normal_relative_paths() {
@@ -8515,6 +8590,43 @@ mod proptests {
 
                 assert_eq!(spans, expected, "widths={widths:#b}");
             }
+        }
+
+        #[test]
+        fn path_byte_limit_alone_plans_all_1871_char_and_byte_pairs() {
+            let charset = CharSet { allow_non_ascii: true, ..CharSet::PATH_SEGMENT_SAFE }
+                .union(CharSet::literal('/'));
+            let plan = Arc::new(utf8_pools(charset, None, true, StrTrimMode::None));
+            let expected = oracle_pairs(0b1111, (1, 80), (40, 80));
+            assert_eq!(expected.len(), 1871);
+
+            let planned = planned_pairs(str_count_plan(1, None, 40, Some(80), &plan));
+
+            assert_eq!(planned, expected);
+        }
+
+        #[test]
+        fn byte_limit_bounds_counts_before_default_span() {
+            let inputs = (
+                1_u8..=15,
+                0_usize..=3,
+                proptest::option::of(0_usize..=80),
+                0_usize..=8,
+                0_usize..=120,
+            );
+            check(&inputs, |(widths, min_c, extra_c, min_b, extra_b)| {
+                let plan = width_plan(widths);
+                let max_c = extra_c.map(|extra| min_c + extra);
+                let max_b = min_b + extra_b;
+                let chars = (min_c, max_c.unwrap_or(max_b));
+                let expected = oracle_pairs(widths, chars, (min_b, max_b));
+
+                let planned =
+                    planned_pairs(str_count_plan(min_c, max_c, min_b, Some(max_b), &plan));
+
+                prop_assert_eq!(planned, expected);
+                Ok(())
+            });
         }
 
         #[test]
