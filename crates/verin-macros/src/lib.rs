@@ -36,6 +36,13 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Place `#[verin::model]` as the outermost attribute (above any
 /// `#[derive(...)]`) so it can reject invariant-bypassing `#[derive(Default)]`
 /// and `#[derive(Deserialize)]`.
+///
+/// With `serde`, human-readable inputs must be maps with text field names.
+/// Decode compact struct sequences directly: Serde replays buffered
+/// `#[serde(untagged)]` variants as human-readable, so a compact sequence
+/// looks like a list and may fall through to another variant. Use named maps
+/// (such as `rmp_serde::to_vec_named`) inside untagged envelopes, and ensure
+/// every field decodes in human-readable mode.
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::model::expand(&attr.into(), item.into())
