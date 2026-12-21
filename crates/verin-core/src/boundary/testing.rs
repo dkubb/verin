@@ -85,6 +85,21 @@ fn ranks_in_order(
         .boxed()
 }
 
+/// Integers drawn from `starts` that shrink monotonically toward `nearest(start)`,
+/// the admissible integer closest to zero on the same side.
+fn ints_in_order(
+    starts: impl Strategy<Value = i128> + 'static,
+    nearest: impl Fn(i128) -> i128 + 'static,
+) -> BoxedStrategy<i128> {
+    starts
+        .prop_ind_flat_map(move |start| {
+            let least = nearest(start);
+            FromTree(proptest::num::i128::BinarySearch::new(start - least))
+                .prop_map(move |distance| least + distance)
+        })
+        .boxed()
+}
+
 fn collection_len_plan(min_len: usize, max_len: usize) -> CollectionLenPlan {
     if min_len > max_len {
         return CollectionLenPlan::Reject;
@@ -996,12 +1011,12 @@ fn bounded_i128_strategy(mut lo: i128, mut hi: i128, allows_zero: bool) -> Boxed
         let near_lo = lo.saturating_add(1).min(-1);
         let near_hi = hi.saturating_sub(1).max(1);
         let edges = alloc::vec![lo, near_lo, mid_neg, -1, 1, mid_pos, near_hi, hi];
-        return proptest::prop_oneof![
+        let starts = proptest::prop_oneof![
             1 => proptest::sample::select(edges),
             3 => lo..=-1_i128,
             3 => 1_i128..=hi,
-        ]
-        .boxed();
+        ];
+        return ints_in_order(starts, i128::signum);
     }
     let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
     let near_lo = lo.saturating_add(1).min(hi);
@@ -1012,11 +1027,11 @@ fn bounded_i128_strategy(mut lo: i128, mut hi: i128, allows_zero: bool) -> Boxed
             edges.push(near_zero);
         }
     }
-    proptest::prop_oneof![
+    let starts = proptest::prop_oneof![
         1 => proptest::sample::select(edges),
         3 => lo..=hi,
-    ]
-    .boxed()
+    ];
+    ints_in_order(starts, move |_| 0_i128.clamp(lo, hi))
 }
 
 /// Boundary-biased constructive `proptest` strategy for any [`Numeric`] carrier
@@ -6016,13 +6031,17 @@ mod tests {
     }
 
     mod bounded_int_strategy {
+        use alloc::vec::Vec;
+        use core::num::NonZeroI8;
+
         use proptest::test_runner::{Config, TestRunner};
 
-        use super::super::bounded_int_strategy;
+        use super::super::test_support::{failures, first_moved_start, lost_minima};
+        use super::super::{bounded_i128_strategy, bounded_int_strategy};
 
         #[test]
         fn generates_values_in_bounds_including_full_i128_extremes() {
-            use core::num::{NonZeroI8, NonZeroU8};
+            use core::num::NonZeroU8;
 
             let cfg = || Config { cases: 32, failure_persistence: None, ..Config::default() };
             TestRunner::new(cfg())
@@ -6123,6 +6142,94 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+        }
+
+        #[test]
+        fn shrink_keeps_least_failure_seen() {
+            let strategy = bounded_int_strategy::<u8>(0, 2);
+
+            let lost = lost_minima(&strategy, |&value| usize::from(value), |value| value == 2);
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn shrink_across_zero_keeps_failure_seen_nearest_zero() {
+            let strategy = bounded_int_strategy::<i8>(-3, 2);
+
+            let lost = lost_minima(
+                &strategy,
+                |value| usize::from(value.unsigned_abs()),
+                |distance| distance == 2,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn shrink_below_zero_keeps_failure_seen_nearest_zero() {
+            let strategy = bounded_int_strategy::<i8>(-8, -5);
+            let returned =
+                super::super::test_support::returned_failures(&strategy, |&n| n, |_| false);
+            assert_eq!(returned, [-5]);
+
+            let lost = lost_minima(
+                &strategy,
+                |value| usize::from(value.unsigned_abs()),
+                |distance| distance > 6,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn nonzero_shrink_keeps_failure_seen_nearest_zero() {
+            let strategy = bounded_int_strategy::<NonZeroI8>(-3, 3);
+
+            let lost = lost_minima(
+                &strategy,
+                |value| usize::from(value.get().unsigned_abs()),
+                |distance| distance == 3,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn starts_keep_their_weights() {
+            let weighted = proptest::prop_oneof![
+                1 => proptest::sample::select(alloc::vec![-20, 30, 5, -19, 29, -1, 0, 1]),
+                3 => -20_i128..=30,
+            ];
+
+            let moved = first_moved_start(&bounded_i128_strategy(-20, 30, true), &weighted);
+
+            assert_eq!(moved, None);
+        }
+
+        #[test]
+        fn nonzero_starts_keep_their_weights() {
+            let weighted = proptest::prop_oneof![
+                1 => proptest::sample::select(alloc::vec![-20, -19, -11, -1, 1, 15, 29, 30]),
+                3 => -20_i128..=-1,
+                3 => 1_i128..=30,
+            ];
+
+            let moved = first_moved_start(&bounded_i128_strategy(-20, 30, false), &weighted);
+
+            assert_eq!(moved, None);
+        }
+
+        #[test]
+        fn nonzero_shrink_ends_on_its_own_side_of_zero() {
+            let strategy = bounded_i128_strategy(-3, 3, false);
+
+            let crossed: Vec<_> = (0..64)
+                .map(|seed| failures(seed, &strategy, |&value| value, |_| false))
+                .filter(|(tried, returned)| tried[0].signum() != *returned)
+                .collect();
+
+            assert_eq!(crossed, []);
         }
     }
 
@@ -9836,7 +9943,8 @@ mod proptests {
         use proptest::strategy::ValueTree;
         use proptest::test_runner::{Config, TestRunner};
 
-        use super::super::bounded_int_strategy;
+        use super::super::test_support::{check, witnessed_minimum};
+        use super::super::{bounded_i128_strategy, bounded_int_strategy};
 
         proptest! {
             #![proptest_config(Config {
@@ -9931,6 +10039,25 @@ mod proptests {
                 }
                 prop_assert!(saw_mid);
             }
+        }
+
+        #[test]
+        fn shrink_never_loses_failure_seen_nearest_zero() {
+            let inputs = (any::<u64>(), any::<bool>(), -9_i128..=5, 2_i128..=9, any::<u16>());
+            check(&inputs, |(seed, allows_zero, lo, extra, passing)| {
+                let hi = lo + extra;
+                let strategy = bounded_i128_strategy(lo, hi, allows_zero);
+                let size = |value: &i128| usize::try_from(value.unsigned_abs()).unwrap();
+                let least = (lo..=hi).filter(|&value| allows_zero || value != 0);
+                let least = least.map(|value| size(&value)).min().unwrap();
+
+                let lost = witnessed_minimum(seed, &strategy, size, |distance| {
+                    distance != least && passing >> distance & 1 == 1
+                });
+
+                prop_assert_eq!(lost, None);
+                Ok(())
+            });
         }
     }
 
