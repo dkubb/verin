@@ -14069,7 +14069,7 @@ mod proptests {
                 let least = least.map(|value| size(&value)).min().unwrap();
 
                 let lost = witnessed_minimum(seed, &strategy, size, |distance| {
-                    distance != least && passing >> distance & 1 == 1
+                    (u8::from(distance != least) & u8::from((passing >> distance) & 1 == 1)) == 1
                 });
 
                 prop_assert_eq!(lost, None);
@@ -14261,7 +14261,8 @@ mod proptests {
                     |value: &NanosPropDom| usize::try_from(value.as_inner().as_nanos()).unwrap();
 
                 let lost = witnessed_minimum(seed, &strategy, size, |nanos| {
-                    nanos != usize::from(lo) && passing >> nanos & 1 == 1
+                    (u8::from(nanos != usize::from(lo)) & u8::from((passing >> nanos) & 1 == 1))
+                        == 1
                 });
 
                 prop_assert_eq!(lost, None);
@@ -14356,7 +14357,7 @@ mod proptests {
                                 seed,
                                 &f32::finite_strategy(),
                                 |x| usize::from(x.abs() > 0.0) + usize::from(x.abs() >= f32::MAX),
-                                |class| class != 0 && class == passing,
+                                |class| (u8::from(class != 0) & u8::from(class == passing)) == 1,
                             );
 
                             prop_assert_eq!(lost, None);
@@ -14458,7 +14459,7 @@ mod proptests {
                                 seed,
                                 &f32::range_strategy(lo.into(), hi.into()),
                                 |x| usize::from(x.abs() > near) + usize::from(x.abs() >= far),
-                                |class| class != 0 && class == passing,
+                                |class| (u8::from(class != 0) & u8::from(class == passing)) == 1,
                             );
 
                             prop_assert_eq!(lost, None);
@@ -14546,7 +14547,7 @@ mod proptests {
                                 seed,
                                 &f64::finite_strategy(),
                                 |x| usize::from(x.abs() > 0.0) + usize::from(x.abs() >= f64::MAX),
-                                |class| class != 0 && class == passing,
+                                |class| (u8::from(class != 0) & u8::from(class == passing)) == 1,
                             );
 
                             prop_assert_eq!(lost, None);
@@ -14644,7 +14645,7 @@ mod proptests {
                                 seed,
                                 &f64::range_strategy(lo, hi),
                                 |x| usize::from(x.abs() > near) + usize::from(x.abs() >= far),
-                                |class| class != 0 && class == passing,
+                                |class| (u8::from(class != 0) & u8::from(class == passing)) == 1,
                             );
 
                             prop_assert_eq!(lost, None);
@@ -14864,7 +14865,10 @@ mod proptests {
                         usize::try_from(d.mantissa().unsigned_abs() * 10_u128.pow(1 - d.scale()))
                             .unwrap()
                     },
-                    |distance| distance != least && passing >> distance & 1 == 1,
+                    |distance| {
+                        (u8::from(distance != least) & u8::from((passing >> distance) & 1 == 1))
+                            == 1
+                    },
                 );
 
                 prop_assert_eq!(lost, None);
@@ -14948,7 +14952,10 @@ mod proptests {
                     seed,
                     &strategy,
                     |date| usize::try_from(date.num_days_from_ce().unsigned_abs()).unwrap(),
-                    |distance| distance != least && passing >> distance & 1 == 1,
+                    |distance| {
+                        (u8::from(distance != least) & u8::from((passing >> distance) & 1 == 1))
+                            == 1
+                    },
                 );
 
                 prop_assert_eq!(lost, None);
@@ -15152,7 +15159,7 @@ mod proptests {
                 let strategy = bounded_vec_strategy::<()>(min, min + extra);
 
                 let lost = witnessed_minimum(seed, &strategy, Vec::len, |len| {
-                    len != min && passing >> len & 1 == 1
+                    (u8::from(len != min) & u8::from((passing >> len) & 1 == 1)) == 1
                 });
 
                 prop_assert_eq!(lost, None);
