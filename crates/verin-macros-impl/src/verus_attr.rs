@@ -618,7 +618,7 @@ fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Res
         prev = Some(tt);
     }
     Err(syn::Error::new(
-        Span::call_site(),
+        input.span(),
         "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
     ))
 }
@@ -629,7 +629,7 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
     }
     if !is_verus_clause_peek(input) {
         return Err(syn::Error::new(
-            Span::call_site(),
+            input.span(),
             "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
         ));
     }
@@ -649,7 +649,7 @@ fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
         prev = Some(tt);
     }
     Err(syn::Error::new(
-        Span::call_site(),
+        input.span(),
         "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
     ))
 }
@@ -1866,10 +1866,7 @@ fn consume_ghost_const(input: ParseStream<'_>) -> syn::Result<()> {
         };
         prev = Some(tt);
     }
-    Err(syn::Error::new(
-        Span::call_site(),
-        "`verin::verus!` expected `;` at end of ghost `const` item",
-    ))
+    Err(syn::Error::new(input.span(), "`verin::verus!` expected `;` at end of ghost `const` item"))
 }
 
 fn parse_plain_const(
@@ -1908,7 +1905,7 @@ fn parse_plain_const(
     }
     let Some(semi) = semi else {
         return Err(syn::Error::new(
-            Span::call_site(),
+            input.span(),
             "`verin::verus!` expected `;` at end of `const` item",
         ));
     };
@@ -2044,13 +2041,13 @@ fn parse_verus_fn_body(
 
     let Ok(params_group) = input.parse::<Group>() else {
         return Err(syn::Error::new(
-            Span::call_site(),
+            input.span(),
             "`verin::verus!` expected a parameter list `(...)` after `fn`",
         ));
     };
     if params_group.delimiter() != Delimiter::Parenthesis {
         return Err(syn::Error::new(
-            Span::call_site(),
+            params_group.span(),
             "`verin::verus!` expected a parameter list `(...)` after `fn`",
         ));
     }
@@ -2113,7 +2110,7 @@ fn consume_verus_modifier(
 ) -> syn::Result<VerusModifier> {
     let ident: syn::Ident = input.fork().parse().map_err(|_| {
         syn::Error::new(
-            Span::call_site(),
+            input.span(),
             "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
         )
     })?;
@@ -2158,7 +2155,7 @@ fn consume_verus_modifier(
             Ok(VerusModifier::Continue)
         }
         _ => Err(syn::Error::new(
-            Span::call_site(),
+            ident.span(),
             "`verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items",
         )),
     }
@@ -2199,7 +2196,7 @@ fn parse_verus_vis_item(
                 && rust_quals[0].to_string() == "default";
             if !rust_quals.is_empty() && !only_default_in_impl {
                 return Err(syn::Error::new(
-                    Span::call_site(),
+                    const_tok.span,
                     "`verin::verus!` does not allow function qualifiers on `const` items",
                 ));
             }
@@ -2212,7 +2209,7 @@ fn parse_verus_vis_item(
         if let Ok(struct_tok) = input.parse::<Token![struct]>() {
             if ctx != ItemContext::TopLevel || !rust_quals.is_empty() {
                 return Err(syn::Error::new(
-                    Span::call_site(),
+                    struct_tok.span,
                     "`verin::verus!` only supports `struct` items at top level",
                 ));
             }
@@ -2225,7 +2222,7 @@ fn parse_verus_vis_item(
         if let Ok(enum_tok) = input.parse::<Token![enum]>() {
             if ctx != ItemContext::TopLevel || !rust_quals.is_empty() {
                 return Err(syn::Error::new(
-                    Span::call_site(),
+                    enum_tok.span,
                     "`verin::verus!` only supports `enum` items at top level",
                 ));
             }
@@ -2284,7 +2281,7 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
         let pub_enum_ident = if let Some((impl_quals, impl_tok)) = try_parse_impl_header(input) {
             if ctx != ItemContext::TopLevel {
                 return Err(syn::Error::new(
-                    Span::call_site(),
+                    impl_tok.span,
                     "`verin::verus!` only supports `impl` items at top level",
                 ));
             }

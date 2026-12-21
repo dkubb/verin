@@ -1,9 +1,5 @@
 error: `verin::verus!` supports `fn`, `impl`, `struct`, `enum`, and `const` items
- --> tests/ui/reject_bad_verus.rs:1:1
+ --> tests/ui/reject_bad_verus.rs:6:5
   |
-1 | / verin::verus! {
-2 | |     type UnsupportedAlias = u8;
-3 | | }
-  | |_^
-  |
-  = note: this error originates in the macro `verin::verus` (in Nightly builds, run with -Z macro-backtrace for more info)
+6 |     type UnsupportedAlias = u8;
+  |     ^^^^
