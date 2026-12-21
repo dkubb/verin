@@ -4303,3 +4303,46 @@ mod serde_imported_reader_isolation {
             .unwrap();
     }
 }
+
+mod adjacent_distinct_vectors {
+    fn key<T>(pair: &(u8, T)) -> &u8 {
+        &pair.0
+    }
+
+    #[verin::domain(len(0..=2), distinct_by(key, wire_key_preserving))]
+    pub struct Batch<__VerinDistinctBatch>(Vec<(u8, __VerinDistinctBatch)>);
+
+    #[verin::domain(len(0..=2), distinct_by(key, wire_key_preserving))]
+    pub struct Batch_<T>(Vec<(u8, T)>);
+
+    #[test]
+    fn each_owner_checks_duplicate_keys() {
+        let items = vec![(0, 1), (1, 0)];
+        let first = Batch::<u8>::try_new(items.clone()).unwrap();
+        let second = Batch_::<u8>::try_new(items.clone()).unwrap();
+        assert_eq!(first.as_inner(), &items);
+        assert_eq!(second.as_inner(), &items);
+
+        let duplicate = vec![(0, 0), (0, 1)];
+        assert_eq!(
+            Batch::<u8>::try_new(duplicate.clone()).err(),
+            Some(BatchError::Duplicate { index: 1 })
+        );
+        assert_eq!(
+            Batch_::<u8>::try_new(duplicate).err(),
+            Some(Batch_Error::Duplicate { index: 1 })
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn both_owners_round_trip_same_wire_values() {
+        let json = "[[0,1],[1,0]]";
+        let first: Batch<u8> = serde_json::from_str(json).unwrap();
+        let second: Batch_<u8> = serde_json::from_str(json).unwrap();
+        assert_eq!(first.as_inner(), &[(0, 1), (1, 0)]);
+        assert_eq!(second.as_inner(), first.as_inner());
+        assert_eq!(serde_json::to_string(&first).unwrap(), json);
+        assert_eq!(serde_json::to_string(&second).unwrap(), json);
+    }
+}

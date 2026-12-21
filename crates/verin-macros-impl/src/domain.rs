@@ -2606,6 +2606,43 @@ mod proptests {
 
         use super::super::expand;
 
+        #[test]
+        fn distinct_by_leaves_only_owner_struct_at_module_scope() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0u16..1000, 0usize..5), |(id, depth)| {
+                    let name = format_ident!("Batch{id}{}", "_".repeat(depth));
+                    let param = format_ident!("__VerinDistinct{name}");
+                    let item = quote!(pub struct #name<#param>(Vec<(u8, #param)>););
+                    for attr in [
+                        quote!(distinct_by(key)),
+                        quote!(len(0..=2), distinct_by(key, wire_key_preserving)),
+                    ] {
+                        let tokens = expand(attr, item.clone()).unwrap();
+                        let file: syn::File = syn::parse2(tokens).unwrap();
+                        let structs: Vec<_> = file
+                            .items
+                            .iter()
+                            .filter_map(|item| match item {
+                                syn::Item::Struct(s) => Some(&s.ident),
+                                _ => None,
+                            })
+                            .collect();
+                        prop_assert_eq!(structs, [&name]);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 32,
