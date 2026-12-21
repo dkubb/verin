@@ -3061,7 +3061,9 @@ mod tests {
         use alloc::string::String;
 
         use proptest::strategy::{Strategy, ValueTree};
-        use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
+        use proptest::test_runner::{
+            Config, RngAlgorithm, RngSeed, TestCaseError, TestError, TestRunner,
+        };
 
         use super::super::test_support::{PredSchema, TestDom};
         use super::super::{
@@ -3158,6 +3160,28 @@ mod tests {
                 rng_seed: RngSeed::Fixed(93),
                 ..zero_reject_cfg()
             })
+        }
+
+        #[test]
+        fn discrete_lengths_declared_longest_first_shrink_to_shortest_word() {
+            let schema = Schema::Str {
+                min_chars: 1,
+                max_chars: Some(8),
+                min_bytes: 1,
+                max_bytes: Some(8),
+                charset: CharSet::literal('a'),
+                opaque: false,
+            };
+            let hint = StrSampleHint {
+                discrete_byte_lens: Some(alloc::vec![8, 1]),
+                ..StrSampleHint::default()
+            };
+            let mut runner = hint_sample_runner();
+            let tree = raw_str_strategy_with_hint(&schema, &hint).new_tree(&mut runner).unwrap();
+
+            let shrunk = runner.run_one(tree, |_| Err(TestCaseError::fail("always fails")));
+
+            assert_eq!(shrunk, Err(TestError::Fail("always fails".into(), String::from("a"))));
         }
 
         #[test]
@@ -7298,7 +7322,7 @@ mod proptests {
 
         use proptest::prelude::*;
         use proptest::strategy::ValueTree;
-        use proptest::test_runner::{Config, RngSeed, TestRunner};
+        use proptest::test_runner::{Config, RngSeed, TestError, TestRunner};
 
         use super::super::test_support::{PredSchema, TestDom};
         use super::super::{
@@ -7373,6 +7397,42 @@ mod proptests {
                         }
                     }
                 }
+            }
+
+            #[test]
+            fn random_discrete_length_lists_shrink_to_shortest_declared_word(
+                letter in proptest::char::range('a', 'z'),
+                lens in proptest::collection::vec(1_usize..=16, 1..=8),
+                seed in any::<u64>(),
+            ) {
+                let shortest = *lens.iter().min().unwrap();
+                let schema = Schema::Str {
+                    min_chars: 1,
+                    max_chars: Some(16),
+                    min_bytes: 1,
+                    max_bytes: Some(16),
+                    charset: CharSet::literal(letter),
+                    opaque: false,
+                };
+                let hint = StrSampleHint {
+                    discrete_byte_lens: Some(lens),
+                    ..StrSampleHint::default()
+                };
+                let mut runner = TestRunner::new(Config {
+                    rng_seed: RngSeed::Fixed(seed),
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                });
+                let tree = raw_str_strategy_with_hint(&schema, &hint).new_tree(&mut runner).unwrap();
+
+                let shrunk = runner.run_one(tree, |_| Err(TestCaseError::fail("always fails")));
+
+                prop_assert_eq!(
+                    shrunk,
+                    Err(TestError::Fail("always fails".into(), letter.to_string().repeat(shortest)))
+                );
             }
 
             #[test]
