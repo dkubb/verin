@@ -2179,3 +2179,80 @@ fn verus_s16_e2_parser_loops_and_proof_erasure() {
     assert_eq!(m::explicit_unit_positions(true), 7);
     assert_eq!(m::explicit_unit_positions(false), 7);
 }
+
+#[allow(
+    unused_must_use,
+    unused_variables,
+    clippy::match_single_binding,
+    clippy::never_loop,
+    clippy::no_effect,
+    clippy::reversed_empty_ranges,
+    clippy::single_match,
+    clippy::unnecessary_operation
+)]
+mod loop_boundaries {
+    fn ordinary(b: bool) -> bool {
+        let invariant = 1usize;
+        for i in 0usize..invariant {
+            match i {
+                _ => (),
+            }
+        }
+        &&if b {
+            return false;
+        };
+        true
+    }
+
+    verin::verus! {
+        #[allow(unused)]
+        fn bounded(b: bool) -> (hit: bool) ensures hit == !b {
+            let invariant = 1usize;
+            for i in 0usize..invariant { match i { _ => () } }
+            && if b { return false; };
+            true
+        }
+
+        fn empty() -> (hit: bool) ensures hit {
+            let valid = true;
+            for _ in 0usize..0 invariant valid {}
+            && if true { return true; };
+            false
+        }
+
+        fn shorthand() -> (hit: bool) ensures hit {
+            let valid = true;
+            let unit = ();
+            for _ in 0usize..0 invariant valid { unit }
+            && if true { return true; };
+            false
+        }
+
+        struct Empty {}
+        fn matched() -> (hit: bool) ensures hit {
+            for i in 0usize..1 invariant i == 0, {
+                match i { 0 => return true, _ => () }
+            }
+            && Empty {};
+            false
+        }
+    }
+
+    #[test]
+    fn preserves_finite_ranges() {
+        for b in [false, true] {
+            assert_eq!(bounded(b), ordinary(b));
+        }
+    }
+
+    #[test]
+    fn preserves_zero_iteration_bodies() {
+        assert!(empty());
+        assert!(shorthand());
+    }
+
+    #[test]
+    fn preserves_match_return_body() {
+        assert!(matched());
+    }
+}
