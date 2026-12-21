@@ -1202,171 +1202,195 @@ tasks:
 - id: NH-125
   title: 'aeb9a3a2: Add docs on JSON loss for unrestricted floats'
   description: 'Reference: aeb9a3a2 [WIP] Add docs on JSON loss for unrestricted floats'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-124
+  evidence: main 5dfc67c4 (ref aeb9a3a2; docs on JSON float loss; Milestone 6 full gates green)
 - id: NH-126
   title: 'a0c9102a: Add docs on JSON identity loss in nested sets'
   description: 'Reference: a0c9102a [WIP] Add docs on JSON identity loss in nested sets'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-125
+  evidence: main cacdd5bf (ref a0c9102a; docs on JSON nested set identity loss; Milestone 6 full gates green)
 - id: NH-127
   title: '3b7a0898: Add docs on JSON key requirements for maps'
   description: 'Reference: 3b7a0898 [WIP] Add docs on JSON key requirements for maps'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-126
+  evidence: main 7a5e719a (ref 3b7a0898; docs on JSON map key requirements; Milestone 6 full gates green)
 - id: NH-128
   title: '366accb5: Add docs on Decimal negative zero on the wire'
   description: 'Reference: 366accb5 [WIP] Add docs on Decimal negative zero on the wire'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-127
+  evidence: main 828047af (ref 366accb5; docs on Decimal negative zero on the wire; Milestone 6 full gates green)
 - id: NH-129
   title: '0db5ee9a: Add docs on compact model decoding in untagged enums'
   description: 'Reference: 0db5ee9a [WIP] Add docs on compact model decoding in untagged enums'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-128
+  evidence: main 8e891319 (ref 0db5ee9a; docs on compact model decoding in untagged enums; Milestone 6 full gates green)
 - id: NH-130
   title: '41eaff8c: Add docs on when model checks survive a Serde round trip'
   description: 'Reference: 41eaff8c [WIP] Add docs on when model checks survive a Serde round trip'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-129
+  evidence: main 9008a64e (ref 41eaff8c; docs on model check survival across Serde round trips; Milestone 6 full gates green)
 - id: NH-131
   title: '74ba71be: Fix versioned UUIDs read through Serde''s buffer'
   description: 'Reference: 74ba71be [WIP] Fix versioned UUIDs read through Serde''s buffer'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-130
+  evidence: main f98a4bfc (ref 74ba71be; versioned UUIDs via Serde Content buffer + tests; Milestone 6 full gates green)
 - id: NH-132
   title: '4891c4e2: Fix the claim that models only read maps'
   description: 'Reference: 4891c4e2 [WIP] Fix the claim that models only read maps'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-131
+  evidence: main 8668f67c (ref 4891c4e2; fix porting guide claim that models only read maps; Milestone 6 full gates green)
 - id: NH-133
   title: '41e67a9f: Add docs on how Cargo features change the Decimal wire format'
   description: 'Reference: 41e67a9f [WIP] Add docs on how Cargo features change the Decimal wire format'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-132
+  evidence: main eb1bf44b (ref 41e67a9f; docs on Cargo feature effects on Decimal wire formats; Milestone 6 full gates green)
 - id: NH-134
   title: 'a58529dd: Fix distinct URL values merging when they are read back'
   description: 'Reference: a58529dd [WIP] Fix distinct URL values merging when they are read back'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-133
+  evidence: main 3554705f (ref a58529dd; fix distinct URL collections merging non-canonical URLs; Milestone 6 full gates green)
 - id: NH-135
   title: '6ff15dee: Fix string planner skipping counts below a distant maximum'
   description: 'Reference: 6ff15dee [WIP] Fix string planner skipping counts below a distant maximum'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-134
+  evidence: main 21218b27 (ref 6ff15dee; fix string strategy missing lengths beyond initial window; Milestone 6 full gates green)
 - id: NH-136
   title: '4d9a2985: Fix finite byte ranges capped by the unbounded-string default'
   description: 'Reference: 4d9a2985 [WIP] Fix finite byte ranges capped by the unbounded-string default'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-135
+  evidence: main 1f1c77c1 (ref 4d9a2985; fix finite byte ranges capped by unbounded-string span; Milestone 6 full gates green)
 - id: NH-137
   title: '22b6a9a8: Fix raw string caps that depend on And grouping'
   description: 'Reference: 22b6a9a8 [WIP] Fix raw string caps that depend on And grouping'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-136
+  evidence: main ade0761a (ref 22b6a9a8; fix raw string caps depending on And grouping; Milestone 6 full gates green)
 - id: NH-138
   title: '34cf1fd9: Fix imported methods replacing generated readers'
   description: 'Reference: 34cf1fd9 [WIP] Fix imported methods replacing generated readers'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-137
+  evidence: main c2cad06e (ref 34cf1fd9; fix imported methods replacing generated Serde readers; Milestone 6 full gates green)
 - id: NH-139
   title: 'f27484ad: Fix proofs failing when a caller forbids a lint'
   description: 'Reference: f27484ad [WIP] Fix proofs failing when a caller forbids a lint'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-138
+  evidence: main ac7b1f79 (ref f27484ad; fix generated Verus proofs failing under forbidden lints; Milestone 6 full gates green)
 - id: NH-140
   title: '42ceef1b: Fix Value derive failing on deprecated members'
   description: 'Reference: 42ceef1b [WIP] Fix Value derive failing on deprecated members'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-139
+  evidence: main 4e71bff4 (ref 42ceef1b; fix Value derive on deprecated members under forbid; Milestone 6 full gates green)
 - id: NH-141
   title: 'c29f625d: Fix conditional deprecation on model fields'
   description: 'Reference: c29f625d [WIP] Fix conditional deprecation on model fields'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-140
+  evidence: main f414d6ce (ref c29f625d; fix conditional deprecation handling on model fields; Milestone 6 full gates green)
 - id: NH-142
   title: '198ef90c: Fix inactive deprecation on closed-set variants'
   description: 'Reference: 198ef90c [WIP] Fix inactive deprecation on closed-set variants'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-141
+  evidence: main f2a669dd (ref 198ef90c; fix inactive deprecation on closed-set variants under forbid; Milestone 6 full gates green)
 - id: NH-143
   title: 'bcb828e6: Fix neighbouring distinct vectors clashing by name'
   description: 'Reference: bcb828e6 [WIP] Fix neighbouring distinct vectors clashing by name'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-142
+  evidence: main 97bfe696 (ref bcb828e6; fix neighbouring distinct_by vectors clashing by helper name; Milestone 6 full gates green)
 - id: NH-144
   title: 'e22365d2: Fix clashes caused by the module for widening to several targets'
   description: 'Reference: e22365d2 [WIP] Fix clashes caused by the module for widening to several targets'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-143
+  evidence: main dc80f79f (ref e22365d2; fix widening seal module name clashes and lint overrides; Milestone 6 full gates green)
 - id: NH-145
   title: 'de866bb0: Fix verified const_new when a carrier goes by another name'
   description: 'Reference: de866bb0 [WIP] Fix verified const_new when a carrier goes by another name'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-144
+  evidence: main 6f519345 (ref de866bb0; fix verified const_new for aliased and shadowed numeric carriers; Milestone 6 full gates green)
 - id: NH-146
   title: 'f23d9463: Fix where a specification constant ends in verin::verus!'
   description: 'Reference: f23d9463 [WIP] Fix where a specification constant ends in verin::verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-145
+  evidence: main 89c17460 (ref f23d9463; fix ghost const boundary scanning in verin::verus!; Milestone 6 full gates green)
 - id: NH-147
   title: 'd36bee4f: Fix model field types behind macros resolving to generated names'
   description: 'Reference: d36bee4f [WIP] Fix model field types behind macros resolving to generated names'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-146
+  evidence: main 84001a35 (ref d36bee4f; fix macro-expanded model field types capturing generated names; Milestone 6 full gates green)
 - id: NH-148
   title: '4cfb96c0: Fix loops that lost their body in verin::verus!'
   description: 'Reference: 4cfb96c0 [WIP] Fix loops that lost their body in verin::verus!'
-  status: pending
+  status: completed
   assignee: antigravity://primary/1
   depends_on:
   - NH-147
+  evidence: main 979ae112 (ref 4cfb96c0; fix loop body erasure in verin::verus!; Milestone 6 full gates green)
 - id: NH-149
   title: '3e3878f9: Fix the constant named in the NonEmptyVec docs'
   description: 'Reference: 3e3878f9 [WIP] Fix the constant named in the NonEmptyVec docs'
