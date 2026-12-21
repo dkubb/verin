@@ -395,7 +395,7 @@ pub fn ui_tests(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(),
 
 fn parse_tracked_markdown_files(stdout: &str) -> Result<TrackedMarkdownFiles, String> {
     let mut files = Vec::new();
-    for line in stdout.lines().map(str::trim).filter(|s| !s.is_empty()) {
+    for line in stdout.split_terminator('\0') {
         let rel = RepoRelPath::try_new(line.to_owned())
             .map_err(|e| format!("invalid tracked markdown path `{line}`: {e}"))?;
         files.push(rel);
@@ -408,7 +408,7 @@ fn parse_tracked_markdown_files(stdout: &str) -> Result<TrackedMarkdownFiles, St
 pub fn docs(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let out = runner.run_output(
         &Program::Tool(Tool::Git),
-        &["ls-files", "*.md"],
+        &["ls-files", "-z", "--", "*.md"],
         &[],
         Some(repo_root),
     )?;
@@ -416,9 +416,16 @@ pub fn docs(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Str
         return Err(format!("`git ls-files *.md` failed: {}", out.stderr.trim()));
     }
     let files = parse_tracked_markdown_files(&out.stdout)?;
-    let mut args = Vec::with_capacity(files.as_inner().len() + 1);
+    // Prefix leading `-` names with `./` so `mado` never treats them as flags.
+    let names: Vec<String> = files
+        .as_inner()
+        .iter()
+        .map(RepoRelPath::as_inner)
+        .map(|p| if p.starts_with('-') { format!("./{p}") } else { p.clone() })
+        .collect();
+    let mut args = Vec::with_capacity(names.len() + 1);
     args.push("check");
-    args.extend(files.as_inner().iter().map(|p| p.as_inner().as_str()));
+    args.extend(names.iter().map(String::as_str));
     runner.run_status(&Program::Tool(Tool::Mado), &args, &[], &[], StdinMode::Null, Some(repo_root))
 }
 
@@ -801,6 +808,42 @@ const FUZZ_TARGET_BINARIES: [(FuzzTarget, &str); 4] = [
 ];
 
 #[cfg(test)]
+fn check_markdown_names(value: &str) {
+    use crate::cmd::{SystemRunner, test_support::FakeRunner};
+    use std::fmt::Write as _;
+    let dir = crate::cmd::test_support::create_valid_fixture_repo("names");
+    let config = dir.path().join("names");
+    let dashed = format!("-{value}.md");
+    let names = ["plain.md", &format!(" {value}.md"), "café.md", "draft one.md", "a-b.md", &dashed];
+    // `git config -z` emits NUL-terminated entries without needing a git repo.
+    let run_docs = || {
+        let mut runner = FakeRunner::default();
+        runner.push_output(SystemRunner.run_output(
+            &Program::Tool(Tool::Git),
+            &["config", "-z", "--file", "names", "--get-all", "test.path"],
+            &[],
+            Some(dir.path()),
+        ));
+        (docs(dir.path(), &mut runner), runner)
+    };
+    let mut lines = String::from("[test]\n");
+    for name in names {
+        writeln!(lines, "path = \"{name}\"").unwrap();
+    }
+    std::fs::write(&config, lines).unwrap();
+    let (result, runner) = run_docs();
+    assert_eq!(result, Ok(()));
+    assert_eq!(runner.output_calls[0].args, ["ls-files", "-z", "--", "*.md"]);
+    assert_eq!(runner.status_calls[0].args[0], "check");
+    assert_eq!(runner.status_calls[0].args[1..6], names[..5]);
+    assert_eq!(runner.status_calls[0].args[6..], [format!("./{dashed}")]);
+    std::fs::write(&config, b"[test]\npath = \"\xff.md\"\n").unwrap();
+    let (result, runner) = run_docs();
+    assert!(result.unwrap_err().contains("UTF-8"));
+    assert_eq!(runner.status_calls.len(), 0);
+}
+
+#[cfg(test)]
 mod tests {
     mod fuzz_target_selection {
         mod parse {
@@ -957,14 +1000,20 @@ mod tests {
         use crate::cmd::{CommandOutput, StdinMode};
 
         #[test]
+        fn markdown_names() {
+            crate::tasks::check_markdown_names("draft");
+        }
+
+        #[test]
         fn lists_markdown_files_invokes_mado_and_rejects_invalid_or_failed_git_output() {
             let mut r = FakeRunner::default();
             r.push_output(Ok(CommandOutput {
                 success: true,
-                stdout: "README.md\ndocs/DESIGN.md\n".to_owned(),
+                stdout: "README.md\0docs/DESIGN.md\0".to_owned(),
                 stderr: String::new(),
             }));
             docs(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.output_calls[0].args, ["ls-files", "-z", "--", "*.md"]);
             assert_eq!(r.status_calls[0].program, "mado");
             assert_eq!(r.status_calls[0].args, vec!["check", "README.md", "docs/DESIGN.md"]);
             assert_eq!(r.status_calls[0].stdin, StdinMode::Null);
@@ -982,7 +1031,7 @@ mod tests {
             }));
             assert!(docs(Path::new("/repo"), &mut git_fail).unwrap_err().contains("git ls-files"));
 
-            for bad_out in ["", "README.md\nREADME.md\n", "../escape.md\n"] {
+            for bad_out in ["", "README.md\0README.md\0", "../escape.md\0"] {
                 let mut bad = FakeRunner::default();
                 bad.push_output(Ok(CommandOutput {
                     success: true,
@@ -995,7 +1044,7 @@ mod tests {
             let mut mado_fail = FakeRunner::default();
             mado_fail.push_output(Ok(CommandOutput {
                 success: true,
-                stdout: "README.md\n".to_owned(),
+                stdout: "README.md\0".to_owned(),
                 stderr: String::new(),
             }));
             mado_fail.push_status(Err("mado".to_owned()));
@@ -1677,7 +1726,7 @@ mod tests {
             }));
             r.push_output(Ok(CommandOutput {
                 success: true,
-                stdout: "README.md\n".to_owned(),
+                stdout: "README.md\0".to_owned(),
                 stderr: String::new(),
             }));
             ci(root, &mut r).unwrap();
@@ -1693,7 +1742,7 @@ mod tests {
                 }));
                 f.push_output(Ok(CommandOutput {
                     success: true,
-                    stdout: "README.md\n".to_owned(),
+                    stdout: "README.md\0".to_owned(),
                     stderr: String::new(),
                 }));
                 for _ in 0..fail_status {
@@ -1724,7 +1773,7 @@ mod tests {
             }));
             llms_fail.push_output(Ok(CommandOutput {
                 success: true,
-                stdout: "README.md\n".to_owned(),
+                stdout: "README.md\0".to_owned(),
                 stderr: String::new(),
             }));
             assert!(ci(root, &mut llms_fail).is_err());
@@ -1952,6 +2001,24 @@ mod proptests {
         use crate::cmd::CommandOutput;
         use crate::cmd::test_support::FakeRunner;
 
+        #[test]
+        fn markdown_names() {
+            use proptest::test_runner::{Config, TestRunner};
+            let mut runner = TestRunner::new(Config {
+                cases: 16,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("[a-z]{1,12}"), |value| {
+                    crate::tasks::check_markdown_names(&value);
+                    Ok(())
+                })
+                .unwrap();
+        }
+
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
                 cases: 16,
@@ -1963,11 +2030,12 @@ mod proptests {
             fn passes_unique_markdown_paths_to_mado_and_rejects_bad_outputs(count in 1usize..=6usize) {
                 let mut stdout = String::new();
                 for idx in 0..count {
-                    let _ = writeln!(stdout, "docs/page_{idx}.md");
+                    let _ = write!(stdout, "docs/page_{idx}.md\0");
                 }
                 let mut r = FakeRunner::default();
                 r.push_output(Ok(CommandOutput { success: true, stdout, stderr: String::new() }));
                 docs(Path::new("/repo"), &mut r).unwrap();
+                prop_assert_eq!(&r.output_calls[0].args, &["ls-files", "-z", "--", "*.md"]);
                 prop_assert_eq!(r.status_calls[0].program.as_str(), "mado");
                 prop_assert_eq!(r.status_calls[0].args.len(), count + 1);
 
@@ -1979,7 +2047,7 @@ mod proptests {
                 fail_git.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: "x".to_owned() }));
                 prop_assert!(docs(Path::new("/repo"), &mut fail_git).is_err());
 
-                for bad in ["", "a.md\na.md\n", "../a.md\n"] {
+                for bad in ["", "a.md\0a.md\0", "../a.md\0"] {
                     let mut b = FakeRunner::default();
                     b.push_output(Ok(CommandOutput { success: true, stdout: bad.to_owned(), stderr: String::new() }));
                     prop_assert!(docs(Path::new("/repo"), &mut b).is_err());
@@ -2633,14 +2701,14 @@ mod proptests {
                 let root = repo.path();
                 let mut r = FakeRunner::default();
                 r.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                r.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                r.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                 ci(root, &mut r).unwrap();
                 prop_assert_eq!(r.status_calls.len(), 20);
 
                 for fail_status in [0usize, 2, 5, 9, 12, 15, 17, 18, 19] {
                     let mut f = FakeRunner::default();
                     f.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                    f.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                    f.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                     for _ in 0..fail_status {
                         f.push_status(Ok(()));
                     }
@@ -2658,7 +2726,7 @@ mod proptests {
                 fs::write(root.join("llms-full.txt"), "stale\n").unwrap();
                 let mut llms_fail = FakeRunner::default();
                 llms_fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                llms_fail.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                llms_fail.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                 prop_assert!(ci(root, &mut llms_fail).is_err());
             }
         }

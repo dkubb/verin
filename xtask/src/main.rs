@@ -852,7 +852,7 @@ mod tests {
             let mut docs_r = FakeRunner::default();
             docs_r.push_output(Ok(CommandOutput {
                 success: true,
-                stdout: "README.md\n".to_owned(),
+                stdout: "README.md\0".to_owned(),
                 stderr: String::new(),
             }));
             assert_eq!(call(&manifest_dir, &["docs"], &mut docs_r).0, ExitCode::SUCCESS);
@@ -913,7 +913,7 @@ mod tests {
             }));
             cir.push_output(Ok(CommandOutput {
                 success: true,
-                stdout: "README.md\n".to_owned(),
+                stdout: "README.md\0".to_owned(),
                 stderr: String::new(),
             }));
             assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
@@ -1218,7 +1218,7 @@ mod proptests {
                 prop_assert!(sf.status_calls[0].args.contains(&expected_time));
 
                 let mut dr = FakeRunner::default();
-                dr.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                dr.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["docs".to_owned()], &mut dr).0, ExitCode::SUCCESS);
                 prop_assert_eq!(dr.status_calls[0].program.as_str(), "mado");
 
@@ -1261,7 +1261,7 @@ mod proptests {
 
                 let mut cir = FakeRunner::default();
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
-                cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\n".to_owned(), stderr: String::new() }));
+                cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);
                 prop_assert_eq!(cir.status_calls.len(), 20);
             }

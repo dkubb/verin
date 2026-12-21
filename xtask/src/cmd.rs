@@ -355,7 +355,12 @@ impl CommandRunner for SystemRunner {
         let output = cmd.output().map_err(|e| format!("failed to spawn `{name}`: {e}"))?;
         Ok(CommandOutput {
             success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stdout: if matches!(program, Program::Tool(Tool::Git)) {
+                String::from_utf8(output.stdout)
+                    .map_err(|e| format!("invalid UTF-8 from git: {e}"))?
+            } else {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            },
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
