@@ -2047,6 +2047,35 @@ mod tests {
             use super::super::super::test_support::summarize;
 
             #[test]
+            fn distinguishes_invalid_days_from_dates_outside_carrier() {
+                let leap = syn::parse_str::<FieldConstraint>("-0004-02-29..").unwrap();
+                assert_eq!(summarize(&leap), "DateAtLeast(-1767)");
+                for date in [
+                    "-0004-02-29",
+                    "0000-02-29",
+                    "+0004-02-29",
+                    "-0400-02-29",
+                    "-262143-01-01",
+                    "+262142-12-31",
+                ] {
+                    for bound in [format!("{date}.."), format!("..={date}")] {
+                        syn::parse_str::<FieldConstraint>(&bound).unwrap();
+                    }
+                }
+                for (date, category) in [
+                    ("-0100-02-29", "invalid Gregorian date"),
+                    ("-6000004-02-29", "outside chrono::NaiveDate range"),
+                    ("-262144-12-31", "outside chrono::NaiveDate range"),
+                    ("+262143-01-01", "outside chrono::NaiveDate range"),
+                ] {
+                    for bound in [format!("{date}.."), format!("..={date}")] {
+                        let error = syn::parse_str::<FieldConstraint>(&bound).err().unwrap();
+                        assert!(error.to_string().contains(category));
+                    }
+                }
+            }
+
+            #[test]
             fn parses_all_valid_field_constraints() {
                 let parse = |ts| summarize(&syn::parse2::<FieldConstraint>(ts).unwrap());
                 assert_eq!(parse(quote!(0000 - 01 - 01..=0001 - 01 - 01)), "DateRange(-365,1)");
@@ -3554,6 +3583,63 @@ mod proptests {
 
             use super::super::super::FieldConstraint;
 
+            #[test]
+            fn checks_signed_cycles_and_both_carrier_edges() {
+                use super::super::super::test_support::summarize;
+                use proptest::test_runner::{Config, TestRunner};
+                TestRunner::new(Config {
+                    cases: 16,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(1..655i32, 1..=28i32), |(cycle, day)| {
+                    // Shift a whole cycle back from years 1..=400. Year 400
+                    // keeps its leap day, unlike the other three centuries.
+                    for offset in 1..=400 {
+                        let year = offset - cycle * 400;
+                        let feb = format!("{year}-02-29..");
+                        let result = syn::parse_str::<FieldConstraint>(&feb);
+                        let leap = offset % 4 == 0 && !matches!(offset, 100 | 200 | 300);
+                        if leap {
+                            // The first day of year 1 is CE day 1. Each full
+                            // Gregorian cycle shifts the date by 146097 days.
+                            let prior = offset - 1;
+                            let days = prior * 365 + prior / 4 - prior / 100 + 60 - cycle * 146_097;
+                            prop_assert_eq!(
+                                summarize(&result.unwrap()),
+                                format!("DateAtLeast({days})")
+                            );
+                        } else {
+                            let error = result.err().unwrap().to_string();
+                            prop_assert!(error.contains("invalid Gregorian date"));
+                        }
+                    }
+
+                    let parse =
+                        |s: &str| syn::parse_str::<FieldConstraint>(s).map(|c| summarize(&c));
+                    let low = format!("-262143-01-{day}");
+                    let high = format!("+262142-12-{}", 32 - day);
+                    let min = -95_746_129 + day - 1;
+                    let max = 95_745_399 - day + 1;
+                    prop_assert_eq!(
+                        parse(&format!("{low}..={high}")).unwrap(),
+                        format!("DateRange({min},{max})")
+                    );
+                    let reversed = parse(&format!("{high}..={low}")).unwrap_err();
+                    prop_assert!(reversed.to_string().contains("date range minimum"));
+                    for range in
+                        [format!("-262144-12-31..={high}"), format!("{low}..=+262143-01-01")]
+                    {
+                        let error = parse(&range).unwrap_err();
+                        prop_assert!(error.to_string().contains("outside chrono::NaiveDate range"));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+
             proptest! {
                 #![proptest_config(proptest::test_runner::Config {
                     cases: 32,
@@ -3663,81 +3749,13 @@ mod proptests {
                     prop_assert!(overflow_err.contains("invalid Gregorian date"));
 
                     prop_assert_eq!(
-                        parse(quote!(0000 - 01 - 01..=0001 - 01 - 01)),
-                        "DateRange(-365,1)"
+                        parse(quote!(-262143-01-01..=#y_lit-#m_lit-#d_lit)),
+                        format!("DateAtMost({expected_days})")
                     );
                     prop_assert_eq!(
-                        parse(quote!(-0001 - 01 - 01..=+0001 - 01 - 01)),
-                        "DateRange(-730,1)"
+                        parse(quote!(#y_lit-#m_lit-#d_lit..=+262142-12-31)),
+                        format!("DateAtLeast({expected_days})")
                     );
-                    let neg_year_err = syn::parse2::<FieldConstraint>(quote!(-999999999999 - 01 - 01..))
-                        .err()
-                        .unwrap()
-                        .to_string();
-                    prop_assert!(neg_year_err.contains("invalid date year"));
-                    prop_assert_eq!(
-                        parse(quote!(0001 - 02 - 28..=0400 - 02 - 29)),
-                        "DateRange(59,145791)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(1600 - 03 - 01..=1900 - 02 - 28)),
-                        "DateRange(584083,693654)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(1970 - 01 - 01..=2000 - 02 - 29)),
-                        "DateRange(719163,730179)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2023 - 02 - 28..=2024 - 01 - 31)),
-                        "DateRange(738579,738916)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2024 - 02 - 29..=2024 - 03 - 01)),
-                        "DateRange(738945,738946)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2024 - 04 - 30..=2024 - 05 - 31)),
-                        "DateRange(739006,739037)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2024 - 06 - 30..=2024 - 07 - 31)),
-                        "DateRange(739067,739098)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2024 - 08 - 31..=2024 - 09 - 30)),
-                        "DateRange(739129,739159)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2024 - 10 - 31..=2024 - 11 - 30)),
-                        "DateRange(739190,739220)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2024 - 12 - 31..=2035 - 04 - 30)),
-                        "DateRange(739251,743023)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2400 - 02 - 29..=9999 - 12 - 31)),
-                        "DateRange(876276,3652059)"
-                    );
-                    prop_assert_eq!(parse(quote!(2025 - 01 - 01..)), "DateAtLeast(739252)");
-                    prop_assert_eq!(parse(quote!(..=2035 - 12 - 31)), "DateAtMost(743268)");
-                    prop_assert_eq!(
-                        parse(quote!(-262143 - 01 - 01..=2025 - 01 - 01)),
-                        "DateAtMost(739252)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(2025 - 01 - 01..=+262142 - 12 - 31)),
-                        "DateAtLeast(739252)"
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(-262143 - 01 - 01..=+262142 - 12 - 31)),
-                        format!(
-                            "DateRange({},{})",
-                            verin_core::NAIVE_DATE_MIN_CE_DAYS,
-                            verin_core::NAIVE_DATE_MAX_CE_DAYS
-                        )
-                    );
-
                     prop_assert_eq!(
                         parse(quote!(len(#min_len..=#max_len))),
                         format!("LenItems({min_len},{max_len})")
