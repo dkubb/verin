@@ -1477,6 +1477,7 @@ fn decimal_range_raw_strategy(
         return rejecting_strategy("empty decimal grid within max_allowed_scale");
     }
     proptest::sample::select(inhabited)
+        .no_shrink()
         .prop_flat_map(|(s, lo, hi)| {
             let mid = lo.wrapping_add_unsigned(hi.abs_diff(lo) / 2);
             let near_lo = lo.saturating_add(1).min(hi);
@@ -1493,13 +1494,24 @@ fn decimal_range_raw_strategy(
                 3 => small_strat,
                 3 => lo..=hi,
             ];
-            (mant_strat, proptest::arbitrary::any::<bool>()).prop_map(move |(m, neg_zero)| {
-                let mut d = Decimal::from_i128_with_scale(m, s);
-                if m == 0 && neg_zero {
-                    d.set_sign_negative(true);
-                }
-                d
-            })
+            let mant_strat = ints_in_order(mant_strat, move |_| 0_i128.clamp(lo, hi));
+            // Shrink the mantissa first, then strip only trailing zeros so reducing
+            // scale never alters the numeric value or replaces a smaller failure.
+            let scale = FromTree(proptest::num::u32::BinarySearch::new(s));
+            (mant_strat, proptest::arbitrary::any::<bool>(), scale).prop_map(
+                move |(mut m, neg_zero, target)| {
+                    let mut scale = s;
+                    while scale > target && m % 10 == 0 {
+                        m /= 10;
+                        scale -= 1;
+                    }
+                    let mut d = Decimal::from_i128_with_scale(m, scale);
+                    if m == 0 && neg_zero {
+                        d.set_sign_negative(true);
+                    }
+                    d
+                },
+            )
         })
         .boxed()
 }
@@ -6951,7 +6963,9 @@ mod tests {
         use rust_decimal::Decimal;
 
         use super::super::decimal_domain_strategy;
-        use super::super::test_support::{DecDom, OpaqueSchema, TestDom};
+        use super::super::test_support::{
+            DecDom, OpaqueSchema, TestDom, first_moved_start, lost_minima,
+        };
         use crate::boundary::decimal::DecimalMaxScale;
         use crate::kernel::DomainType;
 
@@ -7031,6 +7045,74 @@ mod tests {
                     .unwrap();
                 assert_eq!(err.message(), "empty decimal grid within max_allowed_scale");
             }
+        }
+
+        #[test]
+        fn shrink_keeps_least_failure_seen() {
+            let strategy = decimal_domain_strategy::<AnyDecDom>(0, 0, 2, 0, 0);
+
+            let lost = lost_minima(
+                &strategy,
+                |value| usize::try_from(value.as_inner().mantissa()).unwrap(),
+                |mantissa| mantissa == 2,
+            );
+
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn scale_shrink_removes_only_trailing_zeros() {
+            for (tenths, expected) in [(10, (1, 0)), (1, (1, 1))] {
+                let strategy = decimal_domain_strategy::<AnyDecDom>(tenths, 1, tenths, 1, 1);
+                let returned = super::super::test_support::returned_failures(
+                    &strategy,
+                    |value| (value.as_inner().mantissa(), value.as_inner().scale()),
+                    |_| false,
+                );
+                assert_eq!(returned, [expected]);
+            }
+        }
+
+        #[test]
+        fn dropping_scale_keeps_least_failure_seen() {
+            let strategy = decimal_domain_strategy::<AnyDecDom>(0, 0, 2, 0, 1);
+            let returned = super::super::test_support::returned_failures(
+                &strategy,
+                |d| d.as_inner().mantissa(),
+                |_| false,
+            );
+            assert_eq!(returned, [0]);
+            let lost = lost_minima(
+                &strategy,
+                |value| {
+                    let d = value.as_inner();
+                    usize::try_from(d.mantissa() * 10_i128.pow(1 - d.scale())).unwrap()
+                },
+                |tenths| !matches!(tenths, 0 | 20),
+            );
+            assert_eq!(lost, []);
+        }
+
+        #[test]
+        fn starts_keep_their_weights() {
+            use proptest::arbitrary::any;
+            let decimals = decimal_domain_strategy::<AnyDecDom>(0, 0, 2, 0, 1).prop_map(|value| {
+                let d = value.as_inner();
+                (d.mantissa(), d.scale(), d.is_sign_negative())
+            });
+            let weighted = proptest::sample::select(alloc::vec![0_u32, 1]).prop_flat_map(|scale| {
+                let hi = [2_i128, 20][scale as usize];
+                let mantissas = proptest::prop_oneof![
+                    2 => proptest::sample::select(alloc::vec![0, hi, hi / 2, 1, hi - 1, 0]),
+                    3 => 0..=hi,
+                    3 => 0..=hi,
+                ];
+                (mantissas, any::<bool>())
+                    .prop_map(move |(m, negative)| (m, scale, m == 0 && negative))
+            });
+            let moved = first_moved_start(&(decimals, any::<u64>()), &(weighted, any::<u64>()));
+
+            assert_eq!(moved, None);
         }
     }
 
@@ -10659,7 +10741,7 @@ mod proptests {
         use rust_decimal::Decimal;
 
         use super::super::decimal_domain_strategy;
-        use super::super::test_support::{DecDom, OpaqueSchema, TestDom};
+        use super::super::test_support::{DecDom, OpaqueSchema, TestDom, check, witnessed_minimum};
         use crate::boundary::decimal::DecimalMaxScale;
         use crate::kernel::DomainType;
 
@@ -10713,6 +10795,30 @@ mod proptests {
                 ).new_tree(&mut runner).err().unwrap();
                 prop_assert_eq!(err.message(), "empty decimal grid within max_allowed_scale");
             }
+        }
+
+        #[test]
+        fn shrink_never_loses_failure_seen_nearest_zero() {
+            let inputs = (any::<u64>(), -9_i128..=5, 1_i128..=9, any::<u16>());
+            check(&inputs, |(seed, lo, extra, passing)| {
+                let hi = lo + extra;
+                let strategy = decimal_domain_strategy::<AnyDecPropDom>(lo, 1, hi, 1, 1);
+                let least = usize::try_from(0.clamp(lo, hi).unsigned_abs()).unwrap();
+
+                let lost = witnessed_minimum(
+                    seed,
+                    &strategy,
+                    |value| {
+                        let d = value.as_inner();
+                        usize::try_from(d.mantissa().unsigned_abs() * 10_u128.pow(1 - d.scale()))
+                            .unwrap()
+                    },
+                    |distance| distance != least && passing >> distance & 1 == 1,
+                );
+
+                prop_assert_eq!(lost, None);
+                Ok(())
+            });
         }
     }
 
