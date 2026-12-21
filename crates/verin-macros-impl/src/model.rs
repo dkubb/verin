@@ -553,7 +553,7 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
         FieldConstraint::Bytes(range) => {
             let (min, max) = (range.min(), range.max());
             quote! {
-                ::verin::__private::bounded_str_strategy(
+                ::verin::__private::text_field_strategy(
                     0,
                     ::core::option::Option::None,
                     #min,
@@ -564,7 +564,7 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
         FieldConstraint::Chars(range) => {
             let (min, max) = (range.min(), range.max());
             quote! {
-                ::verin::__private::bounded_str_strategy(
+                ::verin::__private::text_field_strategy(
                     #min,
                     ::core::option::Option::Some(#max),
                     0,
@@ -573,7 +573,7 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
             }
         }
         FieldConstraint::NonEmpty => quote! {
-            ::verin::__private::bounded_str_strategy(
+            ::verin::__private::text_field_strategy(
                 1,
                 ::core::option::Option::None,
                 1,
@@ -2641,7 +2641,7 @@ mod tests {
                 assert!(multi.contains("date_range_strategy"));
                 assert!(multi.contains("bounded_vec_strategy"));
                 assert!(multi.contains("bounded_map_strategy"));
-                assert!(multi.contains("bounded_str_strategy"));
+                assert!(multi.contains("text_field_strategy"));
                 assert!(multi.contains("bounded_int_strategy"));
                 assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
             }
@@ -4183,7 +4183,7 @@ mod proptests {
                     prop_assert!(multi.contains("date_range_strategy"));
                     prop_assert!(multi.contains("bounded_vec_strategy"));
                     prop_assert!(multi.contains("bounded_map_strategy"));
-                    prop_assert!(multi.contains("bounded_str_strategy"));
+                    prop_assert!(multi.contains("text_field_strategy"));
                     prop_assert!(multi.contains("bounded_int_strategy"));
                     prop_assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
                 }

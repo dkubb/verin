@@ -898,6 +898,17 @@ where
         .boxed()
 }
 
+/// [`bounded_str_strategy`] lifted to any owned text field type (`String`,
+/// `Box<str>`, or `Cow<'static, str>`).
+pub fn text_field_strategy<T: From<String> + core::fmt::Debug + 'static>(
+    min_c: usize,
+    max_c: Option<usize>,
+    min_b: usize,
+    max_b: Option<usize>,
+) -> BoxedStrategy<T> {
+    bounded_str_strategy(min_c, max_c, min_b, max_b).prop_map(T::from).boxed()
+}
+
 /// Boundary-biased constructive `proptest` strategy for ASCII strings
 /// satisfying character and byte length bounds.
 pub fn bounded_str_strategy(

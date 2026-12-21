@@ -3642,3 +3642,148 @@ mod deserialize {
         }
     }
 }
+
+/// Model fields can own text as `String`, `Box<str>`, or `Cow<'static, str>`.
+mod owned_strings {
+    use std::borrow::Cow;
+
+    macro_rules! model {
+        ($name:ident, $text:ty) => {
+            #[verin::model]
+            #[derive(Debug, PartialEq, Eq)]
+            struct $name {
+                #[verin(chars(1..=2))]
+                text: $text,
+                #[verin(bytes(1..=4))]
+                tag: $text,
+            }
+        };
+    }
+    model!(Plain, String);
+    model!(Boxed, Box<str>);
+    model!(Shared, Cow<'static, str>);
+
+    #[cfg(feature = "serde")]
+    fn read<M: serde::de::DeserializeOwned + serde::Serialize>(
+        text: &str,
+        tag: &str,
+    ) -> Result<String, String> {
+        let wire = serde_json::json!({"text": text, "tag": tag}).to_string();
+        serde_json::from_str::<M>(&wire)
+            .map(|model| serde_json::to_string(&model).unwrap())
+            .map_err(|error| error.to_string())
+    }
+
+    #[cfg(feature = "serde")]
+    fn agree(text: &str, tag: &str) {
+        let expected = read::<Plain>(text, tag);
+        let valid = (1..=2).contains(&text.chars().count()) && (1..=4).contains(&tag.len());
+        assert_eq!(expected.is_ok(), valid);
+        assert_eq!(read::<Boxed>(text, tag), expected);
+        assert_eq!(read::<Shared>(text, tag), expected);
+    }
+
+    mod tests {
+        #[test]
+        fn checked_like_string() {
+            let texts = [("", false), ("é", true), ("🦀🦀", true), ("abc", false)];
+            let tags = [("", false), ("abcd", true), ("🦀", true), ("ééé", false)];
+            for (text, short) in texts {
+                for (tag, small) in tags {
+                    let valid = short && small;
+                    assert_eq!(super::Plain::try_new(text.into(), tag.into()).is_ok(), valid);
+                    assert_eq!(super::Boxed::try_new(text.into(), tag.into()).is_ok(), valid);
+                    assert_eq!(super::Shared::try_new(text.into(), tag.into()).is_ok(), valid);
+                }
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn read_like_string() {
+            for text in ["", "é", "éé", "ééé", "🦀🦀🦀🦀🦀"] {
+                super::agree(text, "ok");
+                super::agree("é", text);
+            }
+        }
+
+        #[cfg(feature = "schemars")]
+        #[test]
+        fn schema_matches_string() {
+            let [plain, boxed, shared] = [
+                schemars::schema_for!(super::Plain),
+                schemars::schema_for!(super::Boxed),
+                schemars::schema_for!(super::Shared),
+            ]
+            .map(|schema| schema.get("properties").cloned().unwrap());
+            assert_eq!(plain["text"]["maxLength"], 2);
+            assert_eq!(boxed, plain);
+            assert_eq!(shared, plain);
+        }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn sampled_like_string() {
+            use proptest::strategy::{Strategy as _, ValueTree as _};
+            fn sample<M: proptest::arbitrary::Arbitrary>(
+                show: fn(&M) -> [String; 2],
+            ) -> Vec<[String; 2]> {
+                let mut runner = proptest::test_runner::TestRunner::deterministic();
+                (0..16)
+                    .map(|_| {
+                        show(
+                            &proptest::arbitrary::any::<M>()
+                                .new_tree(&mut runner)
+                                .unwrap()
+                                .current(),
+                        )
+                    })
+                    .collect()
+            }
+            let plain = sample::<super::Plain>(|m| [m.text().clone(), m.tag().clone()]);
+            assert_eq!(
+                sample::<super::Boxed>(|m| [m.text().to_string(), m.tag().to_string()]),
+                plain
+            );
+            assert_eq!(
+                sample::<super::Shared>(|m| [m.text().to_string(), m.tag().to_string()]),
+                plain
+            );
+        }
+
+        /// Unqualified `StrRule` calls remain unambiguous.
+        #[test]
+        fn str_rule_trait_calls_stay_unambiguous() {
+            use verin::PredicateSchema as _;
+            type Rule = verin::StrRule<verin::NonEmpty>;
+            #[cfg(feature = "serde")]
+            {
+                use verin::DeserializeRule as _;
+                assert_eq!(Rule::CAP_POLICY, <Rule as verin::DeserializeRule<String>>::CAP_POLICY);
+            }
+            assert_eq!(Rule::schema(), <Rule as verin::PredicateSchema<String>>::schema());
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    mod proptests {
+        use proptest::test_runner::{Config, TestRunner};
+
+        #[test]
+        fn read_like_string() {
+            let mut runner = TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&("[aé🦀]{0,4}", "[aé🦀]{0,4}"), |(text, tag)| {
+                    super::agree(&text, &tag);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+}

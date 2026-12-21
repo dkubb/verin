@@ -4,6 +4,7 @@
 extern crate std;
 
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::any::TypeId;
@@ -14,8 +15,8 @@ use schemars::Schema as JsonSchemaVal;
 pub use schemars::SchemaGenerator as SchemarsGenerator;
 use serde_json::{Map, Value};
 
-use crate::algebra::{PredicateSchema, Schema};
-use crate::primitive::{MapCarrier, SeqCarrier};
+use crate::algebra::{PredicateSchema, Schema, StrSchemaOf};
+use crate::primitive::{MapCarrier, SeqCarrier, StrRule};
 
 /// Step a non-zero finite `f64` down by one ULP toward `-∞` (MSRV 1.85.0 safe).
 fn f64_step_down_nonzero(x: f64) -> f64 {
@@ -1445,8 +1446,36 @@ pub fn field_schemars<M, T: schemars::JsonSchema>(
 
 /// Build the JSON Schema for a constrained model field inferred from its getter.
 #[must_use]
-pub fn field_rule_schemars<P: PredicateSchema<T>, M, T>(_field: fn(&M) -> &T) -> JsonSchemaVal {
-    schema_to_schemars(&P::schema())
+pub fn field_rule_schemars<P: FieldSchema<T>, M, T>(_field: fn(&M) -> &T) -> JsonSchemaVal {
+    schema_to_schemars(&P::field_schema())
+}
+
+/// Describes a model field of type `T` constrained by `Self`.
+///
+/// Implemented automatically for every `PredicateSchema<T>`, plus for
+/// `StrRule<P>` on `Box<str>` and `Cow<'_, str>` so `StrRule::<P>::schema()`
+/// remains unambiguous for `String`.
+pub trait FieldSchema<T> {
+    /// Return the schema for the constrained field.
+    fn field_schema() -> Schema;
+}
+
+impl<T, P: PredicateSchema<T>> FieldSchema<T> for P {
+    fn field_schema() -> Schema {
+        P::schema()
+    }
+}
+
+impl<P: StrSchemaOf> FieldSchema<Box<str>> for StrRule<P> {
+    fn field_schema() -> Schema {
+        Self::schema()
+    }
+}
+
+impl<P: StrSchemaOf> FieldSchema<Cow<'_, str>> for StrRule<P> {
+    fn field_schema() -> Schema {
+        Self::schema()
+    }
 }
 
 /// Build the bounded array JSON Schema for a sequence model field inferred from

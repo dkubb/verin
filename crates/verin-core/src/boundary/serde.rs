@@ -3266,6 +3266,54 @@ where
     }
 }
 
+/// Reads a model field of type `T` constrained by `Self`.
+///
+/// Implemented automatically for every `DeserializeRule<'de, T>`, plus for
+/// `StrRule<P>` on `Box<str>` and `Cow<'a, str>` so `StrRule::<P>::CAP_POLICY`
+/// remains unambiguous for `String`.
+pub trait FieldRule<'de, T: Value>: Predicate<T> {
+    /// Deserialize the raw field within the rule's ingress cap without checking
+    /// the predicate yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde` error if decoding fails or exceeds the ingress cap.
+    fn read_field<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<T, D::Error>;
+}
+
+impl<'de, T: Value, P: DeserializeRule<'de, T>> FieldRule<'de, T> for P {
+    #[inline]
+    fn read_field<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<T, D::Error> {
+        P::deserialize_raw_field_label(deserializer, label)
+    }
+}
+
+impl<'de, P: StrCapPolicy> FieldRule<'de, Box<str>> for StrRule<P> {
+    #[inline]
+    fn read_field<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Box<str>, D::Error> {
+        Self::deserialize_raw_field_label(deserializer, label).map(String::into_boxed_str)
+    }
+}
+
+impl<'de, 'a, P: StrCapPolicy> FieldRule<'de, Cow<'a, str>> for StrRule<P> {
+    #[inline]
+    fn read_field<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Cow<'a, str>, D::Error> {
+        Self::deserialize_raw_field_label(deserializer, label).map(Cow::Owned)
+    }
+}
+
 /// Nested-field-label variant of [`RefinedFieldSeed`] used by `#[verin::model]`
 /// so inline constrained fields inherit enclosing model field paths.
 #[doc(hidden)]
@@ -3286,14 +3334,15 @@ impl<'a, T, P> LabeledRefinedFieldSeed<'a, T, P> {
 impl<'de, T, P> DeserializeSeed<'de> for LabeledRefinedFieldSeed<'_, T, P>
 where
     T: Value,
-    P: DeserializeRule<'de, T>,
+    P: FieldRule<'de, T>,
     P::Error: fmt::Debug,
 {
     type Value = T;
 
     #[inline]
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        Refined::<T, P>::deserialize_labeled(deserializer, self.label).map(Refined::into_inner)
+        let raw = P::read_field(deserializer, self.label)?;
+        check_field::<_, P, _>(raw, self.label).map(Refined::into_inner)
     }
 }
 
