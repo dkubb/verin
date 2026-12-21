@@ -174,8 +174,12 @@ fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
     match fork.parse::<TokenTree>() {
         Ok(TokenTree::Punct(p)) => matches!(
             p.as_char(),
-            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%'
+            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%' | '@'
         ),
+        // Postfix index or call continuation; no Rust item begins with `[` or `(`.
+        Ok(TokenTree::Group(g)) => {
+            matches!(g.delimiter(), Delimiter::Bracket | Delimiter::Parenthesis)
+        }
         Ok(TokenTree::Ident(id)) => {
             let s = id.to_string();
             s == "else" || s == "as" || s == "matches" || s == "is" || is_verus_clause(&s)
@@ -3194,6 +3198,23 @@ mod tests {
                     plain(&verus),
                     quote!(::verin::__verin_if_not_verus! { #rust }).to_string()
                 );
+            }
+        }
+
+        #[test]
+        fn finds_the_body_after_a_block_in_a_clause() {
+            let expected = quote!(::verin::__verin_if_not_verus! { fn f() { g() } }).to_string();
+            for suffix in [quote!(@), quote!(@.len()), quote!([0]), quote!((x))] {
+                let clause = quote!(x == if b { y } else { z } #suffix);
+                for items in [
+                    quote!(fn f() ensures #clause { g() }),
+                    quote!(fn f() ensures #clause, { g() }),
+                    quote!(proof fn p() ensures #clause, {} fn f() { g() }),
+                ] {
+                    let expanded = expand(&items).unwrap().to_string();
+                    let (plain, _) = expanded.split_once(":: verin :: __verin_if_verus !").unwrap();
+                    assert_eq!(plain.trim(), expected);
+                }
             }
         }
 

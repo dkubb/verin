@@ -496,6 +496,14 @@ verin::verus! {
         x + 1
     }
 
+    /// Length of the selected slice (`tests/verus_macro.rs` runs the same body).
+    pub fn selected_len(first: bool, a: &[u8], b: &[u8]) -> (out: usize)
+        ensures
+            out == if first { a } else { b }@.len(),
+    {
+        if first { a.len() } else { b.len() }
+    }
+
     /// Ghost statements beside executable code (`tests/verus_macro.rs` runs the same body).
     pub fn ghost_statements(start: u8) -> (out: u8)
         requires

@@ -81,6 +81,13 @@ verin::verus! {
         x + 1
     }
 
+    fn selected_len(first: bool, a: &[u8], b: &[u8]) -> (out: usize)
+        ensures
+            out == if first { a } else { b }@.len(),
+    {
+        if first { a.len() } else { b.len() }
+    }
+
     fn apply_discount(rate: DiscountRate, price_cents: u64) -> (out: u64)
         ensures
             out <= price_cents,
@@ -2381,6 +2388,11 @@ fn erases_checked_spec_function() {
 #[test]
 fn erases_ghost_struct_impl() {
     assert_eq!([0, 254].map(step_counter), [1, 255]);
+}
+
+#[test]
+fn finds_body_after_conditional_view_in_clause() {
+    assert_eq!([true, false].map(|first| selected_len(first, &[1], &[2, 3])), [1, 2]);
 }
 
 #[test]
