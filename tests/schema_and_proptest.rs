@@ -1,5 +1,9 @@
 //! S8 tests: canonical `Schema` algebra, 3-way `jsonschema` differential oracle,
 //! and constructive `proptest` / `verin::testing` boundary matrices.
+//! Note that `jsonschema` validates `serde_json::Value`: beyond the `i64`/`u64`
+//! range, distinct integer tokens can round to the same float before
+//! `uniqueItems` runs. Verify typed round trips before attributing a
+//! disagreement to the exported schema.
 
 #![cfg(all(feature = "schemars", feature = "proptest"))]
 
@@ -6679,5 +6683,63 @@ mod model_map_schemars {
             Ok(())
         })
         .unwrap();
+    }
+}
+
+#[cfg(feature = "serde")]
+mod wide_integer_bridge {
+    use std::num::{NonZeroI128, NonZeroU128};
+
+    use serde_json::Value;
+
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Unsigned(Vec<u128>);
+
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Signed(Vec<i128>);
+
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Positive(Vec<NonZeroU128>);
+
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct NonZeroSigned(Vec<NonZeroI128>);
+
+    fn check<T>(sign: &str)
+    where
+        T: schemars::JsonSchema + serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let mut schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+        assert_eq!(schema["uniqueItems"], true);
+        let unique = jsonschema::validator_for(&schema).unwrap();
+        schema.as_object_mut().unwrap().remove("uniqueItems");
+        let items = jsonschema::validator_for(&schema).unwrap();
+
+        let n = 1_u128 << 64;
+        for (a, b, distinct_in_value) in
+            [(1, 1, false), (1, 2, true), (n, n + 1, false), (n, n + 8192, true)]
+        {
+            let wire = format!("[{sign}{a},{sign}{b}]");
+            let typed = serde_json::from_str::<T>(&wire);
+            assert_eq!(typed.is_ok(), a != b);
+            if let Ok(pair) = typed {
+                assert_eq!(serde_json::to_string(&pair).unwrap(), wire);
+            }
+            let value = serde_json::from_str::<Value>(&wire).unwrap();
+            assert_eq!(value[0] != value[1], distinct_in_value);
+            assert!(items.is_valid(&value));
+            assert_eq!(unique.is_valid(&value), distinct_in_value);
+        }
+    }
+
+    #[test]
+    fn unique_items_compares_numbers_left_after_value_parsing() {
+        check::<Unsigned>("");
+        check::<Signed>("-");
+        check::<Positive>("");
+        check::<NonZeroSigned>("-");
     }
 }
