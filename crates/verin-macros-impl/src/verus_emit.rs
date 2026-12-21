@@ -1234,14 +1234,22 @@ pub(crate) fn allocate_model_spec_getters(
     out
 }
 
-fn clean_field_deprecated_attrs(clean_field: &TokenStream) -> Vec<Attribute> {
-    syn::parse::Parser::parse2(syn::Field::parse_named, clean_field.clone())
-        .ok()
-        .into_iter()
-        .flat_map(|sf| {
-            crate::extract_deprecated_attrs(&sf.attrs).into_iter().cloned().collect::<Vec<_>>()
+fn model_deprecations(
+    struct_attrs: &[Attribute],
+    clean_fields: &[TokenStream],
+) -> (TokenStream, Vec<Vec<Attribute>>) {
+    let mut allow = crate::parse_util::member_allow(struct_attrs);
+    allow.extend(crate::parse_util::type_allow(struct_attrs));
+    let fields = clean_fields
+        .iter()
+        .map(|field| {
+            let attrs = syn::parse::Parser::parse2(syn::Field::parse_named, field.clone())
+                .map_or_default(|field| field.attrs);
+            allow.extend(crate::parse_util::type_allow(&attrs));
+            crate::extract_deprecated_attrs(&attrs)
         })
-        .collect()
+        .collect();
+    (allow, fields)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1358,11 +1366,9 @@ pub fn emit_model_verus(
 
     let (verus_struct_attrs, emit_verified_clone, relative_clones) =
         strip_non_copy_clone_derive(struct_attrs);
-    let field_dep_attrs: Vec<Vec<Attribute>> =
-        clean_fields.iter().map(clean_field_deprecated_attrs).collect();
-    let allow_dep = crate::deprecated_allow_attr(
-        crate::has_deprecated_attr(struct_attrs) || field_dep_attrs.iter().any(|a| !a.is_empty()),
-    );
+    let (allow_dep, field_dep_attrs) = model_deprecations(struct_attrs, clean_fields);
+    let field_allow: TokenStream =
+        field_dep_attrs.iter().map(|attrs| crate::parse_util::member_allow(attrs)).collect();
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let open_vis = open_spec_vis(vis);
     let spec_vis = if emit_verified_clone {
@@ -1375,10 +1381,13 @@ pub fn emit_model_verus(
         .iter()
         .zip(mod_field_tys.iter())
         .zip(spec_getters.iter())
-        .map(|((ident, ty), spec_fn)| {
+        .zip(&field_dep_attrs)
+        .map(|(((ident, ty), spec_fn), attrs)| {
+            let allow = crate::parse_util::member_allow(attrs);
             let doc = format!("Verus specification accessor for the `{ident}` field.");
             quote! {
                 #[doc = #doc]
+                #allow
                 #spec_vis closed spec fn #spec_fn(&self) -> #ty {
                     self.#ident
                 }
@@ -1527,12 +1536,14 @@ pub fn emit_model_verus(
         .zip(spec_getters.iter())
         .zip(field_dep_attrs.iter())
         .map(|(((ident, ty), spec_fn), dep_attrs)| {
+            let allow = crate::parse_util::member_allow(dep_attrs);
             let doc = format!(
                 "Borrow the validated `{ident}` field, exposing the carried `#[verifier::type_invariant]` to Z3."
             );
             quote! {
                 #[doc = #doc]
                 #(#dep_attrs)*
+                #allow
                 #[inline]
                 #[must_use]
                 #vis const fn #ident(&self) -> (#out_ident: &#ty)
@@ -1603,6 +1614,7 @@ pub fn emit_model_verus(
         quote! {
             impl ::core::clone::Clone for #name {
                 #[inline]
+                #field_allow
                 fn clone(&self) -> (#out_ident: Self)
                     ensures
                         #(::verin::__private::vstd::pervasive::cloned(
@@ -1740,6 +1752,7 @@ pub fn emit_model_verus(
                         }
 
                         #[verifier::type_invariant]
+                        #field_allow
                         spec fn #type_inv_ident(self) -> ::core::primitive::bool {
                             #(#inv_on_self_fields &&)* true
                         }
@@ -1747,6 +1760,7 @@ pub fn emit_model_verus(
                         /// Fail-fast Z3-verified constructor enforcing every declared
                         /// field constraint and cross-field invariant before constructing `Self`.
                         #[inline]
+                        #field_allow
                         #vis fn try_new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: ::core::result::Result<Self, #err_name>)
                             #requires_clause
                             ensures
@@ -1817,6 +1831,7 @@ pub fn emit_model_verus(
 
                         /// Exhaustive Z3-verified constructor with an explicit error cap.
                         #[inline]
+                        #field_allow
                         #vis fn try_new_all_capped(
                             #max_errors_ident: ::core::primitive::usize,
                             #(#arg_idents: #mod_field_tys),*
@@ -1907,6 +1922,7 @@ pub fn emit_model_verus(
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
+                        #field_allow
                         #vis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
                             ensures
                                 #into_parts_ensures,
@@ -1965,11 +1981,9 @@ pub fn emit_composite_model_verus(
     let spec_getters = allocate_model_spec_getters(field_idents, &field_names);
     let (verus_struct_attrs, emit_verified_clone, relative_clones) =
         strip_non_copy_clone_derive(struct_attrs);
-    let field_dep_attrs: Vec<Vec<Attribute>> =
-        clean_fields.iter().map(clean_field_deprecated_attrs).collect();
-    let allow_dep = crate::deprecated_allow_attr(
-        crate::has_deprecated_attr(struct_attrs) || field_dep_attrs.iter().any(|a| !a.is_empty()),
-    );
+    let (allow_dep, field_dep_attrs) = model_deprecations(struct_attrs, clean_fields);
+    let field_allow: TokenStream =
+        field_dep_attrs.iter().map(|attrs| crate::parse_util::member_allow(attrs)).collect();
     let clone_witness = emit_clone_derive_witness(&relative_clones);
     let spec_vis = if emit_verified_clone {
         quote! { pub }
@@ -1981,10 +1995,13 @@ pub fn emit_composite_model_verus(
         .iter()
         .zip(mod_field_tys.iter())
         .zip(spec_getters.iter())
-        .map(|((ident, ty), spec_fn)| {
+        .zip(&field_dep_attrs)
+        .map(|(((ident, ty), spec_fn), attrs)| {
+            let allow = crate::parse_util::member_allow(attrs);
             let doc = format!("Verus specification accessor for the `{ident}` field.");
             quote! {
                 #[doc = #doc]
+                #allow
                 #spec_vis closed spec fn #spec_fn(&self) -> #ty {
                     self.#ident
                 }
@@ -1998,10 +2015,12 @@ pub fn emit_composite_model_verus(
         .zip(spec_getters.iter())
         .zip(field_dep_attrs.iter())
         .map(|(((ident, ty), spec_fn), dep_attrs)| {
+            let allow = crate::parse_util::member_allow(dep_attrs);
             let doc = format!("Read-only reference to the validated `{ident}` field.");
             quote! {
                 #[doc = #doc]
                 #(#dep_attrs)*
+                #allow
                 #[inline]
                 #[must_use]
                 #vis const fn #ident(&self) -> (#out_ident: &#ty)
@@ -2027,6 +2046,7 @@ pub fn emit_composite_model_verus(
         quote! {
             impl ::core::clone::Clone for #name {
                 #[inline]
+                #field_allow
                 fn clone(&self) -> (#out_ident: Self)
                     ensures
                         #(::verin::__private::vstd::pervasive::cloned(
@@ -2086,6 +2106,7 @@ pub fn emit_composite_model_verus(
                         #[inline]
                         #[must_use]
                         #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+                        #field_allow
                         #vis const fn new(#(#arg_idents: #mod_field_tys),*) -> (#out_ident: Self)
                             ensures
                                 #(#out_ident.#spec_getters() == #arg_idents &&)*
@@ -2102,6 +2123,7 @@ pub fn emit_composite_model_verus(
                         /// Consume the model and return its validated fields in declaration order.
                         #[inline]
                         #[must_use]
+                        #field_allow
                         #vis fn into_parts(self) -> (#out_ident: #mod_into_parts_ret)
                             ensures
                                 #into_parts_ensures,

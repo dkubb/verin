@@ -772,10 +772,12 @@ pub(crate) fn member_allow(attrs: &[syn::Attribute]) -> TokenStream {
     quote::quote!(#(#attrs)*)
 }
 
-/// Extract direct `#[deprecated...]` attributes from `attrs` (for forwarding onto
-/// generated field getters on `#[verin::model]`).
-pub(crate) fn extract_deprecated_attrs(attrs: &[syn::Attribute]) -> Vec<&syn::Attribute> {
-    attrs.iter().filter(|attr| crate::path_is_unraw_ident(attr.path(), "deprecated")).collect()
+/// Forward direct and conditional `#[deprecated...]` attributes from `attrs`
+/// onto generated field getters on `#[verin::model]`.
+pub(crate) fn extract_deprecated_attrs(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    project_attrs(attrs, |meta| {
+        crate::path_is_unraw_ident(meta.path(), "deprecated").then(|| quote::quote!(#meta))
+    })
 }
 
 /// Emit `#[allow(deprecated)]` only when `is_deprecated` is `true`, keeping
@@ -791,11 +793,16 @@ pub(crate) fn deprecated_allow_attr(is_deprecated: bool) -> TokenStream {
 /// Wrap generated helper/impl items in `#[allow(deprecated)] const _: () = { ... };`
 /// only when `is_deprecated` is `true` and `tokens` is non-empty.
 pub(crate) fn wrap_deprecated_allow(is_deprecated: bool, tokens: TokenStream) -> TokenStream {
-    if !is_deprecated || tokens.is_empty() {
+    wrap_with_attrs(&deprecated_allow_attr(is_deprecated), tokens)
+}
+
+/// Wrap non-empty generated items in `const _: () = { ... };` carrying `attrs`.
+pub(crate) fn wrap_with_attrs(attrs: &TokenStream, tokens: TokenStream) -> TokenStream {
+    if attrs.is_empty() || tokens.is_empty() {
         return tokens;
     }
     quote::quote! {
-        #[allow(deprecated)]
+        #attrs
         const _: () = {
             #tokens
         };
@@ -1309,7 +1316,7 @@ mod tests {
             assert_eq!(extract_deprecated_attrs(&plain).len(), 0);
             assert_eq!(extract_deprecated_attrs(&direct).len(), 1);
             assert_eq!(extract_deprecated_attrs(&raw).len(), 1);
-            assert_eq!(extract_deprecated_attrs(&cfg_dep).len(), 0);
+            assert_eq!(extract_deprecated_attrs(&cfg_dep).len(), 1);
 
             assert!(deprecated_allow_attr(false).is_empty());
             assert_eq!(deprecated_allow_attr(true).to_string(), "# [allow (deprecated)]");

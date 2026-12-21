@@ -4641,3 +4641,26 @@ pub mod strict_proof {
         pub fn one() -> u8 { 1 }
     }
 }
+
+/// Generated references to deprecated members verify when `deprecated` is denied.
+#[deny(deprecated)]
+pub mod deprecated_members {
+    /// Checked model with a deprecated field.
+    #[verin::model]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Checked {
+        #[cfg_attr(all(), deprecated(note = "old"))]
+        #[verin(1..=3)]
+        legacy: u8,
+        live: u8,
+    }
+
+    /// Composite model with a deprecated field.
+    #[verin::model]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Composite {
+        #[cfg_attr(all(), deprecated(note = "old"))]
+        legacy: u8,
+        live: u8,
+    }
+}

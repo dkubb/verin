@@ -1,0 +1,11 @@
+error: use of deprecated method `_::<impl Model>::legacy`: use live
+  --> tests/ui/reject_deprecated_getter.rs:12:30
+   |
+12 |     let _ = Model::new(1, 2).legacy();
+   |                              ^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/ui/reject_deprecated_getter.rs:1:9
+   |
+ 1 | #![deny(deprecated)]
+   |         ^^^^^^^^^^

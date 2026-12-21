@@ -1,0 +1,23 @@
+error: use of deprecated associated function `Plain::rises`: plain
+ --> tests/ui/reject_deprecated_check.rs:4:49
+  |
+4 | #[verin::check(Order, "must rise", exec = Self::rises)]
+  |                                                 ^^^^^
+  |
+note: the lint level is defined here
+ --> tests/ui/reject_deprecated_check.rs:1:9
+  |
+1 | #![deny(deprecated)]
+  |         ^^^^^^^^^^
+
+error: use of deprecated associated function `Direct::rises`: beside a deprecated field
+  --> tests/ui/reject_deprecated_check.rs:19:49
+   |
+19 | #[verin::check(Order, "must rise", exec = Self::rises)]
+   |                                                 ^^^^^
+
+error: use of deprecated associated function `Inactive::rises`: beside an inactive deprecation
+  --> tests/ui/reject_deprecated_check.rs:35:49
+   |
+35 | #[verin::check(Order, "must rise", exec = Self::rises)]
+   |                                                 ^^^^^
