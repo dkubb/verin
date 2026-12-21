@@ -2450,3 +2450,142 @@ mod closed_set {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod constrained_maps {
+    use super::compact_seq_codec::from_compact_seq;
+    use serde::Deserialize;
+    use std::{cell::Cell, collections::BTreeMap};
+
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[derive(Debug, PartialEq, serde::Serialize, verin::Value)]
+    struct Amount(u8);
+
+    impl<'de> Deserialize<'de> for Amount {
+        fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+            READS.set(READS.get() + 1);
+            u8::deserialize(input).map(Self)
+        }
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq)]
+    struct Invoice {
+        #[verin(len_entries(0..=2))]
+        first: BTreeMap<String, Amount>,
+        #[verin(1..=10)]
+        id: u8,
+        #[verin(len_entries(0..=2))]
+        last: BTreeMap<String, Amount>,
+    }
+
+    fn check_entries(entries: &str, reads: usize, reason: Option<&str>) {
+        // Keep the original stream. A JSON object built in memory loses duplicate keys.
+        for (field, first, last) in [("first", entries, "{}"), ("last", "{}", entries)] {
+            let named = format!(r#"{{"first":{first},"id":1,"last":{last}}}"#);
+            let compact = format!("[{first},1,{last}]");
+            for positional in [false, true] {
+                READS.set(0);
+                let value = if positional {
+                    from_compact_seq::<Invoice>(&compact)
+                } else {
+                    serde_json::from_str::<Invoice>(&named)
+                };
+                assert_eq!(READS.get(), reads);
+                if let Some(reason) = reason {
+                    let message = value.unwrap_err().to_string();
+                    assert!(
+                        message.starts_with(&format!("field `{field}`: {reason} at line")),
+                        "{message}"
+                    );
+                } else {
+                    assert_eq!(serde_json::to_string(&value.unwrap()).unwrap(), named);
+                }
+            }
+        }
+    }
+
+    mod tests {
+        mod deserialize {
+            use super::super::{Invoice, READS, check_entries, from_compact_seq};
+
+            #[test]
+            fn checks_maps_before_decoding_excess_values() {
+                check_entries(r#"{"a":1,"b":2}"#, 2, None);
+                check_entries(r#"{"a":1,"a":2}"#, 1, Some("duplicate map key"));
+                check_entries(r#"{"a":1,"a":true}"#, 1, Some("duplicate map key"));
+                for entries in [r#"{"a":1,"b":2,"a":3}"#, r#"{"a":1,"b":2,"c":3}"#] {
+                    check_entries(entries, 2, Some("map entry count exceeds ingress cap"));
+                }
+            }
+
+            #[test]
+            fn rejects_invalid_id_before_reading_last() {
+                for positional in [false, true] {
+                    READS.set(0);
+                    let result = if positional {
+                        from_compact_seq::<Invoice>(r#"[{},0,{"a":true}]"#)
+                    } else {
+                        serde_json::from_str::<Invoice>(r#"{"first":{},"id":0,"last":{"a":true}}"#)
+                    };
+                    assert_eq!(READS.get(), 0);
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.starts_with("field `id`: BelowMin"), "{error}");
+                }
+            }
+
+            #[test]
+            fn reports_first_missing_field_or_position() {
+                let error = serde_json::from_str::<Invoice>(r#"{"last":{}}"#).unwrap_err();
+                assert!(error.to_string().starts_with("missing field `first`"));
+                for (named, compact, key, count) in [
+                    ("{}", "[]", "first", 0),
+                    (r#"{"first":{}}"#, "[{}]", "id", 1),
+                    (r#"{"first":{},"id":1}"#, "[{},1]", "last", 2),
+                ] {
+                    let error = serde_json::from_str::<Invoice>(named).unwrap_err().to_string();
+                    assert!(error.starts_with(&format!("missing field `{key}`")));
+                    let error = from_compact_seq::<Invoice>(compact).unwrap_err().to_string();
+                    assert!(error.starts_with(&format!(
+                        "invalid length {count}, expected struct `Invoice`"
+                    )));
+                }
+            }
+        }
+    }
+
+    mod proptests {
+        mod deserialize {
+            #[test]
+            fn stops_at_first_repeated_or_excess_key() {
+                use proptest::test_runner::{Config, TestRunner};
+                TestRunner::new(Config {
+                    cases: 64,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
+                    failure_persistence: None,
+                    ..Config::default()
+                })
+                .run(&(0..=255u8, 0..=255u8, 0..=255u8), |(key, a, b)| {
+                    let pair = format!(r#""a{key}":{a},"b{key}":{b}"#);
+                    super::super::check_entries(&format!("{{{pair}}}"), 2, None);
+                    super::super::check_entries(
+                        &format!(r#"{{"a{key}":{a},"a{key}":{b}}}"#),
+                        1,
+                        Some("duplicate map key"),
+                    );
+                    super::super::check_entries(
+                        &format!(r#"{{{pair},"a{key}":false}}"#),
+                        2,
+                        Some("map entry count exceeds ingress cap"),
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+    }
+}
