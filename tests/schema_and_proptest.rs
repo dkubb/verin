@@ -6125,3 +6125,48 @@ mod proptests {
         }
     }
 }
+
+mod denotes_str {
+    use verin::{CharSet, DomainType};
+
+    #[verin::domain(chars(1), each_char(ascii_hexdigit_lower))]
+    #[derive(Debug)]
+    struct Lower(String);
+
+    #[verin::domain(chars(1), each_char(ascii_hexdigit_upper))]
+    #[derive(Debug)]
+    struct Upper(String);
+
+    #[verin::domain(chars(1), each_char(ascii_hexdigit_lower), each_char('f'))]
+    #[derive(Debug)]
+    struct LowerF(String);
+
+    #[verin::domain(chars(1), each_char(ascii_hexdigit_upper), each_char('F'))]
+    #[derive(Debug)]
+    struct UpperF(String);
+
+    #[verin::domain(normal_relative_path, each_char(';'))]
+    #[derive(Debug)]
+    struct Semicolon(String);
+
+    #[test]
+    fn ascii_tables_and_literal_intersections() {
+        for c in '\0'..='\x7f' {
+            let s = c.to_string();
+            let lower = "0123456789abcdef".contains(c);
+            let upper = "0123456789ABCDEF".contains(c);
+            let safe = (' '..='~').contains(&c) && !"./:\\".contains(c);
+            assert_eq!(CharSet::PATH_SEGMENT_SAFE.contains(c), safe);
+            assert_eq!(Lower::try_new(s.clone()).is_ok(), lower);
+            assert_eq!(Lower::schema().denotes_str(&s), lower);
+            assert_eq!(Upper::try_new(s.clone()).is_ok(), upper);
+            assert_eq!(Upper::schema().denotes_str(&s), upper);
+            assert_eq!(LowerF::try_new(s.clone()).is_ok(), c == 'f');
+            assert_eq!(LowerF::schema().denotes_str(&s), c == 'f');
+            assert_eq!(UpperF::try_new(s.clone()).is_ok(), c == 'F');
+            assert_eq!(UpperF::schema().denotes_str(&s), c == 'F');
+            assert_eq!(Semicolon::try_new(s.clone()).is_ok(), c == ';');
+            assert_eq!(Semicolon::schema().denotes_str(&s), c == ';');
+        }
+    }
+}
