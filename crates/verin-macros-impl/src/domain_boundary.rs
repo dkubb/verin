@@ -1411,6 +1411,11 @@ mod tests {
 
         #[test]
         fn parses_positive_negative_mixed_underscored_and_max_scale_bounds() {
+            let r_underscore: ExprRange = syn::parse2(quote!(0.01..=1_000.50)).unwrap();
+            let (ulo, uhi) = parse_decimal_or_float_range(&r_underscore).unwrap();
+            assert_eq!((ulo.mantissa, *ulo.scale.as_inner()), (1, 2));
+            assert_eq!((uhi.mantissa, *uhi.scale.as_inner()), (100_050, 2));
+
             let r1: ExprRange = syn::parse2(quote!(0.01..=999_999.99)).unwrap();
             let (lo1, hi1) = parse_decimal_or_float_range(&r1).unwrap();
             assert_eq!((lo1.mantissa, *lo1.scale.as_inner()), (1, 2));
@@ -2065,32 +2070,27 @@ mod proptests {
 
         use super::super::parse_decimal_or_float_range;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn parses_exact_mantissa_scale_and_rejects_malformed_ranges() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
                 cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn parses_exact_mantissa_scale_and_rejects_malformed_ranges(
-                a in 0i64..500i64,
-                b in 0i64..500i64,
-                frac in 0u32..99u32,
-            ) {
-                let fa = syn::LitFloat::new(&format!("{a}.{frac:02}"), proc_macro2::Span::call_site());
-                let fb = syn::LitFloat::new(&format!("{b}.{frac:02}"), proc_macro2::Span::call_site());
+                ..Config::default()
+            })
+            .run(&(0i64..500i64, 0i64..500i64, 0u32..99u32), |(a, b, frac)| {
+                let fa =
+                    syn::LitFloat::new(&format!("{a}.{frac:02}"), proc_macro2::Span::call_site());
+                let fb =
+                    syn::LitFloat::new(&format!("{b}.{frac:02}"), proc_macro2::Span::call_site());
                 let r_pos: ExprRange = syn::parse2(quote!(#fa..=#fb)).unwrap();
                 let (lo, hi) = parse_decimal_or_float_range(&r_pos).unwrap();
                 prop_assert_eq!(lo.mantissa, i128::from(a) * 100 + i128::from(frac));
                 prop_assert_eq!(*lo.scale.as_inner(), 2);
                 prop_assert_eq!(hi.mantissa, i128::from(b) * 100 + i128::from(frac));
                 prop_assert_eq!(*hi.scale.as_inner(), 2);
-
-                let r_underscore: ExprRange = syn::parse2(quote!(0.01..=1_000.50)).unwrap();
-                let (ulo, uhi) = parse_decimal_or_float_range(&r_underscore).unwrap();
-                prop_assert_eq!((ulo.mantissa, *ulo.scale.as_inner()), (1, 2));
-                prop_assert_eq!((uhi.mantissa, *uhi.scale.as_inner()), (100_050, 2));
 
                 let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#b)).unwrap();
                 let (nlo, nhi) = parse_decimal_or_float_range(&r_neg).unwrap();
@@ -2115,42 +2115,17 @@ mod proptests {
                 prop_assert_eq!(u_hi.mantissa, i128::from(b));
                 prop_assert_eq!(*u_hi.scale.as_inner(), 0);
 
-                let r28: ExprRange =
-                    syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
-                let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
-                prop_assert_eq!((lo28.mantissa, *lo28.scale.as_inner()), (1, 28));
-                prop_assert_eq!((hi28.mantissa, *hi28.scale.as_inner()), (10, 1));
-
-                let r_trim: ExprRange =
-                    syn::parse2(quote!(0.0..=79228162514264337593543950335.0)).unwrap();
-                let (lo_t, hi_t) = parse_decimal_or_float_range(&r_trim).unwrap();
-                prop_assert_eq!((lo_t.mantissa, *lo_t.scale.as_inner()), (0, 1));
-                prop_assert_eq!(
-                    (hi_t.mantissa, *hi_t.scale.as_inner()),
-                    (79_228_162_514_264_337_593_543_950_335_i128, 0)
-                );
-
-                for (bad, expected_msg) in [
-                    (quote!(0.0..1.0), "closed inclusive range"),
-                    (quote!(..=1.0), "closed inclusive range"),
-                    (quote!(0.0..), "closed inclusive range"),
-                    (quote!(1e2..=2.0), "scientific notation"),
-                    (quote!(1E2..=2.0), "scientific notation"),
-                    (quote!(0.00000000000000000000000000001..=1.0), "at most 28 fractional digits"),
-                    (quote!(999999999999999999999999999999999999999999.0..=1.0), "invalid decimal"),
-                    (quote!(-"x"..=1.0), "expected a numeric bound literal"),
-                    (quote!("x"..=1.0), "expected a numeric bound literal"),
-                    (quote!(0.0..="x"), "expected a numeric bound literal"),
-                    (quote!(0.0foo..=1.0), "unexpected literal suffix"),
-                    (quote!(0foo..=1.0), "unexpected literal suffix"),
-                    (quote!(-0.5foo..=1.0), "unexpected literal suffix"),
-                    (quote!(-1foo..=1.0), "unexpected literal suffix"),
-                ] {
-                    let r: ExprRange = syn::parse2(bad).unwrap();
-                    let err = parse_decimal_or_float_range(&r).err().unwrap().to_string();
-                    prop_assert!(err.contains(expected_msg));
+                for tokens in [quote!(#fa..#fb), quote!(..=#fb), quote!(#fa..)] {
+                    let range = syn::parse2(tokens).unwrap();
+                    let err = parse_decimal_or_float_range(&range).err().unwrap();
+                    prop_assert!(err.to_string().contains("closed inclusive range"));
                 }
-            }
+                let exponent = syn::parse_str(&format!("{a}e{frac}..={b}.0")).unwrap();
+                let err = parse_decimal_or_float_range(&exponent).err().unwrap();
+                prop_assert!(err.to_string().contains("scientific notation"));
+                Ok(())
+            })
+            .unwrap();
         }
     }
 

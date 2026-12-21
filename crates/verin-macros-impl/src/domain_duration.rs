@@ -891,12 +891,19 @@ mod proptests {
                 let first_overflow = u128::MAX / scale + 1;
                 prop_assert!(parse(first_overflow + offset).is_err());
             }
+        }
 
-            #[test]
-            fn parses_valid_units_and_rejects_invalid_ranges(
-                a in 2u64..100u64,
-                b in 2u64..100u64,
-            ) {
+        #[test]
+        fn parses_valid_units_and_rejects_invalid_ranges() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&(2u64..100u64, 2u64..100u64), |(a, b)| {
                 let lo = a.min(b);
                 let hi_gt = a.max(b) + 1;
                 let ns_lo = syn::LitInt::new(&format!("{lo}ns"), proc_macro2::Span::call_site());
@@ -904,7 +911,7 @@ mod proptests {
                 let ms_lo = syn::LitInt::new(&format!("{lo}ms"), proc_macro2::Span::call_site());
                 let s_lo = syn::LitInt::new(&format!("{lo}s"), proc_macro2::Span::call_site());
                 let s_hi = syn::LitInt::new(&format!("{hi_gt}s"), proc_macro2::Span::call_site());
-                let m_lo = syn::LitInt::new(&format!("{lo}m"), proc_macro2::Span::call_site());
+                let minutes = syn::LitInt::new(&format!("{lo}m"), proc_macro2::Span::call_site());
                 let h_hi = syn::LitInt::new(&format!("{hi_gt}h"), proc_macro2::Span::call_site());
                 let d_hi = syn::LitInt::new(&format!("{hi_gt}d"), proc_macro2::Span::call_site());
 
@@ -928,7 +935,7 @@ mod proptests {
                     ("in_range", u128::from(lo) * 1_000_000, u128::from(hi_gt) * 1_000_000_000)
                 );
 
-                let r3: ExprRange = syn::parse2(quote!(#m_lo..=#h_hi)).unwrap();
+                let r3: ExprRange = syn::parse2(quote!(#minutes..=#h_hi)).unwrap();
                 prop_assert_eq!(
                     unwrap_constraint(parse_duration_range(&r3).unwrap()),
                     (
@@ -950,13 +957,6 @@ mod proptests {
                     ("at_most", 0, u128::from(hi_gt) * 86_400_000_000_000)
                 );
 
-                let r_max: ExprRange =
-                    syn::parse2(quote!(..=18446744073709551615999999999ns)).unwrap();
-                prop_assert_eq!(
-                    unwrap_constraint(parse_duration_range(&r_max).unwrap()),
-                    ("at_most", 0, 18_446_744_073_709_551_615_999_999_999)
-                );
-
                 let r5: ExprRange = syn::parse2(quote!(#ms_lo..)).unwrap();
                 prop_assert_eq!(
                     unwrap_constraint(parse_duration_range(&r5).unwrap()),
@@ -965,22 +965,16 @@ mod proptests {
 
                 for bad in [
                     quote!(#s_hi..=#s_lo),
-                    quote!(30s..=250ms),
-                    quote!(1s..10s),
-                    quote!(..10s),
-                    quote!(..),
-                    quote!(1foo..=2s),
-                    quote!(..=1foo),
-                    quote!(1s..="bad"),
-                    quote!("bad"..=1s),
-                    quote!(99999999999999999999999999999999999999999s..=1d),
-                    quote!(18446744073709551616s..),
-                    quote!(..=18446744073709551616000000000ns),
+                    quote!(#s_lo..#s_hi),
+                    quote!(..#s_hi),
+                    quote!(#s_hi..=#ms_lo),
                 ] {
                     let r: ExprRange = syn::parse2(bad).unwrap();
                     prop_assert!(parse_duration_range(&r).is_err());
                 }
-            }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 

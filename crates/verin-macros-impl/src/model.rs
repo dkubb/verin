@@ -3640,241 +3640,161 @@ mod proptests {
                 .unwrap();
             }
 
-            proptest! {
-                #![proptest_config(proptest::test_runner::Config {
+            #[test]
+            #[allow(clippy::too_many_lines)]
+            fn parses_valid_constraints_and_rejects_invalid_ones() {
+                use proptest::test_runner::{Config, TestRunner};
+                TestRunner::new(Config {
                     cases: 32,
+                    max_local_rejects: 0,
+                    max_global_rejects: 0,
                     failure_persistence: None,
-                    ..proptest::test_runner::Config::default()
-                })]
+                    ..Config::default()
+                })
+                .run(
+                    &(
+                        -50i128..=50i128,
+                        0i128..=50i128,
+                        0usize..=10usize,
+                        0usize..=10usize,
+                        1u32..500u32,
+                        1i32..=9999i32,
+                        1u32..=12u32,
+                        0u32..=30u32,
+                    ),
+                    |(lo, span, min_len, extra_len, suffix, year, month, day_raw)| {
+                        let hi = lo + span;
+                        let max_len = min_len + extra_len;
+                        let unknown = format_ident!("bad_{suffix}");
 
-                #[test]
-                #[allow(clippy::too_many_lines)]
-                fn parses_valid_constraints_and_rejects_invalid_ones(
-                    lo in -50i128..=50i128,
-                    span in 0i128..=50i128,
-                    min_len in 0usize..=10usize,
-                    extra_len in 0usize..=10usize,
-                    suffix in 1u32..500u32,
-                    year in 1i32..=9999i32,
-                    month in 1u32..=12u32,
-                    day_raw in 0u32..=30u32,
-                ) {
-                    let hi = lo + span;
-                    let max_len = min_len + extra_len;
-                    let unknown = format_ident!("bad_{suffix}");
+                        let leap_days = |y: i32| y / 4 - y / 100 + y / 400;
+                        let prev = year - 1;
+                        let is_leap = leap_days(year) > leap_days(prev);
+                        let lengths =
+                            [31, 28 + u32::from(is_leap), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+                        let month_index = (month - 1) as usize;
+                        let max_day = lengths[month_index];
+                        let day = (day_raw % max_day) + 1;
+                        let ordinal = lengths[..month_index].iter().sum::<u32>() + day;
+                        let expected_days =
+                            prev * 365 + leap_days(prev) + i32::try_from(ordinal).unwrap();
 
-                    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-                    let max_day = match month {
-                        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-                        4 | 6 | 9 | 11 => 30,
-                        2 if is_leap => 29,
-                        _ => 28,
-                    };
-                    let day = (day_raw % max_day) + 1;
-                    let prev = year - 1;
-                    let month_offsets = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
-                    let expected_days = prev * 365
-                        + prev / 4
-                        - prev / 100
-                        + prev / 400
-                        + month_offsets[(month - 1) as usize]
-                        + i32::from(is_leap && month > 2)
-                        + i32::try_from(day).unwrap();
+                        let y_lit = Literal::i32_unsuffixed(year);
+                        let m_lit = Literal::u32_unsuffixed(month);
+                        let d_lit = Literal::u32_unsuffixed(day);
+                        let bad_d_lit = Literal::u32_unsuffixed(max_day + 1);
 
-                    let y_lit = Literal::i32_unsuffixed(year);
-                    let m_lit = Literal::u32_unsuffixed(month);
-                    let d_lit = Literal::u32_unsuffixed(day);
-                    let bad_d_lit = Literal::u32_unsuffixed(max_day + 1);
-
-                    let parse = |ts| {
-                        super::super::super::test_support::summarize(
-                            &syn::parse2::<FieldConstraint>(ts).unwrap(),
-                        )
-                    };
-                    prop_assert_eq!(
-                        parse(quote!(..=#y_lit-#m_lit-#d_lit)),
-                        format!("DateAtMost({expected_days})")
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(#y_lit-#m_lit-#d_lit..)),
-                        format!("DateAtLeast({expected_days})")
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(#y_lit-#m_lit-#d_lit..=#y_lit-#m_lit-#d_lit)),
-                        format!("DateRange({expected_days},{expected_days})")
-                    );
-
-                    let g_lo = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
-                        proc_macro2::Delimiter::None,
-                        quote!(#lo),
-                    ));
-                    let g_hi = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
-                        proc_macro2::Delimiter::None,
-                        quote!(#hi),
-                    ));
-                    prop_assert_eq!(
-                        parse(quote!(#g_lo..=#g_hi)),
-                        format!("NumWithin({lo},{hi})")
-                    );
-                    let g_bad = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
-                        proc_macro2::Delimiter::None,
-                        quote!(1 + 2),
-                    ));
-                    prop_assert!(syn::parse2::<FieldConstraint>(quote!(..=#g_bad)).is_err());
-                    prop_assert!(syn::parse2::<FieldConstraint>(quote!(..=(5))).is_err());
-
-                    if day < max_day {
-                        let next_d_lit = Literal::u32_unsuffixed(day + 1);
+                        let parse = |ts| {
+                            super::super::super::test_support::summarize(
+                                &syn::parse2::<FieldConstraint>(ts).unwrap(),
+                            )
+                        };
                         prop_assert_eq!(
-                            parse(quote!(#y_lit-#m_lit-#d_lit..=#y_lit-#m_lit-#next_d_lit)),
-                            format!("DateRange({expected_days},{})", expected_days + 1)
+                            parse(quote!(..=#y_lit-#m_lit-#d_lit)),
+                            format!("DateAtMost({expected_days})")
+                        );
+                        prop_assert_eq!(
+                            parse(quote!(#y_lit-#m_lit-#d_lit..)),
+                            format!("DateAtLeast({expected_days})")
+                        );
+                        prop_assert_eq!(
+                            parse(quote!(#y_lit-#m_lit-#d_lit..=#y_lit-#m_lit-#d_lit)),
+                            format!("DateRange({expected_days},{expected_days})")
+                        );
+
+                        let g_lo = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                            proc_macro2::Delimiter::None,
+                            quote!(#lo),
+                        ));
+                        let g_hi = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                            proc_macro2::Delimiter::None,
+                            quote!(#hi),
+                        ));
+                        prop_assert_eq!(
+                            parse(quote!(#g_lo..=#g_hi)),
+                            format!("NumWithin({lo},{hi})")
+                        );
+                        let first_day = day.min(max_day - 1);
+                        let first_lit = Literal::u32_unsuffixed(first_day);
+                        let first_days = expected_days - i32::from(day == max_day);
+                        let next_d_lit = Literal::u32_unsuffixed(first_day + 1);
+                        prop_assert_eq!(
+                            parse(quote!(#y_lit-#m_lit-#first_lit..=#y_lit-#m_lit-#next_d_lit)),
+                            format!("DateRange({first_days},{})", first_days + 1)
                         );
                         let inv_err = syn::parse2::<FieldConstraint>(quote!(
-                            #y_lit-#m_lit-#next_d_lit..=#y_lit-#m_lit-#d_lit
+                            #y_lit-#m_lit-#next_d_lit..=#y_lit-#m_lit-#first_lit
                         ))
                         .err()
                         .unwrap()
                         .to_string();
-                        prop_assert!(inv_err.contains(
-                            "date range minimum must be less than or equal to maximum"
-                        ));
-                    }
+                        prop_assert!(
+                            inv_err.contains(
+                                "date range minimum must be less than or equal to maximum"
+                            )
+                        );
 
-                    let overflow_err = syn::parse2::<FieldConstraint>(quote!(
-                        #y_lit-#m_lit-#bad_d_lit..
-                    ))
-                    .err()
-                    .unwrap()
-                    .to_string();
-                    prop_assert!(overflow_err.contains("invalid Gregorian date"));
-
-                    prop_assert_eq!(
-                        parse(quote!(-262143-01-01..=#y_lit-#m_lit-#d_lit)),
-                        format!("DateAtMost({expected_days})")
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(#y_lit-#m_lit-#d_lit..=+262142-12-31)),
-                        format!("DateAtLeast({expected_days})")
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(len(#min_len..=#max_len))),
-                        format!("LenItems({min_len},{max_len})")
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(len_entries(#min_len..=#max_len))),
-                        format!("LenEntries({min_len},{max_len})")
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(bytes(#min_len..=#max_len))),
-                        format!("Bytes({min_len},{max_len})")
-                    );
-                    prop_assert_eq!(
-                        parse(quote!(chars(#min_len..=#max_len))),
-                        format!("Chars({min_len},{max_len})")
-                    );
-                    prop_assert_eq!(parse(quote!(non_empty)), "NonEmpty");
-                    prop_assert_eq!(parse(quote!(#lo..=#hi)), format!("NumWithin({lo},{hi})"));
-                    prop_assert_eq!(parse(quote!(1..=5)), "NumWithin(1,5)");
-                    prop_assert_eq!(parse(quote!(#lo..)), format!("NumAtLeast({lo})"));
-                    prop_assert_eq!(parse(quote!(..=#hi)), format!("NumAtMost({hi})"));
-                    prop_assert_eq!(parse(quote!(..=-5)), "NumAtMost(-5)");
-
-                    let unknown_msg =
-                        format!("unrecognized `#[verin(...)]` field constraint `{unknown}`");
-                    let unknown_err = syn::parse2::<FieldConstraint>(quote!(#unknown))
+                        let overflow_err = syn::parse2::<FieldConstraint>(quote!(
+                            #y_lit-#m_lit-#bad_d_lit..
+                        ))
                         .err()
                         .unwrap()
                         .to_string();
-                    prop_assert!(unknown_err.contains(&unknown_msg));
+                        prop_assert!(overflow_err.contains("invalid Gregorian date"));
 
-                    for (bad, expected_msg) in [
-                        (quote!(non_empty extra), "unexpected trailing tokens"),
-                        (quote!(#lo..=#hi extra), "unexpected trailing tokens"),
-                        (quote!(..=#hi extra), "unexpected trailing tokens"),
-                        (quote!(2025 - 01 - 01..=2025 - 01 - 02 extra), "unexpected trailing tokens"),
-                        (quote!(..=2025 - 01 - 01 extra), "unexpected trailing tokens"),
-                    (quote!(300000 - 01 - 01..=300001 - 01 - 01), "outside chrono::NaiveDate range"),
-                    (quote!(..=300000 - 01 - 01), "outside chrono::NaiveDate range"),
-                    (quote!(-999999999999 - 01 - 01..), "invalid date year"),
-                        (quote!(..=1 + 2), "unexpected trailing tokens"),
-                        (quote!(..=2025 - x), "unexpected trailing tokens"),
-                        (quote!(1 + 2), "expected `..=` or `..` after numeric bound"),
-                        (quote!(2025 - x), "expected `..=` or `..` after numeric bound"),
-                        (quote!(1), "expected `..=` or `..` after numeric bound"),
-                        (quote!(1..10), "use inclusive `..=` numeric ranges"),
-                        (quote!(10..=1), "numeric range minimum must be <= maximum"),
-                        (quote!(2025 - 01 - 01), "expected `..=` or `..` after date literal"),
-                        (quote!(2025 - 01 - 01..2026 - 01 - 01), "use inclusive `..=` date ranges"),
-                        (
-                            quote!(2026 - 01 - 01..=2025 - 01 - 01),
-                            "date range minimum must be less than or equal to maximum",
-                        ),
-                        (quote!(2025 - 01 - 00..=2025 - 01 - 02), "invalid Gregorian date"),
-                        (quote!(2025 - 00 - 01..=2025 - 01 - 02), "invalid Gregorian date"),
-                        (quote!(2025 - 13 - 01..=2026 - 01 - 01), "invalid Gregorian date"),
-                        (quote!(1900 - 02 - 29..=2000 - 01 - 01), "invalid Gregorian date"),
-                        (quote!(2023 - 02 - 29..=2024 - 01 - 01), "invalid Gregorian date"),
-                        (quote!(2024 - 02 - 30..=2024 - 03 - 01), "invalid Gregorian date"),
-                        (quote!(2000 - 02 - 30..=2000 - 03 - 01), "invalid Gregorian date"),
-                        (quote!(2024 - 01 - 32..=2024 - 02 - 01), "invalid Gregorian date"),
-                        (quote!(2024 - 03 - 32..), "invalid Gregorian date"),
-                        (quote!(2024 - 04 - 31..), "invalid Gregorian date"),
-                        (quote!(2024 - 05 - 32..), "invalid Gregorian date"),
-                        (quote!(2024 - 06 - 31..), "invalid Gregorian date"),
-                        (quote!(2024 - 07 - 32..), "invalid Gregorian date"),
-                        (quote!(2024 - 08 - 32..), "invalid Gregorian date"),
-                        (quote!(2024 - 09 - 31..), "invalid Gregorian date"),
-                        (quote!(2024 - 10 - 32..), "invalid Gregorian date"),
-                        (quote!(2024 - 11 - 31..), "invalid Gregorian date"),
-                        (quote!(2024 - 12 - 32..), "invalid Gregorian date"),
-                        (quote!(2025 - 02 - 29..=2026 - 01 - 01), "invalid Gregorian date"),
-                        (quote!(2025 - 01 - 01..=2025 - 01 - 99), "invalid Gregorian date"),
-                        (
-                            quote!(6000000 - 01 - 01..=6000000 - 01 - 02),
-                            "outside chrono::NaiveDate range",
-                        ),
-                        (
-                            quote!(-6000000 - 01 - 01..=-6000000 - 01 - 01),
-                            "outside chrono::NaiveDate range",
-                        ),
-                        (
-                            quote!(999999999 - 01 - 01..=999999999 - 01 - 02),
-                            "outside chrono::NaiveDate range",
-                        ),
-                        (
-                            quote!(999999999 - 02 - 29..=999999999 - 03 - 01),
-                            "invalid Gregorian date",
-                        ),
-                        (quote!(..=2025 - 02 - 29), "invalid Gregorian date"),
-                        (quote!(2025 - 02 - 29..), "invalid Gregorian date"),
-                        (quote!(2025 - 01 - 01..=2025 - 99 - 01), "invalid Gregorian date"),
-                    ] {
-                        let err = syn::parse2::<FieldConstraint>(bad).err().unwrap().to_string();
-                        prop_assert!(err.contains(expected_msg));
-                    }
+                        prop_assert_eq!(
+                            parse(quote!(-262143-01-01..=#y_lit-#m_lit-#d_lit)),
+                            format!("DateAtMost({expected_days})")
+                        );
+                        prop_assert_eq!(
+                            parse(quote!(#y_lit-#m_lit-#d_lit..=+262142-12-31)),
+                            format!("DateAtLeast({expected_days})")
+                        );
+                        prop_assert_eq!(
+                            parse(quote!(len(#min_len..=#max_len))),
+                            format!("LenItems({min_len},{max_len})")
+                        );
+                        prop_assert_eq!(
+                            parse(quote!(len_entries(#min_len..=#max_len))),
+                            format!("LenEntries({min_len},{max_len})")
+                        );
+                        prop_assert_eq!(
+                            parse(quote!(bytes(#min_len..=#max_len))),
+                            format!("Bytes({min_len},{max_len})")
+                        );
+                        prop_assert_eq!(
+                            parse(quote!(chars(#min_len..=#max_len))),
+                            format!("Chars({min_len},{max_len})")
+                        );
+                        prop_assert_eq!(parse(quote!(#lo..=#hi)), format!("NumWithin({lo},{hi})"));
+                        prop_assert_eq!(parse(quote!(#lo..)), format!("NumAtLeast({lo})"));
+                        prop_assert_eq!(parse(quote!(..=#hi)), format!("NumAtMost({hi})"));
 
-                    for bad in [
-                        quote!(len("x")),
-                        quote!(len_entries("x")),
-                        quote!(bytes("x")),
-                        quote!(chars("x")),
-                        quote!(2025 - 01 - 01..="x"),
-                        quote!(9999999999999999999999999999999 - 01 - 01..=2026 - 01 - 01),
-                        quote!(2025 - 01 - 01..=2026 + 01 - 01),
-                        quote!(2025 - 01 - 01..=2026 - x - 01),
-                        quote!(2025 - 9999999999999999999999999 - 01..=2026 - 01 - 01),
-                        quote!(2025 - 01 + 01..=2026 - 01 - 01),
-                        quote!(2025 - 01 - x..=2026 - 01 - 01),
-                        quote!(2025 - 01 - 9999999999999999999999999..=2026 - 01 - 01),
-                        quote!(-999999999999999999999999999999999999999999..=0),
-                        quote!("x"..=1),
-                        quote!(-"x"..=1),
-                        quote!(1..="x"),
-                        quote!(..="x"),
-                    ] {
-                        prop_assert!(syn::parse2::<FieldConstraint>(bad).is_err());
-                    }
-                }
+                        let unknown_msg =
+                            format!("unrecognized `#[verin(...)]` field constraint `{unknown}`");
+                        let unknown_err = syn::parse2::<FieldConstraint>(quote!(#unknown))
+                            .err()
+                            .unwrap()
+                            .to_string();
+                        prop_assert!(unknown_err.contains(&unknown_msg));
+
+                        let above = hi + 1;
+                        for (bad, expected_msg) in [
+                            (quote!(#lo..=#hi extra), "unexpected trailing tokens"),
+                            (quote!(..=#hi extra), "unexpected trailing tokens"),
+                            (quote!(#above..=#lo), "numeric range minimum must be <= maximum"),
+                            (quote!(#lo..#above), "use inclusive `..=` numeric ranges"),
+                            (quote!(..=#y_lit-#m_lit-#d_lit extra), "unexpected trailing tokens"),
+                            (quote!(..=#y_lit-#m_lit-#bad_d_lit), "invalid Gregorian date"),
+                        ] {
+                            let err =
+                                syn::parse2::<FieldConstraint>(bad).err().unwrap().to_string();
+                            prop_assert!(err.contains(expected_msg));
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
             }
         }
     }

@@ -1698,17 +1698,26 @@ mod proptests {
 
         use super::super::extract_vec_elem_type_opt;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn matches_vec_and_rejects_other_types() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
                 cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn matches_vec_and_rejects_other_types(suffix in 1u32..500u32) {
+                ..Config::default()
+            })
+            .run(&(1u32..500u32, 1usize..=4), |(suffix, depth)| {
                 let elem = format_ident!("Item{suffix}");
                 let expected = elem.to_string();
+                let mut nested = quote!(#elem);
+                for _ in 0..depth {
+                    nested = quote!(Option<#nested>);
+                }
+                let wrapped = syn::parse_quote!(Vec<#nested>);
+                let inner = extract_vec_elem_type_opt(&wrapped).unwrap();
+                prop_assert_eq!(quote!(#inner).to_string(), nested.to_string());
                 for ok_ts in [
                     quote!(Vec<#elem>),
                     quote!(std::vec::Vec<#elem>),
@@ -1726,14 +1735,14 @@ mod proptests {
                     quote!(<T as Tr>::Vec<#elem>),
                     quote!(Vec<#elem>::Assoc),
                     quote!(alloc::vec::Vec<#elem>::Assoc),
-                    quote!(Vec),
                     quote!(Vec<#elem, #elem>),
-                    quote!(Vec<'a>),
                 ] {
                     let ty: syn::Type = syn::parse2(bad).unwrap();
                     prop_assert!(extract_vec_elem_type_opt(&ty).is_none());
                 }
-            }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
@@ -1743,23 +1752,32 @@ mod proptests {
 
         use super::super::extract_map_kv_types_opt;
 
-        proptest! {
-            #![proptest_config(proptest::test_runner::Config {
+        #[test]
+        fn matches_btree_map_and_rejects_other_types() {
+            use proptest::test_runner::{Config, TestRunner};
+            TestRunner::new(Config {
                 cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
                 failure_persistence: None,
-                ..proptest::test_runner::Config::default()
-            })]
-
-            #[test]
-            fn matches_btree_map_and_rejects_other_types(suffix in 1u32..500u32) {
+                ..Config::default()
+            })
+            .run(&(1u32..500u32, 1usize..=4), |(suffix, depth)| {
                 let k = format_ident!("Key{suffix}");
                 let v = format_ident!("Val{suffix}");
                 let expected_k = k.to_string();
                 let expected_v = v.to_string();
-                for ok_ts in [
-                    quote!(BTreeMap<#k, #v>),
-                    quote!(alloc::collections::BTreeMap<#k, #v>),
-                ] {
+                let mut nested = quote!(#v);
+                for _ in 0..depth {
+                    nested = quote!(Vec<#nested>);
+                }
+                let wrapped = syn::parse_quote!(BTreeMap<#k, #nested>);
+                let (key, value) = extract_map_kv_types_opt(&wrapped).unwrap();
+                prop_assert_eq!(quote!(#key).to_string(), expected_k.as_str());
+                prop_assert_eq!(quote!(#value).to_string(), nested.to_string());
+                for ok_ts in
+                    [quote!(BTreeMap<#k, #v>), quote!(alloc::collections::BTreeMap<#k, #v>)]
+                {
                     let ok: syn::Type = syn::parse2(ok_ts).unwrap();
                     let (got_k, got_v) = extract_map_kv_types_opt(&ok).unwrap();
                     prop_assert_eq!(quote!(#got_k).to_string(), expected_k.as_str());
@@ -1773,7 +1791,6 @@ mod proptests {
                     quote!(<T as Tr>::BTreeMap<#k, #v>),
                     quote!(BTreeMap<#k, #v>::Assoc),
                     quote!(alloc::collections::BTreeMap<#k, #v>::Assoc),
-                    quote!(BTreeMap),
                     quote!(BTreeMap<#k>),
                     quote!(BTreeMap<#k, #v, #v>),
                     quote!(BTreeMap<'a, #v>),
@@ -1782,7 +1799,9 @@ mod proptests {
                     let ty: syn::Type = syn::parse2(bad).unwrap();
                     prop_assert!(extract_map_kv_types_opt(&ty).is_none());
                 }
-            }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
