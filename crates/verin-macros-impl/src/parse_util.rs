@@ -488,57 +488,110 @@ pub(crate) fn emit_generic_self_alias(
 }
 
 /// Rewrite outer `Self` tokens in `tokens` to `owner` for emission outside the
-/// type definition, refusing blocks that shadow `owner` with a local item.
+/// type definition, refusing blocks that shadow `owner` with a local item or
+/// import.
 ///
 /// An item behind `#[cfg(...)]` still counts as shadowing because a proc macro
 /// cannot know whether the cfg predicate is active.
 ///
 /// # Errors
 ///
-/// Returns a [`syn::Error`] if a block that uses `Self` also declares a local
-/// item named `owner`.
+/// Returns a [`syn::Error`] if a block that uses `Self` also declares or
+/// imports an item named `owner`.
 pub fn name_owner(tokens: TokenStream, owner: &syn::Ident) -> syn::Result<TokenStream> {
+    checked_owner(tokens, owner, true)
+}
+
+// Model fields and callbacks can wrap blocks with a local type alias before
+// imports take effect, preserving `Self` alongside imported names.
+pub(crate) fn model_owner(tokens: TokenStream, owner: &syn::Ident) -> syn::Result<TokenStream> {
+    checked_owner(tokens, owner, false)
+}
+
+fn checked_owner(
+    tokens: TokenStream,
+    owner: &syn::Ident,
+    reject_imports: bool,
+) -> syn::Result<TokenStream> {
     let written = tokens.to_string();
     let resolved = replace_self_tokens(tokens.clone(), owner);
-    let hidden = declared_in_block(tokens, &resolved, owner, false)
+    let hidden = declared_in_block(tokens.clone(), &resolved, owner, false, None, reject_imports)
         .filter(|_| resolved.to_string() != written);
-    hidden.map_or(Ok(resolved), |item| {
+    if let Some(item) = hidden {
         Err(syn::Error::new(
             item.span(),
             format!("`{item}` hides the type of this name, so `Self` cannot be used beside it"),
         ))
-    })
+    } else if reject_imports {
+        Ok(resolved)
+    } else {
+        Ok(replace_model_self(tokens, owner))
+    }
 }
 
-/// Find a local item named `owner` declared inside a scope where `Self` changed.
+/// Find a local or imported item named `owner` in a scope where `Self` changed.
+/// Inside a `use` group, `group_path` carries the segment before `{...}` so
+/// `self` inside the group resolves to that segment.
 fn declared_in_block(
     tokens: TokenStream,
     resolved: &TokenStream,
     owner: &syn::Ident,
     in_block: bool,
+    group_path: Option<&syn::Ident>,
+    reject_imports: bool,
 ) -> Option<syn::Ident> {
     let mut declares = false;
+    let mut path = group_path.cloned();
     let mut following = tokens.clone().into_iter().skip(1);
     // Replacement preserves token-tree shape; only descend into groups where
-    // `Self` changed. `Delimiter::None` groups bind in the enclosing scope.
+    // `Self` changed (or `use` groups). Transparent groups bind in the parent.
     tokens.into_iter().zip(resolved.clone()).find_map(|(token, after)| {
         let next = following.next();
         match (token, after) {
             (TokenTree::Group(group), TokenTree::Group(after)) => {
-                if group.delimiter() != Delimiter::None
+                if path.is_none()
+                    && group.delimiter() != Delimiter::None
                     && group.stream().to_string() == after.stream().to_string()
                 {
                     return None;
                 }
                 let in_block = in_block || group.delimiter() == Delimiter::Brace;
-                declared_in_block(group.stream(), &after.stream(), owner, in_block)
+                declared_in_block(
+                    group.stream(),
+                    &after.stream(),
+                    owner,
+                    in_block,
+                    path.as_ref(),
+                    reject_imports,
+                )
             }
             (TokenTree::Ident(id), _) => {
-                let named = declares && crate::unraw_ident(&id) == crate::unraw_ident(owner);
+                // Segments followed by `::` or `as` do not bind in scope.
+                let binds = reject_imports
+                    && path.is_some()
+                    && match &next {
+                        Some(TokenTree::Punct(p)) => p.as_char() != ':',
+                        Some(TokenTree::Ident(word)) => word != "as",
+                        _ => true,
+                    };
+                let name = path.clone().filter(|_| id == "self").unwrap_or_else(|| id.clone());
+                let named =
+                    (declares || binds) && crate::unraw_ident(&name) == crate::unraw_ident(owner);
                 declares = in_block
                     && matches!(next, Some(TokenTree::Ident(_)))
                     && ["struct", "enum", "union", "trait", "type", "mod"].iter().any(|k| id == k);
-                named.then_some(id)
+                if path.is_some() || (in_block && id == "use") {
+                    path = Some(name.clone());
+                }
+                named.then_some(name)
+            }
+            (TokenTree::Punct(p), _) => {
+                match p.as_char() {
+                    ';' => path = None,
+                    ',' => path = group_path.cloned(),
+                    _ => {}
+                }
+                None
             }
             _ => None,
         }
@@ -562,6 +615,18 @@ fn starts_item_with_self(id: &syn::Ident, next: Option<&TokenTree>) -> bool {
 /// while leaving macro invocation arguments (e.g. `stringify!(Self)`,
 /// `my_macro!(Self)`) and nested `impl`/`trait`/`struct`/`enum`/`union` bodies intact.
 pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> TokenStream {
+    replace_self_inner(tokens, replacement, false)
+}
+
+pub(crate) fn replace_model_self(tokens: TokenStream, owner: &syn::Ident) -> TokenStream {
+    replace_self_inner(tokens, owner, true)
+}
+
+fn replace_self_inner(
+    tokens: TokenStream,
+    replacement: &syn::Ident,
+    alias_imports: bool,
+) -> TokenStream {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = Vec::with_capacity(items.len());
     let mut i = 0;
@@ -618,8 +683,24 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
                 out.push(TokenTree::Ident(rep));
             }
             TokenTree::Group(g) => {
-                let mut ng =
-                    Group::new(g.delimiter(), replace_self_tokens(g.stream(), replacement));
+                let mut body = replace_self_inner(g.stream(), replacement, alias_imports);
+                // When a block imports the owner's name alongside `Self`, bind a
+                // fresh outer alias before the import takes effect. Comparing the
+                // block with itself skips inner scopes with their own imports.
+                if alias_imports
+                    && g.delimiter() == Delimiter::Brace
+                    && body.to_string() != g.stream().to_string()
+                    && declared_in_block(g.stream(), &g.stream(), replacement, true, None, true)
+                        .is_some()
+                {
+                    let mut reserved =
+                        std::collections::BTreeSet::from([crate::unraw_ident(replacement)]);
+                    crate::verus_emit::collect_token_idents(g.stream(), &mut reserved);
+                    let alias = fresh_hygienic_ident("__VerinOwner", &reserved);
+                    let inner = replace_self_tokens(g.stream(), &alias);
+                    body = quote::quote!(type #alias = #replacement; { #inner });
+                }
+                let mut ng = Group::new(g.delimiter(), body);
                 ng.set_span(g.span());
                 out.push(TokenTree::Group(ng));
             }
@@ -1588,6 +1669,24 @@ mod tests {
                 quote!(
                     mod Tag {}
                 ),
+                quote!(
+                    use other::Thing as Tag;
+                ),
+                quote!(
+                    use other::Tag;
+                ),
+                quote!(
+                    use other::Tag::{self};
+                ),
+                quote!(
+                    use other::{
+                        Width,
+                        Tag::{A, self},
+                    };
+                ),
+                quote!(
+                    use other::{Thing as r#Tag, Width};
+                ),
             ] {
                 let forwarded = proc_macro2::Group::new(proc_macro2::Delimiter::None, item.clone());
                 assert!(name_owner(quote!({ #forwarded Self::MIN }), &tag).is_err());
@@ -1638,15 +1737,28 @@ mod tests {
         }
 
         #[test]
-        fn names_owner_after_item_header_with_nested_generics() {
+        fn names_owner_after_headers_and_non_binding_uses() {
             let tag = format_ident!("Tag");
-            let item = quote!(
-                struct Other<T: Into<Option<u8>>> {
-                    x: T,
-                }
-            );
-            let resolved = name_owner(quote!([u8; { #item Self::B }]), &tag).unwrap();
-            assert_eq!(resolved.to_string(), quote!([u8; { #item Tag::B }]).to_string());
+            for item in [
+                quote!(
+                    struct Other<T: Into<Option<u8>>> {
+                        x: T,
+                    }
+                ),
+                quote!(
+                    use other::{Tag as Other, Width};
+                ),
+                quote!(
+                    use other::Tag::{self as Other, A};
+                ),
+                quote!(
+                    use Tag::A;
+                    let Tag = 1;
+                ),
+            ] {
+                let resolved = name_owner(quote!([u8; { #item Self::B }]), &tag).unwrap();
+                assert_eq!(resolved.to_string(), quote!([u8; { #item Tag::B }]).to_string());
+            }
         }
     }
 
@@ -2076,13 +2188,18 @@ mod proptests {
                 failure_persistence: None,
                 ..Config::default()
             };
-            let input = (0_usize..4, proptest::bool::ANY, proptest::bool::ANY, proptest::bool::ANY);
+            let flag = proptest::bool::ANY;
+            let input = (0_usize..4, flag, flag, flag, flag);
             TestRunner::new(config)
-                .run(&input, |(depth, same, says_self, block)| {
+                .run(&input, |(depth, same, says_self, block, import)| {
                     let owner = format_ident!("Tag");
                     let item = format_ident!("{}", if same { "Tag" } else { "Other" });
                     let start = format_ident!("{}", if says_self { "Self" } else { "Tag" });
-                    let item = quote!(struct #item;);
+                    let item = if import {
+                        quote!(use other::{Width, Thing as #item};)
+                    } else {
+                        quote!(struct #item;)
+                    };
                     let forwarded =
                         proc_macro2::Group::new(proc_macro2::Delimiter::None, item.clone());
                     let scope = quote!({ #forwarded (Self::MIN) });

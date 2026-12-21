@@ -4371,6 +4371,44 @@ mod serde_imported_reader_isolation {
 
 /// `Self` in an attribute or field resolves to the owner type, even beside local items.
 mod self_of_the_owner {
+    mod other {
+        pub const LIMIT: usize = 1;
+        pub struct Other;
+        impl Other {
+            pub const MIN: usize = 8;
+        }
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Frame {
+        #[verin(1..=9)]
+        id: u8,
+        value: [u8; {
+            use other::LIMIT as Frame;
+            Self::MIN + Frame
+        }],
+        unused: [u8; {
+            #[allow(unused_imports)]
+            use other::LIMIT as Frame;
+            Self::MIN
+        }],
+        both: [u8; {
+            use other::Other as Frame;
+            Self::MIN + Frame::MIN
+        }],
+    }
+
+    impl Frame {
+        const MIN: usize = 2;
+    }
+
+    #[test]
+    fn keeps_self_outside_import_scope() {
+        let frame = Frame::try_new(1, [0; 3], [0; 2], [0; 10]).unwrap();
+        assert_eq!((frame.value().len(), frame.unused().len(), frame.both().len()), (3, 2, 10));
+    }
+
     mod union {
         pub const N: usize = 1;
     }

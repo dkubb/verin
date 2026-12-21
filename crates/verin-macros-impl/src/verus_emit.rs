@@ -1316,13 +1316,19 @@ pub fn emit_model_verus(
     mask_idents.extend(arg_idents.iter());
     let verus_masks = crate::emit_local_masks(&mask_idents);
 
-    let mod_field_tys: Vec<TokenStream> =
-        field_tys.iter().map(|ty| crate::replace_self_tokens(quote!(#ty), name)).collect();
-    let mod_into_parts_ret = crate::replace_self_tokens(into_parts_ret.clone(), name);
-    let mod_exec_exprs: Vec<TokenStream> =
-        checks.iter().map(|c| crate::replace_self_tokens(c.exec_expr.clone(), name)).collect();
-    let mod_spec_exprs: Vec<TokenStream> =
-        checks.iter().map(|c| crate::replace_self_tokens(c.spec_expr.clone(), name)).collect();
+    let mod_field_tys: Vec<TokenStream> = field_tys
+        .iter()
+        .map(|ty| crate::parse_util::replace_model_self(quote!(#ty), name))
+        .collect();
+    let mod_into_parts_ret = crate::parse_util::replace_model_self(into_parts_ret.clone(), name);
+    let mod_exec_exprs: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| crate::parse_util::replace_model_self(c.exec_expr.clone(), name))
+        .collect();
+    let mod_spec_exprs: Vec<TokenStream> = checks
+        .iter()
+        .map(|c| crate::parse_util::replace_model_self(c.spec_expr.clone(), name))
+        .collect();
 
     let key_tys: Vec<&Type> = field_checks.iter().filter_map(|f| f.key_ty.as_ref()).collect();
     let (requires_clause, btree_broadcast) = if key_tys.is_empty() {
@@ -1936,9 +1942,11 @@ pub fn emit_composite_model_verus(
     into_parts_body: &TokenStream,
 ) -> TokenStream {
     let anon_traits = verus_anon_trait_imports();
-    let mod_field_tys: Vec<TokenStream> =
-        field_tys.iter().map(|ty| crate::replace_self_tokens(quote!(#ty), name)).collect();
-    let mod_into_parts_ret = crate::replace_self_tokens(into_parts_ret.clone(), name);
+    let mod_field_tys: Vec<TokenStream> = field_tys
+        .iter()
+        .map(|ty| crate::parse_util::replace_model_self(quote!(#ty), name))
+        .collect();
+    let mod_into_parts_ret = crate::parse_util::replace_model_self(into_parts_ret.clone(), name);
 
     let field_names: std::collections::BTreeSet<String> =
         field_idents.iter().map(crate::unraw_ident).collect();
