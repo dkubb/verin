@@ -69,10 +69,13 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// only the model's own keys to its deserializer.
 ///
 /// Conversely, formats that require named structs reject the map serialized by
-/// a model in human-readable mode. The `csv` crate can neither write nor read a
-/// model directly as a row — serialize or deserialize a plain Serde row struct
-/// and convert into the model. `quick-xml` can read a model as a root element,
-/// but `to_string` refuses to write an unnamed map; use `to_string_with_root`.
+/// a model in human-readable mode. The `csv` crate cannot write a model as a
+/// row, because it rejects maps; serialize a plain Serde row struct instead.
+/// With a header row, `csv` reads each record as a map keyed by the header
+/// names, so it can read a model directly. Without headers it passes a
+/// sequence, which a model rejects in human-readable mode. `quick-xml` can
+/// read a model as a root element, but `to_string` refuses to write an
+/// unnamed map; use `to_string_with_root`.
 ///
 /// With `proptest`, length-constrained text mixes lowercase ASCII with
 /// representative UTF-8 widths. `non_empty` samples 1–65 characters.
