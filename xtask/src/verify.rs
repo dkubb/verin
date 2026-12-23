@@ -3065,6 +3065,14 @@ mod tests {
                 &[],
             ),
             (
+                "#[rustfmt::cfg_attr(all(), derive(Deserialize))]\n#[verin::closed_set]\n#[derive(Clone, Copy)]\npub enum Status { Good, Bad }",
+                &[],
+            ),
+            (
+                "#[clippy::derive(Default, serde::Deserialize)]\n#[r#clippy::r#cfg_attr(all(), derive(Default))]\n#[::verin::model]\npub struct ClippyModel { n: u8 }",
+                &[],
+            ),
+            (
                 "#[clippy::cfg_attr(all(), derive(serde::Deserialize))]\n#[verin::domain(1..=5)]\npub struct ClippyDomain(u8);",
                 &[],
             ),
