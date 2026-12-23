@@ -3625,7 +3625,6 @@ mod deserialize {
             }
         }
 
-        #[cfg(feature = "proptest")]
         mod proptests {
             mod deserialize {
                 use proptest::test_runner::{Config, TestRunner};
