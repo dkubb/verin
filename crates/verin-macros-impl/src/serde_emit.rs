@@ -1943,46 +1943,44 @@ mod proptests {
             #[test]
             fn emits_serde_for_any_type_name(
                 suffix in 1u32..1000u32,
-                decoy_idx in 0usize..3usize,
+                word in prop::sample::select(vec!["Distinct", "LenEntries", "LenItems", "Other"]),
             ) {
-                let name = format_ident!("Ref{suffix}");
-                let decoy_prefix = ["LenItems", "LenEntries", "Distinct"][decoy_idx];
-                let decoy = format_ident!("{decoy_prefix}Bound{suffix}");
+                let name = format_ident!("Ref{word}{suffix}");
                 let ty: syn::Type = syn::parse_quote!(u16);
-                let pred = quote!(::verin::AtMost<{ #decoy::MAX }>);
+                let pred = quote!(::verin::AtLeast<1>);
                 let rendered = emit_refined_serde(&name, &ty, &pred).to_string();
-                let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
-                let vec_pred = quote!(::verin::LenItems<0, { #decoy::MAX }>);
-                let vec_out = emit_refined_serde_with_generics(
-                    &name,
-                    &syn::Generics::default(),
-                    &vec_ty,
-                    RefinedReader::Sequence(&vec_pred),
-                    &[],
-                    None,
-                )
-                .to_string();
-                let map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, u8>);
-                let map_pred = quote!(::verin::LenEntries<1, { #decoy::MAX }>);
-                let map_out = emit_refined_serde_with_generics(
-                    &name,
-                    &syn::Generics::default(),
-                    &map_ty,
-                    RefinedReader::Map(&map_pred),
-                    &[],
-                    None,
-                )
-                .to_string();
-                let _ = (&vec_out, &map_out);
                 #[cfg(feature = "serde")]
                 {
-                    for (out, want_seq, want_map) in [
-                        (&rendered, false, false),
-                        (&vec_out, true, false),
-                        (&map_out, false, true),
+                    let owner = format_ident!("Bound{word}{suffix}");
+                    let number = crate::domain::expand(
+                        quote!(1..=#owner::MAX),
+                        quote!(struct #name(u8);),
+                    )
+                    .unwrap();
+                    let entries = crate::domain::expand(
+                        quote!(len_entries(1..=#owner::MAX)),
+                        quote!(struct #name(BTreeMap<u8, u8>);),
+                    )
+                    .unwrap();
+                    let items = crate::domain::expand(
+                        quote!(len(1..=#owner::MAX)),
+                        quote!(struct #name(Vec<u8>);),
+                    )
+                    .unwrap();
+                    for (expansion, sequence, map) in [
+                        (number, false, false),
+                        (entries, false, true),
+                        (items, true, false),
                     ] {
-                        prop_assert_eq!(out.contains("deserialize_vec_with_policy_and_seed"), want_seq);
-                        prop_assert_eq!(out.contains("deserialize_map_with_policy_and_seeds"), want_map);
+                        let tokens = expansion.to_string();
+                        prop_assert_eq!(
+                            tokens.contains("deserialize_vec_with_policy_and_seed"),
+                            sequence
+                        );
+                        prop_assert_eq!(
+                            tokens.contains("deserialize_map_with_policy_and_seeds"),
+                            map
+                        );
                     }
                 }
                 let gen_t: syn::Generics = syn::parse_quote!(<T>);
