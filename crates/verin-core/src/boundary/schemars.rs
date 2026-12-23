@@ -570,9 +570,8 @@ fn value_contains_key(val: &Value, keys: &[&str]) -> bool {
 }
 
 // Rewrite absolute `$ref` targets pointing into the copied `$defs`/`definitions`
-// to match the scoped `$id`, skipping data-bearing keywords while recursing into
-// named schema maps (`$defs`, `definitions`, `properties`, `patternProperties`,
-// `dependentSchemas`) whose keys may collide with data keywords.
+// to match the scoped `$id`. Recurse only into keywords that hold subschemas, so
+// data (`const`, `examples`) and unknown annotations keep `$ref`-like objects.
 fn move_definition_refs(schema: &mut Map<String, Value>, old_id: &str, new_id: &str) {
     for (key, v) in schema.iter_mut() {
         match (key.as_str(), v) {
@@ -585,19 +584,33 @@ fn move_definition_refs(schema: &mut Map<String, Value>, old_id: &str, new_id: &
                     *target = moved;
                 }
             }
-            // Data-bearing keywords can hold literal objects that resemble `$ref`.
-            ("const" | "enum" | "default" | "examples", _) => {}
             // Keys of these maps are user names, so every object value is a subschema.
+            // Array values of `dependencies` list property names.
             (
-                "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas",
+                "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas"
+                | "dependencies",
                 Value::Object(named),
             ) => {
                 for sub in named.values_mut().filter_map(Value::as_object_mut) {
                     move_definition_refs(sub, old_id, new_id);
                 }
             }
-            (_, Value::Object(sub)) => move_definition_refs(sub, old_id, new_id),
-            (_, Value::Array(items)) => {
+            (
+                "items"
+                | "additionalItems"
+                | "unevaluatedItems"
+                | "contains"
+                | "additionalProperties"
+                | "unevaluatedProperties"
+                | "propertyNames"
+                | "not"
+                | "if"
+                | "then"
+                | "else"
+                | "contentSchema",
+                Value::Object(sub),
+            ) => move_definition_refs(sub, old_id, new_id),
+            ("items" | "prefixItems" | "allOf" | "anyOf" | "oneOf", Value::Array(items)) => {
                 for sub in items.iter_mut().filter_map(Value::as_object_mut) {
                     move_definition_refs(sub, old_id, new_id);
                 }
@@ -2906,6 +2919,56 @@ mod tests {
             assert_eq!(copy["$id"], "https://example.org/key?verin_res=0");
             assert_eq!(copy["examples"][0], data);
             assert_eq!(copy["$defs"]["Data"]["const"], data);
+        }
+
+        #[test]
+        fn refs_inside_unknown_keywords_stay() {
+            let data = serde_json::json!({"$ref": "https://example.org/key#/$defs/Letters"});
+
+            let copy = copied_constraints(serde_json::json!({
+                "$id": "https://example.org/key",
+                "type": "string",
+                "$defs": {"Letters": {"enum": ["A", "B"]}},
+                "x-example": data,
+                "x-list": [data],
+                "not": {"x-example": data},
+            }));
+
+            assert_eq!(copy["$id"], "https://example.org/key?verin_res=0");
+            assert_eq!(copy["x-example"], data);
+            assert_eq!(copy["x-list"][0], data);
+            assert_eq!(copy["not"]["x-example"], data);
+        }
+
+        #[test]
+        fn refs_below_subschema_keywords_follow_the_new_identifier() {
+            let letters = |id: &str| {
+                let target = alloc::format!("{id}#/$defs/Letters");
+                serde_json::json!({"$ref": target})
+            };
+            let old = letters("https://example.org/key");
+
+            let copy = copied_constraints(serde_json::json!({
+                "$id": "https://example.org/key",
+                "type": "string",
+                "$defs": {
+                    "Letters": {"enum": ["A", "B"]},
+                    "Fields": {
+                        "items": [old],
+                        "dependencies": {"const": old, "b": ["const"]},
+                        "if": {"items": old},
+                    },
+                },
+                "not": {"anyOf": [old]},
+            }));
+
+            let (fields, moved) =
+                (&copy["$defs"]["Fields"], letters("https://example.org/key?verin_res=0"));
+            assert_eq!(copy["not"]["anyOf"][0], moved);
+            assert_eq!(fields["items"][0], moved);
+            assert_eq!(fields["dependencies"]["const"], moved);
+            assert_eq!(fields["dependencies"]["b"], serde_json::json!(["const"]));
+            assert_eq!(fields["if"]["items"], moved);
         }
 
         #[test]
