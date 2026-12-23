@@ -7078,6 +7078,34 @@ mod tests {
         }
 
         #[test]
+        fn mixed_map_keys_keep_the_label_through_wrapped_maps() {
+            type Port = Refined<u8, AtLeast<1>>;
+            type Table = BTreeMap<Port, PlainWrap>;
+            type Groups = BTreeMap<String, Option<Box<Vec<BTreeMap<u8, Table>>>>>;
+
+            let err = SpecDispatch::<Groups>::new()[()](FieldLabel::Single("groups"))
+                .deserialize(serde_json::json!({"a": [{"2": {"0": 3}}]}))
+                .unwrap_err();
+
+            assert_eq!(alloc::format!("{err}"), "field `groups`: BelowMin { value: 0 }");
+        }
+
+        #[test]
+        fn plain_outer_key_preserves_key_and_value_labels_inside() {
+            type Port = Refined<u8, AtLeast<1>>;
+            type Routes = BTreeMap<PlainWrap, BTreeMap<Port, Port>>;
+            let reader = SpecDispatch::<Routes>::new();
+
+            let errors = [serde_json::json!({"1": {"0": 1}}), serde_json::json!({"1": {"1": 0}})]
+                .map(|input| {
+                    let err = reader[()](FieldLabel::Single("routes")).deserialize(input);
+                    alloc::format!("{}", err.unwrap_err())
+                });
+
+            assert_eq!(errors, ["field `routes`: BelowMin { value: 0 }"; 2].map(String::from));
+        }
+
+        #[test]
         fn wide_tuple_labels_last_element() {
             type Port = Refined<u8, AtLeast<1>>;
             let reader = SpecDispatch::<(u8, u8, u8, u8, Port)>::new();
@@ -10605,6 +10633,73 @@ mod proptests {
                     box_actual.map(|m| m["k"]),
                     box_expected.map(|m| m["k"])
                 );
+            }
+
+            #[test]
+            fn mixed_map_chains_preserve_wrapped_constrained_key_labels(
+                outer in any::<u8>(),
+                inner in any::<u8>(),
+                val in any::<u8>(),
+            ) {
+                type Port = Refined<u8, AtLeast<128>>;
+                type Leaf = BTreeMap<Port, PlainWrap>;
+                type Wrapped = BTreeMap<Port, Option<Box<Vec<Leaf>>>>;
+                let label = FieldLabel::Single("cfg").child("groups");
+                let msg = |e: serde_json::Error| alloc::format!("{e}");
+                let port = |n| Port::deserialize_labeled(serde_json::json!(n), label);
+                let json = serde_json::json!({
+                    (alloc::format!("{outer}")): [{ (alloc::format!("{inner}")): val }]
+                });
+
+                let actual = SpecDispatch::<Wrapped>::new()[()](label).deserialize(json);
+
+                let expected = port(outer).and_then(|ok_outer| {
+                    let leaf = Leaf::from([(port(inner)?, PlainWrap(val))]);
+                    Ok(Wrapped::from([(ok_outer, Some(Box::new(alloc::vec![leaf])))]))
+                });
+                prop_assert_eq!(actual.map_err(msg), expected.map_err(msg));
+            }
+
+            #[test]
+            fn constrained_keys_below_two_custom_keys_preserve_labels(
+                outer in any::<u8>(),
+                mid in any::<u8>(),
+                inner in any::<u8>(),
+                val in any::<u8>(),
+            ) {
+                type Port = Refined<u8, AtLeast<128>>;
+                type Leaf = BTreeMap<Port, PlainWrap>;
+                type Groups = BTreeMap<Port, BTreeMap<PlainWrap, Leaf>>;
+                let label = FieldLabel::Single("cfg").child("groups");
+                let msg = |e: serde_json::Error| alloc::format!("{e}");
+                let port = |n| Port::deserialize_labeled(serde_json::json!(n), label);
+                let json = serde_json::json!({
+                    (alloc::format!("{outer}")): {
+                        (alloc::format!("{mid}")): { (alloc::format!("{inner}")): val }
+                    }
+                });
+
+                let actual = SpecDispatch::<Groups>::new()[()](label).deserialize(json);
+
+                let expected = port(outer).and_then(|ok_outer| {
+                    let leaf = Leaf::from([(port(inner)?, PlainWrap(val))]);
+                    let mid_map = BTreeMap::from([(PlainWrap(mid), leaf)]);
+                    Ok(Groups::from([(ok_outer, mid_map)]))
+                });
+                prop_assert_eq!(actual.map_err(msg), expected.map_err(msg));
+            }
+
+            #[test]
+            fn boxed_str_keys_match_string_keys(key in any::<String>(), val in any::<u8>()) {
+                type Port = Refined<u8, AtLeast<128>>;
+                let label = FieldLabel::Single("ports");
+                let input = || MapDeserializer::<_, TestErr>::new([(key.as_str(), val)].into_iter());
+
+                let actual = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()[()](label)
+                    .deserialize(input());
+
+                let expected = BTreeMap::<String, Port>::deserialize_labeled(input(), label);
+                prop_assert_eq!(actual.map(|m| m[key.as_str()]), expected.map(|m| m[&key]));
             }
 
             #[test]
