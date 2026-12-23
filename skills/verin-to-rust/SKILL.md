@@ -99,7 +99,9 @@ needed) while deleting 100% of `verin`'s framework plumbing (`Refined<T, P>`,
   `#[serde(try_from = "usize", into = "usize")]` around a `u8` field ported
   from `index_below(4)`). Binary formats such as Bincode 1.3.3 free functions
   encode integer widths distinctly, so narrowing the wire type misaligns later
-  fields on decode.
+  fields on decode. For example, `bincode::serialize` writes a `usize` as eight
+  bytes; reading it back as a `u16` consumes only two of them, and the next
+  field starts on the remaining six.
 
 ```rust
 use core::num::NonZeroU16;
