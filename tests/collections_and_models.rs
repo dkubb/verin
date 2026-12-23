@@ -5086,3 +5086,563 @@ mod recursive_models {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories() {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Serialize};
+    use serde_json::error::Category;
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct Port(u16);
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+    struct PlainWrap {
+        port: Port,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for PlainWrap {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("PlainWrap")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            Port::json_schema(generator)
+        }
+    }
+    impl verin::Value for PlainWrap {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InnerModel {
+        port: Port,
+    }
+
+    type DeepGroups = BTreeMap<String, BTreeMap<Port, Option<Box<Vec<BTreeMap<Port, PlainWrap>>>>>>;
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct NestedMapsModel {
+        simple: BTreeMap<String, BTreeMap<Port, u8>>,
+        deep: DeepGroups,
+        by_plain: BTreeMap<String, InnerModel>,
+    }
+
+    // 1. Two-level mixed map `BTreeMap<String, BTreeMap<Port, u8>>` keeps `field `simple`:`.
+    let err = serde_json::from_str::<NestedMapsModel>(
+        r#"{"simple":{"a":{"0":1}},"deep":{},"by_plain":{}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "field `simple`: BelowMin { value: 0 } at line 1 column 19");
+
+    // 2. Reported failing shape: plain map -> refined map -> Option -> Box -> Vec -> refined map -> third-party struct.
+    let deep_key_err = serde_json::from_str::<NestedMapsModel>(
+        r#"{"simple":{},"deep":{"a":{"1":[{"0":{"port":2}}]}},"by_plain":{}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(deep_key_err.to_string(), "field `deep`: BelowMin { value: 0 } at line 1 column 35");
+
+    let deep_struct_err = serde_json::from_str::<NestedMapsModel>(
+        r#"{"simple":{},"deep":{"a":{"1":[{"2":{"port":0}}]}},"by_plain":{}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        deep_struct_err.to_string(),
+        "field `deep`: BelowMin { value: 0 } at line 1 column 50"
+    );
+
+    // 3. Nested `#[verin::model]` inside a plain-keyed map composes outer and inner field labels.
+    let nested_model_val_err = serde_json::from_str::<NestedMapsModel>(
+        r#"{"simple":{},"deep":{},"by_plain":{"k":{"port":0}}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        nested_model_val_err.to_string(),
+        "field `by_plain`: field `port`: BelowMin { value: 0 } at line 1 column 49"
+    );
+
+    let nested_model_missing_err =
+        serde_json::from_str::<NestedMapsModel>(r#"{"simple":{},"deep":{},"by_plain":{"k":{}}}"#)
+            .unwrap_err();
+    assert_eq!(
+        nested_model_missing_err.to_string(),
+        "field `by_plain`: missing field `port` at line 1 column 41"
+    );
+
+    // 4. Native Serde syntax, EOF, and structural type errors stay unprefixed with exact category.
+    let syntax_err = serde_json::from_str::<NestedMapsModel>(
+        r#"{"simple":{"a":{"1":!}},"deep":{},"by_plain":{}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(syntax_err.classify(), Category::Syntax);
+    assert!(!syntax_err.to_string().contains("field `simple`"));
+
+    let eof_err = serde_json::from_str::<NestedMapsModel>(r#"{"simple":{"a":{"1":1"#).unwrap_err();
+    assert_eq!(eof_err.classify(), Category::Eof);
+    assert!(!eof_err.to_string().contains("field `simple`"));
+
+    let type_err = serde_json::from_str::<NestedMapsModel>(
+        r#"{"simple":{"a":{"1":"bad"}},"deep":{},"by_plain":{}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(type_err.classify(), Category::Data);
+    assert!(!type_err.to_string().contains("field `simple`"));
+
+    // 5. Valid deeply nested payload succeeds.
+    let ok = serde_json::from_str::<NestedMapsModel>(
+        r#"{"simple":{"a":{"1":2}},"deep":{"a":{"1":[{"2":{"port":3}}]}},"by_plain":{"k":{"port":4}}}"#,
+    )
+    .unwrap();
+    assert_eq!(ok.simple()["a"][&Port::try_new(1).unwrap()], 2);
+    assert_eq!(
+        ok.deep()["a"][&Port::try_new(1).unwrap()].as_deref().unwrap()[0]
+            [&Port::try_new(2).unwrap()]
+            .port,
+        Port::try_new(3).unwrap()
+    );
+    assert_eq!(ok.by_plain()["k"].port(), &Port::try_new(4).unwrap());
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn labeled_adapter_preserves_wrapped_error_cause() {
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    struct Wrapped(u8);
+    impl<'de> Deserialize<'de> for Wrapped {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            u8::deserialize(d)
+                .map(Wrapped)
+                .map_err(|err| D::Error::custom(format!("reading byte: {err}")))
+        }
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for Wrapped {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("Wrapped")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for Wrapped {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct WrappedModel {
+        payload: Wrapped,
+        port: Port,
+    }
+
+    // Bug 1: third-party Deserialize wrapping an inner deserializer error keeps the real cause text.
+    let wrapped_type_err =
+        serde_json::from_str::<WrappedModel>(r#"{"payload":"bad","port":1}"#).unwrap_err();
+    assert_eq!(
+        wrapped_type_err.to_string(),
+        "field `payload`: reading byte: invalid type: string \"bad\", expected u8 at line 1 column 16"
+    );
+
+    let wrapped_range_err =
+        serde_json::from_str::<WrappedModel>(r#"{"payload":256,"port":1}"#).unwrap_err();
+    assert_eq!(
+        wrapped_range_err.to_string(),
+        "field `payload`: reading byte: invalid value: integer `256`, expected u8 at line 1 column 14"
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn labeled_adapter_preserves_nested_model_structural_errors() {
+    use serde::{Deserialize, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    // Bug 2: structural Serde errors below two nested models keep no field label.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    struct PlainLeaf {
+        n: u8,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for PlainLeaf {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("PlainLeaf")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for PlainLeaf {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Inner {
+        leaf: PlainLeaf,
+        port: Port,
+    }
+
+    #[derive(Debug, Deserialize, Serialize)]
+    struct PlainWrapper {
+        inner: Inner,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for PlainWrapper {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("PlainWrapper")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            Inner::json_schema(generator)
+        }
+    }
+    impl verin::Value for PlainWrapper {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct Outer {
+        wrapper: PlainWrapper,
+        port: Port,
+    }
+
+    let nested_structural_err = serde_json::from_str::<Outer>(
+        r#"{"wrapper":{"inner":{"leaf":{"n":256},"port":1}},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        nested_structural_err.to_string(),
+        "invalid value: integer `256`, expected u8 at line 1 column 36"
+    );
+
+    let nested_type_err = serde_json::from_str::<Outer>(
+        r#"{"wrapper":{"inner":{"leaf":{"n":"bad"},"port":1}},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        nested_type_err.to_string(),
+        "invalid type: string \"bad\", expected u8 at line 1 column 38"
+    );
+
+    // Domain error below two nested models still composes both field labels.
+    let nested_domain_err = serde_json::from_str::<Outer>(
+        r#"{"wrapper":{"inner":{"leaf":{"n":1},"port":0}},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        nested_domain_err.to_string(),
+        "field `wrapper`: field `port`: BelowMin { value: 0 } at line 1 column 46"
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
+    use serde::{Deserialize, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    enum Kind {
+        A,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    struct TupleAndEnumLeaf {
+        pair: (u8, u8),
+        kind: Kind,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for TupleAndEnumLeaf {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("TupleAndEnumLeaf")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for TupleAndEnumLeaf {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct InnerDetail {
+        leaf: TupleAndEnumLeaf,
+        port: Port,
+    }
+
+    #[derive(Debug, Deserialize, Serialize)]
+    struct DetailWrapper {
+        inner: InnerDetail,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for DetailWrapper {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("DetailWrapper")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            InnerDetail::json_schema(generator)
+        }
+    }
+    impl verin::Value for DetailWrapper {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct OuterDetail {
+        wrapper: DetailWrapper,
+        port: Port,
+    }
+
+    let nested_len_err = serde_json::from_str::<OuterDetail>(
+        r#"{"wrapper":{"inner":{"leaf":{"pair":[1],"kind":"A"},"port":1}},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        nested_len_err.to_string(),
+        "invalid length 1, expected a tuple of size 2 at line 1 column 39"
+    );
+
+    let nested_variant_err = serde_json::from_str::<OuterDetail>(
+        r#"{"wrapper":{"inner":{"leaf":{"pair":[1,2],"kind":"Z"},"port":1}},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        nested_variant_err.to_string(),
+        "unknown variant `Z`, expected `A` at line 1 column 52"
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn labeled_adapter_keeps_first_native_error() {
+    use core::fmt;
+    use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+    use serde::{Deserialize, Deserializer, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[derive(Debug, Serialize)]
+    struct KeepFirstSeq;
+    impl<'de> Deserialize<'de> for KeepFirstSeq {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct KeepFirstSeqVisitor;
+            impl<'de> Visitor<'de> for KeepFirstSeqVisitor {
+                type Value = KeepFirstSeq;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a sequence of bytes")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> Result<KeepFirstSeq, A::Error> {
+                    let Err(first) = seq.next_element::<u8>() else {
+                        return Err(A::Error::custom("first element parsed"));
+                    };
+                    drop(seq.next_element::<u8>());
+                    Err(first)
+                }
+            }
+            d.deserialize_seq(KeepFirstSeqVisitor)
+        }
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for KeepFirstSeq {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("KeepFirstSeq")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            Vec::<u8>::json_schema(generator)
+        }
+    }
+    impl verin::Value for KeepFirstSeq {}
+
+    #[derive(Debug, Serialize)]
+    struct KeepFirstMap;
+    impl<'de> Deserialize<'de> for KeepFirstMap {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct KeepFirstMapVisitor;
+            impl<'de> Visitor<'de> for KeepFirstMapVisitor {
+                type Value = KeepFirstMap;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a map of string to byte")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<KeepFirstMap, A::Error> {
+                    let Err(first) = map.next_entry::<String, u8>() else {
+                        return Err(A::Error::custom("first entry parsed"));
+                    };
+                    drop(map.next_entry::<String, u8>());
+                    Err(first)
+                }
+            }
+            d.deserialize_map(KeepFirstMapVisitor)
+        }
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for KeepFirstMap {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("KeepFirstMap")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for KeepFirstMap {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct KeepFirstSeqModel {
+        payload: KeepFirstSeq,
+        port: Port,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct KeepFirstMapModel {
+        payload: KeepFirstMap,
+        port: Port,
+    }
+
+    let seq_err =
+        serde_json::from_str::<KeepFirstSeqModel>(r#"{"payload":[256,257],"port":1}"#).unwrap_err();
+    assert_eq!(
+        seq_err.to_string(),
+        "invalid value: integer `256`, expected u8 at line 1 column 15"
+    );
+
+    let map_err =
+        serde_json::from_str::<KeepFirstMapModel>(r#"{"payload":{"a":256,"b":257},"port":1}"#)
+            .unwrap_err();
+    assert_eq!(
+        map_err.to_string(),
+        "invalid value: integer `256`, expected u8 at line 1 column 19"
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn labeled_adapter_allows_arbitrary_field_names() {
+    use serde::{Deserialize, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[derive(Debug, Deserialize, Serialize)]
+    struct ProbeNamedField {
+        #[serde(rename = "\0__verin_erased_probe__")]
+        value: u8,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for ProbeNamedField {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("ProbeNamedField")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for ProbeNamedField {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct ProbeNamedFieldModel {
+        payload: ProbeNamedField,
+        port: Port,
+    }
+
+    let field_err =
+        serde_json::from_str::<ProbeNamedFieldModel>(r#"{"payload":{},"port":1}"#).unwrap_err();
+    assert_eq!(
+        field_err.to_string(),
+        "field `payload`: missing field `\0__verin_erased_probe__` at line 1 column 13"
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn recursive_model_deserialization_handles_deep_nesting() {
+    use serde::{Deserialize, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[derive(Debug, Deserialize, Serialize)]
+    struct PlainLink {
+        child: Box<RecPlain>,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for PlainLink {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("PlainLink")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            Port::json_schema(generator)
+        }
+    }
+    impl verin::Value for PlainLink {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct RecPlain {
+        port: Port,
+        link: Option<PlainLink>,
+    }
+
+    // Build a 55-deep chain crossing a third-party `PlainLink` at every level
+    // (110 JSON nesting levels, close to serde_json's default limit of 128).
+    // Flat O(1) adapter depth keeps stack and forwarding linear.
+    const DEPTH: usize = 55;
+    let build_json = |leaf_port: &str| {
+        let mut s = format!(r#"{{"port":{leaf_port},"link":null}}"#);
+        for _ in 0..DEPTH {
+            s = format!(r#"{{"port":1,"link":{{"child":{s}}}}}"#);
+        }
+        s
+    };
+
+    let ok = serde_json::from_str::<RecPlain>(&build_json("7")).unwrap();
+    let mut cur = &ok;
+    let mut depth = 0;
+    while let Some(link) = cur.link() {
+        cur = &link.child;
+        depth += 1;
+    }
+    assert_eq!(depth, DEPTH);
+    assert_eq!(*cur.port().as_inner(), 7);
+
+    // Leaf domain error keeps the nested field labels with exact position.
+    let leaf_domain_json = build_json("0");
+    let leaf_domain_err = serde_json::from_str::<RecPlain>(&leaf_domain_json).unwrap_err();
+    let expected_prefix = "field `link`: ".repeat(DEPTH);
+    let expected_domain_col = DEPTH * r#"{"port":1,"link":{"child":"#.len() + r#"{"port":0"#.len();
+    assert_eq!(
+        leaf_domain_err.to_string(),
+        format!(
+            "{expected_prefix}field `port`: BelowMin {{ value: 0 }} at line 1 column {expected_domain_col}"
+        )
+    );
+
+    // Leaf structural error across 55 nested labeled boundaries stays unprefixed.
+    let leaf_structural_json = build_json("70000");
+    let leaf_structural_err = serde_json::from_str::<RecPlain>(&leaf_structural_json).unwrap_err();
+    let expected_struct_col =
+        DEPTH * r#"{"port":1,"link":{"child":"#.len() + r#"{"port":70000"#.len();
+    assert_eq!(
+        leaf_structural_err.to_string(),
+        format!(
+            "invalid value: integer `70000`, expected u16 at line 1 column {expected_struct_col}"
+        )
+    );
+}

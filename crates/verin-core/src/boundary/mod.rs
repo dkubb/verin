@@ -9,6 +9,8 @@ pub mod decimal;
 #[cfg(feature = "serde")]
 pub(crate) mod field_label;
 pub mod float;
+#[cfg(feature = "serde")]
+pub(crate) mod labeled_de;
 #[cfg(feature = "regex")]
 pub mod pattern;
 #[cfg(feature = "schemars")]

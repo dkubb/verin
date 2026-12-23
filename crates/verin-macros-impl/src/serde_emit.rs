@@ -6,18 +6,6 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Ident, Type};
 
-/// Mark a generated Verin type as owning its inner field path when nested
-/// beneath maps with custom keys.
-#[cfg(feature = "serde")]
-fn emit_map_value_path(name: &Ident) -> TokenStream {
-    quote! {
-        impl ::verin::__private::MapValuePath for #name {
-            type Mode = ::verin::__private::Labeled;
-            type Key = ::verin::__private::Plain;
-        }
-    }
-}
-
 /// Emit `impl verin::WireInjective` and `impl verin::NonNullWire` for a domain
 /// or closed set whose canonical `serde` wire representation is non-null and
 /// injective with respect to equality.
@@ -241,7 +229,6 @@ pub(crate) fn emit_refined_serde_with_generics(
         &dispatch_var,
     ]);
     if generics.params.is_empty() {
-        let map_path = emit_map_value_path(name);
         let wire_elem_guard = require_elem_wire_injective.map(|_| {
             let assert_fn = crate::fresh_hygienic_ident("__verin_assert_wire_elem", &reserved);
             let assert_t = crate::fresh_hygienic_ident("__VerinWireElem", &reserved);
@@ -373,8 +360,6 @@ pub(crate) fn emit_refined_serde_with_generics(
                         }
                     }
 
-                    #map_path
-
                     impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
                         #[inline]
                         fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
@@ -423,7 +408,6 @@ pub(crate) fn emit_refined_serde_with_generics(
     }
     de_generics.params = de_params;
     let (de_impl_generics, _, _) = de_generics.split_for_impl();
-    let path_where = crate::extend_where_clause(base_where, struct_extra_where);
     let mut ser_extra = struct_extra_where.to_vec();
     if let Some(elem_ty) = require_elem_wire_injective {
         ser_extra.push(quote! { #elem_ty: ::verin::WireInjective });
@@ -457,16 +441,6 @@ pub(crate) fn emit_refined_serde_with_generics(
                     ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
                         ::verin::__private::serde::Serialize::serialize(&self.0, #owner)
                     }
-                }
-
-                impl #impl_generics ::verin::__private::CollectionDomain for #self_ref #ty_generics
-                #path_where {}
-
-                impl #impl_generics ::verin::__private::MapValuePath for #self_ref #ty_generics
-                #path_where
-                {
-                    type Mode = ::verin::__private::Labeled;
-                    type Key = ::verin::__private::Plain;
                 }
 
                 impl #de_impl_generics ::verin::__private::DeserializeLabeled<#de_lt> for #self_ref #ty_generics
@@ -541,7 +515,6 @@ pub fn emit_string_serde(
     let raw = crate::fresh_hygienic_ident("__verin_raw", &reserved);
     let label_var = crate::fresh_hygienic_ident("__verin_label", &reserved);
     let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
-    let map_path = emit_map_value_path(name);
     let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
     let effective_cap = if has_normalizers {
         quote! { ::verin::__private::StrCap::with_normalization_slack(#cap_expr) }
@@ -570,8 +543,6 @@ pub fn emit_string_serde(
                         )
                     }
                 }
-
-                #map_path
 
                 impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
                     #[inline]
@@ -644,7 +615,6 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
     let raw = crate::hygienic_ident("__verin_raw");
     let label_var = crate::hygienic_ident("__verin_label");
     let err_var = crate::hygienic_ident("__verin_err");
-    let map_path = emit_map_value_path(name);
     let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
     let wire_impls = emit_wire_injective(name);
     quote! { ::verin::__verin_if_url_serde! {
@@ -665,8 +635,6 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
                     )
                 }
             }
-
-            #map_path
 
             impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
                 #[inline]
@@ -732,7 +700,6 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
     let raw = crate::hygienic_ident("__verin_raw");
     let label_var = crate::hygienic_ident("__verin_label");
     let err_var = crate::hygienic_ident("__verin_err");
-    let map_path = emit_map_value_path(name);
     let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
     let wire_impls = emit_wire_injective(name);
     quote! {
@@ -753,8 +720,6 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
                     )
                 }
             }
-
-            #map_path
 
             impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
                 #[inline]
@@ -1019,7 +984,6 @@ pub fn emit_model_serde(
         &model_var,
     ];
     mask_refs.extend(local_idents.iter());
-    let map_path = emit_map_value_path(name);
     let masks = crate::emit_local_masks(&mask_refs);
 
     let serde_impls = quote! {
@@ -1051,8 +1015,6 @@ pub fn emit_model_serde(
                         }
                     }
                 }
-
-                #map_path
 
                 impl<'de> ::verin::__private::DeserializeLabeled<'de> for #name {
                     fn deserialize_labeled<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
@@ -1488,7 +1450,6 @@ mod tests {
                 assert!(rendered.contains("Deserialize < 'de > for Percent"));
                 assert!(generic.contains("Serialize for Percent < T >"));
                 assert!(generic.contains("Deserialize < '__verin_de > for Percent < T >"));
-                assert!(generic.contains("MapValuePath for Percent < T >"));
                 // `Serialize`, `DeserializeLabeled`, and `Deserialize` all require `WireInjective` (L13).
                 assert_eq!(generic.matches("T : :: verin :: WireInjective").count(), 3);
                 assert!(concrete_wire.contains("WireInjective"));

@@ -27,6 +27,26 @@ All notable changes to `verin` are documented in this file.
     for v1/v3/v4/v5/v6/v7/v8, `MatchesRegex`, `NormalizeNfc`/`IsNfc`).
 - DoS-capped streaming `serde` integration with mandatory `CapPolicy` and
     strict `#[verin::model]` deserialization.
+- General `LabeledDeserializer` propagation inside `#[verin::model]` so field
+    labels survive arbitrary nested maps, containers, and third-party
+    `Deserialize` types with linear stack and forwarding depth, without
+    altering native Serde syntax, EOF, streaming leaf position, or structural
+    (`invalid_type`, `invalid_value`, `invalid_length`, `unknown_variant`)
+    error categories. Note: custom errors (`D::Error::custom`) and struct field
+    errors (`missing_field`, `duplicate_field`, `unknown_field`) returned by
+    plain third-party `Deserialize` fields inside `#[verin::model]` now also
+    carry the enclosing field-label prefix (`field` + field name) for formats
+    whose `de::Error::custom` retains message text (or applies
+    `str::escape_default`). When a format rewrites `custom()` text in some
+    other way, the underlying format's error comes back unchanged and without a
+    label (and if that error includes its own rendering of the internal tag,
+    such as NUL written as `\0`, that rendering can reach the user); tag-like
+    text placed immediately before a real tag (`\0__verin_c1` right before
+    `\0__verin_c0\0`) can also be misread as tag 1 using tag 0's opening NUL as
+    its closing NUL (returning the format error unchanged if slot 1 is empty, or
+    the wrong seed error if both slots are full). With `#[serde(flatten)]` or
+    `#[serde(untagged)]`, Serde buffers input so leaf columns are not preserved
+    and an untagged enum's final custom error carries the field label.
 - Self-hosted `Schema` algebra, 128-bit ASCII `CharSet`, `schemars 1.2`
     OpenAPI export, and constructive `proptest` / `verin::testing`.
 - Optional Verus formal verification (`verin-core` proofs, `verin::verus!`,

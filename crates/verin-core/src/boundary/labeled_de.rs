@@ -1,0 +1,2669 @@
+//! General [`serde::Deserializer`] adapter that carries an enclosing
+//! [`FieldLabel`] through arbitrary container nesting and third-party
+//! [`serde::Deserialize`] types without polymorphic recursion or altering
+//! native Serde syntax, EOF, or structural type-error categories.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::any::type_name;
+use core::fmt::{self, Debug, Display, Formatter, Write as _};
+
+use serde::de::value::Error as Native;
+use serde::de::{
+    self, Deserialize, DeserializeSeed, Deserializer, EnumAccess, Error as _, Expected, MapAccess,
+    SeqAccess, Unexpected, VariantAccess, Visitor,
+};
+
+use crate::boundary::field_label::FieldLabel;
+
+const ERASED_PROBE_TAG: &str = "\0__verin_erased_tag__";
+
+/// Private zero-sized probe passed through [`de::Error::custom`] so nested
+/// labeled deserializers detect [`ErasedError`] without reserving any field
+/// name or using global mutable state.
+struct ErasedProbe;
+
+impl Display for ErasedProbe {
+    fn fmt(&self, _f: &mut Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+struct PrefixBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+    overflowed: bool,
+}
+
+impl<const N: usize> PrefixBuf<N> {
+    const fn new() -> Self {
+        Self { buf: [0; N], len: 0, overflowed: false }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl<const N: usize> fmt::Write for PrefixBuf<N> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let avail = N - self.len;
+        let bytes = s.as_bytes();
+        if bytes.len() > avail {
+            self.buf[self.len..].copy_from_slice(&bytes[..avail]);
+            self.len = N;
+            self.overflowed = true;
+            return Err(fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+// `serde::Deserializer<'de>` places no `'static` bound on `D` or `D::Error`,
+// so `core::any::Any` downcasting is unavailable under `#![no_std]` and
+// `#![forbid(unsafe_code)]`. Flattening nested `deserialize_with_label` calls
+// therefore identifies `ErasedError` via `type_name::<E>()` confirmed by
+// `E::custom(ErasedProbe)`, and distinguishes `ErasedError::Custom` from
+// `Stored`/`Native` by its derived `Debug` prefix `"Custom("`.
+fn has_erased_probe(err: &impl Display) -> bool {
+    let mut buf = PrefixBuf::<24>::new();
+    let _ = write!(buf, "{err}");
+    !buf.overflowed && buf.as_bytes() == ERASED_PROBE_TAG.as_bytes()
+}
+
+fn is_custom_erased(err: &impl Debug) -> bool {
+    let mut buf = PrefixBuf::<8>::new();
+    let _ = write!(buf, "{err:?}");
+    buf.as_bytes().starts_with(b"Custom(")
+}
+
+fn make_custom_erased(type_id: &'static str, msg: &dyn Display) -> ErasedError {
+    if type_id == type_name::<ErasedProbe>() {
+        ErasedError::Native(NativeError::Internal(ERASED_PROBE_TAG))
+    } else {
+        ErasedError::Custom(format!("{msg}"))
+    }
+}
+
+fn probe_erased<E: de::Error>() -> bool {
+    has_erased_probe(&E::custom(ErasedProbe))
+}
+
+fn is_erased_error_by_name(name: &'static str, probe: fn() -> bool) -> bool {
+    name == type_name::<ErasedError>() && probe()
+}
+
+#[inline]
+fn is_erased_error<E: de::Error>() -> bool {
+    is_erased_error_by_name(type_name::<E>(), probe_erased::<E>)
+}
+
+trait LabelRunner {
+    fn run_flat(&mut self);
+    fn run_wrapped(&mut self);
+}
+
+fn dispatch_labeled(already_erased: bool, runner: &mut dyn LabelRunner) {
+    if already_erased {
+        runner.run_flat();
+    } else {
+        runner.run_wrapped();
+    }
+}
+
+#[inline]
+fn take_runner_output<T, E: de::Error>(out: Option<Result<T, E>>) -> Result<T, E> {
+    match out {
+        Some(res) => res,
+        None => Err(E::custom("labeled deserializer did not run")),
+    }
+}
+
+struct LabeledRun<'a, 'de, T, D: Deserializer<'de>> {
+    de: Option<D>,
+    label: FieldLabel<'a>,
+    out: Option<Result<T, D::Error>>,
+}
+
+impl<'de, T: Deserialize<'de>, D: Deserializer<'de>> LabelRunner for LabeledRun<'_, 'de, T, D> {
+    fn run_flat(&mut self) {
+        if let Some(deserializer) = self.de.take() {
+            let label = self.label;
+            self.out =
+                Some(T::deserialize(deserializer).map_err(|err| {
+                    if is_custom_erased(&err) { label.format_err(err) } else { err }
+                }));
+        }
+    }
+
+    fn run_wrapped(&mut self) {
+        if let Some(deserializer) = self.de.take() {
+            let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+            let res = T::deserialize(LabeledDeserializer { inner: &mut slot });
+            self.out = Some(slot.finish_result(res, self.label));
+        }
+    }
+}
+
+/// Deserialize `T` while carrying `label` into any nested Verin validation,
+/// ingress-cap, or model field error at arbitrary container depth.
+///
+/// Only the outermost labeled boundary wraps the underlying [`Deserializer`] in
+/// a [`LabeledDeserializer`]; nested labeled calls already running over an
+/// [`ErasedError`] deserializer deserialize directly without adding another
+/// adapter frame, keeping both stack depth and forwarding work linear in the
+/// nesting depth.
+#[inline]
+pub(crate) fn deserialize_with_label<'de, T, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+) -> Result<T, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    match label {
+        FieldLabel::None => T::deserialize(deserializer),
+        FieldLabel::Single(_) | FieldLabel::Nested(_, _) => {
+            let mut runner = LabeledRun { de: Some(deserializer), label, out: None };
+            dispatch_labeled(is_erased_error::<D::Error>(), &mut runner);
+            take_runner_output(runner.out)
+        }
+    }
+}
+
+/// Borrowed [`Expected`] adapter carrying a formatted expectation across the
+/// type-erased [`Deserializer`] boundary without turning structural errors into
+/// [`de::Error::custom`].
+struct StrExpected<'a>(&'a str);
+
+impl Expected for StrExpected<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Owned counterpart of [`serde::de::Unexpected`] so structural Serde errors
+/// (`invalid_type`, `invalid_value`) propagate through nested labeled adapters
+/// via the exact [`de::Error`] constructors instead of falling back to
+/// [`de::Error::custom`].
+#[derive(Debug)]
+enum OwnedUnexpected {
+    Bool(bool),
+    Unsigned(u64),
+    Signed(i64),
+    Float(f64),
+    Char(char),
+    Str(String),
+    Bytes(Vec<u8>),
+    Unit,
+    Option,
+    NewtypeStruct,
+    Seq,
+    Map,
+    Enum,
+    UnitVariant,
+    NewtypeVariant,
+    TupleVariant,
+    StructVariant,
+    Other(String),
+}
+
+impl OwnedUnexpected {
+    fn from_borrowed(unexp: Unexpected<'_>) -> Self {
+        match unexp {
+            Unexpected::Bool(v) => Self::Bool(v),
+            Unexpected::Unsigned(v) => Self::Unsigned(v),
+            Unexpected::Signed(v) => Self::Signed(v),
+            Unexpected::Float(v) => Self::Float(v),
+            Unexpected::Char(v) => Self::Char(v),
+            Unexpected::Str(v) => Self::Str(String::from(v)),
+            Unexpected::Bytes(v) => Self::Bytes(v.to_vec()),
+            Unexpected::Unit => Self::Unit,
+            Unexpected::Option => Self::Option,
+            Unexpected::NewtypeStruct => Self::NewtypeStruct,
+            Unexpected::Seq => Self::Seq,
+            Unexpected::Map => Self::Map,
+            Unexpected::Enum => Self::Enum,
+            Unexpected::UnitVariant => Self::UnitVariant,
+            Unexpected::NewtypeVariant => Self::NewtypeVariant,
+            Unexpected::TupleVariant => Self::TupleVariant,
+            Unexpected::StructVariant => Self::StructVariant,
+            Unexpected::Other(v) => Self::Other(String::from(v)),
+        }
+    }
+
+    fn as_borrowed(&self) -> Unexpected<'_> {
+        match self {
+            Self::Bool(v) => Unexpected::Bool(*v),
+            Self::Unsigned(v) => Unexpected::Unsigned(*v),
+            Self::Signed(v) => Unexpected::Signed(*v),
+            Self::Float(v) => Unexpected::Float(*v),
+            Self::Char(v) => Unexpected::Char(*v),
+            Self::Str(v) => Unexpected::Str(v),
+            Self::Bytes(v) => Unexpected::Bytes(v),
+            Self::Unit => Unexpected::Unit,
+            Self::Option => Unexpected::Option,
+            Self::NewtypeStruct => Unexpected::NewtypeStruct,
+            Self::Seq => Unexpected::Seq,
+            Self::Map => Unexpected::Map,
+            Self::Enum => Unexpected::Enum,
+            Self::UnitVariant => Unexpected::UnitVariant,
+            Self::NewtypeVariant => Unexpected::NewtypeVariant,
+            Self::TupleVariant => Unexpected::TupleVariant,
+            Self::StructVariant => Unexpected::StructVariant,
+            Self::Other(v) => Unexpected::Other(v),
+        }
+    }
+}
+
+/// Structural Serde errors that must never receive a field-label prefix, even
+/// when crossing multiple nested labeled boundaries.
+#[derive(Debug)]
+enum NativeError {
+    InvalidType(OwnedUnexpected, String),
+    InvalidValue(OwnedUnexpected, String),
+    InvalidLength(usize, String),
+    UnknownVariant(String, &'static [&'static str]),
+    Internal(&'static str),
+}
+
+impl NativeError {
+    #[inline]
+    fn into_error<E: de::Error>(self) -> E {
+        match self {
+            Self::InvalidType(unexp, exp) => {
+                E::invalid_type(unexp.as_borrowed(), &StrExpected(&exp))
+            }
+            Self::InvalidValue(unexp, exp) => {
+                E::invalid_value(unexp.as_borrowed(), &StrExpected(&exp))
+            }
+            Self::InvalidLength(len, exp) => E::invalid_length(len, &StrExpected(&exp)),
+            Self::UnknownVariant(variant, expected) => E::unknown_variant(&variant, expected),
+            Self::Internal(msg) => E::custom(msg),
+        }
+    }
+}
+
+impl Display for NativeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidType(unexp, exp) => {
+                Display::fmt(&Native::invalid_type(unexp.as_borrowed(), &StrExpected(exp)), f)
+            }
+            Self::InvalidValue(unexp, exp) => {
+                Display::fmt(&Native::invalid_value(unexp.as_borrowed(), &StrExpected(exp)), f)
+            }
+            Self::InvalidLength(len, exp) => {
+                Display::fmt(&Native::invalid_length(*len, &StrExpected(exp)), f)
+            }
+            Self::UnknownVariant(variant, expected) => {
+                Display::fmt(&Native::unknown_variant(variant, expected), f)
+            }
+            Self::Internal(msg) => f.write_str(msg),
+        }
+    }
+}
+
+/// Internal error carrier crossing the type-erased [`Deserializer`] boundary.
+///
+/// Native errors from the underlying [`Deserializer`] are stored verbatim in
+/// the enclosing slot while carrying their formatted cause text (`Stored`) so
+/// syntax, EOF, I/O, and position metadata propagate untouched and third-party
+/// wrappers formatting `{err}` still see the real cause. Structural Serde
+/// errors (`Native`) keep their typed constructor and no field prefix across
+/// any number of nested adapters, while domain, ingress-cap, and model-field
+/// errors (`Custom`) receive the enclosing [`FieldLabel`] at the nearest
+/// boundary.
+#[derive(Debug)]
+enum ErasedError {
+    Stored { idx: usize, msg: String },
+    Native(NativeError),
+    Custom(String),
+}
+
+#[inline]
+fn take_stored<E: de::Error>(errs: &mut [Option<E>], idx: usize, msg: String) -> E {
+    match errs.get_mut(idx).and_then(Option::take) {
+        Some(err) => err,
+        None => E::custom(msg),
+    }
+}
+
+impl ErasedError {
+    #[inline]
+    fn into_error<E: de::Error>(self, errs: &mut [Option<E>], label: FieldLabel<'_>) -> E {
+        match self {
+            Self::Stored { idx, msg } => take_stored(errs, idx, msg),
+            Self::Native(native) => native.into_error(),
+            Self::Custom(msg) => label.format_err(msg),
+        }
+    }
+}
+
+impl Display for ErasedError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stored { msg, .. } | Self::Custom(msg) => f.write_str(msg),
+            Self::Native(native) => Display::fmt(native, f),
+        }
+    }
+}
+
+impl core::error::Error for ErasedError {}
+
+impl de::Error for ErasedError {
+    fn custom<T: Display>(msg: T) -> Self {
+        make_custom_erased(type_name::<T>(), &msg)
+    }
+
+    fn invalid_type(unexp: Unexpected<'_>, exp: &dyn Expected) -> Self {
+        Self::Native(NativeError::InvalidType(
+            OwnedUnexpected::from_borrowed(unexp),
+            format!("{exp}"),
+        ))
+    }
+
+    fn invalid_value(unexp: Unexpected<'_>, exp: &dyn Expected) -> Self {
+        Self::Native(NativeError::InvalidValue(
+            OwnedUnexpected::from_borrowed(unexp),
+            format!("{exp}"),
+        ))
+    }
+
+    fn invalid_length(len: usize, exp: &dyn Expected) -> Self {
+        Self::Native(NativeError::InvalidLength(len, format!("{exp}")))
+    }
+
+    fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
+        Self::Native(NativeError::UnknownVariant(String::from(variant), expected))
+    }
+
+    fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
+        Self::Custom(format!("{}", Native::unknown_field(field, expected)))
+    }
+
+    fn missing_field(field: &'static str) -> Self {
+        Self::Custom(format!("{}", Native::missing_field(field)))
+    }
+
+    fn duplicate_field(field: &'static str) -> Self {
+        Self::Custom(format!("{}", Native::duplicate_field(field)))
+    }
+}
+
+#[inline]
+fn take_slot<T>(slot: &mut Option<T>, msg: &'static str) -> Result<T, ErasedError> {
+    match slot.take() {
+        Some(value) => Ok(value),
+        None => Err(ErasedError::Native(NativeError::Internal(msg))),
+    }
+}
+
+#[inline]
+fn take_pair<K, V>(kslot: &mut Option<K>, vslot: &mut Option<V>) -> Result<(K, V), ErasedError> {
+    match (kslot.take(), vslot.take()) {
+        (Some(k), Some(v)) => Ok((k, v)),
+        _ => Err(ErasedError::Native(NativeError::Internal("map entry missing"))),
+    }
+}
+
+#[inline]
+fn store_and_erase<E: Display>(err: E, errs: &mut Vec<Option<E>>) -> ErasedError {
+    let msg = format!("{err}");
+    let idx = errs.len();
+    errs.push(Some(err));
+    ErasedError::Stored { idx, msg }
+}
+
+// Custom seed errors cross an underlying `Deserializer` / `MapAccess` via a
+// private tagged sentinel (`\0__verin_c0\0` or `\0__verin_c1\0`) because
+// `serde::de::Error` has no `'static` bound, no `PartialEq`, and no typed
+// payload slot. `CustomTagFinder` recovers both the verbatim tag and its
+// `str::escape_default` form (`\u{0}__verin_c{0|1}\u{0}`) so labels and seed
+// error identity survive for formats whose `de::Error::custom` retains message
+// text (or applies `escape_default`). When a format rewrites `custom()` text
+// in some other way, the underlying format's error comes back unchanged and
+// without a label, and if that error includes its own rendering of the tag
+// (for example NUL written as `\0`), that rendering can reach the user.
+// Tag-like text immediately before a real tag (such as `\0__verin_c1` right
+// before `\0__verin_c0\0`) can also be misread as tag 1 using tag 0's opening
+// NUL as its closing NUL (returning the format error unchanged if slot 1 is
+// empty, or the wrong seed error if both slots are full).
+const TAG_PRIMARY: u8 = b'0';
+const TAG_SECONDARY: u8 = b'1';
+
+struct CustomTag(u8);
+
+impl Display for CustomTag {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0 == TAG_PRIMARY { "\0__verin_c0\0" } else { "\0__verin_c1\0" })
+    }
+}
+
+struct TagMatcher {
+    prefix: &'static [u8],
+    suffix: &'static [u8],
+    prefix_matched: usize,
+    tag: Option<u8>,
+    suffix_matched: usize,
+    found: Option<u8>,
+}
+
+impl TagMatcher {
+    const fn new(prefix: &'static [u8], suffix: &'static [u8]) -> Self {
+        Self { prefix, suffix, prefix_matched: 0, tag: None, suffix_matched: 0, found: None }
+    }
+
+    fn push(&mut self, byte: u8) {
+        if let Some(tag) = self.tag {
+            if byte == self.suffix[self.suffix_matched] {
+                self.suffix_matched += 1;
+                if self.suffix_matched == self.suffix.len() {
+                    self.found = Some(tag);
+                }
+            } else {
+                self.tag = None;
+                self.suffix_matched = 0;
+                self.prefix_matched = usize::from(byte == self.prefix[0]);
+            }
+        } else if self.prefix_matched == self.prefix.len() {
+            if matches!(byte, TAG_PRIMARY | TAG_SECONDARY) {
+                self.tag = Some(byte);
+            } else {
+                self.prefix_matched = usize::from(byte == self.prefix[0]);
+            }
+        } else if byte == self.prefix[self.prefix_matched] {
+            self.prefix_matched += 1;
+        } else {
+            self.prefix_matched = usize::from(byte == self.prefix[0]);
+        }
+    }
+}
+
+struct CustomTagFinder {
+    raw: TagMatcher,
+    escaped: TagMatcher,
+}
+
+impl fmt::Write for CustomTagFinder {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if self.raw.found.is_some() || self.escaped.found.is_some() {
+            return Ok(());
+        }
+        for &byte in s.as_bytes() {
+            self.raw.push(byte);
+            self.escaped.push(byte);
+            if self.raw.found.is_some() || self.escaped.found.is_some() {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn find_custom_tag(err: &dyn Display) -> Option<u8> {
+    let mut finder = CustomTagFinder {
+        raw: TagMatcher::new(b"\0__verin_c", b"\0"),
+        escaped: TagMatcher::new(b"\\u{0}__verin_c", b"\\u{0}"),
+    };
+    let _ = write!(finder, "{err}");
+    finder.raw.found.or(finder.escaped.found)
+}
+
+fn take_tagged_custom(
+    err: &dyn Display,
+    first: &mut Option<ErasedError>,
+    second: &mut Option<ErasedError>,
+) -> Option<ErasedError> {
+    if first.is_none() && second.is_none() {
+        return None;
+    }
+    match find_custom_tag(err) {
+        Some(TAG_PRIMARY) => first.take(),
+        Some(TAG_SECONDARY) => second.take(),
+        _ => None,
+    }
+}
+
+#[inline]
+fn finish_inner<E: de::Error>(
+    res: Result<(), ErasedError>,
+    errs: &mut [Option<E>],
+    out_erased: &mut Option<ErasedError>,
+    tag: u8,
+) -> Result<(), E> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(ErasedError::Stored { idx, msg }) => Err(take_stored(errs, idx, msg)),
+        Err(ErasedError::Native(native)) => Err(native.into_error()),
+        Err(custom @ ErasedError::Custom(_)) => {
+            *out_erased = Some(custom);
+            Err(E::custom(CustomTag(tag)))
+        }
+    }
+}
+
+#[inline]
+fn finish_erased<T, E: Display>(
+    res: Result<T, E>,
+    errs: &mut Vec<Option<E>>,
+    mut first: Option<ErasedError>,
+    mut second: Option<ErasedError>,
+) -> Result<T, ErasedError> {
+    match res {
+        Ok(value) => Ok(value),
+        Err(err) => match take_tagged_custom(&err, &mut first, &mut second) {
+            Some(inner) => Err(inner),
+            None => Err(store_and_erase(err, errs)),
+        },
+    }
+}
+
+enum DeReq {
+    Any,
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    F32,
+    F64,
+    Char,
+    Str,
+    String,
+    Bytes,
+    ByteBuf,
+    Option,
+    Unit,
+    UnitStruct(&'static str),
+    NewtypeStruct(&'static str),
+    Seq,
+    Tuple(usize),
+    TupleStruct(&'static str, usize),
+    Map,
+    Struct(&'static str, &'static [&'static str]),
+    Enum(&'static str, &'static [&'static str]),
+    Identifier,
+    IgnoredAny,
+}
+
+enum VisitVal<'a, 'de> {
+    Bool(bool),
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    I128(i128),
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+    U128(u128),
+    F32(f32),
+    F64(f64),
+    Char(char),
+    Str(&'a str),
+    BorrowedStr(&'de str),
+    String(String),
+    Bytes(&'a [u8]),
+    BorrowedBytes(&'de [u8]),
+    ByteBuf(Vec<u8>),
+    None,
+    Some(&'a mut dyn ErasedDe<'de>),
+    Unit,
+    NewtypeStruct(&'a mut dyn ErasedDe<'de>),
+    Seq(&'a mut dyn ErasedSeq<'de>),
+    Map(&'a mut dyn ErasedMap<'de>),
+    Enum(&'a mut dyn ErasedEnum<'de>),
+}
+
+enum VariantReq<'a, 'de> {
+    Unit,
+    Newtype(&'a mut dyn ErasedSeed<'de>),
+    Tuple(usize, &'a mut dyn ErasedVisitor<'de>),
+    Struct(&'static [&'static str], &'a mut dyn ErasedVisitor<'de>),
+}
+
+trait ErasedDe<'de> {
+    fn run(&mut self, req: DeReq, visitor: &mut dyn ErasedVisitor<'de>) -> Result<(), ErasedError>;
+    fn is_human_readable(&self) -> bool;
+}
+
+trait ErasedVisitor<'de> {
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result;
+    fn visit(&mut self, val: VisitVal<'_, 'de>) -> Result<(), ErasedError>;
+}
+
+trait ErasedSeed<'de> {
+    fn run(&mut self, de: &mut dyn ErasedDe<'de>) -> Result<(), ErasedError>;
+}
+
+trait ErasedSeq<'de> {
+    fn next_element(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<bool, ErasedError>;
+    fn size_hint(&self) -> Option<usize>;
+}
+
+trait ErasedMap<'de> {
+    fn next_key(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<bool, ErasedError>;
+    fn next_value(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<(), ErasedError>;
+    fn next_entry(
+        &mut self,
+        kseed: &mut dyn ErasedSeed<'de>,
+        vseed: &mut dyn ErasedSeed<'de>,
+    ) -> Result<bool, ErasedError>;
+    fn size_hint(&self) -> Option<usize>;
+}
+
+trait ErasedVariant<'de> {
+    fn run_variant(&mut self, req: VariantReq<'_, 'de>) -> Result<(), ErasedError>;
+}
+
+trait ErasedEnum<'de>: ErasedVariant<'de> {
+    fn variant_seed(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<(), ErasedError>;
+}
+
+struct DeSlot<'de, D: Deserializer<'de>> {
+    de: Option<D>,
+    errs: Vec<Option<D::Error>>,
+}
+
+impl<'de, D: Deserializer<'de>> DeSlot<'de, D> {
+    #[inline]
+    fn finish_result<T>(
+        &mut self,
+        res: Result<T, ErasedError>,
+        label: FieldLabel<'_>,
+    ) -> Result<T, D::Error> {
+        match res {
+            Ok(value) => Ok(value),
+            Err(err) => Err(err.into_error(&mut self.errs, label)),
+        }
+    }
+}
+
+impl<'de, D: Deserializer<'de>> ErasedDe<'de> for DeSlot<'de, D> {
+    fn run(&mut self, req: DeReq, visitor: &mut dyn ErasedVisitor<'de>) -> Result<(), ErasedError> {
+        let Some(de) = self.de.take() else {
+            return Err(ErasedError::Native(NativeError::Internal(
+                "deserializer already consumed",
+            )));
+        };
+        let mut erased = None;
+        let adapter = VisitorAdapter { visitor, erased: &mut erased };
+        let res = match req {
+            DeReq::Any => de.deserialize_any(adapter),
+            DeReq::Bool => de.deserialize_bool(adapter),
+            DeReq::I8 => de.deserialize_i8(adapter),
+            DeReq::I16 => de.deserialize_i16(adapter),
+            DeReq::I32 => de.deserialize_i32(adapter),
+            DeReq::I64 => de.deserialize_i64(adapter),
+            DeReq::I128 => de.deserialize_i128(adapter),
+            DeReq::U8 => de.deserialize_u8(adapter),
+            DeReq::U16 => de.deserialize_u16(adapter),
+            DeReq::U32 => de.deserialize_u32(adapter),
+            DeReq::U64 => de.deserialize_u64(adapter),
+            DeReq::U128 => de.deserialize_u128(adapter),
+            DeReq::F32 => de.deserialize_f32(adapter),
+            DeReq::F64 => de.deserialize_f64(adapter),
+            DeReq::Char => de.deserialize_char(adapter),
+            DeReq::Str => de.deserialize_str(adapter),
+            DeReq::String => de.deserialize_string(adapter),
+            DeReq::Bytes => de.deserialize_bytes(adapter),
+            DeReq::ByteBuf => de.deserialize_byte_buf(adapter),
+            DeReq::Option => de.deserialize_option(adapter),
+            DeReq::Unit => de.deserialize_unit(adapter),
+            DeReq::UnitStruct(name) => de.deserialize_unit_struct(name, adapter),
+            DeReq::NewtypeStruct(name) => de.deserialize_newtype_struct(name, adapter),
+            DeReq::Seq => de.deserialize_seq(adapter),
+            DeReq::Tuple(len) => de.deserialize_tuple(len, adapter),
+            DeReq::TupleStruct(name, len) => de.deserialize_tuple_struct(name, len, adapter),
+            DeReq::Map => de.deserialize_map(adapter),
+            DeReq::Struct(name, fields) => de.deserialize_struct(name, fields, adapter),
+            DeReq::Enum(name, variants) => de.deserialize_enum(name, variants, adapter),
+            DeReq::Identifier => de.deserialize_identifier(adapter),
+            DeReq::IgnoredAny => de.deserialize_ignored_any(adapter),
+        };
+        finish_erased(res, &mut self.errs, erased, None)
+    }
+
+    fn is_human_readable(&self) -> bool {
+        match &self.de {
+            Some(de) => de.is_human_readable(),
+            None => true,
+        }
+    }
+}
+
+struct VisitorSlot<'de, V: Visitor<'de>> {
+    visitor: Option<V>,
+    out: Option<V::Value>,
+}
+
+impl<'de, V: Visitor<'de>> ErasedVisitor<'de> for VisitorSlot<'de, V> {
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match &self.visitor {
+            Some(visitor) => visitor.expecting(f),
+            None => f.write_str("consumed visitor"),
+        }
+    }
+
+    fn visit(&mut self, val: VisitVal<'_, 'de>) -> Result<(), ErasedError> {
+        let Some(visitor) = self.visitor.take() else {
+            return Err(ErasedError::Native(NativeError::Internal("visitor already consumed")));
+        };
+        let out = match val {
+            VisitVal::Bool(v) => visitor.visit_bool(v),
+            VisitVal::I8(v) => visitor.visit_i8(v),
+            VisitVal::I16(v) => visitor.visit_i16(v),
+            VisitVal::I32(v) => visitor.visit_i32(v),
+            VisitVal::I64(v) => visitor.visit_i64(v),
+            VisitVal::I128(v) => visitor.visit_i128(v),
+            VisitVal::U8(v) => visitor.visit_u8(v),
+            VisitVal::U16(v) => visitor.visit_u16(v),
+            VisitVal::U32(v) => visitor.visit_u32(v),
+            VisitVal::U64(v) => visitor.visit_u64(v),
+            VisitVal::U128(v) => visitor.visit_u128(v),
+            VisitVal::F32(v) => visitor.visit_f32(v),
+            VisitVal::F64(v) => visitor.visit_f64(v),
+            VisitVal::Char(v) => visitor.visit_char(v),
+            VisitVal::Str(v) => visitor.visit_str(v),
+            VisitVal::BorrowedStr(v) => visitor.visit_borrowed_str(v),
+            VisitVal::String(v) => visitor.visit_string(v),
+            VisitVal::Bytes(v) => visitor.visit_bytes(v),
+            VisitVal::BorrowedBytes(v) => visitor.visit_borrowed_bytes(v),
+            VisitVal::ByteBuf(v) => visitor.visit_byte_buf(v),
+            VisitVal::None => visitor.visit_none(),
+            VisitVal::Some(de) => visitor.visit_some(LabeledDeserializer { inner: de }),
+            VisitVal::Unit => visitor.visit_unit(),
+            VisitVal::NewtypeStruct(de) => {
+                visitor.visit_newtype_struct(LabeledDeserializer { inner: de })
+            }
+            VisitVal::Seq(seq) => visitor.visit_seq(LabeledSeqAccess { inner: seq }),
+            VisitVal::Map(map) => visitor.visit_map(LabeledMapAccess { inner: map }),
+            VisitVal::Enum(data) => visitor.visit_enum(LabeledEnumAccess { inner: data }),
+        };
+        match out {
+            Ok(value) => {
+                self.out = Some(value);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+struct SeedSlot<'de, S: DeserializeSeed<'de>> {
+    seed: Option<S>,
+    out: Option<S::Value>,
+}
+
+impl<'de, S: DeserializeSeed<'de>> ErasedSeed<'de> for SeedSlot<'de, S> {
+    fn run(&mut self, de: &mut dyn ErasedDe<'de>) -> Result<(), ErasedError> {
+        let Some(seed) = self.seed.take() else {
+            return Err(ErasedError::Native(NativeError::Internal("seed already consumed")));
+        };
+        match seed.deserialize(LabeledDeserializer { inner: de }) {
+            Ok(value) => {
+                self.out = Some(value);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+struct SeedAdapter<'a, 'de> {
+    seed: &'a mut dyn ErasedSeed<'de>,
+    erased: &'a mut Option<ErasedError>,
+    tag: u8,
+}
+
+impl<'de> DeserializeSeed<'de> for SeedAdapter<'_, 'de> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+        let res = self.seed.run(&mut slot);
+        finish_inner(res, &mut slot.errs, self.erased, self.tag)
+    }
+}
+
+struct VisitorAdapter<'a, 'de> {
+    visitor: &'a mut dyn ErasedVisitor<'de>,
+    erased: &'a mut Option<ErasedError>,
+}
+
+impl<'de> VisitorAdapter<'_, 'de> {
+    #[inline]
+    fn finish_direct<E: de::Error>(self, val: VisitVal<'_, 'de>) -> Result<(), E> {
+        finish_inner(self.visitor.visit(val), &mut [], self.erased, TAG_PRIMARY)
+    }
+}
+
+macro_rules! forward_adapter_visit {
+    ($($method:ident($ty:ty) => $variant:ident),* $(,)?) => {
+        $(
+            #[inline]
+            fn $method<E: de::Error>(self, v: $ty) -> Result<(), E> {
+                self.finish_direct(VisitVal::$variant(v))
+            }
+        )*
+    };
+}
+
+impl<'de> Visitor<'de> for VisitorAdapter<'_, 'de> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.visitor.expecting(f)
+    }
+
+    forward_adapter_visit!(
+        visit_bool(bool) => Bool,
+        visit_i8(i8) => I8,
+        visit_i16(i16) => I16,
+        visit_i32(i32) => I32,
+        visit_i64(i64) => I64,
+        visit_i128(i128) => I128,
+        visit_u8(u8) => U8,
+        visit_u16(u16) => U16,
+        visit_u32(u32) => U32,
+        visit_u64(u64) => U64,
+        visit_u128(u128) => U128,
+        visit_f32(f32) => F32,
+        visit_f64(f64) => F64,
+        visit_char(char) => Char,
+        visit_str(&str) => Str,
+        visit_borrowed_str(&'de str) => BorrowedStr,
+        visit_string(String) => String,
+        visit_bytes(&[u8]) => Bytes,
+        visit_borrowed_bytes(&'de [u8]) => BorrowedBytes,
+        visit_byte_buf(Vec<u8>) => ByteBuf,
+    );
+
+    #[inline]
+    fn visit_none<E: de::Error>(self) -> Result<(), E> {
+        self.finish_direct(VisitVal::None)
+    }
+
+    #[inline]
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+        let res = self.visitor.visit(VisitVal::Some(&mut slot));
+        finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
+    }
+
+    #[inline]
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        self.finish_direct(VisitVal::Unit)
+    }
+
+    #[inline]
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+        let res = self.visitor.visit(VisitVal::NewtypeStruct(&mut slot));
+        finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
+    }
+
+    #[inline]
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> {
+        let mut slot = SeqSlot { seq, errs: Vec::new() };
+        let res = self.visitor.visit(VisitVal::Seq(&mut slot));
+        finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
+    }
+
+    #[inline]
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> {
+        let mut slot = MapSlot { map, errs: Vec::new() };
+        let res = self.visitor.visit(VisitVal::Map(&mut slot));
+        finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
+    }
+
+    #[inline]
+    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<(), A::Error> {
+        let mut slot = EnumSlot { access: Some(data), variant: None, errs: Vec::new() };
+        let res = self.visitor.visit(VisitVal::Enum(&mut slot));
+        finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
+    }
+}
+
+struct SeqSlot<'de, A: SeqAccess<'de>> {
+    seq: A,
+    errs: Vec<Option<A::Error>>,
+}
+
+impl<'de, A: SeqAccess<'de>> ErasedSeq<'de> for SeqSlot<'de, A> {
+    fn next_element(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<bool, ErasedError> {
+        let mut erased = None;
+        let res =
+            self.seq.next_element_seed(SeedAdapter { seed, erased: &mut erased, tag: TAG_PRIMARY });
+        finish_erased(res, &mut self.errs, erased, None).map(|opt| opt.is_some())
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        self.seq.size_hint()
+    }
+}
+
+struct MapSlot<'de, A: MapAccess<'de>> {
+    map: A,
+    errs: Vec<Option<A::Error>>,
+}
+
+impl<'de, A: MapAccess<'de>> ErasedMap<'de> for MapSlot<'de, A> {
+    fn next_key(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<bool, ErasedError> {
+        let mut erased = None;
+        let res =
+            self.map.next_key_seed(SeedAdapter { seed, erased: &mut erased, tag: TAG_PRIMARY });
+        finish_erased(res, &mut self.errs, erased, None).map(|opt| opt.is_some())
+    }
+
+    fn next_value(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<(), ErasedError> {
+        let mut erased = None;
+        let res =
+            self.map.next_value_seed(SeedAdapter { seed, erased: &mut erased, tag: TAG_PRIMARY });
+        finish_erased(res, &mut self.errs, erased, None)
+    }
+
+    fn next_entry(
+        &mut self,
+        kseed: &mut dyn ErasedSeed<'de>,
+        vseed: &mut dyn ErasedSeed<'de>,
+    ) -> Result<bool, ErasedError> {
+        let mut kerased = None;
+        let mut verased = None;
+        let res = self.map.next_entry_seed(
+            SeedAdapter { seed: kseed, erased: &mut kerased, tag: TAG_PRIMARY },
+            SeedAdapter { seed: vseed, erased: &mut verased, tag: TAG_SECONDARY },
+        );
+        finish_erased(res, &mut self.errs, kerased, verased).map(|opt| opt.is_some())
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        self.map.size_hint()
+    }
+}
+
+struct EnumSlot<'de, A: EnumAccess<'de>> {
+    access: Option<A>,
+    variant: Option<A::Variant>,
+    errs: Vec<Option<A::Error>>,
+}
+
+impl<'de, A: EnumAccess<'de>> ErasedVariant<'de> for EnumSlot<'de, A> {
+    fn run_variant(&mut self, req: VariantReq<'_, 'de>) -> Result<(), ErasedError> {
+        let Some(variant) = self.variant.take() else {
+            return Err(ErasedError::Native(NativeError::Internal("variant already consumed")));
+        };
+        let mut erased = None;
+        let res = match req {
+            VariantReq::Unit => variant.unit_variant(),
+            VariantReq::Newtype(seed) => variant.newtype_variant_seed(SeedAdapter {
+                seed,
+                erased: &mut erased,
+                tag: TAG_PRIMARY,
+            }),
+            VariantReq::Tuple(len, visitor) => {
+                variant.tuple_variant(len, VisitorAdapter { visitor, erased: &mut erased })
+            }
+            VariantReq::Struct(fields, visitor) => {
+                variant.struct_variant(fields, VisitorAdapter { visitor, erased: &mut erased })
+            }
+        };
+        finish_erased(res, &mut self.errs, erased, None)
+    }
+}
+
+impl<'de, A: EnumAccess<'de>> ErasedEnum<'de> for EnumSlot<'de, A> {
+    fn variant_seed(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<(), ErasedError> {
+        let Some(access) = self.access.take() else {
+            return Err(ErasedError::Native(NativeError::Internal("enum already consumed")));
+        };
+        let mut erased = None;
+        let res = access.variant_seed(SeedAdapter { seed, erased: &mut erased, tag: TAG_PRIMARY });
+        match finish_erased(res, &mut self.errs, erased, None) {
+            Ok(((), variant)) => {
+                self.variant = Some(variant);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Concrete, non-generic [`Deserializer`] wrapper preventing polymorphic
+/// recursion when recursive `#[verin::model]` or domain types nest inside
+/// plain containers or third-party `Deserialize` types.
+struct LabeledDeserializer<'a, 'de> {
+    inner: &'a mut dyn ErasedDe<'de>,
+}
+
+impl<'de> LabeledDeserializer<'_, 'de> {
+    #[inline]
+    fn run<V: Visitor<'de>>(self, req: DeReq, visitor: V) -> Result<V::Value, ErasedError> {
+        let mut slot = VisitorSlot { visitor: Some(visitor), out: None };
+        match self.inner.run(req, &mut slot) {
+            Ok(()) => take_slot(&mut slot.out, "visitor output"),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+macro_rules! forward_labeled_de {
+    ($($method:ident => $variant:ident),* $(,)?) => {
+        $(
+            #[inline]
+            fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                self.run(DeReq::$variant, visitor)
+            }
+        )*
+    };
+}
+
+impl<'de> Deserializer<'de> for LabeledDeserializer<'_, 'de> {
+    type Error = ErasedError;
+
+    forward_labeled_de!(
+        deserialize_any => Any,
+        deserialize_bool => Bool,
+        deserialize_i8 => I8,
+        deserialize_i16 => I16,
+        deserialize_i32 => I32,
+        deserialize_i64 => I64,
+        deserialize_i128 => I128,
+        deserialize_u8 => U8,
+        deserialize_u16 => U16,
+        deserialize_u32 => U32,
+        deserialize_u64 => U64,
+        deserialize_u128 => U128,
+        deserialize_f32 => F32,
+        deserialize_f64 => F64,
+        deserialize_char => Char,
+        deserialize_str => Str,
+        deserialize_string => String,
+        deserialize_bytes => Bytes,
+        deserialize_byte_buf => ByteBuf,
+        deserialize_option => Option,
+        deserialize_unit => Unit,
+        deserialize_seq => Seq,
+        deserialize_map => Map,
+        deserialize_identifier => Identifier,
+        deserialize_ignored_any => IgnoredAny,
+    );
+
+    #[inline]
+    fn deserialize_unit_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.run(DeReq::UnitStruct(name), visitor)
+    }
+
+    #[inline]
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.run(DeReq::NewtypeStruct(name), visitor)
+    }
+
+    #[inline]
+    fn deserialize_tuple<V: Visitor<'de>>(
+        self,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.run(DeReq::Tuple(len), visitor)
+    }
+
+    #[inline]
+    fn deserialize_tuple_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.run(DeReq::TupleStruct(name, len), visitor)
+    }
+
+    #[inline]
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.run(DeReq::Struct(name, fields), visitor)
+    }
+
+    #[inline]
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.run(DeReq::Enum(name, variants), visitor)
+    }
+
+    #[inline]
+    fn is_human_readable(&self) -> bool {
+        self.inner.is_human_readable()
+    }
+}
+
+struct LabeledSeqAccess<'a, 'de> {
+    inner: &'a mut dyn ErasedSeq<'de>,
+}
+
+impl<'de> SeqAccess<'de> for LabeledSeqAccess<'_, 'de> {
+    type Error = ErasedError;
+
+    fn next_element_seed<T: DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, Self::Error> {
+        let mut slot = SeedSlot { seed: Some(seed), out: None };
+        match self.inner.next_element(&mut slot) {
+            Ok(true) => take_slot(&mut slot.out, "sequence element").map(Some),
+            Ok(false) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        self.inner.size_hint()
+    }
+}
+
+struct LabeledMapAccess<'a, 'de> {
+    inner: &'a mut dyn ErasedMap<'de>,
+}
+
+impl<'de> MapAccess<'de> for LabeledMapAccess<'_, 'de> {
+    type Error = ErasedError;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        let mut slot = SeedSlot { seed: Some(seed), out: None };
+        match self.inner.next_key(&mut slot) {
+            Ok(true) => take_slot(&mut slot.out, "map key").map(Some),
+            Ok(false) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        let mut slot = SeedSlot { seed: Some(seed), out: None };
+        match self.inner.next_value(&mut slot) {
+            Ok(()) => take_slot(&mut slot.out, "map value"),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn next_entry_seed<K: DeserializeSeed<'de>, V: DeserializeSeed<'de>>(
+        &mut self,
+        kseed: K,
+        vseed: V,
+    ) -> Result<Option<(K::Value, V::Value)>, Self::Error> {
+        let mut kslot = SeedSlot { seed: Some(kseed), out: None };
+        let mut vslot = SeedSlot { seed: Some(vseed), out: None };
+        match self.inner.next_entry(&mut kslot, &mut vslot) {
+            Ok(true) => take_pair(&mut kslot.out, &mut vslot.out).map(Some),
+            Ok(false) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> Option<usize> {
+        self.inner.size_hint()
+    }
+}
+
+struct LabeledEnumAccess<'a, 'de> {
+    inner: &'a mut dyn ErasedEnum<'de>,
+}
+
+impl<'a, 'de> EnumAccess<'de> for LabeledEnumAccess<'a, 'de> {
+    type Error = ErasedError;
+    type Variant = LabeledVariantAccess<'a, 'de>;
+
+    fn variant_seed<V: DeserializeSeed<'de>>(
+        self,
+        seed: V,
+    ) -> Result<(V::Value, Self::Variant), Self::Error> {
+        let mut slot = SeedSlot { seed: Some(seed), out: None };
+        match self.inner.variant_seed(&mut slot) {
+            Ok(()) => take_slot(&mut slot.out, "enum variant")
+                .map(|value| (value, LabeledVariantAccess { inner: self.inner })),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+struct LabeledVariantAccess<'a, 'de> {
+    inner: &'a mut dyn ErasedVariant<'de>,
+}
+
+impl<'de> VariantAccess<'de> for LabeledVariantAccess<'_, 'de> {
+    type Error = ErasedError;
+
+    #[inline]
+    fn unit_variant(self) -> Result<(), Self::Error> {
+        self.inner.run_variant(VariantReq::Unit)
+    }
+
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(
+        self,
+        seed: T,
+    ) -> Result<T::Value, Self::Error> {
+        let mut slot = SeedSlot { seed: Some(seed), out: None };
+        match self.inner.run_variant(VariantReq::Newtype(&mut slot)) {
+            Ok(()) => take_slot(&mut slot.out, "newtype variant"),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn tuple_variant<V: Visitor<'de>>(
+        self,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        let mut slot = VisitorSlot { visitor: Some(visitor), out: None };
+        match self.inner.run_variant(VariantReq::Tuple(len, &mut slot)) {
+            Ok(()) => take_slot(&mut slot.out, "tuple variant"),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        let mut slot = VisitorSlot { visitor: Some(visitor), out: None };
+        match self.inner.run_variant(VariantReq::Struct(fields, &mut slot)) {
+            Ok(()) => take_slot(&mut slot.out, "struct variant"),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    mod deserialize_with_label {
+        use alloc::boxed::Box;
+        use alloc::collections::BTreeMap;
+        use alloc::format;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::fmt::{self, Formatter};
+        use core::marker::PhantomData;
+
+        use serde::de::{
+            self, Deserialize, DeserializeSeed, Deserializer, EnumAccess, Error as _, MapAccess,
+            SeqAccess, Unexpected, VariantAccess, Visitor,
+        };
+
+        use super::super::{
+            CustomTag, DeReq, DeSlot, EnumSlot, ErasedDe as _, ErasedEnum as _, ErasedError,
+            ErasedMap as _, ErasedProbe, ErasedSeed, ErasedVariant as _, ErasedVisitor as _,
+            LabelRunner as _, LabeledDeserializer, LabeledRun, MapSlot, SeedSlot, TAG_PRIMARY,
+            TAG_SECONDARY, VariantReq, VisitVal, VisitorAdapter, VisitorSlot,
+            deserialize_with_label, find_custom_tag, finish_erased, finish_inner, has_erased_probe,
+            is_custom_erased, is_erased_error_by_name, probe_erased, store_and_erase, take_pair,
+            take_runner_output, take_slot,
+        };
+        use crate::boundary::field_label::FieldLabel;
+        use crate::boundary::serde::test_support::TestErr;
+        use crate::{AtLeast, Refined};
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ProbeFail {
+            None,
+            Enum,
+            Seq,
+            Map,
+            Variant,
+            Value,
+        }
+
+        #[derive(Clone, Copy)]
+        struct ProbeDe {
+            human: bool,
+            fail: ProbeFail,
+        }
+
+        impl ProbeDe {
+            const OK: Self = Self { human: true, fail: ProbeFail::None };
+        }
+
+        struct ProbeSeq {
+            has_next: bool,
+            fail: bool,
+        }
+
+        impl<'de> SeqAccess<'de> for ProbeSeq {
+            type Error = TestErr;
+
+            fn next_element_seed<T: DeserializeSeed<'de>>(
+                &mut self,
+                seed: T,
+            ) -> Result<Option<T::Value>, Self::Error> {
+                if self.fail {
+                    return Err(TestErr(String::from("seq-fail")));
+                }
+                if self.has_next {
+                    self.has_next = false;
+                    seed.deserialize(ProbeDe::OK).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+
+            fn size_hint(&self) -> Option<usize> {
+                Some(usize::from(self.has_next))
+            }
+        }
+
+        struct ProbeMap {
+            state: u8,
+            fail: bool,
+            fail_value: bool,
+        }
+
+        impl<'de> MapAccess<'de> for ProbeMap {
+            type Error = TestErr;
+
+            fn next_key_seed<K: DeserializeSeed<'de>>(
+                &mut self,
+                seed: K,
+            ) -> Result<Option<K::Value>, Self::Error> {
+                if self.fail {
+                    return Err(TestErr(String::from("map-fail")));
+                }
+                if self.state == 0 {
+                    self.state = 1;
+                    seed.deserialize(ProbeDe::OK).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+
+            fn next_value_seed<V: DeserializeSeed<'de>>(
+                &mut self,
+                seed: V,
+            ) -> Result<V::Value, Self::Error> {
+                if self.fail_value {
+                    return Err(TestErr(String::from("val-fail")));
+                }
+                seed.deserialize(ProbeDe::OK)
+            }
+
+            fn next_entry_seed<K: DeserializeSeed<'de>, V: DeserializeSeed<'de>>(
+                &mut self,
+                kseed: K,
+                vseed: V,
+            ) -> Result<Option<(K::Value, V::Value)>, Self::Error> {
+                if self.fail {
+                    return Err(TestErr(String::from("entry-fail")));
+                }
+                if self.state == 0 {
+                    self.state = 1;
+                    Ok(Some((
+                        kseed.deserialize(ProbeDe::OK).unwrap(),
+                        vseed.deserialize(ProbeDe::OK).unwrap(),
+                    )))
+                } else {
+                    Ok(None)
+                }
+            }
+
+            fn size_hint(&self) -> Option<usize> {
+                Some(usize::from(self.state == 0))
+            }
+        }
+
+        struct ProbeEnum {
+            fail: bool,
+            fail_variant: bool,
+        }
+
+        struct ProbeVariant(bool);
+
+        impl<'de> EnumAccess<'de> for ProbeEnum {
+            type Error = TestErr;
+            type Variant = ProbeVariant;
+
+            fn variant_seed<V: DeserializeSeed<'de>>(
+                self,
+                seed: V,
+            ) -> Result<(V::Value, Self::Variant), Self::Error> {
+                if self.fail {
+                    return Err(TestErr(String::from("enum-fail")));
+                }
+                let val = seed.deserialize(ProbeDe::OK).unwrap();
+                Ok((val, ProbeVariant(self.fail_variant)))
+            }
+        }
+
+        impl<'de> VariantAccess<'de> for ProbeVariant {
+            type Error = TestErr;
+
+            fn unit_variant(self) -> Result<(), Self::Error> {
+                if self.0 { Err(TestErr(String::from("var-fail"))) } else { Ok(()) }
+            }
+
+            fn newtype_variant_seed<T: DeserializeSeed<'de>>(
+                self,
+                seed: T,
+            ) -> Result<T::Value, Self::Error> {
+                if self.0 {
+                    return Err(TestErr(String::from("var-fail")));
+                }
+                seed.deserialize(ProbeDe::OK)
+            }
+
+            fn tuple_variant<V: Visitor<'de>>(
+                self,
+                _len: usize,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                if self.0 {
+                    return Err(TestErr(String::from("var-fail")));
+                }
+                visitor.visit_seq(ProbeSeq { has_next: true, fail: false })
+            }
+
+            fn struct_variant<V: Visitor<'de>>(
+                self,
+                _fields: &'static [&'static str],
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                if self.0 {
+                    return Err(TestErr(String::from("var-fail")));
+                }
+                visitor.visit_map(ProbeMap { state: 0, fail: false, fail_value: false })
+            }
+        }
+
+        impl<'de> Deserializer<'de> for ProbeDe {
+            type Error = TestErr;
+
+            fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_borrowed_str("any")
+            }
+
+            fn deserialize_bool<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_bool(true)
+            }
+
+            fn deserialize_i8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_i8(-1)
+            }
+
+            fn deserialize_i16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_i16(-2)
+            }
+
+            fn deserialize_i32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_i32(-3)
+            }
+
+            fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_i64(-4)
+            }
+
+            fn deserialize_i128<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_i128(-5)
+            }
+
+            fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_u8(1)
+            }
+
+            fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_u16(2)
+            }
+
+            fn deserialize_u32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_u32(3)
+            }
+
+            fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_u64(4)
+            }
+
+            fn deserialize_u128<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_u128(5)
+            }
+
+            fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_f32(1.5)
+            }
+
+            fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_f64(2.5)
+            }
+
+            fn deserialize_char<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_char('z')
+            }
+
+            fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_str("s")
+            }
+
+            fn deserialize_string<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_string(String::from("owned"))
+            }
+
+            fn deserialize_bytes<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_bytes(b"b")
+            }
+
+            fn deserialize_byte_buf<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_byte_buf(alloc::vec![9])
+            }
+
+            fn deserialize_option<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                if self.human { visitor.visit_some(self) } else { visitor.visit_none() }
+            }
+
+            fn deserialize_unit<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_unit()
+            }
+
+            fn deserialize_unit_struct<V: Visitor<'de>>(
+                self,
+                _name: &'static str,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_unit()
+            }
+
+            fn deserialize_newtype_struct<V: Visitor<'de>>(
+                self,
+                _name: &'static str,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_newtype_struct(self)
+            }
+
+            fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_seq(ProbeSeq { has_next: true, fail: self.fail == ProbeFail::Seq })
+            }
+
+            fn deserialize_tuple<V: Visitor<'de>>(
+                self,
+                _len: usize,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_seq(ProbeSeq { has_next: true, fail: self.fail == ProbeFail::Seq })
+            }
+
+            fn deserialize_tuple_struct<V: Visitor<'de>>(
+                self,
+                _name: &'static str,
+                _len: usize,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_seq(ProbeSeq { has_next: true, fail: self.fail == ProbeFail::Seq })
+            }
+
+            fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_map(ProbeMap {
+                    state: 0,
+                    fail: self.fail == ProbeFail::Map,
+                    fail_value: self.fail == ProbeFail::Value,
+                })
+            }
+
+            fn deserialize_struct<V: Visitor<'de>>(
+                self,
+                _name: &'static str,
+                _fields: &'static [&'static str],
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_map(ProbeMap {
+                    state: 0,
+                    fail: self.fail == ProbeFail::Map,
+                    fail_value: self.fail == ProbeFail::Value,
+                })
+            }
+
+            fn deserialize_enum<V: Visitor<'de>>(
+                self,
+                _name: &'static str,
+                _variants: &'static [&'static str],
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_enum(ProbeEnum {
+                    fail: self.fail == ProbeFail::Enum,
+                    fail_variant: self.fail == ProbeFail::Variant,
+                })
+            }
+
+            fn deserialize_identifier<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_borrowed_bytes(b"id")
+            }
+
+            fn deserialize_ignored_any<V: Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                visitor.visit_unit()
+            }
+
+            fn is_human_readable(&self) -> bool {
+                self.human
+            }
+        }
+
+        struct SinkVisitor {
+            map_mode: u8,
+            variant_mode: u8,
+            fail_visit: bool,
+        }
+
+        impl SinkVisitor {
+            const OK: Self = Self { map_mode: 0, variant_mode: 0, fail_visit: false };
+        }
+
+        impl<'de> Visitor<'de> for SinkVisitor {
+            type Value = &'static str;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("sink")
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                if self.fail_visit { Err(E::custom("bad-bool")) } else { Ok("bool") }
+            }
+
+            fn visit_i8<E: de::Error>(self, _: i8) -> Result<Self::Value, E> {
+                Ok("i8")
+            }
+
+            fn visit_i16<E: de::Error>(self, _: i16) -> Result<Self::Value, E> {
+                Ok("i16")
+            }
+
+            fn visit_i32<E: de::Error>(self, _: i32) -> Result<Self::Value, E> {
+                Ok("i32")
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok("i64")
+            }
+
+            fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
+                Ok("i128")
+            }
+
+            fn visit_u8<E: de::Error>(self, _: u8) -> Result<Self::Value, E> {
+                Ok("u8")
+            }
+
+            fn visit_u16<E: de::Error>(self, _: u16) -> Result<Self::Value, E> {
+                Ok("u16")
+            }
+
+            fn visit_u32<E: de::Error>(self, _: u32) -> Result<Self::Value, E> {
+                Ok("u32")
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok("u64")
+            }
+
+            fn visit_u128<E: de::Error>(self, _: u128) -> Result<Self::Value, E> {
+                Ok("u128")
+            }
+
+            fn visit_f32<E: de::Error>(self, _: f32) -> Result<Self::Value, E> {
+                Ok("f32")
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok("f64")
+            }
+
+            fn visit_char<E: de::Error>(self, _: char) -> Result<Self::Value, E> {
+                Ok("char")
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok("str")
+            }
+
+            fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<Self::Value, E> {
+                Ok("bstr")
+            }
+
+            fn visit_string<E: de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Ok("string")
+            }
+
+            fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Ok("bytes")
+            }
+
+            fn visit_borrowed_bytes<E: de::Error>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+                Ok("bbytes")
+            }
+
+            fn visit_byte_buf<E: de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Ok("bytebuf")
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok("none")
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                u8::deserialize(d).map(|_| "some")
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok("unit")
+            }
+
+            fn visit_newtype_struct<D: Deserializer<'de>>(
+                self,
+                d: D,
+            ) -> Result<Self::Value, D::Error> {
+                u8::deserialize(d).map(|_| "newtype")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                assert_eq!(seq.size_hint(), Some(1));
+                assert_eq!(seq.next_element_seed(PhantomData::<u8>)?, Some(1));
+                assert_eq!(seq.next_element_seed(PhantomData::<u8>).unwrap(), None);
+                Ok("seq")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                assert_eq!(map.size_hint(), Some(1));
+                if self.map_mode == 0 {
+                    assert_eq!(map.next_key_seed(PhantomData::<u8>)?, Some(1));
+                    assert_eq!(map.next_value_seed(PhantomData::<u8>)?, 1);
+                    assert_eq!(map.next_key_seed(PhantomData::<u8>).unwrap(), None);
+                } else {
+                    assert_eq!(
+                        map.next_entry_seed(PhantomData::<u8>, PhantomData::<u8>)?,
+                        Some((1, 1))
+                    );
+                    assert_eq!(
+                        map.next_entry_seed(PhantomData::<u8>, PhantomData::<u8>).unwrap(),
+                        None
+                    );
+                }
+                Ok("map")
+            }
+
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+                let (_tag, variant) = data.variant_seed(PhantomData::<u8>)?;
+                match self.variant_mode {
+                    0 => {
+                        variant.unit_variant()?;
+                        Ok("unit_var")
+                    }
+                    1 => {
+                        let _ = variant.newtype_variant_seed(PhantomData::<u8>)?;
+                        Ok("newtype_var")
+                    }
+                    2 => {
+                        let _ = variant.tuple_variant(1, SinkVisitor::OK)?;
+                        Ok("tuple_var")
+                    }
+                    _ => {
+                        let _ = variant.struct_variant(&["a"], SinkVisitor::OK)?;
+                        Ok("struct_var")
+                    }
+                }
+            }
+        }
+
+        fn drive_de(
+            de: ProbeDe,
+            f: impl FnOnce(LabeledDeserializer<'_, '_>) -> Result<&'static str, ErasedError>,
+        ) -> Result<&'static str, TestErr> {
+            let label = FieldLabel::Single("x");
+            let mut slot = DeSlot { de: Some(de), errs: Vec::new() };
+            let res = f(LabeledDeserializer { inner: &mut slot });
+            slot.finish_result(res, label)
+        }
+
+        struct DisplayExpecting<'a, 'de>(VisitorAdapter<'a, 'de>);
+
+        impl fmt::Display for DisplayExpecting<'_, '_> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                self.0.expecting(f)
+            }
+        }
+
+        #[test]
+        fn forwards_scalar_deserializer_and_visitor_paths() {
+            assert!(
+                LabeledDeserializer {
+                    inner: &mut DeSlot { de: Some(ProbeDe::OK), errs: Vec::new() }
+                }
+                .is_human_readable()
+            );
+            assert!(
+                !LabeledDeserializer {
+                    inner: &mut DeSlot {
+                        de: Some(ProbeDe { human: false, ..ProbeDe::OK }),
+                        errs: Vec::new(),
+                    }
+                }
+                .is_human_readable()
+            );
+            assert!(DeSlot::<'_, ProbeDe> { de: None, errs: Vec::new() }.is_human_readable());
+
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_any(SinkVisitor::OK)).unwrap(),
+                "bstr"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_bool(SinkVisitor::OK)).unwrap(),
+                "bool"
+            );
+            assert_eq!(drive_de(ProbeDe::OK, |d| d.deserialize_i8(SinkVisitor::OK)).unwrap(), "i8");
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_i16(SinkVisitor::OK)).unwrap(),
+                "i16"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_i32(SinkVisitor::OK)).unwrap(),
+                "i32"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_i64(SinkVisitor::OK)).unwrap(),
+                "i64"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_i128(SinkVisitor::OK)).unwrap(),
+                "i128"
+            );
+            assert_eq!(drive_de(ProbeDe::OK, |d| d.deserialize_u8(SinkVisitor::OK)).unwrap(), "u8");
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_u16(SinkVisitor::OK)).unwrap(),
+                "u16"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_u32(SinkVisitor::OK)).unwrap(),
+                "u32"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_u64(SinkVisitor::OK)).unwrap(),
+                "u64"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_u128(SinkVisitor::OK)).unwrap(),
+                "u128"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_f32(SinkVisitor::OK)).unwrap(),
+                "f32"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_f64(SinkVisitor::OK)).unwrap(),
+                "f64"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_char(SinkVisitor::OK)).unwrap(),
+                "char"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_str(SinkVisitor::OK)).unwrap(),
+                "str"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_string(SinkVisitor::OK)).unwrap(),
+                "string"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_bytes(SinkVisitor::OK)).unwrap(),
+                "bytes"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_byte_buf(SinkVisitor::OK)).unwrap(),
+                "bytebuf"
+            );
+        }
+
+        #[test]
+        fn forwards_compound_deserializer_and_visitor_paths() {
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_option(SinkVisitor::OK)).unwrap(),
+                "some"
+            );
+            assert_eq!(
+                drive_de(ProbeDe { human: false, ..ProbeDe::OK }, |d| {
+                    d.deserialize_option(SinkVisitor::OK)
+                })
+                .unwrap(),
+                "none"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_unit(SinkVisitor::OK)).unwrap(),
+                "unit"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_unit_struct("U", SinkVisitor::OK)).unwrap(),
+                "unit"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_newtype_struct("N", SinkVisitor::OK))
+                    .unwrap(),
+                "newtype"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_seq(SinkVisitor::OK)).unwrap(),
+                "seq"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_tuple(1, SinkVisitor::OK)).unwrap(),
+                "seq"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_tuple_struct("T", 1, SinkVisitor::OK))
+                    .unwrap(),
+                "seq"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_map(SinkVisitor::OK)).unwrap(),
+                "map"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| {
+                    d.deserialize_struct(
+                        "S",
+                        &["a"],
+                        SinkVisitor { map_mode: 1, ..SinkVisitor::OK },
+                    )
+                })
+                .unwrap(),
+                "map"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_identifier(SinkVisitor::OK)).unwrap(),
+                "bbytes"
+            );
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| d.deserialize_ignored_any(SinkVisitor::OK)).unwrap(),
+                "unit"
+            );
+        }
+
+        #[test]
+        fn forwards_access_and_enum_failure_paths() {
+            assert_eq!(
+                drive_de(ProbeDe::OK, |d| {
+                    d.deserialize_bool(SinkVisitor { fail_visit: true, ..SinkVisitor::OK })
+                })
+                .unwrap_err()
+                .0,
+                "field `x`: bad-bool"
+            );
+            assert_eq!(
+                drive_de(ProbeDe { fail: ProbeFail::Seq, ..ProbeDe::OK }, |d| {
+                    d.deserialize_seq(SinkVisitor::OK)
+                })
+                .unwrap_err()
+                .0,
+                "seq-fail"
+            );
+            assert_eq!(
+                drive_de(ProbeDe { fail: ProbeFail::Map, ..ProbeDe::OK }, |d| {
+                    d.deserialize_map(SinkVisitor::OK)
+                })
+                .unwrap_err()
+                .0,
+                "map-fail"
+            );
+            assert_eq!(
+                drive_de(ProbeDe { fail: ProbeFail::Value, ..ProbeDe::OK }, |d| {
+                    d.deserialize_map(SinkVisitor::OK)
+                })
+                .unwrap_err()
+                .0,
+                "val-fail"
+            );
+            assert_eq!(
+                drive_de(ProbeDe { fail: ProbeFail::Map, ..ProbeDe::OK }, |d| {
+                    d.deserialize_struct(
+                        "S",
+                        &["a"],
+                        SinkVisitor { map_mode: 1, ..SinkVisitor::OK },
+                    )
+                })
+                .unwrap_err()
+                .0,
+                "entry-fail"
+            );
+            for (mode, expected) in
+                [(0, "unit_var"), (1, "newtype_var"), (2, "tuple_var"), (3, "struct_var")]
+            {
+                assert_eq!(
+                    drive_de(ProbeDe::OK, |d| {
+                        d.deserialize_enum(
+                            "E",
+                            &["A"],
+                            SinkVisitor { variant_mode: mode, ..SinkVisitor::OK },
+                        )
+                    })
+                    .unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    drive_de(ProbeDe { fail: ProbeFail::Variant, ..ProbeDe::OK }, |d| {
+                        d.deserialize_enum(
+                            "E",
+                            &["A"],
+                            SinkVisitor { variant_mode: mode, ..SinkVisitor::OK },
+                        )
+                    })
+                    .unwrap_err()
+                    .0,
+                    "var-fail"
+                );
+            }
+            assert_eq!(
+                drive_de(ProbeDe { fail: ProbeFail::Enum, ..ProbeDe::OK }, |d| {
+                    d.deserialize_enum("E", &["A"], SinkVisitor::OK)
+                })
+                .unwrap_err()
+                .0,
+                "enum-fail"
+            );
+        }
+
+        #[test]
+        fn formats_errors_and_guards_consumed_slots() {
+            let label = FieldLabel::Single("x");
+            let mut erased = None;
+            let mut vslot = VisitorSlot { visitor: Some(SinkVisitor::OK), out: None };
+            assert_eq!(
+                format!(
+                    "{}",
+                    DisplayExpecting(VisitorAdapter { visitor: &mut vslot, erased: &mut erased })
+                ),
+                "sink"
+            );
+            let mut empty_vslot = VisitorSlot::<SinkVisitor> { visitor: None, out: None };
+            assert_eq!(
+                format!(
+                    "{}",
+                    DisplayExpecting(VisitorAdapter {
+                        visitor: &mut empty_vslot,
+                        erased: &mut erased,
+                    })
+                ),
+                "consumed visitor"
+            );
+            assert!(empty_vslot.visit(VisitVal::Unit).is_err());
+
+            let mut empty_de: DeSlot<'_, ProbeDe> = DeSlot { de: None, errs: Vec::new() };
+            assert!(empty_de.run(DeReq::Unit, &mut vslot).is_err());
+            let mut empty_seed = SeedSlot::<PhantomData<u8>> { seed: None, out: None };
+            assert!(empty_seed.run(&mut empty_de).is_err());
+            let mut fail_seed = SeedSlot { seed: Some(PhantomData::<u8>), out: None };
+            assert!(fail_seed.run(&mut empty_de).is_err());
+            let mut empty_enum: EnumSlot<'_, ProbeEnum> =
+                EnumSlot { access: None, variant: None, errs: Vec::new() };
+            assert!(empty_enum.variant_seed(&mut empty_seed).is_err());
+            assert!(empty_enum.run_variant(VariantReq::Unit).is_err());
+            assert!(take_slot::<u8>(&mut None, "slot").is_err());
+            assert!(take_pair::<u8, u8>(&mut None, &mut None).is_err());
+            assert!(take_pair::<u8, u8>(&mut Some(1), &mut None).is_err());
+
+            let mut stored_errs = alloc::vec![Some(TestErr(String::from("raw")))];
+            let stored = ErasedError::Stored { idx: 0, msg: String::from("raw cause") };
+            assert_eq!(format!("{stored}"), "raw cause");
+            assert_eq!(stored.into_error(&mut stored_errs, label).0, "raw");
+            assert_eq!(
+                ErasedError::Stored { idx: 0, msg: String::from("raw cause") }
+                    .into_error(&mut [] as &mut [Option<TestErr>], label)
+                    .0,
+                "raw cause"
+            );
+            let custom_err = ErasedError::custom("bad");
+            assert_eq!(format!("{custom_err}"), "bad");
+            assert_eq!(
+                custom_err.into_error(&mut [] as &mut [Option<TestErr>], label).0,
+                "field `x`: bad"
+            );
+
+            let internal_err = take_slot::<u8>(&mut None, "slot already consumed").unwrap_err();
+            assert_eq!(format!("{internal_err}"), "slot already consumed");
+            assert_eq!(
+                internal_err.into_error(&mut [] as &mut [Option<TestErr>], label).0,
+                "slot already consumed"
+            );
+
+            assert!(probe_erased::<ErasedError>());
+            assert!(!probe_erased::<TestErr>());
+            assert!(has_erased_probe(&ErasedError::custom(ErasedProbe)));
+            assert!(!has_erased_probe(&"short"));
+            assert!(!has_erased_probe(&"longer than twenty four bytes of text"));
+            assert!(!is_erased_error_by_name(core::any::type_name::<ErasedError>(), || false));
+            assert!(is_custom_erased(&ErasedError::custom("bad")));
+            assert!(!is_custom_erased(&ErasedError::Stored { idx: 0, msg: String::from("raw") }));
+            assert!(!is_custom_erased(&ErasedError::invalid_length(0, &"2")));
+
+            assert_eq!(
+                ErasedError::unknown_field("y", &["a"])
+                    .into_error(&mut [] as &mut [Option<TestErr>], label)
+                    .0,
+                "field `x`: unknown field `y`, expected `a`"
+            );
+            assert_eq!(
+                ErasedError::missing_field("\0__verin_erased_probe__")
+                    .into_error(&mut [] as &mut [Option<TestErr>], label)
+                    .0,
+                "field `x`: missing field `\0__verin_erased_probe__`"
+            );
+            assert_eq!(
+                ErasedError::duplicate_field("a")
+                    .into_error(&mut [] as &mut [Option<TestErr>], label)
+                    .0,
+                "field `x`: duplicate field `a`"
+            );
+        }
+
+        #[test]
+        fn preserves_native_error_variants() {
+            let label = FieldLabel::Single("x");
+            assert_eq!(take_runner_output::<u8, TestErr>(Some(Ok(7))).unwrap(), 7);
+            assert_eq!(
+                take_runner_output::<u8, TestErr>(None).unwrap_err().0,
+                "labeled deserializer did not run"
+            );
+            let mut empty_run: LabeledRun<'_, '_, u8, ProbeDe> =
+                LabeledRun { de: None, label, out: None };
+            empty_run.run_flat();
+            empty_run.run_wrapped();
+            assert!(empty_run.out.is_none());
+
+            let mut flat_run =
+                LabeledRun::<u8, ProbeDe> { de: Some(ProbeDe::OK), label, out: None };
+            flat_run.run_flat();
+            assert_eq!(flat_run.out.unwrap().unwrap(), 1);
+            let mut wrap_run =
+                LabeledRun::<u8, ProbeDe> { de: Some(ProbeDe::OK), label, out: None };
+            wrap_run.run_wrapped();
+            assert_eq!(wrap_run.out.unwrap().unwrap(), 1);
+
+            let mut out_erased = None;
+            assert_eq!(
+                finish_inner::<TestErr>(
+                    Err(ErasedError::Stored { idx: 0, msg: String::from("fallback") }),
+                    &mut [],
+                    &mut out_erased,
+                    TAG_PRIMARY,
+                )
+                .unwrap_err()
+                .0,
+                "fallback"
+            );
+            assert_eq!(
+                finish_inner::<TestErr>(
+                    Err(ErasedError::invalid_length(0, &"2")),
+                    &mut [],
+                    &mut out_erased,
+                    TAG_PRIMARY,
+                )
+                .unwrap_err()
+                .0,
+                "invalid length 0, expected 2"
+            );
+            // A recovering SeqAccess/MapAccess that turns a seed error into Ok must ignore any
+            // stashed Custom error so a subsequent native error is not swallowed.
+            let mut slot_errs = Vec::new();
+            assert_eq!(
+                finish_erased::<u8, TestErr>(
+                    Ok(1),
+                    &mut slot_errs,
+                    Some(ErasedError::custom("stale")),
+                    None,
+                )
+                .unwrap(),
+                1
+            );
+            let native_after = finish_erased::<u8, TestErr>(
+                Err(TestErr(String::from("real"))),
+                &mut slot_errs,
+                Some(ErasedError::custom("stale")),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(native_after.into_error(&mut slot_errs, label).0, "real");
+            // Every Unexpected variant round-trips through OwnedUnexpected without losing its
+            // native classification across nested ErasedError layers.
+            let unexpecteds = [
+                Unexpected::Bool(true),
+                Unexpected::Unsigned(1),
+                Unexpected::Signed(-2),
+                Unexpected::Float(1.5),
+                Unexpected::Char('a'),
+                Unexpected::Str("hi"),
+                Unexpected::Bytes(b"hi"),
+                Unexpected::Unit,
+                Unexpected::Option,
+                Unexpected::NewtypeStruct,
+                Unexpected::Seq,
+                Unexpected::Map,
+                Unexpected::Enum,
+                Unexpected::UnitVariant,
+                Unexpected::NewtypeVariant,
+                Unexpected::TupleVariant,
+                Unexpected::StructVariant,
+                Unexpected::Other("custom"),
+            ];
+            for unexp in unexpecteds {
+                let err = ErasedError::invalid_type(unexp, &"u8");
+                let expected = format!("{}", serde::de::value::Error::invalid_type(unexp, &"u8"));
+                assert_eq!(format!("{err}"), expected);
+                let outer: ErasedError =
+                    err.into_error(&mut [] as &mut [Option<ErasedError>], label);
+                assert_eq!(outer.into_error(&mut [] as &mut [Option<TestErr>], label).0, expected);
+            }
+        }
+
+        #[test]
+        fn recovers_raw_and_escape_default_custom_tags() {
+            struct ByteByByte<'a>(&'a str);
+            impl fmt::Display for ByteByByte<'_> {
+                fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                    for i in 0..self.0.len() {
+                        let _ = f.write_str(&self.0[i..=i]);
+                    }
+                    Ok(())
+                }
+            }
+
+            let label = FieldLabel::Single("x");
+            // CustomTagFinder handles multi-chunk trailing text, prefixes (e.g. TOML headers),
+            // invalid/restarted tags, partial prefix/suffix restarts, single-byte chunk splits,
+            // and `str::escape_default` tag forms without heap allocation.
+            assert_eq!(
+                find_custom_tag(&format_args!("{} trailing", CustomTag(TAG_PRIMARY))),
+                Some(TAG_PRIMARY)
+            );
+            assert_eq!(
+                find_custom_tag(&format_args!("prefix \0__verin_c0x \0__verin_c1\0{}", " after")),
+                Some(TAG_SECONDARY)
+            );
+            assert_eq!(find_custom_tag(&"\0__ver\0__verin_c0\0"), Some(TAG_PRIMARY));
+            assert_eq!(find_custom_tag(&"\0__verin_c\0__verin_c0\0"), Some(TAG_PRIMARY));
+            assert_eq!(find_custom_tag(&"\0__verin_c9\0\0__verin_c0\0"), Some(TAG_PRIMARY));
+            let esc_primary: String =
+                format!("{}", CustomTag(TAG_PRIMARY)).escape_default().collect();
+            let esc_secondary: String =
+                format!("{}", CustomTag(TAG_SECONDARY)).escape_default().collect();
+            assert_eq!(find_custom_tag(&format_args!("{esc_primary} trailing")), Some(TAG_PRIMARY));
+            assert_eq!(
+                find_custom_tag(&format_args!("\\u{{0}}__verin_c0\\uX{esc_secondary} trailing")),
+                Some(TAG_SECONDARY)
+            );
+            assert_eq!(
+                find_custom_tag(&r"\u{0}__verin_c0\u\u{0}__verin_c1\u{0}"),
+                Some(TAG_SECONDARY)
+            );
+            assert_eq!(find_custom_tag(&ByteByByte("\0__verin_c0\0")), Some(TAG_PRIMARY));
+            assert_eq!(find_custom_tag(&ByteByByte("\0__verin_c1\0")), Some(TAG_SECONDARY));
+            assert_eq!(find_custom_tag(&ByteByByte(&esc_primary)), Some(TAG_PRIMARY));
+            assert_eq!(find_custom_tag(&ByteByByte(&esc_secondary)), Some(TAG_SECONDARY));
+            assert_eq!(find_custom_tag(&"plain error"), None);
+            // Escaping `de::Error::custom` (`escape_default`) still recovers the stored custom
+            // error text with its field label instead of leaking the escaped tag.
+            let mut slot_errs = Vec::new();
+            let esc_res = finish_erased::<u8, TestErr>(
+                Err(TestErr(esc_primary)),
+                &mut slot_errs,
+                Some(ErasedError::custom("bad-escaped")),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(esc_res.into_error(&mut slot_errs, label).0, "field `x`: bad-escaped");
+        }
+
+        struct CustomSeed(&'static str);
+
+        impl<'de> DeserializeSeed<'de> for CustomSeed {
+            type Value = u8;
+
+            fn deserialize<D: Deserializer<'de>>(self, _d: D) -> Result<u8, D::Error> {
+                Err(D::Error::custom(self.0))
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        enum MapMode {
+            KeepKeyAfterValue,
+            EofBeforeValue,
+            RecoverKeyThenNativeValue,
+            RecoverKeyThenCustomValue,
+            FailKeyOnly,
+        }
+
+        struct RecoverMap(MapMode);
+
+        impl<'de> MapAccess<'de> for RecoverMap {
+            type Error = TestErr;
+
+            fn next_key_seed<K: DeserializeSeed<'de>>(
+                &mut self,
+                _seed: K,
+            ) -> Result<Option<K::Value>, TestErr> {
+                Ok(None)
+            }
+
+            fn next_value_seed<V: DeserializeSeed<'de>>(
+                &mut self,
+                _seed: V,
+            ) -> Result<V::Value, TestErr> {
+                Err(TestErr(String::from("unused")))
+            }
+
+            fn next_entry_seed<K: DeserializeSeed<'de>, V: DeserializeSeed<'de>>(
+                &mut self,
+                kseed: K,
+                vseed: V,
+            ) -> Result<Option<(K::Value, V::Value)>, TestErr> {
+                let key_res = kseed.deserialize(ProbeDe::OK);
+                match self.0 {
+                    MapMode::KeepKeyAfterValue => {
+                        drop(vseed.deserialize(ProbeDe::OK));
+                        drop(key_res?);
+                    }
+                    MapMode::EofBeforeValue => {
+                        drop(key_res);
+                        return Err(TestErr(String::from("eof-before-value")));
+                    }
+                    MapMode::RecoverKeyThenNativeValue => {
+                        drop(key_res);
+                        let bad_val = ProbeDe { fail: ProbeFail::Seq, ..ProbeDe::OK };
+                        drop(vseed.deserialize(bad_val)?);
+                    }
+                    MapMode::RecoverKeyThenCustomValue => {
+                        drop(key_res);
+                        drop(vseed.deserialize(ProbeDe::OK)?);
+                    }
+                    MapMode::FailKeyOnly => drop(key_res?),
+                }
+                Ok(None)
+            }
+        }
+
+        fn run_recover_err<'de>(
+            mode: MapMode,
+            kseed: &mut dyn ErasedSeed<'de>,
+            vseed: &mut dyn ErasedSeed<'de>,
+        ) -> String {
+            let mut slot = MapSlot { map: RecoverMap(mode), errs: Vec::new() };
+            let err = slot.next_entry(kseed, vseed).unwrap_err();
+            err.into_error(&mut slot.errs, FieldLabel::Single("x")).0
+        }
+
+        #[test]
+        fn keeps_indexed_errors_and_recovers_map_entry_values() {
+            let label = FieldLabel::Single("x");
+            let mut errs = Vec::new();
+            let first = store_and_erase(TestErr(String::from("first")), &mut errs);
+            let _second = store_and_erase(TestErr(String::from("second")), &mut errs);
+            assert_eq!(first.into_error(&mut errs, label).0, "first");
+
+            let mut keep_slot =
+                MapSlot { map: RecoverMap(MapMode::KeepKeyAfterValue), errs: Vec::new() };
+            assert!(
+                !keep_slot
+                    .next_key(&mut SeedSlot { seed: Some(PhantomData::<u8>), out: None })
+                    .unwrap()
+            );
+            assert!(
+                keep_slot
+                    .next_value(&mut SeedSlot { seed: Some(PhantomData::<u8>), out: None })
+                    .is_err()
+            );
+            assert_eq!(
+                run_recover_err(
+                    MapMode::KeepKeyAfterValue,
+                    &mut SeedSlot { seed: Some(CustomSeed("bad-key")), out: None },
+                    &mut SeedSlot { seed: Some(CustomSeed("bad-val")), out: None },
+                ),
+                "field `x`: bad-key"
+            );
+            assert_eq!(
+                run_recover_err(
+                    MapMode::EofBeforeValue,
+                    &mut SeedSlot { seed: Some(CustomSeed("bad-key")), out: None },
+                    &mut SeedSlot { seed: Some(PhantomData::<u8>), out: None },
+                ),
+                "eof-before-value"
+            );
+            assert_eq!(
+                run_recover_err(
+                    MapMode::RecoverKeyThenNativeValue,
+                    &mut SeedSlot { seed: Some(CustomSeed("bad-key")), out: None },
+                    &mut SeedSlot { seed: Some(PhantomData::<Vec<u8>>), out: None },
+                ),
+                "seq-fail"
+            );
+            assert_eq!(
+                run_recover_err(
+                    MapMode::RecoverKeyThenCustomValue,
+                    &mut SeedSlot { seed: Some(CustomSeed("bad-key")), out: None },
+                    &mut SeedSlot { seed: Some(CustomSeed("bad-val")), out: None },
+                ),
+                "field `x`: bad-val"
+            );
+            assert_eq!(
+                run_recover_err(
+                    MapMode::FailKeyOnly,
+                    &mut SeedSlot { seed: Some(CustomSeed("bad-key")), out: None },
+                    &mut SeedSlot { seed: Some(PhantomData::<u8>), out: None },
+                ),
+                "field `x`: bad-key"
+            );
+            let mut ok_slot = MapSlot { map: RecoverMap(MapMode::FailKeyOnly), errs: Vec::new() };
+            assert!(
+                !ok_slot
+                    .next_entry(
+                        &mut SeedSlot { seed: Some(PhantomData::<u8>), out: None },
+                        &mut SeedSlot { seed: Some(PhantomData::<u8>), out: None },
+                    )
+                    .unwrap()
+            );
+        }
+
+        #[test]
+        fn flattens_nested_labeled_calls() {
+            type Port = Refined<u8, AtLeast<1>>;
+            struct NestedProbe;
+            impl<'de> Deserialize<'de> for NestedProbe {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<Port, _>(d, FieldLabel::Single("inner")).map(|_| Self)
+                }
+            }
+
+            let label = FieldLabel::Single("x");
+            let invalid_val = ErasedError::invalid_value(Unexpected::Unsigned(0), &"nonzero");
+            assert_eq!(format!("{invalid_val}"), "invalid value: integer `0`, expected nonzero");
+            let outer_invalid_val: ErasedError =
+                invalid_val.into_error(&mut [] as &mut [Option<ErasedError>], label);
+            assert_eq!(
+                outer_invalid_val.into_error(&mut [] as &mut [Option<TestErr>], label).0,
+                "invalid value: integer `0`, expected nonzero"
+            );
+
+            let invalid_len = ErasedError::invalid_length(0, &"2");
+            assert_eq!(format!("{invalid_len}"), "invalid length 0, expected 2");
+            let outer_invalid_len: ErasedError =
+                invalid_len.into_error(&mut [] as &mut [Option<ErasedError>], label);
+            assert_eq!(
+                outer_invalid_len.into_error(&mut [] as &mut [Option<TestErr>], label).0,
+                "invalid length 0, expected 2"
+            );
+
+            let unknown_variant = ErasedError::unknown_variant("Z", &["A"]);
+            assert_eq!(format!("{unknown_variant}"), "unknown variant `Z`, expected `A`");
+            let outer_unknown_variant: ErasedError =
+                unknown_variant.into_error(&mut [] as &mut [Option<ErasedError>], label);
+            assert_eq!(
+                outer_unknown_variant.into_error(&mut [] as &mut [Option<TestErr>], label).0,
+                "unknown variant `Z`, expected `A`"
+            );
+
+            // Re-entering deserialize_with_label on an already-labeled Deserializer stays flat
+            // and prefixes only Custom errors while leaving Native errors untouched.
+            assert!(deserialize_with_label::<NestedProbe, _>(serde_json::json!(2), label).is_ok());
+            let nested_custom =
+                deserialize_with_label::<NestedProbe, _>(serde_json::json!(0), label)
+                    .err()
+                    .unwrap();
+            assert_eq!(
+                format!("{nested_custom}"),
+                "field `x`: field `inner`: BelowMin { value: 0 }"
+            );
+            let nested_native =
+                deserialize_with_label::<NestedProbe, _>(serde_json::json!(300), label)
+                    .err()
+                    .unwrap();
+            assert_eq!(format!("{nested_native}"), "invalid value: integer `300`, expected u8");
+        }
+
+        #[test]
+        fn preserves_unlabeled_and_deeply_nested_labeled_paths() {
+            type Port = Refined<u8, AtLeast<1>>;
+            type Deep = BTreeMap<String, BTreeMap<Port, Option<Box<Vec<BTreeMap<Port, u8>>>>>>;
+
+            let root_err =
+                deserialize_with_label::<Port, _>(serde_json::json!(0), FieldLabel::None)
+                    .unwrap_err();
+            assert_eq!(format!("{root_err}"), "BelowMin { value: 0 }");
+
+            let deep_err = deserialize_with_label::<Deep, _>(
+                serde_json::json!({"a": {"1": [{"0": 2}]}}),
+                FieldLabel::Single("groups"),
+            )
+            .unwrap_err();
+            assert_eq!(format!("{deep_err}"), "field `groups`: BelowMin { value: 0 }");
+
+            let ok = deserialize_with_label::<Deep, _>(
+                serde_json::json!({"a": {"1": [{"2": 3}]}}),
+                FieldLabel::Single("groups"),
+            )
+            .unwrap();
+            assert_eq!(ok["a"][&Port::try_new(1).unwrap()].as_deref().unwrap().len(), 1);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod proptests {
+    mod deserialize_with_label {
+        use alloc::boxed::Box;
+        use alloc::collections::BTreeMap;
+        use alloc::format;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        use proptest::prelude::*;
+
+        use super::super::deserialize_with_label;
+        use crate::boundary::field_label::FieldLabel;
+        use crate::boundary::serde::DeserializeLabeled as _;
+        use crate::{AtLeast, Refined};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn deeply_nested_mixed_maps_match_labeled_component_errors(
+                outer in any::<u8>(),
+                inner in any::<u8>(),
+                val in any::<u8>(),
+                labeled in any::<bool>(),
+            ) {
+                type Port = Refined<u8, AtLeast<128>>;
+                type Leaf = BTreeMap<Port, u8>;
+                type Deep = BTreeMap<String, BTreeMap<Port, Option<Box<Vec<Leaf>>>>>;
+                let parent = FieldLabel::Single("cfg");
+                let label = if labeled { parent.child("groups") } else { FieldLabel::None };
+                let msg = |e: serde_json::Error| format!("{e}");
+                let port = |n| Port::deserialize_labeled(serde_json::json!(n), label);
+                let json = serde_json::json!({
+                    "k": { (format!("{outer}")): [{ (format!("{inner}")): val }] }
+                });
+
+                let actual = deserialize_with_label::<Deep, _>(json, label);
+
+                let expected = port(outer).and_then(|ok_outer| {
+                    let leaf = Leaf::from([(port(inner)?, val)]);
+                    let mid = BTreeMap::from([(ok_outer, Some(Box::new(alloc::vec![leaf])))]);
+                    Ok(Deep::from([(String::from("k"), mid)]))
+                });
+                prop_assert_eq!(actual.map_err(msg), expected.map_err(msg));
+            }
+        }
+    }
+}
