@@ -21,7 +21,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use verin::TotalMap;
 use walkdir::WalkDir;
@@ -749,6 +749,7 @@ fn record_verifier_directive(
 /// Scans one attribute body (`path`, `path(...)`, or `path = ...`). A cfg
 /// predicate activates nothing, so `cfg(...)` is skipped and
 /// `cfg_attr(predicate, attrs...)` scans only the attributes it activates.
+/// A body with a macro fragment is not parsed; see `scan_fragment_attr`.
 /// Attributes embedded inside arguments are scanned separately by
 /// `scan_code_tokens`.
 fn scan_attr_meta(
@@ -757,8 +758,11 @@ fn scan_attr_meta(
     tcb_counts: &mut TcbCounts,
     errors: &mut Vec<String>,
 ) {
+    if has_fragment(stream.clone()) {
+        scan_fragment_attr(file, stream, tcb_counts, errors);
+        return;
+    }
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let tokens = splice_repetitions(&tokens);
     if let [TokenTree::Ident(id), TokenTree::Group(args)] = tokens.as_slice()
         && args.delimiter() == Delimiter::Parenthesis
     {
@@ -766,7 +770,6 @@ fn scan_attr_meta(
             "cfg" => return,
             "cfg_attr" => {
                 let args: Vec<TokenTree> = args.stream().into_iter().collect();
-                let args = splice_repetitions(&args);
                 for activated in args.split(is_comma).skip(1) {
                     scan_attr_meta(file, activated.iter().cloned().collect(), tcb_counts, errors);
                 }
@@ -778,90 +781,467 @@ fn scan_attr_meta(
     scan_attr_head(file, &tokens, tcb_counts, errors);
 }
 
-fn is_punct(token: Option<&TokenTree>, ch: char) -> bool {
-    matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ch)
-}
-
 fn is_comma(token: &TokenTree) -> bool {
     matches!(token, TokenTree::Punct(p) if p.as_char() == ',')
 }
 
-/// Splices the contents of each macro repetition `$( ... )` into an attribute
-/// token sequence, dropping the repetition operator (`*`, `+`, `?`) while
-/// preserving separators when kept. Optional (`*`/`?`) path prefixes or
-/// suffixes are omitted so `$($tool::)? coverage(off)`,
-/// `coverage $(::$tool)?(off)`, and `verifier $(::$segment)? ::external`
-/// remain visible to the audit.
-fn splice_repetitions(tokens: &[TokenTree]) -> Vec<TokenTree> {
-    let mut out = Vec::with_capacity(tokens.len());
-    let mut rest = tokens;
+/// Whether a token stream holds a `$` anywhere, including inside groups.
+fn has_fragment(stream: TokenStream) -> bool {
+    stream.into_iter().any(|token| match token {
+        TokenTree::Punct(p) => p.as_char() == '$',
+        TokenTree::Group(group) => has_fragment(group.stream()),
+        TokenTree::Ident(_) | TokenTree::Literal(_) => false,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepSep {
+    None,
+    Hash,
+    Bang,
+    Other,
+}
+
+struct ParsedRepetition<'a> {
+    body: TokenStream,
+    nullable: bool,
+    can_repeat: bool,
+    sep: RepSep,
+    tail: &'a [TokenTree],
+}
+
+fn is_rep_op(ch: char, allow_optional: bool) -> bool {
+    matches!(ch, '*' | '+') || (allow_optional && ch == '?')
+}
+
+fn is_two_char_punct(c0: char, c1: char) -> bool {
+    matches!(
+        (c0, c1),
+        ('+' | '-' | '*' | '/' | '%' | '^' | '&' | '|' | '=' | '!' | '<' | '>', '=')
+            | ('&', '&')
+            | ('|', '|')
+            | ('<', '<' | '-')
+            | ('>' | '-' | '=', '>')
+            | ('.', '.')
+            | (':', ':')
+    )
+}
+
+fn is_three_char_punct(c0: char, c1: char, c2: char) -> bool {
+    matches!((c0, c1, c2), ('.', '.', '=' | '.') | ('<', '<', '=') | ('>', '>', '='))
+}
+
+/// Whether `group` is the `[doc = "..."]` bracket group produced by
+/// `proc_macro2` for a doc comment (`/** ... */`, `/// ...`, `/*! ... */`,
+/// `//! ...`), which `rustc` accepts as a single-token repetition separator.
+fn is_doc_attr_group(group: &proc_macro2::Group) -> bool {
+    if group.delimiter() != Delimiter::Bracket {
+        return false;
+    }
+    let tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+    matches!(
+        tokens.as_slice(),
+        [TokenTree::Ident(id), TokenTree::Punct(eq), TokenTree::Literal(_)]
+            if ident_name(id) == "doc" && eq.as_char() == '='
+    )
+}
+
+/// Parses a multi-token Rust repetition separator (3-char or 2-char joint
+/// punctuation, lifetime `'a`, or outer/inner doc comment `#[doc = ...]` /
+/// `#![doc = ...]`) followed by `*` or `+`, returning `(nullable, tail)`.
+fn parse_multi_token_sep(tail: &[TokenTree]) -> Option<(bool, &[TokenTree])> {
+    // 1. 3-character Rust punctuation separator (`..=`, `...`, `<<=`, `>>=`).
+    if let [
+        TokenTree::Punct(p0),
+        TokenTree::Punct(p1),
+        TokenTree::Punct(p2),
+        TokenTree::Punct(op),
+        after @ ..,
+    ] = tail
+        && p0.spacing() == Spacing::Joint
+        && p1.spacing() == Spacing::Joint
+        && is_three_char_punct(p0.as_char(), p1.as_char(), p2.as_char())
+        && is_rep_op(op.as_char(), false)
+    {
+        return Some((op.as_char() == '*', after));
+    }
+    // 2. 2-character Rust punctuation separator (`+=`, `=>`, `::`, `->`, etc.).
+    if let [TokenTree::Punct(p0), TokenTree::Punct(p1), TokenTree::Punct(op), after @ ..] = tail
+        && p0.spacing() == Spacing::Joint
+        && is_two_char_punct(p0.as_char(), p1.as_char())
+        && is_rep_op(op.as_char(), false)
+    {
+        return Some((op.as_char() == '*', after));
+    }
+    // 3. Lifetime separator (`'a`).
+    if let [TokenTree::Punct(tick), TokenTree::Ident(_), TokenTree::Punct(op), after @ ..] = tail
+        && tick.as_char() == '\''
+        && tick.spacing() == Spacing::Joint
+        && is_rep_op(op.as_char(), false)
+    {
+        return Some((op.as_char() == '*', after));
+    }
+    // 4. Outer (`/** ... */`, `/// ...`) or inner (`/*! ... */`, `//! ...`) doc comment separator.
+    if let [TokenTree::Punct(hash), TokenTree::Group(doc), TokenTree::Punct(op), after @ ..] = tail
+        && hash.as_char() == '#'
+        && is_doc_attr_group(doc)
+        && is_rep_op(op.as_char(), false)
+    {
+        return Some((op.as_char() == '*', after));
+    }
+    if let [
+        TokenTree::Punct(hash),
+        TokenTree::Punct(bang),
+        TokenTree::Group(doc),
+        TokenTree::Punct(op),
+        after @ ..,
+    ] = tail
+        && hash.as_char() == '#'
+        && bang.as_char() == '!'
+        && is_doc_attr_group(doc)
+        && is_rep_op(op.as_char(), false)
+    {
+        return Some((op.as_char() == '*', after));
+    }
+    None
+}
+
+/// Parses a `macro_rules!` repetition `$( ... ) <op>` (`*`, `+`, `?`) or
+/// `$( ... ) <sep> <op>` (`*`, `+`) where `<sep>` is a known single Rust
+/// non-delimiter separator token (lifetime `'a`, doc comment, ident, literal,
+/// or exact 1/2/3-char Rust punctuation token other than `*`, `+`, `?`).
+///
+/// Multi-character tokens starting with `+` or `*` (such as `+=` in
+/// `$($x)+=*`) are matched before a bare operator, while `$($x)**` parses the
+/// first `*` as the operator and leaves the second `*` in `tail` just as
+/// `rustc` does. Unrecognized separators return `None` so callers fail closed.
+fn parse_repetition(tokens: &[TokenTree]) -> Option<ParsedRepetition<'_>> {
+    let [TokenTree::Punct(dollar), TokenTree::Group(rep), tail @ ..] = tokens else {
+        return None;
+    };
+    if dollar.as_char() != '$' || rep.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    if let Some((nullable, after)) = parse_multi_token_sep(tail) {
+        return Some(ParsedRepetition {
+            body: rep.stream(),
+            nullable,
+            can_repeat: true,
+            sep: RepSep::Other,
+            tail: after,
+        });
+    }
+    // Bare operator with no separator (`*`, `+`, `?`).
+    if let [TokenTree::Punct(op), after @ ..] = tail
+        && is_rep_op(op.as_char(), true)
+    {
+        return Some(ParsedRepetition {
+            body: rep.stream(),
+            nullable: op.as_char() != '+',
+            can_repeat: op.as_char() != '?',
+            sep: RepSep::None,
+            tail: after,
+        });
+    }
+    // Single-token ident, literal, or 1-char punctuation separator before `*`/`+`.
+    match tail {
+        [TokenTree::Ident(_) | TokenTree::Literal(_), TokenTree::Punct(op), after @ ..]
+            if is_rep_op(op.as_char(), false) =>
+        {
+            Some(ParsedRepetition {
+                body: rep.stream(),
+                nullable: op.as_char() == '*',
+                can_repeat: true,
+                sep: RepSep::Other,
+                tail: after,
+            })
+        }
+        [TokenTree::Punct(p), TokenTree::Punct(op), after @ ..]
+            if !is_rep_op(p.as_char(), true) && is_rep_op(op.as_char(), false) =>
+        {
+            let sep = match p.as_char() {
+                '#' => RepSep::Hash,
+                '!' => RepSep::Bang,
+                _ => RepSep::Other,
+            };
+            Some(ParsedRepetition {
+                body: rep.stream(),
+                nullable: op.as_char() == '*',
+                can_repeat: true,
+                sep,
+                tail: after,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a `macro_rules!` fragment specifier is guaranteed to emit at least
+/// one token and cannot emit a bare `!` (unlike `vis`, `tt`, or `ty`).
+fn is_solid_fragment_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ident"
+            | "literal"
+            | "lifetime"
+            | "block"
+            | "item"
+            | "meta"
+            | "path"
+            | "stmt"
+            | "expr"
+            | "expr_2021"
+            | "pat"
+            | "pat_param"
+    )
+}
+
+/// Collects metavariable solidity bindings (`$name:kind`) from a `macro_rules!`
+/// arm matcher. Conflicting bindings combine conservatively (`&=`).
+fn collect_matcher_var_solidity(stream: TokenStream, out: &mut BTreeMap<String, bool>) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut rest = tokens.as_slice();
     while let [first, after @ ..] = rest {
-        match (first, after) {
-            (TokenTree::Punct(dollar), [TokenTree::Group(repetition), tail @ ..])
-                if dollar.as_char() == '$' =>
-            {
-                let inner: Vec<TokenTree> = repetition.stream().into_iter().collect();
-                let mut inner = splice_repetitions(&inner);
-                // The repetition operator may follow a separator of up to 3 punct tokens.
-                let is_op = |token: &TokenTree| matches!(token, TokenTree::Punct(p) if matches!(p.as_char(), '*' | '+' | '?'));
-                let op = tail.iter().take(4).position(is_op);
-                let (separator, after_op) = match op {
-                    Some(at) => (&tail[..at], &tail[at + 1..]),
-                    None => (&tail[..0], tail),
-                };
-                let optional = op.is_some_and(|at| !is_punct(tail.get(at), '+'));
-                let omitted = optional && omit_optional_path(&out, &mut inner, after_op);
-                out.extend(inner);
-                if !omitted {
-                    out.extend_from_slice(separator);
-                }
-                rest = after_op;
-            }
-            _ => {
-                out.push(first.clone());
-                rest = after;
+        if let [
+            TokenTree::Punct(dollar),
+            TokenTree::Ident(var),
+            TokenTree::Punct(colon),
+            TokenTree::Ident(kind),
+            tail @ ..,
+        ] = rest
+            && dollar.as_char() == '$'
+            && colon.as_char() == ':'
+        {
+            let solid = is_solid_fragment_kind(&ident_name(kind));
+            out.entry(ident_name(var)).and_modify(|prev| *prev &= solid).or_insert(solid);
+            rest = tail;
+            continue;
+        }
+        if let TokenTree::Group(group) = first {
+            collect_matcher_var_solidity(group.stream(), out);
+        }
+        rest = after;
+    }
+}
+
+fn is_solid_var(name: &str, solid_vars: &BTreeMap<String, bool>) -> bool {
+    solid_vars.get(name).copied().unwrap_or(false)
+}
+
+/// Fail-closed helper that collects every bracket group at any depth in
+/// `tokens` when a `$( ... )` repetition has an unrecognized separator.
+fn collect_all_bracket_groups(tokens: &[TokenTree], out: &mut Vec<TokenStream>) {
+    for token in tokens {
+        if let TokenTree::Group(group) = token {
+            if group.delimiter() == Delimiter::Bracket {
+                out.push(group.stream());
+            } else {
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                collect_all_bracket_groups(&inner, out);
             }
         }
     }
+}
+
+/// Whether `tokens` can expand to nothing (or only `!` / possibly-empty or `!`
+/// metavariables / nullable or emptyable repetitions) so a preceding `#` can
+/// still attach to a bracket group following `tokens`.
+fn can_expand_empty(tokens: &[TokenTree], solid_vars: &BTreeMap<String, bool>) -> bool {
+    let mut rest = tokens;
+    while !rest.is_empty() {
+        if let Some(rep) = parse_repetition(rest) {
+            if !rep.nullable {
+                let inner_tokens: Vec<TokenTree> = rep.body.into_iter().collect();
+                if !can_expand_empty(&inner_tokens, solid_vars) {
+                    return false;
+                }
+            }
+            rest = rep.tail;
+            continue;
+        }
+        match rest {
+            [TokenTree::Punct(bang), tail @ ..] if bang.as_char() == '!' => {
+                rest = tail;
+            }
+            [TokenTree::Punct(dollar), TokenTree::Ident(var), tail @ ..]
+                if dollar.as_char() == '$' =>
+            {
+                if is_solid_var(&ident_name(var), solid_vars) {
+                    return false;
+                }
+                rest = tail;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether a repetition body can end with a top-level `#` (or `#!`) that is not
+/// attached to a bracket group and has only emptyable tokens after it, so it
+/// could combine with a bracket group following the repetition (or starting the
+/// next iteration of the same repetition).
+///
+/// Only top-level tokens and nested `macro_rules!` repetitions are scanned: a
+/// `#` inside a non-repetition group such as `stringify!(# $tag)` stays inside
+/// its delimiters and cannot attach to an outer `[...]`.
+fn ends_with_unattached_hash(stream: TokenStream, solid_vars: &BTreeMap<String, bool>) -> bool {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut rest = tokens.as_slice();
+    while let [_, after @ ..] = rest {
+        if let Some(rep) = parse_repetition(rest) {
+            let body_tokens: Vec<TokenTree> = rep.body.clone().into_iter().collect();
+            let emits_trailing_hash = ends_with_unattached_hash(rep.body, solid_vars)
+                || (rep.sep == RepSep::Hash && can_expand_empty(&body_tokens, solid_vars));
+            if emits_trailing_hash && can_expand_empty(rep.tail, solid_vars) {
+                return true;
+            }
+            rest = rep.tail;
+            continue;
+        }
+        if let [TokenTree::Punct(dollar), TokenTree::Group(rep), ..] = rest
+            && dollar.as_char() == '$'
+            && rep.delimiter() == Delimiter::Parenthesis
+            && ends_with_unattached_hash(rep.stream(), solid_vars)
+        {
+            return true;
+        }
+        match rest {
+            [TokenTree::Punct(p), TokenTree::Group(g), tail @ ..]
+                if p.as_char() == '#' && g.delimiter() == Delimiter::Bracket =>
+            {
+                rest = tail;
+            }
+            [TokenTree::Punct(p), TokenTree::Punct(b), TokenTree::Group(g), tail @ ..]
+                if p.as_char() == '#'
+                    && b.as_char() == '!'
+                    && g.delimiter() == Delimiter::Bracket =>
+            {
+                rest = tail;
+            }
+            [TokenTree::Punct(p), tail @ ..] if p.as_char() == '#' => {
+                if can_expand_empty(tail, solid_vars) {
+                    return true;
+                }
+                rest = tail;
+            }
+            _ => rest = after,
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttrScan {
+    HitBracket,
+    CanBeEmpty,
+    Blocked,
+}
+
+/// Collects every bracket group that could attach directly to a preceding `#`
+/// (or repetition ending in `#`) across optional `!`, metavariables (`$x`),
+/// and `macro_rules!` repetitions. Nullable repetitions (`*` / `?`) and
+/// emptyable `+` repetitions keep scanning past the repetition so an optional
+/// `$([allow($lint)])?` cannot hide a following `[coverage(off)]`. If a
+/// `$( ... )` repetition has an unrecognized separator, fails closed by
+/// scanning both the repetition body and all subsequent bracket groups.
+fn collect_fragment_attr_bodies(
+    tokens: &[TokenTree],
+    solid_vars: &BTreeMap<String, bool>,
+    out: &mut Vec<TokenStream>,
+) -> AttrScan {
+    let mut rest = tokens;
+    while !rest.is_empty() {
+        if let Some(rep) = parse_repetition(rest) {
+            let inner_tokens: Vec<TokenTree> = rep.body.into_iter().collect();
+            let outcome = collect_fragment_attr_bodies(&inner_tokens, solid_vars, out);
+            if !rep.nullable && outcome != AttrScan::CanBeEmpty {
+                return outcome;
+            }
+            rest = rep.tail;
+            continue;
+        }
+        if let [TokenTree::Punct(dollar), TokenTree::Group(rep), tail @ ..] = rest
+            && dollar.as_char() == '$'
+            && rep.delimiter() == Delimiter::Parenthesis
+        {
+            let inner_tokens: Vec<TokenTree> = rep.stream().into_iter().collect();
+            let _ = collect_fragment_attr_bodies(&inner_tokens, solid_vars, out);
+            collect_all_bracket_groups(tail, out);
+            return AttrScan::HitBracket;
+        }
+        match rest {
+            [TokenTree::Group(group), ..] if group.delimiter() == Delimiter::Bracket => {
+                out.push(group.stream());
+                return AttrScan::HitBracket;
+            }
+            [TokenTree::Punct(bang), tail @ ..] if bang.as_char() == '!' => {
+                rest = tail;
+            }
+            [TokenTree::Punct(dollar), TokenTree::Ident(var), tail @ ..]
+                if dollar.as_char() == '$' =>
+            {
+                if is_solid_var(&ident_name(var), solid_vars) {
+                    return AttrScan::Blocked;
+                }
+                rest = tail;
+            }
+            _ => return AttrScan::Blocked,
+        }
+    }
+    AttrScan::CanBeEmpty
+}
+
+/// Finds every candidate attribute body after `#` (or `#!`) when a `$` fragment
+/// comes first, as in `# $($a)* [...]`, `#! $x [...]`,
+/// `# $([...] fn f() {})+`, or `# $([allow($lint)])? [coverage(off)]`.
+fn fragment_attr_bodies(
+    after_hash: &[TokenTree],
+    solid_vars: &BTreeMap<String, bool>,
+) -> Vec<TokenStream> {
+    let after_bang = match after_hash {
+        [TokenTree::Punct(bang), rest @ ..] if bang.as_char() == '!' => rest,
+        _ => after_hash,
+    };
+    if !matches!(after_bang.first(), Some(TokenTree::Punct(p)) if p.as_char() == '$') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let _ = collect_fragment_attr_bodies(after_bang, solid_vars, &mut out);
     out
 }
 
-/// Rewrites `inner` for an optional repetition between `before` and `after` so
-/// the zero-repetition path is exposed while keeping complete attributes across
-/// commas intact. Returns `true` if `inner` was modified (so any repetition
-/// separator should also be omitted).
-fn omit_optional_path(
-    before: &[TokenTree],
-    inner: &mut Vec<TokenTree>,
-    after: &[TokenTree],
-) -> bool {
-    let is_prefix = is_punct(inner.last(), ':');
-    if is_prefix {
-        inner.truncate(inner.iter().rposition(is_comma).map_or(0, |i| i + 1));
-    }
-    let Some(TokenTree::Ident(head)) = before.last() else {
-        return is_prefix;
-    };
-    let is_suffix = is_punct(inner.first(), ':');
-    let path_follows = is_punct(after.first(), ':');
-    let omits_suffix = match ident_name(head).as_str() {
-        // `verifier $(::NAME, $tool)? ::OTHER` can activate either directive;
-        // duplicate the preceding path for the trailing directive.
-        "verifier" if path_follows && inner.iter().any(is_comma) => {
-            let start = before.iter().rposition(is_comma).map_or(0, |i| i + 1);
-            inner.push(TokenTree::Punct(proc_macro2::Punct::new(',', proc_macro2::Spacing::Alone)));
-            inner.extend_from_slice(&before[start..]);
-            return true;
+/// Fails closed on an attribute body with a macro fragment (`$name` or
+/// `$( ... )`). A fragment can expand to nothing or to any tokens, so the
+/// shape of such a body is not known. Every `coverage` name and every
+/// verifier directive name in it, at any depth, gets the diagnostic the
+/// directive would get. The name right after a `$` is a metavariable, not
+/// an expanded token, so it is skipped.
+fn scan_fragment_attr(
+    file: &RepoRelPath,
+    stream: TokenStream,
+    tcb_counts: &mut TcbCounts,
+    errors: &mut Vec<String>,
+) {
+    let mut after_dollar = false;
+    for token in stream {
+        match &token {
+            TokenTree::Group(group) => scan_fragment_attr(file, group.stream(), tcb_counts, errors),
+            TokenTree::Ident(ident) if !after_dollar => match ident_name(ident).as_str() {
+                "coverage" => errors.push(coverage_diagnostic(file)),
+                name => record_verifier_directive(file, name, tcb_counts, errors),
+            },
+            _ => {}
         }
-        // `verifier $(::NAME)?` keeps its suffix when it is the directive itself.
-        "verifier" => is_suffix && (path_follows || is_punct(inner.get(2), '$')),
-        "coverage" => is_suffix,
-        _ => false,
-    };
-    if omits_suffix {
-        inner.drain(..inner.iter().position(is_comma).unwrap_or(inner.len()));
+        after_dollar = matches!(&token, TokenTree::Punct(p) if p.as_char() == '$');
     }
-    is_prefix || omits_suffix
+}
+
+fn coverage_diagnostic(file: &RepoRelPath) -> String {
+    format!(
+        "{}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)",
+        file.as_inner()
+    )
 }
 
 /// Classifies one attribute by its leading path (after optional leading
@@ -878,10 +1258,7 @@ fn scan_attr_head(
         TokenTree::Punct(p) => p.as_char() == ':',
         _ => false,
     };
-    let is_lead_punct = |tt: &&TokenTree| match tt {
-        TokenTree::Punct(p) => p.as_char() != '$',
-        _ => false,
-    };
+    let is_lead_punct = |tt: &&TokenTree| matches!(tt, TokenTree::Punct(_));
     let (_, path) = tokens.split_at(tokens.iter().take_while(is_lead_punct).count());
     let [TokenTree::Ident(head), after @ ..] = path else {
         return;
@@ -889,10 +1266,7 @@ fn scan_attr_head(
     match ident_name(head).as_str() {
         "coverage" => {
             if !after.first().is_some_and(is_colon) {
-                errors.push(format!(
-                    "{}: forbidden `coverage(...)` attribute (including inside `cfg_attr` or macro bodies)",
-                    file.as_inner()
-                ));
+                errors.push(coverage_diagnostic(file));
             }
         }
         "verifier" => match after {
@@ -1018,7 +1392,6 @@ fn has_bodiless_spec_fn(after_spec: &[TokenTree]) -> bool {
     false
 }
 
-#[allow(clippy::too_many_lines)]
 fn scan_code_tokens(
     file: &RepoRelPath,
     proven_policy: FromProvenPolicy,
@@ -1027,21 +1400,202 @@ fn scan_code_tokens(
     tcb_counts: &mut TcbCounts,
     errors: &mut Vec<String>,
 ) {
+    scan_code_tokens_with_vars(
+        file,
+        proven_policy,
+        scope,
+        stream,
+        &BTreeMap::new(),
+        tcb_counts,
+        errors,
+    );
+}
+
+fn scan_macro_rules_arms(
+    file: &RepoRelPath,
+    proven_policy: FromProvenPolicy,
+    rules: TokenStream,
+    outer_vars: &BTreeMap<String, bool>,
+    tcb_counts: &mut TcbCounts,
+    errors: &mut Vec<String>,
+) {
+    let tokens: Vec<TokenTree> = rules.into_iter().collect();
+    let mut rest = tokens.as_slice();
+    while !rest.is_empty() {
+        if let [
+            TokenTree::Group(matcher),
+            TokenTree::Punct(eq),
+            TokenTree::Punct(gt),
+            TokenTree::Group(body),
+            after_arm @ ..,
+        ] = rest
+            && eq.as_char() == '='
+            && eq.spacing() == Spacing::Joint
+            && gt.as_char() == '>'
+        {
+            scan_code_tokens_with_vars(
+                file,
+                proven_policy,
+                TokenScope::TopLevel,
+                matcher.stream(),
+                outer_vars,
+                tcb_counts,
+                errors,
+            );
+            let mut arm_vars = outer_vars.clone();
+            collect_matcher_var_solidity(matcher.stream(), &mut arm_vars);
+            scan_code_tokens_with_vars(
+                file,
+                proven_policy,
+                TokenScope::TopLevel,
+                body.stream(),
+                &arm_vars,
+                tcb_counts,
+                errors,
+            );
+            rest = match after_arm {
+                [TokenTree::Punct(semi), tail @ ..] if semi.as_char() == ';' => tail,
+                _ => after_arm,
+            };
+            continue;
+        }
+        let remainder: TokenStream = rest.iter().cloned().collect();
+        scan_code_tokens_with_vars(
+            file,
+            proven_policy,
+            TokenScope::TopLevel,
+            remainder,
+            outer_vars,
+            tcb_counts,
+            errors,
+        );
+        break;
+    }
+}
+
+fn check_forbidden_ident(
+    file_str: &str,
+    proven_policy: FromProvenPolicy,
+    name: &str,
+    errors: &mut Vec<String>,
+) {
+    match name {
+        "unsafe" => {
+            errors.push(format!("{file_str}: forbidden `unsafe` keyword in code or macro body"));
+        }
+        "from_proven" if proven_policy == FromProvenPolicy::Forbid => {
+            errors.push(format!(
+                "{file_str}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
+            ));
+        }
+        other => {
+            if let Ok(tok) = ForbiddenSoundnessToken::parse(other) {
+                let msgs = soundness_token_messages();
+                errors.push(format!("{file_str}: {}", msgs[tok]));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn scan_code_tokens_with_vars(
+    file: &RepoRelPath,
+    proven_policy: FromProvenPolicy,
+    scope: TokenScope,
+    stream: TokenStream,
+    solid_vars: &BTreeMap<String, bool>,
+    tcb_counts: &mut TcbCounts,
+    errors: &mut Vec<String>,
+) {
     let file_str = file.as_inner();
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut rest = tokens.as_slice();
     while let [first, after @ ..] = rest {
+        // Track per-arm `macro_rules!` matcher fragment kinds so guaranteed
+        // non-empty, non-`!` variables (such as `$x:ident`) do not false-
+        // positive as emptyable in `$($x)#* [coverage]`, while `vis`/`tt`/`ty`
+        // and unbound fragments stay fail-closed.
+        if let [
+            TokenTree::Ident(kw),
+            TokenTree::Punct(bang),
+            TokenTree::Ident(macro_name),
+            TokenTree::Group(rules),
+            tail @ ..,
+        ] = rest
+            && ident_name(kw) == "macro_rules"
+            && bang.as_char() == '!'
+        {
+            check_forbidden_ident(file_str, proven_policy, &ident_name(macro_name), errors);
+            scan_macro_rules_arms(
+                file,
+                proven_policy,
+                rules.stream(),
+                solid_vars,
+                tcb_counts,
+                errors,
+            );
+            rest = tail;
+            continue;
+        }
+        // `# $($a)* [...]` or `#! $x [...]`: a fragment may expand to nothing.
+        // Only the candidate bodies are scanned here; the tokens after `#` are
+        // still scanned below as code, so none are skipped.
+        if let [TokenTree::Punct(p), after_hash @ ..] = rest
+            && p.as_char() == '#'
+        {
+            for body in fragment_attr_bodies(after_hash, solid_vars) {
+                scan_fragment_attr(file, body, tcb_counts, errors);
+            }
+        }
+        // `$(fn $name() {} #)* [...]`, `$(... )#*`, and self-wrapping
+        // repetitions: a repetition that ends with a top-level unattached `#`
+        // (or uses `#` as its separator) may emit an attribute prefix before a
+        // following bracket group (including after an empty last iteration for
+        // `#`-separated repetitions) or into the start of the next iteration
+        // when the separator is empty, `#`, or `!`. Unrecognized `$(...)`
+        // separators fail closed by scanning all following bracket groups.
+        if let Some(rep) = parse_repetition(rest) {
+            let trailing_hash = ends_with_unattached_hash(rep.body.clone(), solid_vars);
+            let rep_tokens: Vec<TokenTree> = rep.body.into_iter().collect();
+            let mut bodies = Vec::new();
+            if trailing_hash
+                || (rep.sep == RepSep::Hash && can_expand_empty(&rep_tokens, solid_vars))
+            {
+                let _ = collect_fragment_attr_bodies(rep.tail, solid_vars, &mut bodies);
+            }
+            if rep.sep == RepSep::Hash
+                || (rep.can_repeat
+                    && trailing_hash
+                    && matches!(rep.sep, RepSep::None | RepSep::Bang))
+            {
+                let _ = collect_fragment_attr_bodies(&rep_tokens, solid_vars, &mut bodies);
+            }
+            for body in bodies {
+                scan_fragment_attr(file, body, tcb_counts, errors);
+            }
+        } else if let [TokenTree::Punct(dollar), TokenTree::Group(rep), tail @ ..] = rest
+            && dollar.as_char() == '$'
+            && rep.delimiter() == Delimiter::Parenthesis
+            && ends_with_unattached_hash(rep.stream(), solid_vars)
+        {
+            let mut bodies = Vec::new();
+            collect_all_bracket_groups(tail, &mut bodies);
+            for body in bodies {
+                scan_fragment_attr(file, body, tcb_counts, errors);
+            }
+        }
         // Outer attribute `#[...]` or inner attribute `#![...]`.
         match rest {
             [TokenTree::Punct(p), TokenTree::Group(group), tail @ ..]
                 if p.as_char() == '#' && group.delimiter() == Delimiter::Bracket =>
             {
                 scan_attr_meta(file, group.stream(), tcb_counts, errors);
-                scan_code_tokens(
+                scan_code_tokens_with_vars(
                     file,
                     proven_policy,
                     TokenScope::TopLevel,
                     group.stream(),
+                    solid_vars,
                     tcb_counts,
                     errors,
                 );
@@ -1054,11 +1608,12 @@ fn scan_code_tokens(
                     && group.delimiter() == Delimiter::Bracket =>
             {
                 scan_attr_meta(file, group.stream(), tcb_counts, errors);
-                scan_code_tokens(
+                scan_code_tokens_with_vars(
                     file,
                     proven_policy,
                     TokenScope::TopLevel,
                     group.stream(),
+                    solid_vars,
                     tcb_counts,
                     errors,
                 );
@@ -1076,35 +1631,27 @@ fn scan_code_tokens(
                     "trait" if raw_ident == "trait" => {
                         if let Some((header, body, tail)) = split_trait_header_and_body(after) {
                             let header_stream: TokenStream = header.iter().cloned().collect();
-                            scan_code_tokens(
+                            scan_code_tokens_with_vars(
                                 file,
                                 proven_policy,
                                 TokenScope::TopLevel,
                                 header_stream,
+                                solid_vars,
                                 tcb_counts,
                                 errors,
                             );
-                            scan_code_tokens(
+                            scan_code_tokens_with_vars(
                                 file,
                                 proven_policy,
                                 TokenScope::TraitBody,
                                 body.stream(),
+                                solid_vars,
                                 tcb_counts,
                                 errors,
                             );
                             rest = tail;
                             continue;
                         }
-                    }
-                    "unsafe" => {
-                        errors.push(format!(
-                            "{file_str}: forbidden `unsafe` keyword in code or macro body"
-                        ));
-                    }
-                    "from_proven" if proven_policy == FromProvenPolicy::Forbid => {
-                        errors.push(format!(
-                            "{file_str}: forbidden `from_proven` reference outside crates/verin-core/src/kernel/"
-                        ));
                     }
                     "spec" if scope == TokenScope::TopLevel => {
                         if has_bodiless_spec_fn(after) {
@@ -1124,20 +1671,16 @@ fn scan_code_tokens(
                             ));
                         }
                     }
-                    other => {
-                        if let Ok(tok) = ForbiddenSoundnessToken::parse(other) {
-                            let msgs = soundness_token_messages();
-                            errors.push(format!("{file_str}: {}", msgs[tok]));
-                        }
-                    }
+                    other => check_forbidden_ident(file_str, proven_policy, other, errors),
                 }
             }
             TokenTree::Group(group) => {
-                scan_code_tokens(
+                scan_code_tokens_with_vars(
                     file,
                     proven_policy,
                     TokenScope::TopLevel,
                     group.stream(),
+                    solid_vars,
                     tcb_counts,
                     errors,
                 );
@@ -1597,6 +2140,11 @@ mod tests {
             ("tests/verus_consumer/src/ex.rs", "verus! { fn f() { unsafe {} } }", "unsafe"),
             (
                 "tests/verus_consumer/src/ex.rs",
+                "macro_rules! m { ($a:tt) => { # $a fn f() { unsafe {} } const A: [u8; 0] = []; }; }",
+                "unsafe",
+            ),
+            (
+                "tests/verus_consumer/src/ex.rs",
                 "fn f() { let _ = Refined::r#from_proven(1); }",
                 "from_proven",
             ),
@@ -1978,6 +2526,36 @@ mod tests {
                 0,
                 1,
             ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { #[cfg_attr(all(), $($a)* verifier::external)] #[$($a)* verifier::external] fn f() {} }; }",
+                0,
+                2,
+            ),
+            (
+                "macro_rules! m { ($tool:ident) => { #[$tool::verifier::external] #[cfg_attr(all(), $tool::verifier::external)] fn f() {} }; }",
+                0,
+                2,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { #[$($a)* cfg_attr(all(), verifier::external)] #[cfg_attr(all(), $($a)* cfg_attr(all(), verifier::external))] fn f() {} }; }",
+                0,
+                2,
+            ),
+            (
+                "macro_rules! m { ($tool:ident) => { #[$tool::cfg_attr(all(), verifier::external)] fn f() {} }; }",
+                0,
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { #[cfg_attr(all(), verifier::external) $($a)*] #[verifier::$($a)* external] fn f() {} }; }",
+                0,
+                2,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { # $($a)* [verifier::external] #[$($a)* verifier::external_body] fn f() {} }; }",
+                1,
+                1,
+            ),
             ("#[verifier::external] fn f() {}", 0, 1),
             ("#[verifier(external)] fn f() {}", 0, 1),
             ("#[::verifier::external] fn f() {}", 0, 1),
@@ -1998,6 +2576,62 @@ mod tests {
                 ));
             }
             lines
+        }
+
+        #[test]
+        fn parse_repetition_handles_rust_separators_and_rejects_invalid_joint_punct() {
+            use proc_macro2::{TokenStream, TokenTree};
+            use std::str::FromStr as _;
+
+            let lex = |src: &str| -> Vec<TokenTree> {
+                TokenStream::from_str(src).unwrap().into_iter().collect()
+            };
+            // Non-Rust joint punctuation (`@%`) must be rejected so callers fail closed.
+            assert!(super::super::parse_repetition(&lex("$($x)@%* [coverage(off)]")).is_none());
+            // Outer and inner doc comments (block and line) are valid Rust separators (`RepSep::Other`).
+            let outer_tokens = lex("$($x)/** sep */* [coverage(off)]");
+            let outer_doc = super::super::parse_repetition(&outer_tokens).unwrap();
+            assert_eq!(outer_doc.sep, super::super::RepSep::Other);
+            assert!(outer_doc.nullable);
+            let inner_tokens = lex("$($x)/*! sep */+ [coverage(off)]");
+            let inner_doc = super::super::parse_repetition(&inner_tokens).unwrap();
+            assert_eq!(inner_doc.sep, super::super::RepSep::Other);
+            assert!(!inner_doc.nullable);
+            let outer_line_tokens = lex("$($x)\n/// sep\n* [coverage(off)]");
+            assert_eq!(
+                super::super::parse_repetition(&outer_line_tokens).unwrap().sep,
+                super::super::RepSep::Other
+            );
+            let inner_line_tokens = lex("$($x)\n//! sep\n+ [coverage(off)]");
+            assert_eq!(
+                super::super::parse_repetition(&inner_line_tokens).unwrap().sep,
+                super::super::RepSep::Other
+            );
+            // Forbidden macro names must still be checked when `macro_rules!` arms are parsed.
+            let repo = create_valid_fixture_repo("verin_v_macro_name");
+            write_file(
+                repo.path(),
+                "crates/verin-core/src/macro_name.rs",
+                "macro_rules! admit { () => {}; }\nmacro_rules! assume { () => {}; }\nmacro_rules! from_proven { () => {}; }\n",
+            );
+            let err = run(repo.path()).unwrap_err();
+            assert!(err.contains("forbidden Verus soundness escape `admit`"), "{err}");
+            assert!(err.contains("forbidden Verus soundness escape `assume`"), "{err}");
+            assert!(err.contains("forbidden `from_proven` reference"), "{err}");
+            // Lifetime and multi-char `+`-prefix separators parse as `RepSep::Other`.
+            assert_eq!(
+                super::super::parse_repetition(&lex("$($x)'a*")).unwrap().sep,
+                super::super::RepSep::Other
+            );
+            assert_eq!(
+                super::super::parse_repetition(&lex("$($x)+=*")).unwrap().sep,
+                super::super::RepSep::Other
+            );
+            // `$($x)**` treats the first `*` as the operator and leaves the second in `tail`.
+            let star_tokens = lex("$($x)**");
+            let star_star = super::super::parse_repetition(&star_tokens).unwrap();
+            assert_eq!(star_star.sep, super::super::RepSep::None);
+            assert_eq!(star_star.tail.len(), 1);
         }
 
         #[test]
@@ -2041,7 +2675,94 @@ mod tests {
             ),
             (
                 "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* clippy::coverage(off))] #[cfg_attr(unix, $($a),*, doc = stringify!(coverage))] fn f() {} }; }",
+                2,
+            ),
+            (
+                "macro_rules! m { ($($a:ident)*) => { $(#![allow(dead_code)] #[allow(dead_code)] fn $a() {})* fn g() { let _ = [0]; } }; }",
                 0,
+            ),
+            (
+                "macro_rules! tags { ($($tag:ident),*) => {{ $(let _ = stringify!(# $tag);)* let coverage = 1; [coverage] }}; }",
+                0,
+            ),
+            ("macro_rules! dsl { ($(# $tag:ident;)* [coverage]) => {}; }", 0),
+            (
+                "macro_rules! blocked_inner { ($($($a:ident)*)*) => { other_macro! { $( $(fn $a() {} #)* [allow(dead_code)] )* [coverage] } }; }",
+                0,
+            ),
+            ("macro_rules! noop { ($($t:tt)*) => {}; } noop! { $(# foo) [1] + [coverage] }", 0),
+            ("macro_rules! m { ($($a:tt)*) => { # $($a)=>* [coverage(off)] fn hidden() {} }; }", 1),
+            (
+                "macro_rules! m { ($($a:ident)*) => { $(fn $a() {} #)=>* [coverage(off)] fn hidden() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($(($($a:ident)*))*) => { $( $(fn $a() {} #)=>* )* [coverage(off)] fn hidden() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($(($($f:ident)?))*) => { $( $([coverage(off)] fn $f() {})? )#* }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($(($($a:ident)?; $($b:ident)?))*) => { $( $([coverage(off)] fn $b() {})? $(fn $a() {} #)? )* }; }",
+                1,
+            ),
+            ("macro_rules! m { ($($x:tt)*) => { # $($x)'a* [coverage(off)] fn f() {} }; }", 1),
+            ("macro_rules! m { ($($x:tt)*) => { # $($x)+=* [coverage(off)] fn f() {} }; }", 1),
+            (
+                "macro_rules! m { ($(($($x:ident)?))*) => { $($(fn $x() {})?)#* [coverage(off)] fn g() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($(($($a:ident)?; $($b:ident)?))*) => { mod inner { $( $([coverage(off)] fn $b() {})? $(#![allow($a)] #)? )!* } }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($x:ident)*) => { $(fn $x() {} #)/** separator */* [coverage(off)] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($x:ident)*) => { $(fn $x() {} #)/*! separator */* [coverage(off)] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($x:ident)*) => { $(fn $x() {} #)\n/// separator\n* [coverage(off)] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($x:ident)*) => { $(fn $x() {} #)\n//! separator\n* [coverage(off)] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($x:tt)*) => { # $($x)/** separator */* [coverage(off)] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($x:ident)*) => { $(fn $x() {} #)@%* [coverage(off)] fn f() {} }; }",
+                1,
+            ),
+            ("macro_rules! m { ($($x:ident)*) => { stringify!($($x)#* [coverage]) }; }", 0),
+            (
+                "macro_rules! m { (a $($x:ident)*) => { stringify!($($x)#* [coverage]) }; (b $x:tt) => { mod inner { # $x [coverage(off)] } }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { (b $x:tt) => { mod inner { # $x [coverage(off)] } }; (a $($x:ident)*) => { stringify!($($x)#* [coverage]) }; }",
+                1,
+            ),
+            ("macro_rules! m { ($a:tt) => { mod inner { # $a [coverage(off)] } }; }", 1),
+            ("macro_rules! tags { ($($x:ident),*) => { stringify!($([coverage] $x #),*) }; }", 0),
+            ("macro_rules! m { ($($x:tt)*) => { stringify!(# $($x)** [coverage]) }; }", 0),
+            ("macro_rules! m { ($($x:tt)*) => { # $($x)@%* [coverage(off)] fn f() {} }; }", 1),
+            (
+                "macro_rules! m { ($($a:ident)*) => { $($(fn $a() {})*)* fn g() { let coverage = 1; let _ = [coverage]; } }; }",
+                0,
+            ),
+            ("macro_rules! m { ($($a:ident)+) => { # $(fn $a() {})+ [coverage(off)] }; }", 0),
+            (
+                "macro_rules! m { ($($lint:ident),*) => { # $([allow($lint)]),* [coverage(off)] fn g() {} }; }",
+                1,
             ),
             ("#[cfg_attr(unix, clippy::coverage(off), clippy::tag(coverage))] fn f() {}", 0),
             ("verus! { #[clippy::coverage(off)] #[rustfmt::skip(coverage(off))] fn f() {} }", 0),
@@ -2057,7 +2778,7 @@ mod tests {
             ("#![::coverage(on)]", 1),
             (
                 "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* cfg_attr(all(), coverage(off), clippy::coverage(off)))] fn f() {} }; }",
-                1,
+                2,
             ),
             (
                 "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $($a,)* coverage(off))] fn f() {} }; }",
@@ -2069,6 +2790,60 @@ mod tests {
             ),
             (
                 "macro_rules! m { ($($a:meta),*) => { #[cfg_attr(all(), $(coverage(off), $a)*)] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { #[cfg_attr(all(), $($a)* coverage(off))] #[$($a)* coverage(off)] fn f() {} }; }",
+                2,
+            ),
+            (
+                "macro_rules! m { ($tool:ident) => { #[$tool::coverage(off)] #[cfg_attr(all(), $tool::coverage(off))] fn f() {} }; }",
+                2,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { #[$($a)* cfg_attr(all(), coverage(off))] #[cfg_attr(all(), $($a)* cfg_attr(all(), coverage(off)))] fn f() {} }; }",
+                2,
+            ),
+            (
+                "macro_rules! m { ($tool:ident) => { #[$tool::cfg_attr(all(), coverage(off))] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { #[cfg_attr(all(), coverage(off)) $($a)*] fn f() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { # $($a)* [coverage(off)] #! $($a)* [coverage(off)] fn f() {} }; }",
+                2,
+            ),
+            ("macro_rules! m { ($a:tt) => { # $a }; }", 0),
+            ("macro_rules! m { ($($name:ident)+) => { # $([coverage(off)] fn $name() {})+ }; }", 1),
+            (
+                "macro_rules! m { ($($name:ident)*) => { $(fn $name() {} #)* [coverage(off)] fn g() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($name:ident)* ; $($lint:ident)?) => { $(fn $name() {} #)* $([allow($lint)])? [coverage(off)] fn g() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($lint:ident)?) => { # $([allow($lint)])? [coverage(off)] fn g() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($a:tt)*) => { $(#[allow(dead_code)] # $a)* [coverage(off)] fn g() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($name:ident)*) => { $(fn $name() {} #)* ! [coverage(off)] }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($(($($x:tt)*))+) => { # $($($x)*)+ [coverage(off)] fn g() {} }; }",
+                1,
+            ),
+            (
+                "macro_rules! m { ($($name:ident)*) => { $($(fn $name() {} #)?)* [coverage(off)] fn g() {} }; }",
                 1,
             ),
             ("#[cfg_attr(unix, coverage(off))] fn f() {}", 1),
@@ -2096,17 +2871,17 @@ mod tests {
             for (attr, expected) in [
                 ("cfg_attr(all(), $($tool::)? coverage(off))", 1),
                 ("cfg_attr(all(), $($tool::)* coverage(off))", 1),
-                ("cfg_attr(all(), $($tool::)+ coverage(off))", 0),
-                ("cfg_attr(all(), clippy::$($tool::)? coverage(off))", 0),
-                ("cfg_attr(all(), $($tool::)? clippy::coverage(off))", 0),
+                ("cfg_attr(all(), $($tool::)+ coverage(off))", 1),
+                ("cfg_attr(all(), clippy::$($tool::)? coverage(off))", 1),
+                ("cfg_attr(all(), $($tool::)? clippy::coverage(off))", 1),
                 ("cfg_attr(all(), $($tool::)? cfg_attr(all(), coverage(off)))", 1),
                 ("cfg_attr(all(), $(coverage(off), $tool,)? coverage(off))", 2),
                 ("$($tool::)? coverage(off)", 1),
                 ("cfg_attr(all(), coverage $(::$tool)?(off))", 1),
                 ("cfg_attr(all(), coverage $($tool)?)", 1),
-                ("cfg_attr(all(), $($tool),*, doc = stringify!(coverage), coverage(off))", 1),
+                ("cfg_attr(all(), $($tool),*, doc = stringify!(coverage), coverage(off))", 2),
                 ("cfg_attr(all(), coverage $(::$tool, coverage(off))?)", 2),
-                ("cfg_attr(all(), coverage $(::$tool)+(off))", 0),
+                ("cfg_attr(all(), coverage $(::$tool)+(off))", 1),
                 ("cfg_attr(all(), $(::coverage($tool))?)", 1),
                 ("cfg_attr(all(), $(coverage(off), $tool::)? coverage(off))", 2),
             ] {
@@ -2132,12 +2907,12 @@ mod tests {
                 ("verifier $(::$tool),* ::external", 1),
                 ("verifier $(::$tool)=>* ::external", 1),
                 ("verifier::$($tool::),* external", 1),
-                ("verifier $(::$tool),+ ::external", 0),
+                ("verifier $(::$tool),+ ::external", 1),
                 ("cfg_attr(all(), verifier $(::inline, $tool)? ::external)", 1),
                 ("cfg_attr(all(), verifier $(::inline, $tool),* ::external)", 1),
-                ("cfg_attr(all(), clippy::verifier $(::inline, $tool)? ::external)", 0),
-                ("verifier $(::$tool)+ ::external", 0),
-                ("clippy $(::$tool)? ::external", 0),
+                ("cfg_attr(all(), clippy::verifier $(::inline, $tool)? ::external)", 1),
+                ("verifier $(::$tool)+ ::external", 1),
+                ("clippy $(::$tool)? ::external", 1),
             ] {
                 let source =
                     format!("macro_rules! m {{ ($($tool:tt)*) => {{ #[{attr}] fn f() {{}} }}; }}");
@@ -2712,36 +3487,36 @@ mod proptests {
                         .collect::<String>();
                     let generated = format!("{prefix} coverage(off)");
                     let cases = [
-                        (generated.as_str(), usize::from(!ops.contains('+'))),
-                        ("$($tool::)? verifier::external", 1),
-                        ("$($tool::)? coverage(off)", 1),
-                        ("$($tool::)* coverage(off)", 1),
-                        ("$($tool::)+ coverage(off)", 0),
-                        ("clippy::$($tool::)? coverage(off)", 0),
-                        ("$(coverage(off), $tool,)? coverage(off)", 2),
-                        ("coverage $(::$tool)?(off)", 1),
-                        ("coverage $($tool)?", 1),
-                        ("$($tool),*, doc = stringify!(coverage), coverage(off)", 1),
-                        ("coverage $(::$tool, coverage(off))?", 2),
-                        ("verifier $(::external($tool))?", 1),
-                        ("coverage $(::$tool)+(off)", 0),
-                        ("$(::coverage($tool))?", 1),
-                        ("$(coverage(off), $tool::)? coverage(off)", 2),
-                        ("$($tool::)? cfg_attr(all(), coverage(off))", 1),
-                        ("verifier $(::$tool)? ::external", 1),
-                        ("verifier $(::$tool)* (external)", 1),
-                        ("verifier $(::inline)? ::external", 1),
-                        ("verifier $(::external)?", 1),
-                        ("verifier $(::external, $tool)? ::tag", 1),
-                        ("verifier $(::$tool),* ::external", 1),
-                        ("verifier $(::$tool)=>* ::external", 1),
-                        ("verifier::$($tool::),* external", 1),
-                        ("verifier $(::$tool),+ ::external", 0),
-                        ("cfg_attr(all(), verifier $(::inline, $tool)? ::external)", 1),
-                        ("cfg_attr(all(), verifier $(::inline, $tool),* ::external)", 1),
-                        ("cfg_attr(all(), clippy::verifier $(::inline, $tool)? ::external)", 0),
-                        ("verifier $(::$tool)+ ::external", 0),
-                        ("clippy $(::$tool)? ::external", 0),
+                        (generated.as_str(), 2),
+                        ("$($tool::)? verifier::external", 2),
+                        ("$($tool::)? coverage(off)", 2),
+                        ("$($tool::)* coverage(off)", 2),
+                        ("$($tool::)+ coverage(off)", 2),
+                        ("clippy::$($tool::)? coverage(off)", 2),
+                        ("$(coverage(off), $tool,)? coverage(off)", 3),
+                        ("coverage $(::$tool)?(off)", 2),
+                        ("coverage $($tool)?", 2),
+                        ("$($tool),*, doc = stringify!(coverage), coverage(off)", 3),
+                        ("coverage $(::$tool, coverage(off))?", 3),
+                        ("verifier $(::external($tool))?", 2),
+                        ("coverage $(::$tool)+(off)", 2),
+                        ("$(::coverage($tool))?", 2),
+                        ("$(coverage(off), $tool::)? coverage(off)", 3),
+                        ("$($tool::)? cfg_attr(all(), coverage(off))", 2),
+                        ("verifier $(::$tool)? ::external", 2),
+                        ("verifier $(::$tool)* (external)", 2),
+                        ("verifier $(::inline)? ::external", 2),
+                        ("verifier $(::external)?", 2),
+                        ("verifier $(::external, $tool)? ::tag", 2),
+                        ("verifier $(::$tool),* ::external", 2),
+                        ("verifier $(::$tool)=>* ::external", 2),
+                        ("verifier::$($tool::),* external", 2),
+                        ("verifier $(::$tool),+ ::external", 2),
+                        ("cfg_attr(all(), verifier $(::inline, $tool)? ::external)", 2),
+                        ("cfg_attr(all(), verifier $(::inline, $tool),* ::external)", 2),
+                        ("cfg_attr(all(), clippy::verifier $(::inline, $tool)? ::external)", 2),
+                        ("verifier $(::$tool)+ ::external", 2),
+                        ("clippy $(::$tool)? ::external", 2),
                     ];
                     for (i, (attr, _)) in cases.iter().enumerate() {
                         let source = format!(
@@ -2814,11 +3589,11 @@ mod proptests {
                     let rel = "src/item.rs";
                     for (source, diagnostic) in [
                         (
-                            format!("macro_rules! m {{ ($($a:meta),*) => {{ #[cfg_attr(all(), $($a,)* cfg_attr({name}, coverage(off), clippy::coverage(off)))] fn f() {{}} }}; }}"),
+                            format!("macro_rules! m {{ ($($a:meta),*) => {{ #[cfg_attr(all(), $($a,)* cfg_attr({name}, coverage(off)))] fn f() {{}} }}; }}"),
                             "forbidden `coverage(...)`",
                         ),
                         (
-                            format!("macro_rules! m {{ ($($a:meta),+) => {{ #[cfg_attr(all(), $($a,)+ cfg_attr({name}, verifier::external, clippy::verifier::external))] fn f() {{}} }}; }}"),
+                            format!("macro_rules! m {{ ($($a:meta),+) => {{ #[cfg_attr(all(), $($a,)+ cfg_attr({name}, verifier::external))] fn f() {{}} }}; }}"),
                             "forbidden Verus TCB/soundness directive `verifier::external`",
                         ),
                         (
@@ -3054,11 +3829,6 @@ mod proptests {
                             "#[cfg_attr(unix,)]\n",
                             "fn g_{ident}() {{}}\n",
                             "}}\n",
-                            "macro_rules! inert_{ident} {{ ($($a:meta),*) => {{\n",
-                            "#[cfg_attr(all(), $($a,)* clippy::coverage(off))]\n",
-                            "#[cfg_attr(unix, $($a),*, doc = stringify!(coverage))]\n",
-                            "fn r() {{}}\n",
-                            "}}; }}\n",
                         ),
                         d = dir.as_str(),
                         t = tcb.as_str(),
