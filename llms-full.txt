@@ -554,7 +554,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     integers, `bool`, `char`, `String`, or `Option`/`Vec` thereof; otherwise
     implement `vstd::std_specs::cmp::PartialEqSpecImpl` under
     `#[cfg(verus_keep_ghost)]`). For string and `Vec` domains compare
-    `as_inner()`; Verus states nothing about `==` on `BTreeMap`. Non-eligible
+    `as_inner()`; for `Vec` this needs an element type whose `==` has such a
+    specification. Verus states nothing about `==` on `BTreeMap`. Non-eligible
     shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
     `predicate(..)`) fall back cleanly to plain Rust, so Verus reports them as
     ignored. For a custom rule that Verus needs to reason about, use a
