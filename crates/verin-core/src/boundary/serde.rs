@@ -9030,6 +9030,10 @@ mod proptests {
                             disjoint_iv,
                             StrLenCap::CharsRange { min: a1, max: b1 },
                             both([(1, 2), (10, 11)], a1, b1),
+                            both([(a1, a1 + b1)], a2, a2 + 2),
+                            both([(1, 17)], 2, 4),
+                            both([(13, 17)], 2, 4),
+                            both([(1, 16)], 2, 4),
                         ];
                         let rhs_shapes = [
                             StrLenCap::Uncapped,
