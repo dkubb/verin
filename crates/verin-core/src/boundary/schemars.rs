@@ -5350,8 +5350,9 @@ mod proptests {
                 let mut m = Map::new();
                 m.insert(String::from("type"), Value::from("integer"));
                 let int_schema = JsonSchemaVal::from(m);
-                // Cover all four (unique, bounded) flag combinations on both injective
-                // and non-injective element types within every single proptest case.
+                // Each flag takes both values on the three injective types and on
+                // the two non-injective types, and the five calls cover all four
+                // (unique, bounded) pairs. The non-injective types see only two.
                 let cases = [
                     (first_unique, first_bounded),
                     (!first_unique, first_bounded),
