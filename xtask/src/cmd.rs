@@ -289,7 +289,8 @@ fn spawn_with_stdin(
 }
 
 // A failing tool explains more than a closed pipe; a succeeding tool must have
-// received all of its stdin payload.
+// been sent all of its stdin payload. A write that succeeds only means the pipe
+// accepted the bytes: a tool that never reads its stdin can still exit with 0.
 fn deliver_stdin(
     mut child: std::process::Child,
     stdin_data: &str,
