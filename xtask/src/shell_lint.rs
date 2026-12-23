@@ -14,6 +14,7 @@
 //!    --language-dialect bash --simplify --space-redirects` on every block.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -638,51 +639,193 @@ fn extract_thin_justfile_recipes(
     blocks
 }
 
-fn unquote(word: &str) -> &str {
-    ['\'', '"']
-        .into_iter()
-        .find_map(|quote| word.strip_prefix(quote)?.strip_suffix(quote))
-        .unwrap_or(word)
+// What an `env` option takes. GNU env reads an optional value only after `=`.
+#[derive(Clone, Copy)]
+enum EnvArg {
+    Flag,
+    Optional,
+    Required,
+    Split,
 }
 
-// Plain `env` receives words verbatim; only tokens after `-S` strip paired quotes.
-fn env_command(args: &str) -> Option<&str> {
-    let mut words = args.split_whitespace();
-    let mut split = false;
-    let mut options = true;
-    loop {
-        let mut word = words.next()?;
-        if options
-            && !split
-            && let Some(attached) = word.strip_prefix("-S")
-        {
-            split = true;
-            if attached.is_empty() {
-                continue;
+// The GNU env options, from its manual. Others make a shebang unparsed.
+const ENV_SHORT_OPTIONS: [(char, EnvArg); 7] = [
+    ('0', EnvArg::Flag),
+    ('i', EnvArg::Flag),
+    ('v', EnvArg::Flag),
+    ('a', EnvArg::Required),
+    ('C', EnvArg::Required),
+    ('u', EnvArg::Required),
+    ('S', EnvArg::Split),
+];
+const ENV_LONG_OPTIONS: [(&str, EnvArg); 11] = [
+    ("null", EnvArg::Flag),
+    ("ignore-environment", EnvArg::Flag),
+    ("debug", EnvArg::Flag),
+    ("list-signal-handling", EnvArg::Flag),
+    ("default-signal", EnvArg::Optional),
+    ("ignore-signal", EnvArg::Optional),
+    ("block-signal", EnvArg::Optional),
+    ("argv0", EnvArg::Required),
+    ("unset", EnvArg::Required),
+    ("chdir", EnvArg::Required),
+    ("split-string", EnvArg::Split),
+];
+
+// A shebang this parser cannot read with confidence: a NUL byte, an `env`
+// option it does not model, or an `env -S` string it cannot split. The script
+// is then checked as a strict shell script (fail closed), not skipped.
+#[derive(Debug, PartialEq, Eq)]
+struct UnparsedShebang;
+
+// Reads one `env` option word: a long option spelled in full, or a group of
+// short options. Gives the last option's kind and its attached value; an
+// empty value of a `Required` or `Split` option is in the next word.
+fn env_option(word: &str) -> Result<(EnvArg, &str), UnparsedShebang> {
+    if let Some(long) = word.strip_prefix("--") {
+        let (name, value) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
+        let (_, arg) =
+            ENV_LONG_OPTIONS.into_iter().find(|&(n, _)| n == name).ok_or(UnparsedShebang)?;
+        return match (arg, value) {
+            (_, Some("")) | (EnvArg::Flag, Some(_)) => Err(UnparsedShebang),
+            (EnvArg::Optional, _) => Ok((EnvArg::Flag, "")),
+            (_, value) => Ok((arg, value.unwrap_or(""))),
+        };
+    }
+    for (index, short) in word.char_indices().skip(1) {
+        let (_, arg) =
+            ENV_SHORT_OPTIONS.into_iter().find(|&(c, _)| c == short).ok_or(UnparsedShebang)?;
+        if !matches!(arg, EnvArg::Flag) {
+            return Ok((arg, &word[index + short.len_utf8()..]));
+        }
+    }
+    Ok((EnvArg::Flag, ""))
+}
+
+// Splits an `env -S` string as GNU env does: unquoted spaces, tabs, and line
+// breaks separate words, and quotes group text into a word. Escapes (`\`),
+// variables (`$`), comments (`#`), and an unclosed quote are not parsed.
+fn split_env_string(text: &str) -> Result<Vec<String>, UnparsedShebang> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for c in text.chars() {
+        match (quote, c) {
+            (_, '\\' | '$' | '#') => return Err(UnparsedShebang),
+            (None, ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C') => words.extend(word.take()),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
             }
-            word = attached;
+            (Some(open), _) if c == open => quote = None,
+            _ => word.get_or_insert_default().push(c),
         }
-        if split {
-            word = unquote(word);
+    }
+    if quote.is_some() {
+        return Err(UnparsedShebang);
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+// The words `env` reads: plain words of the shebang line, verbatim, until a
+// split option takes the rest of the line; then the words of split strings.
+struct EnvWords<'a> {
+    line: &'a str,
+    split: VecDeque<String>,
+}
+
+impl EnvWords<'_> {
+    fn next(&mut self) -> Option<String> {
+        self.split.pop_front().or_else(|| {
+            let line = self.line.trim_start();
+            let (word, tail) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
+            self.line = tail;
+            (!word.is_empty()).then(|| word.to_owned())
+        })
+    }
+
+    // Replaces the split option's value with its words, as GNU env does
+    // before it parses the options again; a split string may hold another.
+    fn split(&mut self, attached: &str) -> Result<(), UnparsedShebang> {
+        let text = if attached.is_empty() && self.line.is_empty() {
+            self.split.pop_front().unwrap_or_default()
+        } else {
+            format!("{attached}{}", self.line)
+        };
+        self.line = "";
+        for word in split_env_string(&text)?.into_iter().rev() {
+            self.split.push_front(word);
         }
-        if word.contains('=') || (options && word == "--") {
-            options = false;
-        } else if options && word == "-u" {
-            words.next()?;
-        } else if !options || !word.starts_with('-') {
-            return Some(word);
+        Ok(())
+    }
+}
+
+// How many `env` commands may run another `env`; more make a shebang unparsed.
+const ENV_NESTING_LIMIT: usize = 8;
+
+// Where `env` is in its arguments. After the options, even after `--`,
+// GNU env reads one lone `-` as -i; an assignment or the command ends that.
+#[derive(Clone, Copy)]
+enum EnvPhase {
+    Options,
+    AfterDashes,
+    Operands,
+}
+
+// While options are parsed, a word starting with `-` is an option, even when it
+// holds `=` (`--unset=NAME`); `-`, `--` or an assignment ends them.
+// A command named `env` reads the words after it as a new `env` call.
+fn env_command(args: &str) -> Result<Option<String>, UnparsedShebang> {
+    let mut words = EnvWords { line: args, split: VecDeque::new() };
+    let mut phase = EnvPhase::Options;
+    let mut nested = 0;
+    loop {
+        let Some(word) = words.next() else {
+            return Ok(None);
+        };
+        match (phase, word.as_str()) {
+            (EnvPhase::Options, "--") => phase = EnvPhase::AfterDashes,
+            (EnvPhase::Options | EnvPhase::AfterDashes, "-") => phase = EnvPhase::Operands,
+            (EnvPhase::Options, option) if option.starts_with('-') => match env_option(option)? {
+                (EnvArg::Split, value) => words.split(value)?,
+                (EnvArg::Required, "") => {
+                    words.next();
+                }
+                _ => {}
+            },
+            (_, operand) if operand.contains('=') => phase = EnvPhase::Operands,
+            _ if basename(&word) == "env" => {
+                nested += 1;
+                if nested > ENV_NESTING_LIMIT {
+                    return Err(UnparsedShebang);
+                }
+                phase = EnvPhase::Options;
+            }
+            _ => return Ok(Some(word)),
         }
     }
 }
 
-fn parse_shell_shebang(first_line: &str) -> Option<ShellInterpreter> {
-    let rest = first_line.strip_prefix("#!")?.trim_start();
+fn parse_shell_shebang(first_line: &str) -> Result<Option<ShellInterpreter>, UnparsedShebang> {
+    let Some(rest) = first_line.strip_prefix("#!") else {
+        return Ok(None);
+    };
+    if rest.contains('\0') {
+        return Err(UnparsedShebang);
+    }
+    let rest = rest.trim_start();
     let (first, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let command;
     let mut interp = basename(first);
     if interp == "env" {
-        interp = basename(env_command(args)?);
+        let Some(word) = env_command(args)? else {
+            return Ok(None);
+        };
+        command = word;
+        interp = basename(&command);
     }
-    ShellInterpreter::parse(interp).ok()
+    Ok(ShellInterpreter::parse(interp).ok())
 }
 
 fn basename(word: &str) -> &str {
@@ -1093,7 +1236,8 @@ pub fn run(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Stri
                 continue;
             };
             let first_line = content.lines().next().unwrap_or("");
-            if parse_shell_shebang(first_line).is_none() {
+            // A shebang with a NUL byte or unparsed `env` options is checked, not skipped.
+            if parse_shell_shebang(first_line) == Ok(None) {
                 continue;
             }
             if first_line != expected_shebang {
@@ -1223,10 +1367,48 @@ fn check_env_split(value: &str) {
         format!("-S \"-uX\" 'X=1' \"{value}\""),
         format!("-i -S '{value}'"),
         format!("-u X {value}"),
+        format!("-S --unset=FOO -i {value}"),
+        format!("--unset=FOO {value}"),
+        format!("--unset FOO {value}"),
+        format!("--ignore-environment {value}"),
+        format!("--chdir=/tmp {value}"),
+        format!("--chdir /tmp {value}"),
+        format!("-C /tmp {value}"),
+        format!("--split-string={value}"),
+        format!("--split-string '{value}'"),
+        format!("--split-string=-u X {value}"),
+        format!("-S --split-string={value}"),
+        format!("-S --unset='FOO BAR' {value}"),
+        format!("-S -S '{value} -e'"),
+        format!("-S -u '' {value}"),
+        format!("-S 'X=1 2'\t\"{value}\"'' -e"),
+        format!("-S -u X\n{value}"),
+        format!("-S --argv0 foo {value}"),
+        format!("-a foo {value}"),
+        format!("-S -afoo {value}"),
+        format!("--argv0=foo {value}"),
+        format!("-iu NAME {value}"),
+        format!("-iuNAME {value}"),
+        format!("-vS{value}"),
+        format!("-0 --null --debug {value}"),
+        format!("--list-signal-handling {value}"),
+        format!("--default-signal {value}"),
+        format!("--ignore-signal=INT {value}"),
+        format!("--block-signal=PIPE,INT {value}"),
+        format!("- X=1 {value}"),
+        format!("-S -- - {value}"),
+        format!("-- - X=1 {value}"),
+        format!("-S --ignore-signal=INT -i {value}"),
+        format!("-S --block-signal=PIPE,INT -u X {value}"),
+        format!("--default-signal=INT -- {value}"),
+        format!("-S env {value}"),
+        format!("-S /usr/bin/env -i {value}"),
+        format!("-S env -S '{value} -e'"),
+        format!("{}{value}", "env ".repeat(8)),
     ] {
         assert_eq!(
             parse_shell_shebang(&format!("#!/usr/bin/env {args}")),
-            Some(expected),
+            Ok(Some(expected)),
             "{args}"
         );
     }
@@ -1246,14 +1428,60 @@ fn check_env_split(value: &str) {
         "-- -S bash",
         "-S -u bash ruby",
         "-S -u bash",
-        "-S 'bash",
         "-S ''",
         "-S ruby bash",
         "-S -u",
         "-S",
+        "--unset bash",
+        "--chdir bash",
+        "-C bash",
+        "--split-string -u bash ruby",
+        "X=1 --split-string bash",
+        "- -i bash",
+        "- - bash",
+        "-- -- bash",
+        "-S -- - -i bash",
+        "-S env",
+        "-a",
+        "-iu",
     ] {
-        assert_eq!(parse_shell_shebang(&format!("#!/usr/bin/env {args}")), None, "{args}");
+        assert_eq!(parse_shell_shebang(&format!("#!/usr/bin/env {args}")), Ok(None), "{args}");
     }
+    check_env_unparsed();
+}
+
+// Shebangs with NUL bytes or unparsed `env` arguments: they fail closed.
+#[cfg(test)]
+fn check_env_unparsed() {
+    for args in [
+        "-S 'bash",
+        "-S \"bash",
+        "-S bash\\_-e",
+        "-S bash\0junk",
+        "-S \"${SHELL}\"",
+        "-S X='#' bash",
+        "-S --split-string='bash",
+        "-S --split-string= \"-u FOO BAR\" bash",
+        "-P /bin bash",
+        "-P bash",
+        "--uns FOO bash",
+        "--help",
+        "-x bash",
+        "-iz bash",
+        "--debug=1 bash",
+        "--unset= bash",
+        "--default-signal= bash",
+        "-S -u FOO --nope bash",
+    ] {
+        assert_eq!(
+            parse_shell_shebang(&format!("#!/usr/bin/env {args}")),
+            Err(UnparsedShebang),
+            "{args}"
+        );
+    }
+    assert_eq!(parse_shell_shebang("#!/bin/bash\0junk"), Err(UnparsedShebang));
+    let too_deep = format!("#!/usr/bin/env {}bash", "env ".repeat(9));
+    assert_eq!(parse_shell_shebang(&too_deep), Err(UnparsedShebang));
 }
 
 #[cfg(test)]
@@ -1645,6 +1873,9 @@ mod tests {
             write_file(repo_sc.path(), "scripts/d.sh", "#!/usr/bin/env zsh\necho d\n");
             write_file(repo_sc.path(), "scripts/e.sh", "#!\necho e\n");
             write_file(repo_sc.path(), "scripts/f.sh", "#!/usr/bin/env -S\necho f\n");
+            write_file(repo_sc.path(), "scripts/g.sh", "#!/usr/bin/env -S bash\\_-e\necho g\n");
+            write_file(repo_sc.path(), "scripts/h.sh", "#!/usr/bin/env -S bash\0junk\necho h\n");
+            write_file(repo_sc.path(), "scripts/i.sh", "#!/bin/bash\0junk\necho i\n");
             write_file(
                 repo_sc.path(),
                 "scripts/big.sh",
@@ -1671,6 +1902,9 @@ mod tests {
                 "[shebang] scripts/b.sh",
                 "[shebang] scripts/c.sh",
                 "[shebang] scripts/d.sh",
+                "[shebang] scripts/g.sh",
+                "[shebang] scripts/h.sh",
+                "[shebang] scripts/i.sh",
                 "shell script out of bounds",
                 "invalid repository-relative path",
                 "failed to read file",
