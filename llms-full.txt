@@ -231,7 +231,8 @@ maps, or length-only vectors. `None` and `Some(())` both encode as `null`, so
 a set holding both serializes as `[null,null]`, violating the schema's
 `uniqueItems` rule and decoding back as `None` alone. Even a single element can
 change: in `BTreeSet<Option<Option<u8>>>`, `Some(None)` decodes as `None`
-despite valid JSON. Use a tagged enum to keep such states distinct.
+despite valid JSON, and reserializing gives the same JSON bytes. Use a tagged
+enum to keep such states distinct.
 
 **Map keys:** For a lossless round trip, choose a key codec that gives distinct
 keys distinct JSON names and decodes each name back to the original key.
