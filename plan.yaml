@@ -238,7 +238,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-003
-  evidence: 'commit e55a0aa1 (ref d0689f69; structural RefinedReader replaces detect_collection_serde_kind token sniffing); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
+  evidence: 'commit e55a0aa1 (ref d0689f69; structural RefinedReader replaces detect_collection_serde_kind token sniffing); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3; follow-up 96aab3a0: expand real declarations through domain::expand in serde reader property'
 - id: NH-005
   title: '37294e7f: Fix lost field names in errors from maps with custom keys'
   description: 'Reference: 37294e7f [WIP] Fix lost field names in errors from maps with custom keys'
@@ -246,7 +246,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-004
-  evidence: 'commit 01d02840 (ref 37294e7f; MapValuePath + MapDispatch mixed/nested map labeling + Box<str> keys); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
+  evidence: 'commit 01d02840 (ref 37294e7f; MapValuePath + MapDispatch mixed/nested map labeling + Box<str> keys); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3; follow-up f0009535: restore five mixed-map custom-key unit and property tests'
 - id: NH-006
   title: '14b98eb8: Add field path checks for rejected map values'
   description: 'Reference: 14b98eb8 [WIP] Add field path checks for rejected map values'
@@ -366,7 +366,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-019
-  evidence: 'commit e44f6956 (ref 36018b76; clarify i64/u64 vs f64 vs quoted Decimal JSON parsing + 2^53 roundtrip test); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3'
+  evidence: 'commit e44f6956 (ref 36018b76; clarify i64/u64 vs f64 vs quoted Decimal JSON parsing + 2^53 roundtrip test); Milestone 1 gates PASS: fmt-check, verify (65 TCB/0 viol), shell-lint (63/0), llms-full-check, feature-matrix, lint, coverage 100.00% (38089R/2594F/35746L/3468B, 0 missed), verus (357+414 core, 2252 consumer, 0 err), consumers 3/3; follow-up 49ede4a7: clarify -0 f64 exception in money example JSON note'
 - id: NH-021
   title: '7bd19d04: Fix what wire_key_preserving is documented to promise'
   description: 'Reference: 7bd19d04 [WIP] Fix what wire_key_preserving is documented to promise'
@@ -878,7 +878,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-083
-  evidence: Implemented on main as e8c5a94c (ref a35e1bf1); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).
+  evidence: 'Implemented on main as e8c5a94c (ref a35e1bf1); verified by Milestone 4 full gates (fmt-check, verify, shell-lint, llms-full-check, feature-matrix, lint, skill-diff, 100% 4-axis coverage, consumers).; follow-up c3c24b65: fix flag-coverage comment in domain sequence property'
 - id: NH-085
   title: 'ebbe8da4: Fix repeated regex parsing in the xtask command properties'
   description: 'Reference: ebbe8da4 [WIP] Fix repeated regex parsing in the xtask command properties'
@@ -1062,7 +1062,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-106
-  evidence: 'folded into NH-106 commit 6d232e36 per Order Rule #3 (ref 38c8ecf1 immediately refactored NH-106 and closed clippy::cfg_attr gap)'
+  evidence: 'folded into NH-106 commit 6d232e36 per Order Rule #3 (ref 38c8ecf1 immediately refactored NH-106 and closed clippy::cfg_attr gap); follow-up 7320ed68: add tool cfg_attr fixtures above closed_set and rooted model'
 - id: NH-108
   title: '62b8a44f: Fix vacuous decimal Kani scale guards'
   description: 'Reference: 62b8a44f [WIP] Fix vacuous decimal Kani scale guards'
@@ -1214,7 +1214,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-125
-  evidence: main 23e7bfca (ref a0c9102a; docs on JSON nested set identity loss; Milestone 6 full gates green)
+  evidence: 'main 23e7bfca (ref a0c9102a; docs on JSON nested set identity loss; Milestone 6 full gates green); follow-up f599a99a: add same-bytes note to README Some(None) set example'
 - id: NH-127
   title: '3b7a0898: Add docs on JSON key requirements for maps'
   description: 'Reference: 3b7a0898 [WIP] Add docs on JSON key requirements for maps'
@@ -1302,7 +1302,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-136
-  evidence: main 53134f45 (ref 22b6a9a8; fix raw string caps depending on And grouping; Milestone 6 full gates green)
+  evidence: 'main 53134f45 (ref 22b6a9a8; fix raw string caps depending on And grouping; Milestone 6 full gates green); follow-up 751fc3ba: restore single-interval BytesAndChars shapes to StrLenCap union property'
 - id: NH-138
   title: '34cf1fd9: Fix imported methods replacing generated readers'
   description: 'Reference: 34cf1fd9 [WIP] Fix imported methods replacing generated readers'
@@ -1510,7 +1510,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-162
-  evidence: Implemented on main as 05b47c2f (ref 2c90c17c); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
+  evidence: 'Implemented on main as 05b47c2f (ref 2c90c17c); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).; follow-up 9bc7e624: scope And operand-order claim to example and pin u8 counterexample'
 - id: NH-164
   title: '35893dd3: Fix a hole in the seal of try_new_implied_post'
   description: 'Reference: 35893dd3 [WIP] Fix a hole in the seal of try_new_implied_post'
@@ -1550,7 +1550,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-167
-  evidence: Implemented on main as fe3451b2 (ref 08a6edfa); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).
+  evidence: 'Implemented on main as fe3451b2 (ref 08a6edfa); Milestone 7 full gates passed (10/10 xtask gates + 100.00% 4-axis coverage + Verus 3203 verified).; follow-up 7f7b32a8: remove proptest feature gate from only_the_corrupted_side_is_named'
 - id: NH-169
   title: 'e4b59455: Fix empty proof blocks in verin::verus!'
   description: 'Reference: e4b59455 [WIP] Fix empty proof blocks in verin::verus!'
@@ -1782,7 +1782,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-196
-  evidence: 'Commit 63dfede1 (ref 3d186819): Fix xtask reporting success after failed stdin writes; all 10 xtask gates pass'
+  evidence: 'Commit 63dfede1 (ref 3d186819): Fix xtask reporting success after failed stdin writes; all 10 xtask gates pass; follow-up 44271127: clarify deliver_stdin pipe-buffer comment in xtask command runner'
 - id: NH-198
   title: 'd2920b50: Fix scratch files taken over from another run'
   description: 'Reference: d2920b50 [WIP] Fix scratch files taken over from another run'
@@ -2734,7 +2734,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-315
-  evidence: Implemented on main as 6ccd4d4d (ref 42fcaf3b); passed all 10 xtask gates.
+  evidence: 'Implemented on main as 6ccd4d4d (ref 42fcaf3b); passed all 10 xtask gates.; follow-up 8117d85d: note element == spec requirement on Vec as_inner() in verin skill'
 - id: NH-317
   title: '29812733: Add the Verus form of a `predicate(..)` domain to the docs'
   description: 'Reference: 29812733 [WIP] Add the Verus form of a `predicate(..)` domain to the docs'
@@ -3078,7 +3078,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - NH-358
-  evidence: Commit 4a3e1485 (ref 02a524c0); verified by all 11 xtask gates
+  evidence: 'Commit 4a3e1485 (ref 02a524c0); verified by all 11 xtask gates; follow-up 25b5cb49: add Bincode 8-byte usize misalignment example to verin-to-rust skill'
 - id: NH-360
   title: '0fcbfc6c: Fix porting advice for constructors that always succeed'
   description: 'Reference: 0fcbfc6c [WIP] Fix porting advice for constructors that always succeed'
@@ -3279,3 +3279,50 @@ tasks:
   depends_on:
   - NH-383
   evidence: Commit 8c72dfc6 (ref 47a29680); improved schemars-only feature-matrix gating; verified by all 12 xtask gates + multi-seed proptests
+- id: NH-385
+  title: Fix TCB scan bypass through macro fragments in attributes
+  description: 'Fail closed in xtask/src/verify.rs on attribute bodies containing macro fragments, trailing unattached # inside repetitions (without recursing into non-repetition groups like stringify!), known Rust repetition separators (lifetimes, doc comments, 2-3 char punct, fail-closed on unparseable separators), per-arm matcher fragment-kind tracking, # before empty last iterations, nullable repetition continuation, and RepSep::None|Bang self-wraparound.'
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-384
+  evidence: 'commit 37a54477: fail-closed fragment/repetition TCB scanner in xtask/src/verify.rs (including macro_rules! name checks, line/block doc-comment separators, and per-arm ident/tt isolation in both arm orders); 159/159 xtask tests pass on seeds 818491 and 42; cargo xtask verify reports 0 violations'
+- id: NH-386
+  title: Fix env long options taken as assignments in shebangs
+  description: Parse GNU env long/short/grouped options and -S split strings in xtask/src/shell_lint.rs and fail closed on unknown options, deep nesting, unclosed quotes, and NUL bytes anywhere in shebang lines.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-385
+  evidence: 'commit ffee7f47: GNU env option parser and fail-closed NUL rejection in xtask/src/shell_lint.rs; shell-lint 63/63 0 violations and 159/159 xtask tests pass on seeds 818491 and 42'
+- id: NH-387
+  title: Fix rewritten refs inside unknown keywords of copied key schemas
+  description: Restrict copied key-schema $ref rewriting in crates/verin-core/src/boundary/schemars.rs to JSON Schema subschema keywords (including dependencies) so annotations like x-example keep their original text.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-386
+  evidence: 'commit a2fc5fb1: subschema keyword allowlist + dependencies in boundary/schemars.rs; verified on seeds 818491 and 42'
+- id: NH-388
+  title: Fix claim that csv cannot read a model
+  description: Clarify in verin-macros docs, skills/verin/SKILL.md, and llms-full.txt that csv 1.4.0 can deserialize headered rows into a verin::model while rejecting headerless rows and map serialization.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-387
+  evidence: 'commit 768afbe6: updated crates/verin-macros/src/lib.rs, skills/verin/SKILL.md, and regenerated llms-full.txt'
+- id: NH-389
+  title: Fix dropped field label across nested map containers
+  description: Replace fixed-shape MapValuePath/CollectionDomain dispatch with a flat O(1)-depth, stack-allocated, type-erased LabeledDeserializer with indexed native error slots, tagged custom-error matching across MapSlot::next_entry and all other slots, and private ErasedProbe detection so plain-keyed maps, nested containers, and third-party Deserialize types preserve FieldLabel, real wrapped error causes, kept native errors, arbitrary field names, and unprefixed structural Serde errors.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-388
+  evidence: 'commit c087ac06: flat LabeledDeserializer in crates/verin-core/src/boundary/labeled_de.rs + CHANGELOG.md format contract note (raw and escape_default custom-tag recovery, byte-by-byte and restart tests); 100.00% 4-axis coverage, 55-deep recursive model, wrapped error cause, KeepFirst, RecoverMap, arbitrary field name, and nested structural error tests pass'
+- id: NH-390
+  title: Upgrade Kani and restore workspace rust-version to 1.100.1
+  description: 'NH-001 follow-up: workspace crates keep rust-version = 1.100.0 while pinned Kani 0.68.0 bundles rustc 1.100.0-nightly (verus_consumer already stays at 1.100.1). Once a Kani release bundles rustc >= 1.100.1, upgrade Kani and restore workspace rust-version = 1.100.1.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-001
