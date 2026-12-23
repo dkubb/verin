@@ -45,8 +45,10 @@ impl<L: Error + 'static, R: Error + 'static> Error for Either<L, R> {
 /// when a value violates both.
 ///
 /// When every value accepted by `A` is also accepted by `B`, `Either::Right` is
-/// unreachable. Placing the wider predicate first makes both error variants
-/// reachable:
+/// unreachable. In the example below, placing the wider predicate first makes
+/// both error variants reachable. That does not hold in general: when `A`
+/// accepts every value, as `AtMost<255>` does for `u8`, `Either::Left` is
+/// unreachable whatever `B` is.
 ///
 /// ```
 /// use verin_core::kernel::Predicate;
@@ -67,10 +69,12 @@ impl<L: Error + 'static, R: Error + 'static> Error for Either<L, R> {
 /// type Narrow = Within<10, 100>;
 /// type Wide = AtMost<150>;
 /// type Overlap = AtMost<80>;
+/// type Total = AtMost<255>;
 /// assert_eq!(counts::<Narrow, Wide>(), (91, 165, 0));
 /// assert_eq!(counts::<Wide, Narrow>(), (91, 105, 60));
 /// assert_eq!(counts::<Narrow, Overlap>(), (71, 165, 20));
 /// assert_eq!(counts::<Overlap, Narrow>(), (71, 175, 10));
+/// assert_eq!(counts::<Total, Narrow>(), (91, 0, 165));
 /// ```
 pub struct And<A, B>(PhantomData<fn() -> (A, B)>);
 
