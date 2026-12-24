@@ -137,8 +137,36 @@ pub(crate) fn is_macro_invocation_head(
         )
 }
 
-pub(crate) fn none_group_needs_parens(inner: &TokenStream) -> bool {
-    syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| is_compound(&expr))
+/// Return `true` when `inner` is a compound expression that needs explicit
+/// parentheses to preserve precedence before `following`. Negative literals
+/// (such as a forwarded `$lo:literal` expanding to `-1`) are left
+/// unparenthesized so range patterns like `$lo..=5` stay valid, except before
+/// `.` method/field access (`$n.abs()`) or `as` casts (`$n as u8`).
+pub(crate) fn none_group_needs_parens(inner: &TokenStream, following: &[TokenTree]) -> bool {
+    let Ok(expr) = syn::parse2::<syn::Expr>(inner.clone()) else {
+        return false;
+    };
+    if is_negated_literal(&expr) {
+        return needs_parens_for_negated_literal(following);
+    }
+    is_compound(&expr)
+}
+
+fn is_negated_literal(expr: &syn::Expr) -> bool {
+    matches!(
+        peel_expr_group(expr),
+        syn::Expr::Unary(u)
+            if matches!(u.op, syn::UnOp::Neg(_))
+                && matches!(peel_expr_group(&u.expr), syn::Expr::Lit(_))
+    )
+}
+
+fn needs_parens_for_negated_literal(following: &[TokenTree]) -> bool {
+    match following {
+        [TokenTree::Punct(p), TokenTree::Ident(_), ..] if p.as_char() == '.' => true,
+        [TokenTree::Ident(id), ..] if id == "as" => true,
+        _ => false,
+    }
 }
 
 /// Return `true` when an adjacent operator could bind tighter than `expr`.
@@ -176,17 +204,58 @@ impl syn::visit_mut::VisitMut for ForwardedOperands {
     }
 }
 
+/// Return `(consumed_len, is_inner, bracket_group)` if `items[i..]` starts an
+/// outer (`#[...]`) or inner (`#![...]`) attribute.
+fn attr_prefix(items: &[TokenTree], i: usize) -> Option<(usize, bool, &Group)> {
+    let TokenTree::Punct(hash) = &items[i] else {
+        return None;
+    };
+    if hash.as_char() != '#' {
+        return None;
+    }
+    match (items.get(i + 1), items.get(i + 2)) {
+        (Some(TokenTree::Group(g)), _) if g.delimiter() == Delimiter::Bracket => {
+            Some((2, false, g))
+        }
+        (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+            if bang.as_char() == '!' && g.delimiter() == Delimiter::Bracket =>
+        {
+            Some((3, true, g))
+        }
+        _ => None,
+    }
+}
+
 /// Convert non-macro `Delimiter::None` groups that wrap compound Rust
 /// expressions (such as a forwarded `$limit:expr` expanding to `1 + 1`) into
 /// explicit `(...)` parentheses so operator precedence (`$limit * 2` =>
 /// `(1 + 1) * 2`) survives `proc_macro` round-tripping, while leaving macro
-/// invocation payloads (`select!($limit)`) and atomic/type fragments intact.
+/// invocation payloads (`select!($limit)`), non-trigger attributes (`#[$m]`),
+/// and atomic/type fragments intact.
 pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = Vec::with_capacity(items.len());
     let mut i = 0;
     while i < items.len() {
         let prev = i.checked_sub(1).and_then(|p| items.get(p));
+        if let Some((len, is_inner, group)) = attr_prefix(&items, i) {
+            let mut inner_iter = group.stream().into_iter();
+            if is_inner
+                && let Some(TokenTree::Ident(id)) = inner_iter.next()
+                && id == "trigger"
+            {
+                let mut body = TokenStream::from(TokenTree::Ident(id));
+                body.extend(preserve_expr_none_groups(inner_iter.collect()));
+                let mut ng = Group::new(Delimiter::Bracket, body);
+                ng.set_span(group.span());
+                out.extend_from_slice(&items[i..i + 2]);
+                out.push(TokenTree::Group(ng));
+            } else {
+                out.extend_from_slice(&items[i..i + len]);
+            }
+            i += len;
+            continue;
+        }
         if matches!(
             (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3)),
             (
@@ -212,7 +281,7 @@ pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
         match &items[i] {
             TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
                 let inner = preserve_expr_none_groups(g.stream());
-                let delim = if none_group_needs_parens(&inner) {
+                let delim = if none_group_needs_parens(&inner, &items[i + 1..]) {
                     Delimiter::Parenthesis
                 } else {
                     Delimiter::None
@@ -1413,7 +1482,8 @@ mod tests {
             let atom_group = Group::new(Delimiter::None, quote!(MyType));
             let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
             let ref_group = Group::new(Delimiter::None, quote!(&Limit));
-            let neg_group = Group::new(Delimiter::None, quote!(-1));
+            let neg_var_group = Group::new(Delimiter::None, quote!(-x));
+            let neg_lit_group = Group::new(Delimiter::None, quote!(-1));
             let cast_group = Group::new(Delimiter::None, quote!(1 as u8));
             let range_group = Group::new(Delimiter::None, quote!(1..2));
             let closure_group = Group::new(Delimiter::None, quote!(|x: u8| x));
@@ -1424,7 +1494,8 @@ mod tests {
                     TokenTree::Group(atom_group),
                     TokenTree::Group(non_expr),
                     TokenTree::Group(ref_group),
-                    TokenTree::Group(neg_group),
+                    TokenTree::Group(neg_var_group),
+                    TokenTree::Group(neg_lit_group),
                     TokenTree::Group(cast_group),
                     TokenTree::Group(range_group),
                     TokenTree::Group(closure_group),
@@ -1436,8 +1507,65 @@ mod tests {
             let preserved_brace = preserve_expr_none_groups(brace_ts);
             assert_eq!(
                 preserved_brace.to_string(),
-                "{ MyType fn (u8) -> u8 (& Limit) (- 1) (1 as u8) (1 .. 2) (| x : u8 | x) (x = 1) }"
+                "{ MyType fn (u8) -> u8 (& Limit) (- x) - 1 (1 as u8) (1 .. 2) (| x : u8 | x) (x = 1) }"
             );
+
+            // Outer/inner meta attributes stay intact while `#![trigger ...]` preserves groups.
+            let meta_group = Group::new(Delimiter::None, quote!(cfg(all())));
+            let outer_attr: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Group(Group::new(
+                    Delimiter::Bracket,
+                    TokenStream::from(TokenTree::Group(meta_group.clone())),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(outer_attr).to_string(), "# [cfg (all ())]");
+
+            let inner_attr: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Group(Group::new(
+                    Delimiter::Bracket,
+                    TokenStream::from(TokenTree::Group(meta_group)),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(inner_attr).to_string(), "# ! [cfg (all ())]");
+
+            let trigger_expr = Group::new(Delimiter::None, quote!(1 + 2));
+            let trigger_attr: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Group(Group::new(
+                    Delimiter::Bracket,
+                    [
+                        TokenTree::Ident(format_ident!("trigger")),
+                        TokenTree::Group(trigger_expr),
+                        TokenTree::Punct(Punct::new('*', Spacing::Alone)),
+                        TokenTree::Literal(proc_macro2::Literal::u8_unsuffixed(2)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                preserve_expr_none_groups(trigger_attr).to_string(),
+                "# ! [trigger (1 + 2) * 2]"
+            );
+
+            // Bare `#` not starting an attribute falls through untouched.
+            let bare_hash: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Punct(Punct::new('+', Spacing::Alone)),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(bare_hash).to_string(), "# +");
         }
     }
 
@@ -1784,16 +1912,30 @@ mod tests {
 
         #[test]
         fn parenthesizes_compound_expressions_and_keeps_atoms_and_non_exprs() {
-            assert!(none_group_needs_parens(&quote!(1 + 2)));
-            assert!(none_group_needs_parens(&quote!(&x)));
-            assert!(!none_group_needs_parens(&quote!(x)));
-            assert!(!none_group_needs_parens(&quote!(42)));
-            assert!(!none_group_needs_parens(&quote!((1 + 2))));
-            assert!(!none_group_needs_parens(&quote!((1, 2))));
-            assert!(!none_group_needs_parens(&quote!([1, 2])));
-            assert!(!none_group_needs_parens(&quote!({ 1 })));
-            assert!(!none_group_needs_parens(&quote!(foo!(1))));
-            assert!(!none_group_needs_parens(&quote!(pub struct)));
+            assert!(none_group_needs_parens(&quote!(1 + 2), &[]));
+            assert!(none_group_needs_parens(&quote!(&x), &[]));
+            assert!(!none_group_needs_parens(&quote!(x), &[]));
+            assert!(!none_group_needs_parens(&quote!(42), &[]));
+            assert!(!none_group_needs_parens(&quote!((1 + 2)), &[]));
+            assert!(!none_group_needs_parens(&quote!((1, 2)), &[]));
+            assert!(!none_group_needs_parens(&quote!([1, 2]), &[]));
+            assert!(!none_group_needs_parens(&quote!({ 1 }), &[]));
+            assert!(!none_group_needs_parens(&quote!(foo!(1)), &[]));
+            assert!(!none_group_needs_parens(&quote!(pub struct), &[]));
+
+            // Negative literals skip parens in range patterns and general contexts,
+            // but keep parens before `.` method/field access and `as` casts.
+            let range_tail: Vec<proc_macro2::TokenTree> = quote!(..=5).into_iter().collect();
+            let method_tail: Vec<proc_macro2::TokenTree> = quote!(.abs()).into_iter().collect();
+            let cast_tail: Vec<proc_macro2::TokenTree> = quote!(as u8).into_iter().collect();
+            let plus_tail: Vec<proc_macro2::TokenTree> = quote!(+ x).into_iter().collect();
+            let ident_tail: Vec<proc_macro2::TokenTree> = quote!(foo).into_iter().collect();
+            assert!(!none_group_needs_parens(&quote!(-1), &[]));
+            assert!(!none_group_needs_parens(&quote!(-1), &range_tail));
+            assert!(!none_group_needs_parens(&quote!(-1), &plus_tail));
+            assert!(!none_group_needs_parens(&quote!(-1), &ident_tail));
+            assert!(none_group_needs_parens(&quote!(-1i8), &method_tail));
+            assert!(none_group_needs_parens(&quote!(-1i8), &cast_tail));
         }
     }
 
@@ -2364,16 +2506,16 @@ mod proptests {
             #[test]
             fn distinguishes_compound_expressions_from_atoms(a in 0_u32..100_u32, b in 0_u32..100_u32) {
                 let id = format_ident!("v_{a}");
-                prop_assert!(none_group_needs_parens(&quote!(#a + #b)));
-                prop_assert!(!none_group_needs_parens(&quote!(#id)));
-                prop_assert!(!none_group_needs_parens(&quote!(#a)));
-                prop_assert!(!none_group_needs_parens(&quote!((#a + #b))));
-                prop_assert!(!none_group_needs_parens(&quote!((#a, #b))));
-                prop_assert!(!none_group_needs_parens(&quote!([#a, #b])));
+                prop_assert!(none_group_needs_parens(&quote!(#a + #b), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(#id), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(#a), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!((#a + #b)), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!((#a, #b)), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!([#a, #b]), &[]));
                 let blk = quote!({ #a });
-                prop_assert!(!none_group_needs_parens(&blk));
-                prop_assert!(!none_group_needs_parens(&quote!(foo!(#a))));
-                prop_assert!(!none_group_needs_parens(&quote!(pub struct)));
+                prop_assert!(!none_group_needs_parens(&blk, &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(foo!(#a)), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(pub struct), &[]));
             }
         }
     }
@@ -2997,7 +3139,8 @@ mod proptests {
                 let atom = Group::new(Delimiter::None, quote!(#a));
                 let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
                 let ref_group = Group::new(Delimiter::None, quote!(&Limit));
-                let neg = Group::new(Delimiter::None, quote!(-#b));
+                let neg_var = Group::new(Delimiter::None, quote!(-x));
+                let neg_lit = Group::new(Delimiter::None, quote!(-#b));
                 let cast = Group::new(Delimiter::None, quote!(#a as u16));
                 let range = Group::new(Delimiter::None, quote!(#a..#b));
                 let closure = Group::new(Delimiter::None, quote!(|x: u8| x));
@@ -3008,7 +3151,8 @@ mod proptests {
                         TokenTree::Group(atom),
                         TokenTree::Group(non_expr),
                         TokenTree::Group(ref_group),
-                        TokenTree::Group(neg),
+                        TokenTree::Group(neg_var),
+                        TokenTree::Group(neg_lit),
                         TokenTree::Group(cast),
                         TokenTree::Group(range),
                         TokenTree::Group(closure),
@@ -3019,7 +3163,7 @@ mod proptests {
                 )));
                 let preserved_brace = preserve_expr_none_groups(brace);
                 let expected_brace = format!(
-                    "{{ {a}u8 fn (u8) -> u8 (& Limit) (- {b}u8) ({a}u8 as u16) ({a}u8 .. {b}u8) (| x : u8 | x) (x = {c}u8) }}"
+                    "{{ {a}u8 fn (u8) -> u8 (& Limit) (- x) - {b}u8 ({a}u8 as u16) ({a}u8 .. {b}u8) (| x : u8 | x) (x = {c}u8) }}"
                 );
                 prop_assert_eq!(preserved_brace.to_string(), expected_brace);
             }

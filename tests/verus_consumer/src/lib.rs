@@ -5818,3 +5818,74 @@ pub mod custom_rule {
         }
     }
 }
+
+/// Regression proofs and runtime parity tests for `verin::verus!`.
+pub mod review4_verus_macro {
+    macro_rules! compound_expr_case {
+        ($n:expr, $e:expr, $m:meta) => {
+            verin::verus! {
+                /// Proves `$n * 2` keeps compound grouping `(1 + 2) * 2 == 6` in both Verus and plain Cargo.
+                #[$m]
+                pub fn dbl() -> (r: u8)
+                    ensures
+                        r == 6,
+                {
+                    $n * 2
+                }
+
+                /// Proves compound `$n:expr` grouping in a `const` item.
+                pub const SCALED: u8 = $n * 2;
+
+                /// Proves `!$e` keeps compound grouping `!(false || true) == false`.
+                pub fn negated() -> (r: u8)
+                    ensures
+                        r == 9,
+                {
+                    if !$e { 7 } else { 9 }
+                }
+
+                /// Proves `SCALED == 6` matches runtime value.
+                pub fn scaled_const() -> (r: u8)
+                    ensures
+                        r == 6,
+                {
+                    SCALED
+                }
+            }
+        };
+    }
+
+    compound_expr_case!(1 + 2, false || true, allow(dead_code));
+
+    macro_rules! neg_range_literal_case {
+        ($lo:literal) => {
+            verin::verus! {
+                /// Proves negative `$lo:literal` stays a valid range pattern bound on both sides.
+                pub fn neg_range_match(x: i8) -> (r: u8)
+                    ensures
+                        r == 7,
+                {
+                    match x {
+                        $lo..=5 => 7,
+                        _ => 7,
+                    }
+                }
+            }
+        };
+    }
+
+    neg_range_literal_case!(-1);
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn compound_expr_matches_verus_proof() {
+            assert_eq!(dbl(), 6);
+            assert_eq!(scaled_const(), 6);
+            assert_eq!(negated(), 9);
+            assert_eq!(neg_range_match(3), 7);
+        }
+    }
+}

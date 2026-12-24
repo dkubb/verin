@@ -1588,11 +1588,12 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
                     out.push(TokenTree::Group(rebuilt));
                 } else {
                     let inner = strip_proof_blocks(g.stream(), BraceContext::NonBlock);
-                    let delim = if crate::parse_util::none_group_needs_parens(&inner) {
-                        Delimiter::Parenthesis
-                    } else {
-                        Delimiter::None
-                    };
+                    let delim =
+                        if crate::parse_util::none_group_needs_parens(&inner, &tokens[i + 1..]) {
+                            Delimiter::Parenthesis
+                        } else {
+                            Delimiter::None
+                        };
                     let mut rebuilt = Group::new(delim, inner);
                     rebuilt.set_span(g.span());
                     out.push(TokenTree::Group(rebuilt));
@@ -2583,7 +2584,8 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
         input.clone(),
     )?;
     let plain_items = parsed.plain.into_iter().map(erase_proof_expressions);
-    let verus_items = parsed.verus_items;
+    let verus_items =
+        parsed.verus_items.into_iter().map(crate::parse_util::preserve_expr_none_groups);
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -2995,6 +2997,24 @@ mod tests {
             assert!(native.contains(&input.to_string()));
             let invalid = expand(&quote!(fn f() { let x = (proof {}); let; })).unwrap();
             assert!(invalid.to_string().contains("cannot disambiguate"));
+        }
+
+        #[test]
+        fn preserves_compound_none_groups_on_both_plain_and_verus_sides() {
+            let add = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(1 + 2));
+            let meta = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(cfg(all())));
+            let input = quote! {
+                #[#meta]
+                fn dbl() -> (r: u8) ensures r == #add * 2 {
+                    #add * 2
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, native) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("(1 + 2) * 2"));
+            assert!(plain.contains("# [cfg (all ())]"));
+            assert!(native.contains("ensures r == (1 + 2) * 2 { (1 + 2) * 2 }"));
+            assert!(native.contains("# [cfg (all ())]"));
         }
 
         #[test]
