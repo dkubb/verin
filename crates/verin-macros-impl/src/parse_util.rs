@@ -179,7 +179,17 @@ fn is_compound(expr: &syn::Expr) -> bool {
             | syn::Expr::Tuple(_)
             | syn::Expr::Array(_)
             | syn::Expr::Block(_)
+            | syn::Expr::If(_)
+            | syn::Expr::Match(_)
+            | syn::Expr::While(_)
+            | syn::Expr::ForLoop(_)
+            | syn::Expr::Loop(_)
+            | syn::Expr::Unsafe(_)
+            | syn::Expr::Const(_)
+            | syn::Expr::Async(_)
+            | syn::Expr::TryBlock(_)
             | syn::Expr::Macro(_)
+            | syn::Expr::Let(_)
     )
 }
 
@@ -1961,7 +1971,14 @@ mod tests {
             assert!(!none_group_needs_parens(&quote!((1, 2)), &[]));
             assert!(!none_group_needs_parens(&quote!([1, 2]), &[]));
             assert!(!none_group_needs_parens(&quote!({ 1 }), &[]));
+            assert!(!none_group_needs_parens(
+                &quote!(if c {
+                    1
+                }),
+                &[]
+            ));
             assert!(!none_group_needs_parens(&quote!(foo!(1)), &[]));
+            assert!(!none_group_needs_parens(&quote!(let x = 3u8), &[]));
             assert!(!none_group_needs_parens(&quote!(pub struct), &[]));
 
             // Negative literals skip parens in range patterns and general contexts,

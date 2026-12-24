@@ -181,6 +181,41 @@ macro_rules! invoke_by_block_tt_ctl {
 }
 parity_macro_case!(raw_by_block_tt_ctl, 7u8, invoke_by_block_tt_ctl);
 
+macro_rules! invoke_stmt_fragment {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($s:stmt) => {
+                $verus_mac! {
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        $s;
+                        7
+                    }
+                }
+            };
+        }
+        inner!(let x = 3u8);
+    };
+}
+parity_macro_case!(raw_stmt_fragment, 7u8, invoke_stmt_fragment);
+
+#[test]
+fn if_stmt_fragment_plain() {
+    macro_rules! wrap_if {
+        ($s:stmt) => {
+            verin::verus! {
+                pub fn run() -> u8 {
+                    $s
+                    7
+                }
+            }
+        };
+    }
+    wrap_if!(if false {
+        return 0;
+    });
+    assert_eq!(run(), 7);
+}
+
 macro_rules! invoke_stmt_tt_ctl {
     ($verus_mac:path) => {
         macro_rules! inner {
