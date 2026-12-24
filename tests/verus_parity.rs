@@ -328,6 +328,23 @@ parity_case!(proof_arm_braced_ctl, 7u8, {
     }
 });
 
+parity_case!(inline_reveal_and_hide_directives, 7u8, {
+    #[verifier::opaque]
+    spec fn fact() -> bool { true }
+    spec fn s(n: nat) -> nat decreases n { if n == 0 { 0 } else { s((n - 1) as nat) } }
+    pub fn run() -> (r: u8) ensures r == 7 {
+        reveal(fact);
+        assert(fact());
+        reveal_with_fuel(s, 3);
+        hide(s);
+        match true {
+            true => reveal(fact),
+            false => hide(s),
+        }
+        7
+    }
+});
+
 parity_case!(bcast_in_proof_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 {
         proof {
@@ -530,6 +547,15 @@ parity_case!(loops_closures_and_ghost_lets_ctl, 7u8, {
 
 #[allow(clippy::enum_glob_use)]
 mod plain_rust_names_in_verus {
+    fn hide(a: &mut u8) {
+        *a = 7;
+    }
+    fn reveal(a: &mut u8) {
+        *a = 7;
+    }
+    fn reveal_with_fuel(a: &mut u8, n: u8) {
+        *a = n;
+    }
     fn matches(x: u8) -> u8 {
         x
     }
@@ -541,6 +567,29 @@ mod plain_rust_names_in_verus {
     }
 
     ::verin::verus! {
+        pub fn by_hide() -> u8 {
+            let mut a = 1u8;
+            hide(&mut a);
+            a
+        }
+        pub fn by_reveal() -> u8 {
+            let mut a = 1u8;
+            reveal(&mut a);
+            a
+        }
+        pub fn by_fuel() -> u8 {
+            let mut a = 1u8;
+            reveal_with_fuel(&mut a, 7);
+            a
+        }
+        pub fn by_arm() -> u8 {
+            let mut a = 1u8;
+            match a {
+                1 => reveal(&mut a),
+                _ => (),
+            }
+            a
+        }
         pub fn other_names(proof: u8) -> u8 {
             let a = matches(proof);
             let b = open(a);
@@ -550,6 +599,10 @@ mod plain_rust_names_in_verus {
 
     #[test]
     fn ordinary_rust_names_keep_plain_behavior() {
+        assert_eq!(by_hide(), 7);
+        assert_eq!(by_reveal(), 7);
+        assert_eq!(by_fuel(), 7);
+        assert_eq!(by_arm(), 7);
         assert_eq!(other_names(7), 7);
     }
 }

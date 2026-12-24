@@ -939,42 +939,92 @@ fn is_match_arm_ghost_end(token: Option<&TokenTree>) -> bool {
     token.is_none() || matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ',')
 }
 
-/// Length of an `assert(...)`, `assert forall ... by { ... }`, or `assume(...)`
-/// form at `words[0]`. In match-arm position (`in_match_arm`), a trailing `,`
-/// is left unconsumed so the caller can substitute `{}`.
-fn ghost_assert_or_assume_len(words: &[TokenTree], in_match_arm: bool) -> Option<usize> {
+/// Returns `true` when `args` matches `reveal(path)`, `hide(path)`, or
+/// `reveal_with_fuel(path, fuel)`. Arbitrary expressions such as
+/// `hide(&mut a)` return `false` so ordinary Rust functions with those names
+/// stay intact.
+fn is_reveal_or_hide_args(name: &str, stream: TokenStream) -> bool {
+    let with_fuel = name == "reveal_with_fuel";
+    syn::parse::Parser::parse2(
+        |input: ParseStream<'_>| -> syn::Result<()> {
+            let path: syn::ExprPath = input.parse()?;
+            if path.qself.is_some() {
+                return Err(input.error("not a plain path"));
+            }
+            if with_fuel {
+                let _: Token![,] = input.parse()?;
+                let _fuel: syn::Expr = input.parse()?;
+            }
+            drop(input.parse::<Token![,]>());
+            if !input.is_empty() {
+                return Err(input.error("trailing tokens"));
+            }
+            Ok(())
+        },
+        stream,
+    )
+    .is_ok()
+}
+
+/// Length of an `assert(...)`, `assert forall ... by { ... }`, `assume(...)`,
+/// `reveal(...)`, `reveal_with_fuel(...)`, or `hide(...)` directive at
+/// `words[0]`. In match-arm position (`in_match_arm`), a trailing `,` is left
+/// unconsumed so the caller can substitute `{}`.
+fn ghost_directive_len(words: &[TokenTree], in_match_arm: bool) -> Option<usize> {
     let at = |k: usize| words.get(k);
     let assert = is_word(at(0), "assert");
+    let reveal_or_hide = match at(0) {
+        Some(TokenTree::Ident(id)) => {
+            let s = id.to_string();
+            matches!(s.as_str(), "reveal" | "reveal_with_fuel" | "hide").then_some(s)
+        }
+        _ => None,
+    };
+    let directive = assert || is_word(at(0), "assume") || reveal_or_hide.is_some();
     let at_end = |tok: Option<&TokenTree>| {
         if in_match_arm { is_match_arm_ghost_end(tok) } else { is_semi(tok) || tok.is_none() }
     };
     let len = if assert && is_word(at(1), "forall") {
         assert_forall_len(words)?
-    } else if !(assert || is_word(at(0), "assume")) || !is_group(at(1), Delimiter::Parenthesis) {
+    } else if !directive {
         return None;
-    } else if assert && is_word(at(2), "by") {
-        let prover = is_group(at(3), Delimiter::Parenthesis);
-        let mut end = if prover { 4 } else { 3 };
-        if is_word(at(end), "requires") {
-            end = assert_requires_end(words, end + 1)?;
+    } else {
+        let Some(TokenTree::Group(g)) = at(1) else {
+            return None;
+        };
+        if g.delimiter() != Delimiter::Parenthesis {
+            return None;
         }
-        if is_group(at(end), Delimiter::Brace) {
-            end + 1
-        } else if prover && at_end(at(end)) {
-            end
+        if let Some(name) = reveal_or_hide {
+            if !is_reveal_or_hide_args(&name, g.stream()) || !at_end(at(2)) {
+                return None;
+            }
+            2
+        } else if assert && is_word(at(2), "by") {
+            let prover = is_group(at(3), Delimiter::Parenthesis);
+            let mut end = if prover { 4 } else { 3 };
+            if is_word(at(end), "requires") {
+                end = assert_requires_end(words, end + 1)?;
+            }
+            if is_group(at(end), Delimiter::Brace) {
+                end + 1
+            } else if prover && at_end(at(end)) {
+                end
+            } else {
+                return None;
+            }
+        } else if at_end(at(2)) {
+            2
         } else {
             return None;
         }
-    } else if at_end(at(2)) {
-        2
-    } else {
-        return None;
     };
     Some(if in_match_arm { len } else { len + usize::from(is_semi(at(len))) })
 }
 
 /// Length of a Verus ghost statement (`let ghost`, `let tracked`, `assert(...)`,
-/// `assert forall`, or `assume(...)`) at `tokens[i]`, or `None` to leave intact.
+/// `assert forall`, `assume(...)`, `reveal(...)`, `reveal_with_fuel(...)`, or
+/// `hide(...)`) at `tokens[i]`, or `None` to leave intact.
 fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
     if ctx != BraceContext::Block
         || !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx)))
@@ -987,16 +1037,16 @@ fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Opt
     {
         return ghost_let_len(words);
     }
-    ghost_assert_or_assume_len(words, false)
+    ghost_directive_len(words, false)
 }
 
-/// Length of a match-arm Verus ghost assertion or assumption
-/// (`pat => assert(...)`, `pat => assert forall ...`, `pat => assume(...)`) at `tokens[i]`.
+/// Length of a match-arm Verus ghost directive (`pat => assert(...)`,
+/// `pat => assume(...)`, `pat => reveal(...)`, etc.) at `tokens[i]`.
 fn ghost_match_arm_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
     if ctx == BraceContext::Type || !is_fat_arrow_before(tokens, i) {
         return None;
     }
-    ghost_assert_or_assume_len(&tokens[i..], true)
+    ghost_directive_len(&tokens[i..], true)
 }
 
 fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
@@ -3216,6 +3266,53 @@ mod tests {
             assert!(!plain.contains("opt"), "{plain}");
             assert!(!plain.contains("as_type"), "{plain}");
             assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
+        }
+
+        #[test]
+        fn erases_inline_reveal_reveal_with_fuel_and_hide_directives() {
+            let input = quote! {
+                #[verifier::opaque]
+                spec fn fact() -> bool { true }
+                fn f(x: bool, a: &mut u8) -> u8 {
+                    reveal(fact);
+                    reveal(a::<u8>::b);
+                    reveal_with_fuel(fact, 3);
+                    hide(fact);
+                    hide(&mut *a);
+                    reveal(&mut *a);
+                    reveal_with_fuel(&mut *a, 7);
+                    reveal(<T as Tr>::fact);
+                    reveal(fact, 2);
+                    reveal_with_fuel(other);
+                    reveal_with_fuel(other,);
+                    reveal(other) + 1;
+                    reveal[0];
+                    match x {
+                        true => reveal(fact),
+                        false => hide(fact),
+                    }
+                    match x {
+                        true => reveal(&mut *a),
+                        false => (),
+                    }
+                    self::reveal(x);
+                    7
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("reveal (fact)"), "{plain}");
+            assert!(!plain.contains("reveal (a :: < u8 > :: b)"), "{plain}");
+            assert!(!plain.contains("reveal_with_fuel (fact"), "{plain}");
+            assert!(!plain.contains("hide (fact)"), "{plain}");
+            assert!(plain.contains("hide (& mut * a) ;"), "{plain}");
+            assert!(plain.contains("reveal (& mut * a) ;"), "{plain}");
+            assert!(plain.contains("reveal_with_fuel (& mut * a , 7) ;"), "{plain}");
+            assert!(plain.contains("reveal (< T as Tr > :: fact) ;"), "{plain}");
+            assert!(plain.contains("reveal (fact , 2) ;"), "{plain}");
+            assert!(plain.contains("true => { } , false => { } ,"), "{plain}");
+            assert!(plain.contains("true => reveal (& mut * a) ,"), "{plain}");
+            assert!(plain.contains("self :: reveal (x) ;"), "{plain}");
         }
 
         #[test]

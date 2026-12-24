@@ -539,8 +539,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `verin::verus! { ... }` (including `while` / `for` / `loop` specification
     clauses `invariant`, `ensures`, and `decreases`). Under plain `cargo`,
     specs, loop clauses, ghost structs, `proof { ... }` blocks, and the
-    statements `let ghost`, `let tracked`, `assert(...)`, and `assume(...)`
-    are stripped.
+    statements `let ghost`, `let tracked`, `assert(...)`, `assume(...)`,
+    `reveal(path)`, `reveal_with_fuel(path, fuel)`, and `hide(path)` are
+    stripped (so `reveal`, `reveal_with_fuel`, and `hide` are reserved
+    directive names when called with a plain path argument).
     Without the `verus` feature, `verin` pulls zero `vstd` dependency. Under
     `cargo verus verify` (with `features = ["verus"]`), Verus-eligible
     `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`)
