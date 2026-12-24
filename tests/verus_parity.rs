@@ -307,6 +307,24 @@ macro_rules! invoke_assert_match_arm {
 }
 parity_macro_case!(assert_in_expr_position, 7u8, invoke_assert_match_arm);
 
+parity_case!(proof_block_in_expr_positions, 7u8, {
+    proof fn lemma() {}
+    pub fn run() -> (r: u8) ensures r == 7 {
+        match true {
+            true => proof { lemma(); },
+            false => (),
+        }
+        match true {
+            true => proof { lemma(); }
+            false => (),
+        }
+        let g = || proof { lemma(); };
+        g();
+        let _y = proof { lemma(); };
+        7
+    }
+});
+
 parity_case!(proof_arm_assert_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 {
         match true {

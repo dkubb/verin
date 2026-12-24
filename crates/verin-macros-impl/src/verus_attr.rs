@@ -1088,6 +1088,33 @@ fn ghost_match_arm_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Opt
     ghost_directive_len(&tokens[i..], true)
 }
 
+fn is_verus_proof_expr(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> bool {
+    if ctx == BraceContext::Type {
+        return false;
+    }
+    let (TokenTree::Ident(id), Some(group)) =
+        (&tokens[i], tokens.get(i + 1).and_then(unwrap_brace_group))
+    else {
+        return false;
+    };
+    if id != "proof" || group.stream().is_empty() {
+        return false;
+    }
+    let prev2 = i.checked_sub(2).and_then(|idx| tokens.get(idx)).map(ToString::to_string);
+    let starts_expr = is_fat_arrow_before(tokens, i)
+        || match i.checked_sub(1).and_then(|idx| tokens.get(idx)) {
+            None => ctx == BraceContext::NonBlock,
+            Some(TokenTree::Punct(p)) if p.as_char() == '=' => {
+                !matches!(prev2.as_deref(), Some("=" | "<" | ">" | "!"))
+            }
+            Some(TokenTree::Punct(p)) if p.as_char() == ':' => prev2.as_deref() != Some(":"),
+            Some(TokenTree::Punct(p)) => matches!(p.as_char(), '|' | ','),
+            Some(TokenTree::Ident(kw)) => kw == "return" || kw == "break",
+            _ => false,
+        };
+    starts_expr && !is_rust_struct_lit_or_pat(&tokens[i], &group)
+}
+
 fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
     if ctx != BraceContext::Block {
         return None;
@@ -1723,7 +1750,9 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
             i += proof_len;
             continue;
         }
-        if let Some(arm_len) = ghost_match_arm_len(&tokens, i, ctx) {
+        if let Some(arm_len) = ghost_match_arm_len(&tokens, i, ctx)
+            .or_else(|| is_verus_proof_expr(&tokens, i, ctx).then_some(2))
+        {
             pop_trailing_outer_attrs(&mut out);
             let mut unit = Group::new(Delimiter::Brace, TokenStream::new());
             unit.set_span(Span::mixed_site());
@@ -3384,6 +3413,59 @@ mod tests {
             let unterminated_body =
                 expand(&quote!(fn g() { broadcast use a })).unwrap().to_string();
             assert!(unterminated_body.contains("broadcast use a"), "{unterminated_body}");
+        }
+
+        #[test]
+        fn erases_non_empty_proof_blocks_in_expression_positions() {
+            let input = quote! {
+                proof fn lemma() {}
+                fn f(x: bool, proof: bool) -> u8 {
+                    if proof {
+                        let _ = 1;
+                    }
+                    if x == proof {
+                        let _ = 1;
+                    }
+                    if (x) proof {
+                        let _ = 1;
+                    }
+                    match x {
+                        true => proof { lemma(); },
+                        false => (),
+                    }
+                    let _g = || proof { lemma(); };
+                    let _y = proof { lemma(); };
+                    let _a = take(proof { lemma(); }, proof { lemma(); });
+                    let _f = S { unit: proof { lemma(); } };
+                    let _s = proof { a: 1 };
+                    let _q = self::proof { a: 1 };
+                    struct proof { a: u8 }
+                    loop {
+                        break proof { lemma(); };
+                    }
+                    if x {
+                        let _ = || {
+                            return proof { lemma(); };
+                        };
+                    }
+                    7
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("lemma"), "{plain}");
+            assert!(plain.contains("if proof { let _ = 1 ; }"), "{plain}");
+            assert!(plain.contains("if x == proof { let _ = 1 ; }"), "{plain}");
+            assert!(plain.contains("true => { } ,"), "{plain}");
+            assert!(plain.contains("let _g = || { } ;"), "{plain}");
+            assert!(plain.contains("let _y = { } ;"), "{plain}");
+            assert!(plain.contains("take ({ } , { })"), "{plain}");
+            assert!(plain.contains("S { unit : { } }"), "{plain}");
+            assert!(plain.contains("break { } ;"), "{plain}");
+            assert!(plain.contains("return { } ;"), "{plain}");
+            assert!(plain.contains("let _s = proof { a : 1 } ;"), "{plain}");
+            assert!(plain.contains("let _q = self :: proof { a : 1 } ;"), "{plain}");
+            assert!(plain.contains("struct proof { a : u8 }"), "{plain}");
         }
 
         #[test]
