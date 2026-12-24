@@ -1,0 +1,349 @@
+//! Plain-Cargo parity test table comparing `verin::verus!` against Verus's own
+//! `verin::__private::verus!` macro on identical inputs.
+
+#![cfg(feature = "verus")]
+#![forbid(unsafe_code)]
+#![allow(
+    dead_code,
+    missing_docs,
+    unused_macros,
+    unused_variables,
+    clippy::cast_sign_loss,
+    clippy::items_after_statements,
+    clippy::let_unit_value,
+    clippy::match_bool,
+    clippy::needless_pass_by_value,
+    clippy::no_effect_underscore_binding,
+    clippy::nonminimal_bool,
+    clippy::single_match,
+    clippy::trivially_copy_pass_by_ref
+)]
+
+macro_rules! parity_case {
+    ($name:ident, $expected:expr, { $($body:tt)* }) => {
+        mod $name {
+            pub mod verin_side {
+                #[allow(unused_imports)]
+                use ::verin::__private::vstd::prelude::*;
+                ::verin::verus! { $($body)* }
+            }
+            #[allow(clippy::panic, clippy::unreachable)]
+            pub mod native_side {
+                #[allow(unused_imports)]
+                use ::verin::__private::vstd::prelude::*;
+                ::verin::__private::verus! { $($body)* }
+            }
+            #[test]
+            fn matches_native_verus() {
+                let actual = verin_side::run();
+                let native = native_side::run();
+                assert_eq!(actual, native);
+                assert_eq!(actual, $expected);
+            }
+        }
+    };
+}
+
+macro_rules! parity_macro_case {
+    ($name:ident, $expected:expr, $invoke:ident) => {
+        mod $name {
+            pub mod verin_side {
+                #[allow(unused_imports)]
+                use ::verin::__private::vstd::prelude::*;
+                $invoke!(::verin::verus);
+            }
+            #[allow(clippy::panic, clippy::unreachable)]
+            pub mod native_side {
+                #[allow(unused_imports)]
+                use ::verin::__private::vstd::prelude::*;
+                $invoke!(::verin::__private::verus);
+            }
+            #[test]
+            fn matches_native_verus() {
+                let actual = verin_side::run();
+                let native = native_side::run();
+                assert_eq!(actual, native);
+                assert_eq!(actual, $expected);
+            }
+        }
+    };
+}
+
+macro_rules! invoke_scale_paren_ctl {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($n:expr) => {
+                $verus_mac! {
+                    pub fn dbl() -> (r: u8) ensures r == 6 { ($n) * 2 }
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        let r = dbl();
+                        assert(r == 6);
+                        if r == 6 { 7 } else { 9 }
+                    }
+                }
+            };
+        }
+        inner!(1 + 2);
+    };
+}
+parity_macro_case!(raw_scale_paren_ctl, 7u8, invoke_scale_paren_ctl);
+
+macro_rules! invoke_scale_ident_ctl {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($n:expr) => {
+                $verus_mac! {
+                    pub fn dbl() -> (r: u8) ensures r == 6 { $n * 2 }
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        let r = dbl();
+                        assert(r == 6);
+                        if r == 6 { 7 } else { 9 }
+                    }
+                }
+            };
+        }
+        inner!(3);
+    };
+}
+parity_macro_case!(raw_scale_ident_ctl, 7u8, invoke_scale_ident_ctl);
+
+macro_rules! invoke_neg_range_literal_pattern {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($lo:expr) => {
+                $verus_mac! {
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        match 0i8 {
+                            $lo..=5 => 7,
+                            _ => 9,
+                        }
+                    }
+                }
+            };
+        }
+        inner!(-1);
+    };
+}
+parity_macro_case!(neg_range_literal_pattern, 7u8, invoke_neg_range_literal_pattern);
+
+#[test]
+fn neg_literal_method_and_cast_preserve_grouping() {
+    macro_rules! inner {
+        ($n:expr) => {
+            ::verin::verus! {
+                pub fn run() -> (r: u8) ensures r == 7 {
+                    let abs_ok = $n.abs() == 1i8;
+                    let cast_ok = $n as u8 == 255u8;
+                    if abs_ok && cast_ok { 7 } else { 9 }
+                }
+            }
+        };
+    }
+    inner!(-1i8);
+    assert_eq!(run(), 7u8);
+}
+
+macro_rules! invoke_drop_call_tt_ctl {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($b:tt) => {
+                $verus_mac! {
+                    pub fn set(a: &mut u8) ensures *final(a) == 7 { *a = 7; }
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        let mut a = 1u8;
+                        let x = 7u8;
+                        assert(x * 1 == x) by (nonlinear_arith) requires x == 7 $b
+                        set(&mut a);
+                        a
+                    }
+                }
+            };
+        }
+        inner!({});
+    };
+}
+parity_macro_case!(raw_drop_call_tt_ctl, 7u8, invoke_drop_call_tt_ctl);
+
+macro_rules! invoke_by_block_tt_ctl {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($b:tt) => {
+                $verus_mac! {
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        assert(true) by $b
+                        7
+                    }
+                }
+            };
+        }
+        inner!({});
+    };
+}
+parity_macro_case!(raw_by_block_tt_ctl, 7u8, invoke_by_block_tt_ctl);
+
+macro_rules! invoke_stmt_tt_ctl {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($k:ident $v:ident = $val:expr) => {
+                $verus_mac! {
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        $k $v = $val;
+                        7
+                    }
+                }
+            };
+        }
+        inner!(let x = 3u8);
+    };
+}
+parity_macro_case!(raw_stmt_tt_ctl, 7u8, invoke_stmt_tt_ctl);
+
+parity_case!(proof_arm_assert_ctl, 7u8, {
+    pub fn run() -> (r: u8) ensures r == 7 {
+        match true {
+            true => proof { assert(true); },
+            false => (),
+        }
+        7
+    }
+});
+
+parity_case!(proof_arm_braced_ctl, 7u8, {
+    proof fn lemma() {}
+    pub fn run() -> (r: u8) ensures r == 7 {
+        match true {
+            true => { proof { lemma(); } }
+            false => (),
+        }
+        7
+    }
+});
+
+parity_case!(bcast_in_proof_ctl, 7u8, {
+    pub fn run() -> (r: u8) ensures r == 7 {
+        proof {
+            broadcast use ::verin::__private::vstd::seq_lib::group_seq_properties;
+        }
+        7
+    }
+});
+
+parity_case!(wrapper_param_ctl, 7u8, {
+    pub fn sink(_g: Ghost<u8>, _t: Tracked<()>) -> (r: u8) ensures r == 7 { 7 }
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
+parity_case!(tracked_let_ctl, 7u8, {
+    pub fn g(t: Tracked<()>) -> (r: u8) ensures r == 7 {
+        let _u = t;
+        7
+    }
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
+parity_case!(nested_plain_fn_ctl, 7u8, {
+    pub fn run() -> (r: u8) ensures r == 7 {
+        fn h() -> u8 { 7 }
+        h()
+    }
+});
+
+parity_case!(matches_bigand_ctl, 7u8, {
+    pub fn run() -> (r: u8) ensures r == 7 {
+        let a = true;
+        let o = Some(7u8);
+        let b = { a && true };
+        if b && core::matches!(o, Some(_v)) { 7 } else { 9 }
+    }
+});
+
+parity_case!(tracked_named_return_ctl, 7u8, {
+    pub proof fn identity(tracked x: u8) -> (tracked r: u8) ensures r == x { x }
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
+parity_case!(prover_in_body_ctl, 7u8, {
+    pub proof fn mul(x: int, y: int)
+        requires x >= 0, y >= 0
+        ensures x * y >= 0
+    {
+        assert(x * y >= 0) by (nonlinear_arith) requires x >= 0, y >= 0;
+    }
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
+parity_case!(when_paren_ctl, 7u8, {
+    pub open spec fn down(n: int) -> int
+        decreases (if n > 0 { n } else { 0 }) when n >= 0
+    {
+        if n <= 0 { 0 } else { down(n - 1) }
+    }
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
+parity_case!(clauses_and_broadcast_group_ctl, 7u8, {
+    pub open spec fn p(_x: int) -> bool { true }
+    pub broadcast proof fn lem(x: int) ensures #[trigger] p(x) {}
+    pub broadcast group g { lem, }
+    pub fn a(x: u8) -> (r: u8)
+        ensures r == x
+        opens_invariants none
+        no_unwind when x > 0
+    { x }
+    pub fn b(x: u8) -> (r: u8)
+        returns x
+        opens_invariants any
+        no_unwind
+    { x }
+    pub fn run() -> (r: u8) ensures r == 7 {
+        a(b(7))
+    }
+});
+
+parity_case!(loops_closures_and_ghost_lets_ctl, 7u8, {
+    pub fn run() -> (r: u8) ensures r == 7 {
+        let mut acc: u8 = 0;
+        let ghost init = acc;
+        let tracked _tok = ();
+        while acc < 7
+            invariant acc <= 7, acc >= init
+            decreases 7 - acc
+        {
+            acc += 1;
+        }
+        let f = |x: u8| -> (y: u8)
+            requires x == 7
+            ensures y == 7
+        { x };
+        assert(acc == 7);
+        assume(true);
+        assert forall|k: int| k >= 0 implies k >= 0 by {}
+        f(acc)
+    }
+});
+
+#[allow(clippy::enum_glob_use)]
+mod plain_rust_names_in_verus {
+    fn matches(x: u8) -> u8 {
+        x
+    }
+    fn open(x: u8) -> u8 {
+        x
+    }
+    fn broadcast(x: u8) -> u8 {
+        x
+    }
+
+    ::verin::verus! {
+        pub fn other_names(proof: u8) -> u8 {
+            let a = matches(proof);
+            let b = open(a);
+            broadcast(b)
+        }
+    }
+
+    #[test]
+    fn ordinary_rust_names_keep_plain_behavior() {
+        assert_eq!(other_names(7), 7);
+    }
+}
