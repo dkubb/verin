@@ -71,3 +71,6 @@ All notable changes to `verin` are documented in this file.
 - `#[verin::domain]` const bounds now reject glob imports (`use ...::*;`) beside
     `Self` so a glob cannot silently shadow the domain type; import the needed
     names explicitly instead.
+- `verin::verus!` now rejects deprecated `ghost` and `tracked` field modifiers
+    on exec structs and enums at compile time instead of stripping them (use
+    `Ghost<T>` / `Tracked<T>` fields or a `ghost struct` / `ghost enum`).

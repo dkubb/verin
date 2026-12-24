@@ -1,0 +1,11 @@
+error: `verin::verus!` does not support `ghost` field modifiers on exec structs or enums; use `Ghost<T>` or `Tracked<T>` fields, or a `ghost struct` / `ghost enum`
+ --> tests/ui/reject_verus_ghost_field_modifier.rs:4:33
+  |
+4 |     pub struct ShiftedTuple(pub ghost u8, pub u8);
+  |                                 ^^^^^
+
+error: `verin::verus!` does not support `tracked` field modifiers on exec structs or enums; use `Ghost<T>` or `Tracked<T>` fields, or a `ghost struct` / `ghost enum`
+  --> tests/ui/reject_verus_ghost_field_modifier.rs:10:13
+   |
+10 |         pub tracked g: (),
+   |             ^^^^^^^

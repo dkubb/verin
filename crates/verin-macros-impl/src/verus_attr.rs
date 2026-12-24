@@ -7,11 +7,15 @@
 //! `recommends`, `opens_invariants`, `no_unwind`), loop clauses (`invariant`,
 //! `invariant_except_break`, `invariant_ensures`, `ensures`, `decreases`),
 //! named return bindings (`-> (out: T)`), ghost (`spec`/`proof`/`ghost`/`tracked`)
-//! items and fields, `#[verifier::...]` attributes, standalone Verus
+//! items, `#[verifier::...]` attributes, standalone Verus
 //! `proof { ... }` statements, and `let ghost`, `let tracked`, `assert(...)`,
-//! `assert forall`, and `assume(...)` statements while preserving all Rust attributes, macro
-//! definitions/invocations, type signatures, `where` bounds, and Rust struct
+//! `assert forall`, `assume(...)`, `reveal(...)`, `reveal_with_fuel(...)`,
+//! `hide(...)`, and `broadcast use` statements while preserving all Rust attributes,
+//! macro definitions/invocations, type signatures, `where` bounds, and Rust struct
 //! patterns named `proof`. Use `r#proof {}` for an empty struct literal.
+//! `ghost` and `tracked` field modifiers on exec `struct` / `enum` definitions are
+//! rejected with a compile error; use `Ghost<T>` / `Tracked<T>` fields or a
+//! `ghost struct` / `ghost enum` instead.
 //!
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
 //! stream to `::verin::__private::verus! { ... }`, attaching targeted
@@ -2838,47 +2842,25 @@ fn is_field_modifier(input: ParseStream<'_>, keyword: &str, is_named: bool) -> b
     }
 }
 
-/// Strips a Verus field mode: drops the entire field for `ghost`/`tracked` and
-/// returns `true`, or strips only the `exec` keyword and returns `false`.
-fn skip_ghost_field(content: ParseStream<'_>, is_named: bool) -> bool {
+/// Strips an `exec` field modifier or rejects deprecated `ghost`/`tracked`
+/// field modifiers on exec structs and enums (which would otherwise shift
+/// tuple field indices or break struct literals/patterns under plain Cargo).
+fn strip_exec_or_reject_ghost_field(content: ParseStream<'_>, is_named: bool) -> syn::Result<()> {
     if is_field_modifier(content, "exec", is_named) {
         drop(content.parse::<syn::Ident>());
-        return false;
+        return Ok(());
     }
-    let is_ghost =
-        ["ghost", "tracked"].iter().any(|mode| is_field_modifier(content, mode, is_named));
-    if is_ghost {
-        consume_until_comma_or_end(content);
-    }
-    is_ghost
-}
-
-fn consume_until_comma_or_end(content: ParseStream<'_>) {
-    let mut angle_depth: usize = 0;
-    let mut prev_dash = false;
-    while let Ok(tt) = content.parse::<TokenTree>() {
-        match tt {
-            TokenTree::Punct(p) if p.as_char() == '<' => {
-                angle_depth += 1;
-                prev_dash = false;
-            }
-            TokenTree::Punct(p) if p.as_char() == '>' => {
-                if !prev_dash {
-                    angle_depth = angle_depth.saturating_sub(1);
-                }
-                prev_dash = false;
-            }
-            TokenTree::Punct(p) if p.as_char() == '-' => {
-                prev_dash = true;
-            }
-            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 => {
-                return;
-            }
-            _ => {
-                prev_dash = false;
-            }
+    for mode in ["ghost", "tracked"] {
+        if is_field_modifier(content, mode, is_named) {
+            return Err(syn::Error::new(
+                content.span(),
+                format!(
+                    "`verin::verus!` does not support `{mode}` field modifiers on exec structs or enums; use `Ghost<T>` or `Tracked<T>` fields, or a `ghost struct` / `ghost enum`"
+                ),
+            ));
         }
     }
+    Ok(())
 }
 
 fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream> {
@@ -2886,9 +2868,7 @@ fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
     while !content.is_empty() {
         let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
         let field_vis: syn::Visibility = content.parse()?;
-        if skip_ghost_field(content, true) {
-            continue;
-        }
+        strip_exec_or_reject_ghost_field(content, true)?;
         let name: syn::Ident = content.parse()?;
         let colon: Token![:] = content.parse()?;
         let ty: syn::Type = parse_with_stripped_type_braces(content, true)?;
@@ -2910,9 +2890,7 @@ fn parse_plain_tuple_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
     while !content.is_empty() {
         let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
         let field_vis: syn::Visibility = content.parse()?;
-        if skip_ghost_field(content, false) {
-            continue;
-        }
+        strip_exec_or_reject_ghost_field(content, false)?;
         let ty: syn::Type = parse_with_stripped_type_braces(content, true)?;
         let plain_ty = sanitize_plain_type(&ty);
         let comma = content.parse::<Token![,]>().ok();
@@ -5146,6 +5124,32 @@ mod tests {
         }
 
         #[test]
+        fn rejects_ghost_and_tracked_field_modifiers_on_exec_structs_and_enums() {
+            for (bad, mode) in [
+                (quote!(pub struct Acc(pub ghost u8, pub u8, pub u8);), "ghost"),
+                (quote!(pub struct Pair { pub x: u8, pub ghost y: u8 }), "ghost"),
+                (quote!(pub struct TrackedField { pub a: u8, pub tracked g: () }), "tracked"),
+                (quote!(pub struct TrackedTup(pub tracked u8, pub u8);), "tracked"),
+                (quote!(pub enum E { Step(u8, ghost int) }), "ghost"),
+                (quote!(pub enum E { Halt { code: u8, tracked w: () } }), "tracked"),
+                (
+                    quote!(
+                        struct S(u8, ghost::m::A);
+                    ),
+                    "ghost",
+                ),
+                (quote!(struct S(u8, tracked <u8 as T>::A);), "tracked"),
+            ] {
+                let err = expand(&bad).unwrap_err().to_string();
+                assert!(
+                    err.contains(&format!("does not support `{mode}` field modifiers")),
+                    "unexpected error for `{bad}`: {err}"
+                );
+                assert!(err.contains("Ghost<T>"), "{err}");
+            }
+        }
+
+        #[test]
         fn erases_ghost_assertions_in_match_arms_and_preserves_other_calls() {
             let input: proc_macro2::TokenStream = "
                 fn f(x: bool) {
@@ -5530,16 +5534,13 @@ mod tests {
         #[test]
         fn strips_exec_mode_from_fields() {
             for (verus, rust) in [
-                (
-                    "struct S { pub exec a: u8, exec b: u8, ghost c: int }",
-                    "struct S { pub a: u8, b: u8, }",
-                ),
+                ("struct S { pub exec a: u8, exec b: u8 }", "struct S { pub a: u8, b: u8, }"),
                 ("struct S { exec: u8, b: u8 }", "struct S { exec: u8, b: u8, }"),
-                ("struct S(pub exec u8, ghost int);", "struct S(pub u8,);"),
+                ("struct S(pub exec u8);", "struct S(pub u8,);"),
+                ("struct S(exec u8,);", "struct S(u8,);"),
                 ("struct S(exec, exec<u8>, exec!(u8));", "struct S(exec, exec<u8> , exec!(u8),);"),
                 ("struct S(tracked::<u8>);", "struct S(tracked:: <u8> ,);"),
                 ("struct S(exec ::m::A, exec <u8 as T>::A);", "struct S(::m::A, <u8 as T> ::A,);"),
-                ("struct S(u8, ghost ::m::A, tracked <u8 as T>::A);", "struct S(u8,);"),
                 ("enum E { A { exec a: u8 }, B(exec u8) }", "enum E { A { a: u8, }, B(u8,), }"),
             ] {
                 let [verus, rust] =
@@ -6539,20 +6540,14 @@ mod tests {
                 where
                     T: Copy,
                 {
-                    #[verifier::spec]
-                    pub ghost map: Map<int, spec_fn(int) -> int>,
                     pub x: T,
                     pub ghost: bool,
-                    pub tracked tr: Tracked<u8>,
                     last: u8
                 }
 
                 pub struct TupleStruct<T>(
                     pub T,
-                    ghost int,
-                    pub tracked Tracked<u8>,
                     ghost,
-                    ghost::Inner,
                     ghost<u8>
                 ) where T: Copy;
 
@@ -6568,12 +6563,11 @@ mod tests {
                 {
                     /// Unit variant.
                     Idle = 0,
-                    /// Tuple variant with ghost field.
-                    Step(T, ghost int),
-                    /// Named variant with tracked field.
+                    /// Tuple variant.
+                    Step(T),
+                    /// Named variant.
                     Halt {
                         code: u8,
-                        tracked witness: Tracked<u8>,
                     }
                 }
 
@@ -8624,21 +8618,19 @@ mod proptests {
                     pub ghost enum GhostE { A(int) }
                     #[verifier::ext_equal]
                     pub struct #ty_name<T> where T: Copy {
-                        pub ghost map: Map<int, spec_fn(int) -> int>,
                         pub val: T,
                         pub ghost: bool,
-                        pub tracked tr: Tracked<u8>,
                         last: u8
                     }
-                    pub struct Tup<T>(pub T, ghost int, tracked Tracked<u8>, ghost, ghost::Inner, ghost<u8>) where T: Copy;
+                    pub struct Tup<T>(pub T, ghost, ghost<u8>) where T: Copy;
                     pub struct OnlyGhostTup(ghost);
                     struct ExecNamed { pub exec seen: #seen_ty, exec: u8 }
-                    struct ExecTup(exec #seen_ty, exec ::m::A, ghost ::m::A, exec <u8 as T>::A, exec);
+                    struct ExecTup(exec #seen_ty, exec ::m::A, exec <u8 as T>::A, exec);
                     pub struct UnitS;
                     pub enum Act<T> where T: Copy {
                         Idle = 0,
-                        Step(T, ghost int),
-                        Halt { code: u8, tracked w: Tracked<u8> }
+                        Step(T),
+                        Halt { code: u8 }
                     }
                     enum PrivAct { One, Two(u8) }
                     impl UnitS {
