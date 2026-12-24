@@ -371,6 +371,24 @@ parity_case!(tracked_named_return_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 { 7 }
 });
 
+parity_case!(prover_on_proof_fn_signature, 7u8, {
+    pub proof fn mul(x: int, y: int) by (nonlinear_arith)
+        requires x >= 0, y >= 0
+        ensures x * y >= 0
+    {}
+    pub proof fn bv(x: u8) by (bit_vector)
+        ensures x & 0 == 0
+    {}
+    pub broadcast proof fn bmul(x: int) by (nonlinear_arith)
+        ensures #[trigger] (x * 0) == 0
+    {}
+    pub struct S;
+    impl S {
+        pub proof fn method_bv(x: u8) by (bit_vector) {}
+    }
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
 parity_case!(prover_in_body_ctl, 7u8, {
     pub proof fn mul(x: int, y: int)
         requires x >= 0, y >= 0

@@ -616,11 +616,21 @@ fn is_unexpected_item_boundary(
     }
 }
 
+fn consume_optional_by_prover(input: ParseStream<'_>) {
+    let fork = input.fork();
+    if fork.parse::<syn::Ident>().is_ok_and(|id| id == "by")
+        && fork.parse::<Group>().is_ok_and(|g| g.delimiter() == Delimiter::Parenthesis)
+    {
+        input.advance_to(&fork);
+    }
+}
+
 fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Result<()> {
     if input.parse::<Token![->]>().is_ok() {
         consume_verus_spec_type(input)?;
     }
     drop(parse_verus_where_clause(input));
+    consume_optional_by_prover(input);
     if allow_semi && input.parse::<Token![;]>().is_ok() {
         return Ok(());
     }
@@ -3146,6 +3156,34 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(!plain.contains("down"), "{plain}");
             assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
+        }
+
+        #[test]
+        fn erases_ghost_functions_with_by_prover_clauses() {
+            let input = quote! {
+                pub proof fn mul(x: int, y: int) by (nonlinear_arith)
+                    requires x >= 0, y >= 0
+                    ensures x * y >= 0
+                {}
+                pub proof fn bv(x: u8) by (bit_vector)
+                    ensures x & 0 == 0
+                {}
+                pub broadcast proof fn bmul(x: int) by (nonlinear_arith)
+                    ensures #[trigger] (x * 0) == 0
+                {}
+                pub struct S;
+                impl S {
+                    pub proof fn method_bv(x: u8) by (bit_vector) {}
+                }
+                pub fn keep() -> u8 { 7 }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("mul"), "{plain}");
+            assert!(!plain.contains("bv"), "{plain}");
+            assert!(!plain.contains("method_bv"), "{plain}");
+            assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
+            assert!(expand(&quote!(proof fn bad() by { })).is_err());
         }
 
         #[test]
