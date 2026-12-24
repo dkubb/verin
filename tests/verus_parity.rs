@@ -366,6 +366,12 @@ parity_case!(matches_bigand_ctl, 7u8, {
     }
 });
 
+parity_case!(tracked_unnamed_return, 7u8, {
+    pub proof fn identity(tracked x: u8) -> tracked u8 { x }
+    pub proof fn opt(tracked x: Option<u8>) -> tracked Option<u8> { x }
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
 parity_case!(tracked_named_return_ctl, 7u8, {
     pub proof fn identity(tracked x: u8) -> (tracked r: u8) ensures r == x { x }
     pub fn run() -> (r: u8) ensures r == 7 { 7 }

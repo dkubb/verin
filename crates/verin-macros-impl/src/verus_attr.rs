@@ -625,8 +625,20 @@ fn consume_optional_by_prover(input: ParseStream<'_>) {
     }
 }
 
+fn consume_optional_return_mode(input: ParseStream<'_>) {
+    let fork = input.fork();
+    if fork.parse::<syn::Ident>().is_ok_and(|id| id == "tracked" || id == "ghost")
+        && !is_verus_clause_peek(&fork)
+        && !fork.peek(Token![where])
+        && consume_verus_spec_type(&fork.fork()).is_ok()
+    {
+        input.advance_to(&fork);
+    }
+}
+
 fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Result<()> {
     if input.parse::<Token![->]>().is_ok() {
+        consume_optional_return_mode(input);
         consume_verus_spec_type(input)?;
     }
     drop(parse_verus_where_clause(input));
@@ -3184,6 +3196,26 @@ mod tests {
             assert!(!plain.contains("method_bv"), "{plain}");
             assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
             assert!(expand(&quote!(proof fn bad() by { })).is_err());
+        }
+
+        #[test]
+        fn erases_ghost_functions_with_unnamed_tracked_return_types() {
+            let input = quote! {
+                pub proof fn identity(tracked x: u8) -> tracked u8 { x }
+                pub proof fn ghost_ret(x: u8) -> ghost u8 { x }
+                pub proof fn opt(tracked x: Option<u8>) -> tracked Option<u8> { x }
+                pub proof fn as_type(x: tracked) -> tracked requires true { x }
+                pub proof fn as_type_where<T>(x: tracked) -> tracked where T: Copy { x }
+                pub proof fn as_type_body(x: tracked) -> tracked { x }
+                pub fn keep() -> u8 { 7 }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("identity"), "{plain}");
+            assert!(!plain.contains("ghost_ret"), "{plain}");
+            assert!(!plain.contains("opt"), "{plain}");
+            assert!(!plain.contains("as_type"), "{plain}");
+            assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
         }
 
         #[test]
