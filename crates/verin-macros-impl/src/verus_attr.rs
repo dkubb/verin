@@ -179,7 +179,7 @@ fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
     match fork.parse::<TokenTree>() {
         Ok(TokenTree::Punct(p)) => matches!(
             p.as_char(),
-            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%' | '@'
+            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%' | '@' | '^'
         ),
         // Postfix index or call continuation; no Rust item begins with `[` or `(`.
         Ok(TokenTree::Group(g)) => {
@@ -3114,6 +3114,22 @@ mod tests {
             assert!(plain.contains("fn neg_block (x : bool) -> u8 { 7 }"));
             assert!(plain.contains("fn forwarded_body (x : bool) -> u8 { 7 }"), "{plain}");
             assert!(plain.contains("fn macro_clause_body () -> u8 { 7 }"), "{plain}");
+        }
+
+        #[test]
+        fn continues_clauses_after_block_expressions_with_xor() {
+            let input = quote! {
+                fn xor_exec(x: bool) -> u8
+                    ensures match x { true => false, false => false } ^ true
+                { 7 }
+                proof fn xor_ghost(x: bool)
+                    ensures match x { true => false, false => false } ^ true
+                {}
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn xor_exec (x : bool) -> u8 { 7 }"), "{plain}");
+            assert!(!plain.contains("xor_ghost"), "{plain}");
         }
 
         #[test]

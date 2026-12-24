@@ -381,6 +381,20 @@ parity_case!(prover_in_body_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 { 7 }
 });
 
+parity_case!(xor_after_match_in_clause, 7u8, {
+    pub fn xor_exec(x: bool) -> (r: u8)
+        ensures
+            match x { true => false, false => false } ^ true,
+            r == 7,
+    { 7 }
+    pub proof fn xor_ghost(x: bool)
+        ensures match x { true => false, false => false } ^ true
+    {}
+    pub fn run() -> u8 {
+        xor_exec(true)
+    }
+});
+
 parity_case!(when_paren_ctl, 7u8, {
     pub open spec fn down(n: int) -> int
         decreases (if n > 0 { n } else { 0 }) when n >= 0
