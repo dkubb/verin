@@ -274,6 +274,39 @@ macro_rules! invoke_stmt_tt_ctl {
 }
 parity_macro_case!(raw_stmt_tt_ctl, 7u8, invoke_stmt_tt_ctl);
 
+macro_rules! invoke_assert_match_arm {
+    ($verus_mac:path) => {
+        #[allow(clippy::panic)]
+        fn assert(_: bool) {
+            panic!("ran local assert");
+        }
+        $verus_mac! {
+            pub fn direct(x: bool) -> (r: u8)
+                requires x
+                ensures r == 7
+            {
+                match x {
+                    true => assert(x),
+                    false => assume(true),
+                }
+                match x {
+                    true => assert(x) by {}
+                    false => (),
+                }
+                match x {
+                    false => (),
+                    true => assert(x)
+                }
+                7
+            }
+            pub fn run() -> u8 {
+                direct(true)
+            }
+        }
+    };
+}
+parity_macro_case!(assert_in_expr_position, 7u8, invoke_assert_match_arm);
+
 parity_case!(proof_arm_assert_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 {
         match true {

@@ -5937,6 +5937,20 @@ pub mod review4_verus_macro {
 
             ensures! { 9 }
         }
+
+        /// Proves a ghost assertion directly in a match arm is erased in plain Cargo.
+        pub fn match_arm_assert(x: bool) -> (r: u8)
+            requires
+                x,
+            ensures
+                r == 7,
+        {
+            match x {
+                true => assert(x),
+                false => (),
+            }
+            7
+        }
     }
 
     /// Defaults module whose glob import introduces a same-named type.
@@ -6015,6 +6029,7 @@ pub mod review4_verus_macro {
             assert_eq!(neg_range_match(3), 7);
             assert_eq!(assert_by_requires_keeps_call(), 7);
             assert_eq!((UnwindMacro::contracted(), UnwindMacro::LAST), (7, 9));
+            assert_eq!(match_arm_assert(true), 7);
             assert!(SelfCheckedModel::try_new(3).is_ok());
             assert!(SelfCheckedModel::try_new(20).is_err());
         }

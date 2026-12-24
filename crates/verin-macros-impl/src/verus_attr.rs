@@ -911,20 +911,20 @@ fn assert_requires_end(words: &[TokenTree], start: usize) -> Option<usize> {
     Some(next.min(semi))
 }
 
-/// Length of a Verus ghost statement (`let ghost`, `let tracked`, `assert(...)`,
-/// `assert forall`, or `assume(...)`) at `tokens[i]`, or `None` to leave intact.
-fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
-    if ctx != BraceContext::Block
-        || !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx)))
-    {
-        return None;
-    }
-    let words = &tokens[i..];
+fn is_match_arm_ghost_end(token: Option<&TokenTree>) -> bool {
+    token.is_none() || matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ',')
+}
+
+/// Length of an `assert(...)`, `assert forall ... by { ... }`, or `assume(...)`
+/// form at `words[0]`. In match-arm position (`in_match_arm`), a trailing `,`
+/// is left unconsumed so the caller can substitute `{}`.
+fn ghost_assert_or_assume_len(words: &[TokenTree], in_match_arm: bool) -> Option<usize> {
     let at = |k: usize| words.get(k);
     let assert = is_word(at(0), "assert");
-    let len = if is_word(at(0), "let") && (is_word(at(1), "ghost") || is_word(at(1), "tracked")) {
-        return ghost_let_len(words);
-    } else if assert && is_word(at(1), "forall") {
+    let at_end = |tok: Option<&TokenTree>| {
+        if in_match_arm { is_match_arm_ghost_end(tok) } else { is_semi(tok) || tok.is_none() }
+    };
+    let len = if assert && is_word(at(1), "forall") {
         assert_forall_len(words)?
     } else if !(assert || is_word(at(0), "assume")) || !is_group(at(1), Delimiter::Parenthesis) {
         return None;
@@ -936,17 +936,43 @@ fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Opt
         }
         if is_group(at(end), Delimiter::Brace) {
             end + 1
-        } else if prover && (is_semi(at(end)) || at(end).is_none()) {
+        } else if prover && at_end(at(end)) {
             end
         } else {
             return None;
         }
-    } else if is_semi(at(2)) || at(2).is_none() {
+    } else if at_end(at(2)) {
         2
     } else {
         return None;
     };
-    Some(len + usize::from(is_semi(at(len))))
+    Some(if in_match_arm { len } else { len + usize::from(is_semi(at(len))) })
+}
+
+/// Length of a Verus ghost statement (`let ghost`, `let tracked`, `assert(...)`,
+/// `assert forall`, or `assume(...)`) at `tokens[i]`, or `None` to leave intact.
+fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
+    if ctx != BraceContext::Block
+        || !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx)))
+    {
+        return None;
+    }
+    let words = &tokens[i..];
+    if is_word(words.first(), "let")
+        && (is_word(words.get(1), "ghost") || is_word(words.get(1), "tracked"))
+    {
+        return ghost_let_len(words);
+    }
+    ghost_assert_or_assume_len(words, false)
+}
+
+/// Length of a match-arm Verus ghost assertion or assumption
+/// (`pat => assert(...)`, `pat => assert forall ...`, `pat => assume(...)`) at `tokens[i]`.
+fn ghost_match_arm_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
+    if ctx == BraceContext::Type || !is_fat_arrow_before(tokens, i) {
+        return None;
+    }
+    ghost_assert_or_assume_len(&tokens[i..], true)
 }
 
 fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
@@ -1582,6 +1608,15 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
             pop_trailing_outer_attrs(&mut out);
             erased_proof = true;
             i += proof_len;
+            continue;
+        }
+        if let Some(arm_len) = ghost_match_arm_len(&tokens, i, ctx) {
+            pop_trailing_outer_attrs(&mut out);
+            let mut unit = Group::new(Delimiter::Brace, TokenStream::new());
+            unit.set_span(Span::mixed_site());
+            out.push(TokenTree::Group(unit));
+            erased_proof = true;
+            i += arm_len;
             continue;
         }
         if ctx != BraceContext::Type
@@ -3079,6 +3114,46 @@ mod tests {
             assert!(plain.contains("fn neg_block (x : bool) -> u8 { 7 }"));
             assert!(plain.contains("fn forwarded_body (x : bool) -> u8 { 7 }"), "{plain}");
             assert!(plain.contains("fn macro_clause_body () -> u8 { 7 }"), "{plain}");
+        }
+
+        #[test]
+        fn erases_ghost_assertions_in_match_arms_and_preserves_other_calls() {
+            let input: proc_macro2::TokenStream = "
+                fn f(x: bool) {
+                    match x {
+                        true => assert(x),
+                        false => assume(true),
+                    }
+                    match x {
+                        true => assert(x) by {}
+                        false => assert forall|k: int| k == k by {}
+                    }
+                    match x {
+                        true => assert(x)
+                    }
+                    match x {
+                        true => assert(x) + 1,
+                        false => 0,
+                    }
+                    let _ = assert(x);
+                    let _q = self::assert(x);
+                    match v {
+                        A | assert(y) => (),
+                        _ => (),
+                    }
+                }
+            "
+            .parse()
+            .unwrap();
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("true => { } , false => { } ,"), "{plain}");
+            assert!(plain.contains("true => { } false => { }"), "{plain}");
+            assert!(plain.contains("true => { } }"), "{plain}");
+            assert!(plain.contains("true => assert (x) + 1 ,"), "{plain}");
+            assert!(plain.contains("let _ = assert (x) ;"), "{plain}");
+            assert!(plain.contains("let _q = self :: assert (x) ;"), "{plain}");
+            assert!(plain.contains("A | assert (y) => ()"), "{plain}");
         }
 
         #[test]
