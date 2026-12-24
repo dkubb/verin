@@ -166,8 +166,13 @@ fn is_verus_clause_peek(input: ParseStream<'_>) -> bool {
     fork.parse::<syn::Ident>().is_ok_and(|id| is_verus_clause(&id.to_string()))
 }
 
+fn is_associated_macro_item(input: ParseStream<'_>) -> bool {
+    let fork = input.fork();
+    fork.parse::<syn::ImplItemMacro>().is_ok() && try_parse_brace_group(&fork).is_none()
+}
+
 fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
-    if input.peek(syn::token::Brace) {
+    if try_parse_brace_group(&input.fork()).is_some() {
         return true;
     }
     let fork = input.fork();
@@ -182,10 +187,11 @@ fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
         }
         Ok(TokenTree::Ident(id)) => {
             let s = id.to_string();
-            matches!(s.as_str(), "else" | "as" | "matches" | "is" | "isnt" | "has" | "hasnt")
-                // Do not mistake an associated macro item (e.g. `has! { .. }`) for a clause operator.
-                && input.fork().parse::<syn::ImplItemMacro>().is_err()
-                || is_verus_clause(&s)
+            // Do not mistake an associated macro item (e.g. `has! { .. }`, `ensures! { .. }`)
+            // for a clause operator or a following Verus clause.
+            (matches!(s.as_str(), "else" | "as" | "matches" | "is" | "isnt" | "has" | "hasnt")
+                || is_verus_clause(&s))
+                && !is_associated_macro_item(input)
         }
         _ => false,
     }
@@ -3043,6 +3049,36 @@ mod tests {
             assert!(plain.contains("set (a) ;"));
             assert!(!plain.contains("assert"));
             assert!(!plain.contains("nonlinear_arith"));
+        }
+
+        #[test]
+        fn distinguishes_clause_names_from_associated_macros() {
+            let block = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!({ 7 }));
+            let input = quote! {
+                impl S {
+                    fn contracted() -> u8 no_unwind { 7 }
+                    ensures! { 9 }
+                    proof fn lemma() ensures true { }
+                    requires! { 10 }
+                    fn neg_block(x: bool) -> u8
+                        requires if x { true } else { false }
+                        ensures !{ false }
+                    { 7 }
+                    fn forwarded_body(x: bool) -> u8
+                        requires if x { true } else { false }
+                    #block
+                    fn macro_clause_body() -> u8
+                        ensures flag!()
+                    { 7 }
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn contracted () -> u8 { 7 } ensures ! { 9 }"));
+            assert!(plain.contains("requires ! { 10 }"));
+            assert!(plain.contains("fn neg_block (x : bool) -> u8 { 7 }"));
+            assert!(plain.contains("fn forwarded_body (x : bool) -> u8 { 7 }"), "{plain}");
+            assert!(plain.contains("fn macro_clause_body () -> u8 { 7 }"), "{plain}");
         }
 
         #[test]

@@ -357,6 +357,54 @@ parity_case!(when_paren_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 { 7 }
 });
 
+macro_rules! invoke_associated_ensures_macro {
+    ($verus_mac:path) => {
+        macro_rules! ensures {
+            (9) => {
+                pub const LAST: u8 = 9;
+            };
+        }
+        $verus_mac! {
+            pub struct S;
+            impl S {
+                pub fn contracted() -> (r: u8)
+                    ensures r == 7
+                    no_unwind
+                { 7 }
+                ensures! { 9 }
+                pub fn neg_block(x: bool) -> (r: u8)
+                    requires if x { true } else { false }
+                    ensures !{ false }
+                { 7 }
+            }
+            pub fn run() -> (u8, u8, u8) {
+                (S::contracted(), S::LAST, S::neg_block(true))
+            }
+        }
+    };
+}
+parity_macro_case!(
+    associated_ensures_macro_after_no_unwind,
+    (7u8, 9u8, 7u8),
+    invoke_associated_ensures_macro
+);
+
+macro_rules! invoke_body_block_fragment {
+    ($verus_mac:path) => {
+        macro_rules! wrap_body {
+            ($b:block) => {
+                $verus_mac! {
+                    pub fn run() -> u8
+                        requires if true { true } else { false }
+                    $b
+                }
+            };
+        }
+        wrap_body!({ 7 });
+    };
+}
+parity_macro_case!(body_block_fragment, 7u8, invoke_body_block_fragment);
+
 parity_case!(clauses_and_broadcast_group_ctl, 7u8, {
     pub open spec fn p(_x: int) -> bool { true }
     pub broadcast proof fn lem(x: int) ensures #[trigger] p(x) {}

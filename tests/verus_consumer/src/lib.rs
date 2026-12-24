@@ -5914,6 +5914,31 @@ pub mod review4_verus_macro {
 
     assert_by_block_case!({});
 
+    macro_rules! ensures {
+        (9) => {
+            /// Associated constant expanded after a `no_unwind` method.
+            pub const LAST: u8 = 9;
+        };
+    }
+
+    verin::verus! {
+        /// Marker type testing an associated `ensures!` macro after a `no_unwind` method.
+        pub struct UnwindMacro;
+
+        impl UnwindMacro {
+            /// Proves the method returns `7` and is not replaced by the following `ensures! { 9 }`.
+            pub fn contracted() -> (r: u8)
+                ensures
+                    r == 7,
+                no_unwind
+            {
+                7
+            }
+
+            ensures! { 9 }
+        }
+    }
+
     /// Defaults module whose glob import introduces a same-named type.
     pub mod model_self_defaults {
         /// Shadowing type with the same name as `SelfCheckedModel`.
@@ -5989,6 +6014,7 @@ pub mod review4_verus_macro {
             assert_eq!(negated(), 9);
             assert_eq!(neg_range_match(3), 7);
             assert_eq!(assert_by_requires_keeps_call(), 7);
+            assert_eq!((UnwindMacro::contracted(), UnwindMacro::LAST), (7, 9));
             assert!(SelfCheckedModel::try_new(3).is_ok());
             assert!(SelfCheckedModel::try_new(20).is_err());
         }
