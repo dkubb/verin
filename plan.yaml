@@ -3327,3 +3327,163 @@ tasks:
   depends_on:
   - NH-001
   evidence: 'commits 77f06e78 (Kani 0.69.0 bundling rustc 1.102.0-beta.1 via PR #8) and 0d933c0d (workspace, xtask, plain_consumer, no_std_consumer rust-version = 1.100.1 and MSRV 1.100.1 CI/xtask/docs); verified with fmt-check, llms-full-check, lint, verify, shell-lint, deny, msrv (1.100.1), plain-consumers, kani 0.69.0 (16/16), xtask tests, and 100.00% 4-axis coverage'
+- id: NH-391
+  title: Fix compound expr grouping divergence on Verus side of verin::verus!
+  description: Map verus_items through preserve_expr_none_groups in verus_attr::expand while preserving non-trigger attributes and keeping negative literals unparenthesized outside method access and as casts.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-389
+  evidence: 'commit 1cd6d9ea: verified with fmt-check, lint, verify, parse_util/verus_attr tests, verus_parity, and verus-consumer (Verus + plain Cargo)'
+- id: NH-392
+  title: Fix Self resolution in model checks
+  description: Implement ModelCheck<Args, CHECK> directly on the model type so Self resolves natively across matches!, blanket-trait macros, glob imports, and macro imports; extend replace_model_self for macro invocations in model field types.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-391
+  evidence: 'commit a32a587f: verified with fmt-check, lint, verify, model/parse_util unit tests, macro_hygiene, plain/no_std/verus consumers, and 100.00% 4-axis coverage'
+- id: NH-393
+  title: Fix Self hiding validation in domain bounds
+  description: Validate every IntBound and UsizeBound const path through name_owner before domain expansion, reject glob imports beside Self with guidance to import needed names explicitly, route IndexBelow Verus rendering through UsizeBound::verus_usize_expr, and document in CHANGELOG.md.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-392
+  evidence: 'commit 4cb4844c: verified with fmt-check, lint, verify, bounds/domain/parse_util tests, +1.100.0 compile_fail (reject_hidden_domain_bound_owner), and 100.00% 4-axis coverage'
+- id: NH-394
+  title: Add verin::verus! plain-Cargo parity test table
+  description: Add tests/verus_parity.rs comparing verin::verus! against verin::__private::verus! under plain Cargo plus a plain-Rust-names parity suite.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-393
+  evidence: 'commit bb4da775: verified with fmt-check, lint, verify, and 20/20 baseline parity tests'
+- id: NH-395
+  title: Fix statement fragments parenthesized by none_group_needs_parens
+  description: Exclude syn::Expr::Let and brace-delimited statement expressions from parse_util::is_compound.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-394
+  evidence: 'commit 71647740: verified with fmt-check, lint, verify, parse_util tests, and verus_parity'
+- id: NH-396
+  title: Fix assert by requires deleting statements after $b:block
+  description: Unwrap Delimiter::None brace groups in is_group, can_start_statement, and is_verus_proof_block.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-395
+  evidence: 'commit 1b1ed8d0: verified with fmt-check, lint, verify, verus_attr tests, verus_parity, and verus-consumer'
+- id: NH-397
+  title: Fix associated clause-named macro replacing preceding method body
+  description: Guard clause continuations against associated ImplItemMacro items and unwrap Delimiter::None brace groups in clause continuation checks.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-396
+  evidence: 'commit 60d163a9: verified with fmt-check, lint, verify, verus_attr tests, verus_parity, and verus-consumer'
+- id: NH-398
+  title: Fix match-arm ghost assertion erasure in verin::verus!
+  description: Erase unqualified assert/assume directives in match-arm position while preserving value-position calls.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-397
+  evidence: 'commit 1c98bc4c: verified with fmt-check, lint, verify, verus_attr tests, verus_parity, and verus-consumer'
+- id: NH-399
+  title: Fix XOR continuation after block clauses in verin::verus!
+  description: Recognize caret (^) in is_clause_continuation_peek after block expressions.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-398
+  evidence: 'commit 0ec52936: verified with fmt-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-400
+  title: Fix clause keyword continuation after block expressions
+  description: Recognize when and via in is_clause_continuation_peek after block expressions.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-399
+  evidence: 'commit 77a35579: verified with fmt-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-401
+  title: Fix ghost function prover clauses in verin::verus!
+  description: Consume optional by (nonlinear_arith)/(bit_vector) prover clauses on ghost functions.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-400
+  evidence: 'commit 97498c33: verified with fmt-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-402
+  title: Fix unnamed tracked return types on ghost functions
+  description: Consume optional tracked/ghost return mode modifiers before spec return types on ghost functions.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-401
+  evidence: 'commit a3767b63: verified with fmt-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-403
+  title: Fix inline reveal directive erasure in verin::verus!
+  description: Erase unqualified reveal(path), reveal_with_fuel(path, fuel), and hide(path) directives in statement and match-arm positions only when called with a plain path argument; update SKILL.md and llms-full.txt.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-402
+  evidence: 'commit a1b97eac: verified with fmt-check, llms-full-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-404
+  title: Fix broadcast use erasure in verin::verus!
+  description: Erase broadcast use paths, braced lists, prefixed groups, and trailing commas at module level and inside exec bodies with semicolon-bounded slicing; update SKILL.md and llms-full.txt.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-403
+  evidence: 'commit f47f43d3: verified with fmt-check, llms-full-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-405
+  title: Fix non-empty proof blocks in expression positions
+  description: Erase non-empty proof { ... } blocks in expression positions to {} while preserving struct literals and if proof conditions.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-404
+  evidence: 'commit 89eeca9b: verified with fmt-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-406
+  title: Fix clause scanning in verin::verus! bodies
+  description: Scan loop, closure, ghost-let, and assert-by clauses forward with proof_fn/tracked modes, optional ../return/break tails, compound assignments, nested loops, None-delimited macro fragments, closure header validation with -> _ postfix guards, and incremental bar/pattern tracking across blocks and match arms.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-405
+  evidence: 'commit 9d97a3b6: verified with fmt-check, lint, verify, verus_attr tests, verus_parity, and 100.00% 4-axis coverage'
+- id: NH-407
+  title: Fix nested function stripping inside verin::verus! bodies
+  description: Strip nested exec contracts, spec/proof/uninterp functions, spec consts, ghost/tracked structs and enums, and broadcast groups inside function bodies using O(1) prefix checks, bounded slicing, and forward function clause scanning.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-406
+  evidence: 'commit 64652883: verified with fmt-check, lint, verify, verus_attr tests, verus_parity, and 100.00% 4-axis coverage'
+- id: NH-408
+  title: Change verin::verus! to reject ghost field modifiers
+  description: Reject deprecated ghost/tracked field modifiers on exec structs and enums with guidance toward Ghost<T>/Tracked<T> or ghost structs/enums; update CHANGELOG.md, SKILL.md, and llms-full.txt.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-407
+  evidence: 'commit 6486d3ca: verified with fmt-check, llms-full-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-409
+  title: Change verin::verus! to reject exec spec operators
+  description: Reject Verus &&&, |||, and infix matches in exec code with direct compile errors while ignoring attributes and triple-ref types; update CHANGELOG.md, SKILL.md, and llms-full.txt.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-408
+  evidence: 'commit 82fdd5ee: verified with fmt-check, llms-full-check, lint, verify, verus_attr tests, and verus_parity'
+- id: NH-410
+  title: Add Ghost/Tracked wrapper erasure to verin::verus!
+  description: Erase Ghost(..)/Tracked(..) calls (with bounded turbofish scanning) to ::assume_new() and irrefutable patterns to Ghost { .. }/Tracked { .. } under plain Cargo while keeping refutable user variants intact; update SKILL.md and llms-full.txt.
+  status: completed
+  assignee: antigravity://primary/1
+  depends_on:
+  - NH-409
+  evidence: 'commit 5808e9d8: verified with fmt-check, llms-full-check, lint, verify, shell-lint, deny, msrv (1.100.1), plain-consumers, kani 0.69.0 (16/16), verus_attr tests, verus_parity, and 100.00% 4-axis coverage on seeds 818491 and 42'
