@@ -247,12 +247,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     statements `let ghost`, `let tracked`, `assert(...)`, `assume(...)`,
     `reveal(path)`, `reveal_with_fuel(path, fuel)`, `hide(path)`, and
     `broadcast use` are stripped (so `reveal`, `reveal_with_fuel`, and `hide`
-    are reserved directive names when called with a plain path argument).
-    Deprecated `ghost` and `tracked` field modifiers on exec structs and enums
-    are rejected at compile time (use `Ghost<T>` / `Tracked<T>` fields or a
-    `ghost struct` / `ghost enum` instead), and Verus `matches`, `&&&`, and
-    `|||` in exec code are rejected with a compile error (use
-    `core::matches!(...)` / `if let`, `&&`, and `||` instead).
+    are reserved directive names when called with a plain path argument), and
+    unqualified `Ghost(...)` / `Tracked(...)` calls and irrefutable binding
+    patterns are reserved for the Verus wrappers and erased to `::assume_new()`
+    / `Ghost { .. }` (or `Tracked { .. }`); qualify a user-defined variant with
+    its path (such as `Kind::Ghost(x)`) to match or bind its payload. Deprecated
+    `ghost` and `tracked` field modifiers on exec structs and enums are rejected
+    at compile time (use `Ghost<T>` / `Tracked<T>` fields or a `ghost struct` /
+    `ghost enum` instead), and Verus `matches`, `&&&`, and `|||` in exec code
+    are rejected with a compile error (use `core::matches!(...)` / `if let`,
+    `&&`, and `||` instead).
     Without the `verus` feature, `verin` pulls zero `vstd` dependency. Under
     `cargo verus verify` (with `features = ["verus"]`), Verus-eligible
     `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`)

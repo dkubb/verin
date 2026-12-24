@@ -5823,6 +5823,7 @@ pub mod custom_rule {
 pub mod review4_verus_macro {
     #[cfg(verus_keep_ghost)]
     use vstd::prelude::int;
+    use vstd::prelude::{Ghost, Tracked};
 
     macro_rules! compound_expr_case {
         ($n:expr, $e:expr, $m:meta) => {
@@ -5951,6 +5952,28 @@ pub mod review4_verus_macro {
             }
             7
         }
+
+        /// Consumes `Ghost<u8>` and `Tracked<()>` parameters with wrapper patterns.
+        pub fn consume_wrappers(
+            Ghost(gv): vstd::prelude::Ghost<u8>,
+            Tracked(_tv): vstd::prelude::Tracked<()>,
+        ) -> (r: u8)
+            requires
+                gv == 7,
+            ensures
+                r == 7,
+        {
+            7
+        }
+
+        /// Proves `Ghost(..)` and `Tracked(..)` call and `let` pattern erasure.
+        pub fn wrapper_roundtrip(t: vstd::prelude::Tracked<()>) -> (r: u8)
+            ensures
+                r == 7,
+        {
+            let Tracked(_u) = t;
+            consume_wrappers(Ghost(7u8), Tracked(()))
+        }
     }
 
     /// Defaults module whose glob import introduces a same-named type.
@@ -6030,6 +6053,7 @@ pub mod review4_verus_macro {
             assert_eq!(assert_by_requires_keeps_call(), 7);
             assert_eq!((UnwindMacro::contracted(), UnwindMacro::LAST), (7, 9));
             assert_eq!(match_arm_assert(true), 7);
+            assert_eq!(wrapper_roundtrip(vstd::prelude::Tracked::assume_new()), 7);
             assert!(SelfCheckedModel::try_new(3).is_ok());
             assert!(SelfCheckedModel::try_new(20).is_err());
         }

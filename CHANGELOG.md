@@ -78,3 +78,8 @@ All notable changes to `verin` are documented in this file.
     code at compile time (including Rust expressions written as `&&&x`,
     `a &&&b`, and `|||x| ...`, which Verus also rejects; use `&&`, `||`,
     `& & &x`, `|| |x| ...`, and `core::matches!(...)` / `if let` instead).
+- `verin::verus!` now treats unqualified `Ghost(...)` and `Tracked(...)` calls
+    and irrefutable binding patterns as the Verus wrapper types under plain
+    Cargo (erasing calls to `::assume_new()` and patterns to `Ghost { .. }` /
+    `Tracked { .. }`). To match or bind a user-defined variant with those names,
+    qualify it with its type path (such as `Kind::Ghost(x)`).

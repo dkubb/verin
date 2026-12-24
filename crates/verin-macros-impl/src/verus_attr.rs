@@ -290,14 +290,7 @@ fn try_parse_named_return(input: ParseStream<'_>) -> Option<syn::Type> {
     let stripped = strip_proof_blocks(group.stream(), BraceContext::Type);
     let ty = syn::parse::Parser::parse2(
         |inner: ParseStream<'_>| -> syn::Result<syn::Type> {
-            if inner.peek(syn::token::Paren) {
-                syn::Pat::parse_single(inner)?;
-            } else {
-                inner.parse::<syn::Ident>()?;
-            }
-            if inner.peek(Token![::]) {
-                return Err(inner.error("path separator"));
-            }
+            syn::Pat::parse_single(inner)?;
             let _colon: Token![:] = inner.parse()?;
             let ty: syn::Type = inner.parse()?;
             if !inner.is_empty() {
@@ -2644,6 +2637,94 @@ fn rewrite_nested_fn(
     Some((end - leftover, is_ghost))
 }
 
+/// If `tokens[start..]` starts with `::<...>(...)`, returns `(paren_idx, end)`
+/// without copying the rest of the enclosing body.
+fn turbofish_call_end(tokens: &[TokenTree], start: usize) -> Option<(usize, usize)> {
+    let (Some(TokenTree::Punct(c1)), Some(TokenTree::Punct(c2)), Some(TokenTree::Punct(lt))) =
+        (tokens.get(start), tokens.get(start + 1), tokens.get(start + 2))
+    else {
+        return None;
+    };
+    if c1.as_char() != ':' || c2.as_char() != ':' || lt.as_char() != '<' {
+        return None;
+    }
+    let mut depth = 1_usize;
+    let mut j = start + 3;
+    while j < tokens.len() && depth > 0 {
+        match &tokens[j] {
+            TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                let arrow = matches!(
+                    tokens.get(j - 1),
+                    Some(TokenTree::Punct(prev)) if prev.as_char() == '-'
+                );
+                if !arrow {
+                    depth -= 1;
+                }
+            }
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            _ => {}
+        }
+        j += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    matches!(tokens.get(j), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+        .then_some((j, j + 1))
+}
+
+/// Rewrites `Ghost::<T>(...)` / `Tracked::<T>(...)` and non-pattern
+/// `Ghost(expr)` / `Tracked(expr)` calls to `Ghost::assume_new()` /
+/// `Tracked::assume_new()` before `syn::Item` parsing so arbitrary Verus spec
+/// expressions inside the wrapper never reach `syn`. Any `Ghost(...)` /
+/// `Tracked(...)` whose inner tokens parse as a Rust pattern stays intact for
+/// AST disambiguation in [`erase_proof_expressions`].
+fn rewrite_ghost_wrapper_call(
+    tokens: &[TokenTree],
+    i: usize,
+    ctx: BraceContext,
+    out: &mut Vec<TokenTree>,
+) -> Option<usize> {
+    if ctx == BraceContext::Type {
+        return None;
+    }
+    let TokenTree::Ident(id) = &tokens[i] else {
+        return None;
+    };
+    if id != "Ghost" && id != "Tracked" {
+        return None;
+    }
+    let prev = i.checked_sub(1).and_then(|idx| tokens.get(idx));
+    if matches!(prev, Some(TokenTree::Punct(p)) if matches!(p.as_char(), '.' | ':'))
+        || matches!(
+            prev,
+            Some(TokenTree::Ident(kw))
+                if matches!(
+                    kw.to_string().as_str(),
+                    "fn" | "struct" | "enum" | "trait" | "type" | "mod" | "impl"
+                )
+        )
+    {
+        return None;
+    }
+    if let Some(TokenTree::Group(g)) = tokens.get(i + 1)
+        && g.delimiter() == Delimiter::Parenthesis
+    {
+        let candidate: TokenStream =
+            [tokens[i].clone(), TokenTree::Group(g.clone())].into_iter().collect();
+        if syn::parse::Parser::parse2(syn::Pat::parse_single, candidate).is_ok() {
+            return None;
+        }
+        out.extend(quote!(#id::assume_new()));
+        return Some(i + 2);
+    }
+    let (paren_idx, end) = turbofish_call_end(tokens, i + 1)?;
+    let turbofish: TokenStream = tokens[i + 1..paren_idx].iter().cloned().collect();
+    out.extend(quote!(#id #turbofish ::assume_new()));
+    Some(end)
+}
+
 fn is_exec_matches_op(prev: Option<&TokenTree>, next: &TokenTree) -> bool {
     let after_operand = match prev {
         Some(TokenTree::Literal(_)) => true,
@@ -2856,6 +2937,11 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
         }
         if let Some((next, ghost_fn)) = rewrite_nested_fn(&tokens, i, ctx, &mut out) {
             erased_proof |= ghost_fn;
+            i = next;
+            continue;
+        }
+        if let Some(next) = rewrite_ghost_wrapper_call(&tokens, i, ctx, &mut out) {
+            erased_proof = true;
             i = next;
             continue;
         }
@@ -3753,15 +3839,17 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
     Ok(ParsedItems { plain, verus_items })
 }
 
-// Empty `proof {}` in expression position evaluates to `()` in Verus.
-// Parsing the item via `syn` separates expression literals from patterns,
+// Empty `proof {}` in expression position evaluates to `()` in Verus, and
+// simple `Ghost(x)` / `Tracked(x)` forms erase to `::assume_new()` in
+// expression position and `Ghost { .. }` / `Tracked { .. }` in pattern
+// position. Parsing the item via `syn` separates expressions from patterns,
 // paths, and macro bodies cleanly.
 #[derive(Default)]
-struct UnitProofs {
+struct PlainVerusRewriter {
     changed: bool,
 }
 
-impl syn::visit_mut::VisitMut for UnitProofs {
+impl syn::visit_mut::VisitMut for PlainVerusRewriter {
     fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
         match expr {
             syn::Expr::Struct(lit)
@@ -3771,12 +3859,59 @@ impl syn::visit_mut::VisitMut for UnitProofs {
                 *expr = syn::parse_quote!(#(#attrs)* ());
                 self.changed = true;
             }
+            syn::Expr::Call(call) if call.args.len() == 1 => {
+                if let syn::Expr::Path(path) = call.func.as_ref()
+                    && path.qself.is_none()
+                    && (path.path.is_ident("Ghost") || path.path.is_ident("Tracked"))
+                {
+                    let id = &path.path;
+                    let attrs = &call.attrs;
+                    *expr = syn::parse_quote!(#(#attrs)* #id::assume_new());
+                    self.changed = true;
+                    return;
+                }
+                syn::visit_mut::visit_expr_mut(self, expr);
+            }
             _ => syn::visit_mut::visit_expr_mut(self, expr),
         }
     }
+
+    fn visit_pat_mut(&mut self, pat: &mut syn::Pat) {
+        if let syn::Pat::TupleStruct(pts) = pat
+            && is_irrefutable_wrapper_tuple_struct(pts)
+        {
+            let id = &pts.path;
+            let attrs = &pts.attrs;
+            *pat = syn::parse_quote!(#(#attrs)* #id { .. });
+            self.changed = true;
+            return;
+        }
+        syn::visit_mut::visit_pat_mut(self, pat);
+    }
 }
 
-fn has_empty_proof(tokens: TokenStream) -> bool {
+fn is_irrefutable_wrapper_tuple_struct(pts: &syn::PatTupleStruct) -> bool {
+    pts.qself.is_none()
+        && pts.elems.len() == 1
+        && (pts.path.is_ident("Ghost") || pts.path.is_ident("Tracked"))
+        && pts.elems.iter().all(is_irrefutable_wrapper_inner_pat)
+}
+
+fn is_irrefutable_wrapper_inner_pat(pat: &syn::Pat) -> bool {
+    match pat {
+        syn::Pat::Wild(_) => true,
+        syn::Pat::Ident(id) => {
+            id.subpat.is_none()
+                && !id.ident.to_string().trim_start_matches("r#").starts_with(char::is_uppercase)
+        }
+        syn::Pat::Tuple(t) => t.elems.iter().all(is_irrefutable_wrapper_inner_pat),
+        syn::Pat::Paren(p) => is_irrefutable_wrapper_inner_pat(&p.pat),
+        syn::Pat::TupleStruct(pts) => is_irrefutable_wrapper_tuple_struct(pts),
+        _ => false,
+    }
+}
+
+fn needs_ast_erasure(tokens: TokenStream) -> bool {
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         match token {
@@ -3789,7 +3924,15 @@ fn has_empty_proof(tokens: TokenStream) -> bool {
                     return true;
                 }
             }
-            TokenTree::Group(g) if has_empty_proof(g.stream()) => return true,
+            TokenTree::Ident(id) if id == "Ghost" || id == "Tracked" => {
+                if matches!(
+                    tokens.peek(),
+                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                ) {
+                    return true;
+                }
+            }
+            TokenTree::Group(g) if needs_ast_erasure(g.stream()) => return true,
             _ => {}
         }
     }
@@ -3798,7 +3941,7 @@ fn has_empty_proof(tokens: TokenStream) -> bool {
 
 fn erase_proof_expressions(tokens: TokenStream) -> TokenStream {
     use syn::visit_mut::VisitMut;
-    if !has_empty_proof(tokens.clone()) {
+    if !needs_ast_erasure(tokens.clone()) {
         return tokens;
     }
     let Ok(mut item) = syn::parse2::<syn::Item>(tokens.clone()) else {
@@ -3806,9 +3949,9 @@ fn erase_proof_expressions(tokens: TokenStream) -> TokenStream {
             ::core::compile_error!("cannot disambiguate `proof {}` in this item; use `r#proof {}` for a struct or put the proof in its own block");
         };
     };
-    let mut proofs = UnitProofs::default();
-    proofs.visit_item_mut(&mut item);
-    if proofs.changed { quote!(#item) } else { tokens }
+    let mut rewriter = PlainVerusRewriter::default();
+    rewriter.visit_item_mut(&mut item);
+    if rewriter.changed { quote!(#item) } else { tokens }
 }
 
 /// Expand `verin::verus! { ... }` into dual plain-Rust and Verus-verified items.
@@ -5264,6 +5407,101 @@ mod tests {
                 );
                 assert!(err.contains("Ghost<T>"), "{err}");
             }
+        }
+
+        #[test]
+        fn erases_ghost_and_tracked_wrapper_calls_and_patterns() {
+            let input = quote! {
+                pub fn sink(
+                    Ghost(g): Ghost<u8>,
+                    Tracked(mut t): Tracked<()>,
+                    Ghost(_): Ghost<u8>,
+                ) -> (Ghost(out): Ghost<u8>) {
+                    let Tracked(u) = t;
+                    let Ghost((p, (q))) = g;
+                    let Tracked(ref r) = t;
+                    let Tracked(Ghost(nested)) = t;
+                    let Ghost(trail,) = g;
+                    let (a, Ghost(b)) = (7u8, Ghost(1u8));
+                    let _m = match k {
+                        Ghost(0) => 1,
+                        Ghost(1 | 2) => 1,
+                        Ghost(ZERO) => 1,
+                        Ghost(r#ZERO) => 1,
+                        Ghost((ZERO, _)) => 1,
+                        Ghost(x @ 1) => x,
+                        Ghost(_) => 2,
+                        Tracked(1) => 3,
+                        Tracked(None) => 4,
+                        Kind::Ghost(x) => x,
+                        _ => 7,
+                    };
+                    let _c = Ghost(a@ + 1int);
+                    let _d = Ghost::<int>(1int);
+                    let _fn_tf = Ghost::<fn(u8) -> Vec<u8>>(1int);
+                    let _e = Tracked(());
+                    let _f = Ghost(a);
+                    let _t = Tracked(a);
+                    let _q = self::Ghost(1u8);
+                    let _m = x.Ghost(1u8);
+                    let _k = Ghost::<u8>::assume_new();
+                    let _n = Ghost::new(1u8);
+                    let _st = Ghost::<u8> { f: 1 };
+                    let _sb = Ghost { f: 1 };
+                    let _indirect = (f)(1u8);
+                    let _qcall = <T as Tr>::f(1u8);
+                    let <T as Tr>::P(x) = v;
+                    let Pair(x, y) = p;
+                    let Some(x) = opt;
+                    struct Ghost(u8);
+                    Ghost(a)
+                }
+                pub fn no_ast_erasure() {
+                    let _ = Ghost { f: 1 };
+                    let _ = Tracked { f: 1 };
+                    let _ = Ghost == !x;
+                    let _ = Ghost := !x;
+                    let _ = Ghost :: *x;
+                    let _ = Ghost::<u8;
+                    let _ = Ghost::<u8
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(
+                plain.contains(
+                    "pub fn sink (Ghost { .. } : Ghost < u8 > , Tracked { .. } : Tracked < () > , Ghost { .. } : Ghost < u8 > ,) -> Ghost < u8 >"
+                ),
+                "{plain}"
+            );
+            assert!(plain.contains("let Tracked { .. } = t ;"), "{plain}");
+            assert!(plain.contains("let Ghost { .. } = g ;"), "{plain}");
+            assert!(
+                plain.contains("let (a , Ghost { .. }) = (7u8 , Ghost :: assume_new ()) ;"),
+                "{plain}"
+            );
+            assert!(plain.contains("Ghost (0) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (1 | 2) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (ZERO) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (r#ZERO) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost ((ZERO , _)) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (x @ 1) => x ,"), "{plain}");
+            assert!(plain.contains("Ghost { .. } => 2 ,"), "{plain}");
+            assert!(plain.contains("Tracked (1) => 3 ,"), "{plain}");
+            assert!(plain.contains("Tracked (None) => 4 ,"), "{plain}");
+            assert!(plain.contains("Kind :: Ghost (x) => x ,"), "{plain}");
+            assert!(plain.contains("let _c = Ghost :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _d = Ghost :: < int > :: assume_new () ;"), "{plain}");
+            assert!(
+                plain
+                    .contains("let _fn_tf = Ghost :: < fn (u8) -> Vec < u8 > > :: assume_new () ;"),
+                "{plain}"
+            );
+            assert!(plain.contains("let _e = Tracked :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _f = Ghost :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _t = Tracked :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _q = self :: Ghost (1u8) ;"), "{plain}");
+            assert!(plain.contains("struct Ghost (u8) ;"), "{plain}");
         }
 
         #[test]

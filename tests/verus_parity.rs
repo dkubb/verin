@@ -394,6 +394,45 @@ parity_case!(bcast_in_proof_ctl, 7u8, {
     }
 });
 
+parity_case!(ghost_and_tracked_wrapper_patterns, 7u8, {
+    pub fn sink(Ghost(_g): Ghost<u8>, Tracked(_t): Tracked<()>) -> (r: u8) ensures r == 7 { 7 }
+    pub fn unwrap_let(g: Ghost<u8>, t: Tracked<()>) -> (r: u8) ensures r == 7 {
+        let Ghost(_gv) = g;
+        let Tracked(_tv) = t;
+        7
+    }
+    pub fn run() -> (r: u8) ensures r == 7 {
+        let _x = sink(Ghost::assume_new(), Tracked::assume_new());
+        unwrap_let(Ghost::assume_new(), Tracked::assume_new())
+    }
+});
+
+mod ghost_and_tracked_wrapper_calls {
+    #[allow(unused_imports)]
+    use ::verin::__private::vstd::prelude::*;
+
+    ::verin::verus! {
+        pub fn sink(Ghost(_g): Ghost<u8>, Tracked(_t): Tracked<()>) -> (r: u8) ensures r == 7 { 7 }
+        pub fn unwrap_let(g: Ghost<(u8, u8)>, t: Tracked<()>) -> (r: u8) ensures r == 7 {
+            let Ghost((_ga, _gb)) = g;
+            let Tracked(ref _tv) = t;
+            7
+        }
+        pub fn run() -> (r: u8) ensures r == 7 {
+            let a = 1u8;
+            let _x = sink(Ghost(a), Tracked(()));
+            let _y = sink(Ghost(1u8), Tracked(()));
+            let _z = sink(Ghost::<u8>(a), Tracked(()));
+            unwrap_let(Ghost((a, 2u8)), Tracked(()))
+        }
+    }
+
+    #[test]
+    fn erases_ghost_and_tracked_calls() {
+        assert_eq!(run(), 7u8);
+    }
+}
+
 parity_case!(wrapper_param_ctl, 7u8, {
     pub fn sink(_g: Ghost<u8>, _t: Tracked<()>) -> (r: u8) ensures r == 7 { 7 }
     pub fn run() -> (r: u8) ensures r == 7 { 7 }
@@ -1786,6 +1825,79 @@ mod plain_rust_names_in_verus {
         x
     }
 
+    const ZERO: u8 = 0;
+
+    #[derive(Clone, Copy)]
+    enum Color {
+        Red,
+        Blue,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Ghost(u8),
+        Tracked(u8),
+        Other,
+    }
+    use Kind::*;
+
+    #[derive(Clone, Copy)]
+    enum OptKind {
+        Tracked(Option<u8>),
+        Other,
+    }
+
+    #[derive(Clone, Copy)]
+    enum PairKind {
+        Ghost((u8, u8)),
+        Other,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Paint {
+        Ghost(Color),
+        Other,
+    }
+
+    mod opt_cases {
+        use super::OptKind::{self, *};
+        ::verin::verus! {
+            pub fn tracked_none(k: OptKind) -> u8 {
+                if let Tracked(None) = k { 1 } else { 7 }
+            }
+        }
+    }
+
+    mod pair_cases {
+        use super::{
+            PairKind::{self, *},
+            ZERO,
+        };
+        ::verin::verus! {
+            pub fn ghost_tuple_const(k: PairKind) -> u8 {
+                match k {
+                    Ghost((ZERO, _)) => 1,
+                    _ => 7,
+                }
+            }
+        }
+    }
+
+    mod paint_cases {
+        use super::{
+            Color::*,
+            Paint::{self, *},
+        };
+        ::verin::verus! {
+            pub fn ghost_unit_variant(k: Paint) -> u8 {
+                match k {
+                    Ghost(Red) => 1,
+                    _ => 7,
+                }
+            }
+        }
+    }
+
     ::verin::verus! {
         pub fn by_hide() -> u8 {
             let mut a = 1u8;
@@ -1810,6 +1922,34 @@ mod plain_rust_names_in_verus {
             }
             a
         }
+        pub fn ghost_literal(k: Kind) -> u8 {
+            match k {
+                Ghost(0) => 1,
+                Ghost(1 | 2) => 2,
+                _ => 7,
+            }
+        }
+        pub fn ghost_const(k: Kind) -> u8 {
+            match k {
+                Ghost(ZERO) => 1,
+                _ => 7,
+            }
+        }
+        pub fn ghost_wildcard(k: Kind) -> u8 {
+            match k {
+                Ghost(_) => 1,
+                _ => 7,
+            }
+        }
+        pub fn ghost_qualified_binding(k: Kind) -> u8 {
+            match k {
+                Kind::Ghost(x) => x,
+                _ => 1,
+            }
+        }
+        pub fn tracked_literal(k: Kind) -> u8 {
+            if let Tracked(1) = k { 1 } else { 7 }
+        }
         pub fn other_names(proof: u8) -> u8 {
             let a = matches(proof);
             let b = open(a);
@@ -1823,6 +1963,26 @@ mod plain_rust_names_in_verus {
         assert_eq!(by_reveal(), 7);
         assert_eq!(by_fuel(), 7);
         assert_eq!(by_arm(), 7);
+        assert_eq!(ghost_literal(Kind::Ghost(0)), 1);
+        assert_eq!(ghost_literal(Kind::Ghost(2)), 2);
+        assert_eq!(ghost_literal(Kind::Ghost(5)), 7);
+        assert_eq!(ghost_const(Kind::Ghost(0)), 1);
+        assert_eq!(ghost_const(Kind::Ghost(5)), 7);
+        assert_eq!(ghost_wildcard(Kind::Ghost(5)), 1);
+        assert_eq!(ghost_wildcard(Other), 7);
+        assert_eq!(ghost_qualified_binding(Kind::Ghost(7)), 7);
+        assert_eq!(ghost_qualified_binding(Other), 1);
+        assert_eq!(tracked_literal(Kind::Tracked(1)), 1);
+        assert_eq!(tracked_literal(Other), 7);
+        assert_eq!(opt_cases::tracked_none(OptKind::Tracked(None)), 1);
+        assert_eq!(opt_cases::tracked_none(OptKind::Tracked(Some(5))), 7);
+        assert_eq!(opt_cases::tracked_none(OptKind::Other), 7);
+        assert_eq!(pair_cases::ghost_tuple_const(PairKind::Ghost((0, 9))), 1);
+        assert_eq!(pair_cases::ghost_tuple_const(PairKind::Ghost((5, 9))), 7);
+        assert_eq!(pair_cases::ghost_tuple_const(PairKind::Other), 7);
+        assert_eq!(paint_cases::ghost_unit_variant(Paint::Ghost(Color::Red)), 1);
+        assert_eq!(paint_cases::ghost_unit_variant(Paint::Ghost(Color::Blue)), 7);
+        assert_eq!(paint_cases::ghost_unit_variant(Paint::Other), 7);
         assert_eq!(other_names(7), 7);
     }
 }
