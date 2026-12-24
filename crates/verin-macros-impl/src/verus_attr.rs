@@ -15,7 +15,9 @@
 //! patterns named `proof`. Use `r#proof {}` for an empty struct literal.
 //! `ghost` and `tracked` field modifiers on exec `struct` / `enum` definitions are
 //! rejected with a compile error; use `Ghost<T>` / `Tracked<T>` fields or a
-//! `ghost struct` / `ghost enum` instead.
+//! `ghost struct` / `ghost enum` instead. Verus `matches`, `&&&`, and `|||`
+//! operators in exec code are likewise rejected with a compile error pointing
+//! to `core::matches!(...)`, `&&`, and `||`.
 //!
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
 //! stream to `::verin::__private::verus! { ... }`, attaching targeted
@@ -2642,6 +2644,123 @@ fn rewrite_nested_fn(
     Some((end - leftover, is_ghost))
 }
 
+fn is_exec_matches_op(prev: Option<&TokenTree>, next: &TokenTree) -> bool {
+    let after_operand = match prev {
+        Some(TokenTree::Literal(_)) => true,
+        Some(TokenTree::Ident(p)) => !matches!(
+            p.to_string().as_str(),
+            "if" | "while"
+                | "match"
+                | "return"
+                | "break"
+                | "let"
+                | "mut"
+                | "ref"
+                | "in"
+                | "else"
+                | "as"
+                | "move"
+                | "const"
+                | "static"
+                | "unsafe"
+                | "async"
+                | "pub"
+                | "fn"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "impl"
+                | "type"
+                | "mod"
+                | "use"
+                | "for"
+                | "loop"
+        ),
+        Some(TokenTree::Group(g)) => g.delimiter() != Delimiter::Brace,
+        _ => false,
+    };
+    let starts_pat = matches!(next, TokenTree::Ident(_) | TokenTree::Literal(_))
+        || matches!(
+            next,
+            TokenTree::Group(g) if matches!(g.delimiter(), Delimiter::Parenthesis | Delimiter::Bracket)
+        )
+        || matches!(next, TokenTree::Punct(p) if matches!(p.as_char(), '&' | ':'));
+    after_operand && starts_pat
+}
+
+/// Rejects unsupported Verus exec-mode operators (`&&&`, `|||`, and infix
+/// `matches`) remaining in a stripped exec body so callers get a direct
+/// diagnostic pointing to plain Rust equivalents.
+fn reject_unsupported_exec_ops(stream: TokenStream) -> syn::Result<()> {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut in_unstripped_ghost_let = false;
+    let mut prev_non_attr: Option<&TokenTree> = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some((attr_len, _)) = opaque_attr_len(&tokens, i) {
+            i += attr_len;
+            continue;
+        }
+        if let Some(mac_len) = opaque_macro_len(&tokens, i) {
+            prev_non_attr = tokens.get(i + mac_len - 1);
+            i += mac_len;
+            continue;
+        }
+        if is_semi(tokens.get(i)) {
+            in_unstripped_ghost_let = false;
+            prev_non_attr = tokens.get(i);
+            i += 1;
+            continue;
+        }
+        if is_word(tokens.get(i), "let")
+            && (is_word(tokens.get(i + 1), "ghost") || is_word(tokens.get(i + 1), "tracked"))
+        {
+            in_unstripped_ghost_let = true;
+        }
+        let prev = prev_non_attr;
+        match &tokens[i..] {
+            [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Punct(c), ..]
+                if matches!((a.as_char(), b.as_char(), c.as_char()), ('&', '&', '&'))
+                    && a.spacing() == Spacing::Joint
+                    && b.spacing() == Spacing::Joint
+                    && !matches!(prev, Some(TokenTree::Punct(p)) if matches!(p.as_char(), ':' | '>')) =>
+            {
+                return Err(syn::Error::new(
+                    a.span(),
+                    "`verin::verus!` does not support Verus `&&&` conjunctions in exec code; use `&&` instead (or `& & &` for nested references)",
+                ));
+            }
+            [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Punct(c), ..]
+                if matches!((a.as_char(), b.as_char(), c.as_char()), ('|', '|', '|'))
+                    && a.spacing() == Spacing::Joint
+                    && b.spacing() == Spacing::Joint =>
+            {
+                return Err(syn::Error::new(
+                    a.span(),
+                    "`verin::verus!` does not support Verus `|||` disjunctions in exec code; use `||` instead (or `|| |...|` for nested closures)",
+                ));
+            }
+            [TokenTree::Ident(id), next, ..]
+                if !in_unstripped_ghost_let
+                    && id == "matches"
+                    && is_exec_matches_op(prev, next) =>
+            {
+                return Err(syn::Error::new(
+                    id.span(),
+                    "`verin::verus!` does not support Verus `matches` in exec code; use `core::matches!(...)` or `if let` instead",
+                ));
+            }
+            [TokenTree::Group(g), ..] => {
+                reject_unsupported_exec_ops(g.stream())?;
+            }
+            _ => {}
+        }
+        prev_non_attr = tokens.get(i);
+        i += 1;
+    }
+    Ok(())
+}
+
 fn rebuild_stripped_group(
     tokens: &[TokenTree],
     i: usize,
@@ -3148,6 +3267,7 @@ fn parse_plain_const(
     if is_verus_clause_peek(input) {
         let body = consume_clauses_and_body(input, false)?;
         let plain_body = strip_proof_blocks(body.stream(), BraceContext::Block);
+        reject_unsupported_exec_ops(plain_body.clone())?;
         return Ok(quote! {
             #(#attrs)*
             #vis #(#rust_quals)* #const_tok #name_tok #colon #plain_ty = { #plain_body };
@@ -3170,6 +3290,7 @@ fn parse_plain_const(
         ));
     };
     let plain_expr = strip_proof_blocks(raw_expr, BraceContext::NonBlock);
+    reject_unsupported_exec_ops(plain_expr.clone())?;
     let _validated: syn::Expr = syn::parse2(plain_expr.clone())?;
     Ok(quote! {
         #(#attrs)*
@@ -3347,6 +3468,7 @@ fn parse_verus_fn_body(
     rebuilt_params.set_span(params_group.span());
     let plain_generics = sanitize_plain_generics(&generics);
     let plain_body = strip_proof_blocks(body.stream(), BraceContext::Block);
+    reject_unsupported_exec_ops(plain_body.clone())?;
     Ok(quote! {
         #(#attrs)*
         #vis #(#rust_quals)* #fn_tok #fn_ident #plain_generics #rebuilt_params #ret_tokens #where_tokens {
@@ -4683,12 +4805,7 @@ mod tests {
             let long_or_tokens: Vec<proc_macro2::TokenTree> =
                 quote!(let ghost #fwd_long_or = 1u8;).into_iter().collect();
             assert!(super::super::prefix_end(&long_or_tokens, 2, syn::Pat::parse_single).is_none());
-            assert!(
-                expand(&quote!(fn f() { loop invariant a matches #fwd_not {} }))
-                    .unwrap()
-                    .to_string()
-                    .contains("cannot determine loop body")
-            );
+            assert!(expand(&quote!(fn f() { loop invariant a matches #fwd_not {} })).is_err());
             for (toks, expected) in [
                 (quote!(>), false),
                 (quote!(->), false),
@@ -5147,6 +5264,72 @@ mod tests {
                 );
                 assert!(err.contains("Ghost<T>"), "{err}");
             }
+        }
+
+        #[test]
+        fn rejects_verus_matches_bigand_and_bigor_in_exec_code() {
+            for (src, needle) in [
+                (
+                    "fn f(o: Option<u8>) -> u8 { if o matches Some(v) { v } else { 0 } }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f() -> bool { 1u8 matches (1u8) }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(o: &u8) -> bool { (o) matches &1u8 }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(o: [u8; 1]) -> bool { o matches [1] }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(o: Option<u8>) -> bool { o matches ::core::option::Option::None }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(a: bool) -> bool { &&& a &&& true }",
+                    "does not support Verus `&&&` conjunctions in exec code",
+                ),
+                (
+                    "fn f(a: bool) -> bool { ||| a ||| false }",
+                    "does not support Verus `|||` disjunctions in exec code",
+                ),
+                (
+                    "const B: bool = { &&& true &&& false };",
+                    "does not support Verus `&&&` conjunctions in exec code",
+                ),
+                (
+                    "exec const C: bool ensures C { ||| true ||| false }",
+                    "does not support Verus `|||` disjunctions in exec code",
+                ),
+            ] {
+                let ts: proc_macro2::TokenStream = src.parse().unwrap();
+                let err = expand(&ts).unwrap_err().to_string();
+                assert!(err.contains(needle), "missing `{needle}` in `{err}`");
+            }
+            // Ordinary Rust identifiers/macros named `matches`, spaced refs/closures, and triple-ref types stay valid.
+            let ok: proc_macro2::TokenStream = "
+                fn f(x: &&&u8) -> bool {
+                    let r: &&&u8 = x;
+                    let _cl = || -> &&&u8 { x };
+                    let _spaced = & & &1u8;
+                    let _conj = true && &true;
+                    let _disj = false || |v: bool| v;
+                    let _spaced_or = 0u8 | || 1u8;
+                    let matches = true;
+                    let _ = 1 + matches;
+                    let _ = core::matches!(Some(1u8), Some(_));
+                    #[allow(unused)]
+                    matches(1);
+                    if matches { true } else { false }
+                }
+            "
+            .parse()
+            .unwrap();
+            assert!(expand(&ok).is_ok());
         }
 
         #[test]

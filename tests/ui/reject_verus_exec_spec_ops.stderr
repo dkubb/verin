@@ -1,0 +1,17 @@
+error: `verin::verus!` does not support Verus `matches` in exec code; use `core::matches!(...)` or `if let` instead
+ --> tests/ui/reject_verus_exec_spec_ops.rs:5:14
+  |
+5 |         if o matches Some(v) { v } else { 0 }
+  |              ^^^^^^^
+
+error: `verin::verus!` does not support Verus `&&&` conjunctions in exec code; use `&&` instead (or `& & &` for nested references)
+  --> tests/ui/reject_verus_exec_spec_ops.rs:11:9
+   |
+11 |         &&& a &&& true
+   |         ^
+
+error: `verin::verus!` does not support Verus `|||` disjunctions in exec code; use `||` instead (or `|| |...|` for nested closures)
+  --> tests/ui/reject_verus_exec_spec_ops.rs:17:9
+   |
+17 |         ||| a ||| false
+   |         ^

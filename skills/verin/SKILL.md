@@ -250,7 +250,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     are reserved directive names when called with a plain path argument).
     Deprecated `ghost` and `tracked` field modifiers on exec structs and enums
     are rejected at compile time (use `Ghost<T>` / `Tracked<T>` fields or a
-    `ghost struct` / `ghost enum` instead).
+    `ghost struct` / `ghost enum` instead), and Verus `matches`, `&&&`, and
+    `|||` in exec code are rejected with a compile error (use
+    `core::matches!(...)` / `if let`, `&&`, and `||` instead).
     Without the `verus` feature, `verin` pulls zero `vstd` dependency. Under
     `cargo verus verify` (with `features = ["verus"]`), Verus-eligible
     `#[verin::domain]` and `#[verin::model]` (`exec = ..., spec = ...`)

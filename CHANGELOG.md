@@ -74,3 +74,7 @@ All notable changes to `verin` are documented in this file.
 - `verin::verus!` now rejects deprecated `ghost` and `tracked` field modifiers
     on exec structs and enums at compile time instead of stripping them (use
     `Ghost<T>` / `Tracked<T>` fields or a `ghost struct` / `ghost enum`).
+- `verin::verus!` now rejects Verus `&&&`, `|||`, and infix `matches` in exec
+    code at compile time (including Rust expressions written as `&&&x`,
+    `a &&&b`, and `|||x| ...`, which Verus also rejects; use `&&`, `||`,
+    `& & &x`, `|| |x| ...`, and `core::matches!(...)` / `if let` instead).

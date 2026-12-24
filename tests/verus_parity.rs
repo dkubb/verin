@@ -1757,6 +1757,14 @@ parity_case!(loops_closures_and_ghost_lets_ctl, 7u8, {
     }
 });
 
+parity_case!(attr_before_matches_call, 7u8, {
+    fn matches(x: u8) -> u8 { x }
+    pub fn run() -> (r: u8) ensures r == 7 {
+        #[allow(unused)]
+        matches(7)
+    }
+});
+
 #[allow(clippy::enum_glob_use)]
 mod plain_rust_names_in_verus {
     fn hide(a: &mut u8) {
