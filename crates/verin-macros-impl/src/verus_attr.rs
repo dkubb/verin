@@ -1022,9 +1022,44 @@ fn ghost_directive_len(words: &[TokenTree], in_match_arm: bool) -> Option<usize>
     Some(if in_match_arm { len } else { len + usize::from(is_semi(at(len))) })
 }
 
-/// Length of a Verus ghost statement (`let ghost`, `let tracked`, `assert(...)`,
-/// `assert forall`, `assume(...)`, `reveal(...)`, `reveal_with_fuel(...)`, or
-/// `hide(...)`) at `tokens[i]`, or `None` to leave intact.
+/// Consume one `broadcast use` path or braced group (`a::b`, `a::<T>::b`,
+/// `{ a, b }`, or `a::{ b, c }`).
+fn consume_broadcast_use_entry(input: ParseStream<'_>) -> syn::Result<()> {
+    drop(input.parse::<Token![::]>());
+    loop {
+        if try_parse_brace_group(input).is_some() {
+            return Ok(());
+        }
+        let _seg = input.call(syn::Ident::parse_any)?;
+        if peek_turbofish_angles(input) {
+            drop(input.parse::<Token![::]>());
+            consume_balanced_angles(input)?;
+        }
+        if input.parse::<Token![::]>().is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// Consume the body and trailing `;` of a `broadcast use ...;` item or statement.
+fn consume_broadcast_use(input: ParseStream<'_>) -> syn::Result<()> {
+    loop {
+        if input.peek(Token![;]) {
+            break;
+        }
+        consume_broadcast_use_entry(input)?;
+        if input.parse::<Token![,]>().is_err() {
+            break;
+        }
+    }
+    input.parse::<Token![;]>().map(|_| ()).map_err(|_| {
+        syn::Error::new(input.span(), "`verin::verus!` expected `;` at end of `broadcast use`")
+    })
+}
+
+/// Length of a Verus ghost statement (`let ghost`, `let tracked`, `broadcast use`,
+/// `assert(...)`, `assert forall`, `assume(...)`, `reveal(...)`,
+/// `reveal_with_fuel(...)`, or `hide(...)`) at `tokens[i]`, or `None` to leave intact.
 fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
     if ctx != BraceContext::Block
         || !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx)))
@@ -1036,6 +1071,10 @@ fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Opt
         && (is_word(words.get(1), "ghost") || is_word(words.get(1), "tracked"))
     {
         return ghost_let_len(words);
+    }
+    if is_word(words.first(), "broadcast") && is_word(words.get(1), "use") {
+        let semi = words.iter().position(|t| is_semi(Some(t)))?;
+        return prefix_end(&words[..=semi], 2, consume_broadcast_use);
     }
     ghost_directive_len(words, false)
 }
@@ -2385,7 +2424,7 @@ fn is_const_fn_modifier_peek(input: ParseStream<'_>) -> bool {
 
 enum VerusModifier {
     Continue,
-    BroadcastGroup,
+    ErasedItem,
 }
 
 fn consume_verus_modifier(
@@ -2437,7 +2476,11 @@ fn consume_verus_modifier(
                     ));
                 }
                 drop(input.parse::<Token![;]>());
-                return Ok(VerusModifier::BroadcastGroup);
+                return Ok(VerusModifier::ErasedItem);
+            }
+            if input.parse::<Token![use]>().is_ok() {
+                consume_broadcast_use(input)?;
+                return Ok(VerusModifier::ErasedItem);
             }
             Ok(VerusModifier::Continue)
         }
@@ -2566,7 +2609,7 @@ fn parse_verus_vis_item(
             rust_quals.push(quote!(#tok));
         } else if matches!(
             consume_verus_modifier(input, &mut is_ghost, &mut is_uninterp)?,
-            VerusModifier::BroadcastGroup
+            VerusModifier::ErasedItem
         ) {
             return Ok((TokenStream::new(), None));
         }
@@ -3313,6 +3356,34 @@ mod tests {
             assert!(plain.contains("true => { } , false => { } ,"), "{plain}");
             assert!(plain.contains("true => reveal (& mut * a) ,"), "{plain}");
             assert!(plain.contains("self :: reveal (x) ;"), "{plain}");
+        }
+
+        #[test]
+        fn erases_broadcast_use_at_module_level_and_in_exec_bodies() {
+            let input = quote! {
+                broadcast use vstd::laws_eq::group_laws_eq;
+                broadcast use vstd::seq_lib::{group_seq_properties, lemma_seq_empty};
+                broadcast use { vstd::seq_lib::group_seq_properties, vstd::laws_eq::group_laws_eq, };
+                pub fn f() -> u8 {
+                    broadcast use vstd::seq_lib::group_seq_properties;
+                    broadcast use vstd::laws_eq::group_laws_eq::<u8>, vstd::seq_lib::group_seq_properties,;
+                    broadcast use { vstd::seq_lib::group_seq_properties };
+                    7
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("broadcast"), "{plain}");
+            assert!(plain.contains("pub fn f () -> u8 { 7 }"), "{plain}");
+
+            let missing_semi =
+                expand(&quote!(broadcast use vstd::laws_eq::group_laws_eq)).unwrap_err();
+            assert!(missing_semi.to_string().contains("expected `;`"), "{missing_semi}");
+            assert!(expand(&quote!(broadcast use 123;)).is_err());
+            assert!(expand(&quote!(broadcast use a::<T;)).is_err());
+            let unterminated_body =
+                expand(&quote!(fn g() { broadcast use a })).unwrap().to_string();
+            assert!(unterminated_body.contains("broadcast use a"), "{unterminated_body}");
         }
 
         #[test]

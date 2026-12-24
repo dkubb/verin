@@ -345,6 +345,19 @@ parity_case!(inline_reveal_and_hide_directives, 7u8, {
     }
 });
 
+parity_case!(broadcast_use_module_and_body, 7u8, {
+    broadcast use ::verin::__private::vstd::laws_eq::group_laws_eq;
+    broadcast use {
+        ::verin::__private::vstd::seq_lib::group_seq_properties,
+        ::verin::__private::vstd::laws_eq::group_laws_eq,
+    };
+    pub fn run() -> (r: u8) ensures r == 7 {
+        broadcast use ::verin::__private::vstd::seq_lib::group_seq_properties;
+        broadcast use { ::verin::__private::vstd::laws_eq::group_laws_eq };
+        7
+    }
+});
+
 parity_case!(bcast_in_proof_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 {
         proof {
