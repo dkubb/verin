@@ -189,8 +189,10 @@ fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
             let s = id.to_string();
             // Do not mistake an associated macro item (e.g. `has! { .. }`, `ensures! { .. }`)
             // for a clause operator or a following Verus clause.
-            (matches!(s.as_str(), "else" | "as" | "matches" | "is" | "isnt" | "has" | "hasnt")
-                || is_verus_clause(&s))
+            (matches!(
+                s.as_str(),
+                "else" | "as" | "matches" | "is" | "isnt" | "has" | "hasnt" | "when" | "via"
+            ) || is_verus_clause(&s))
                 && !is_associated_macro_item(input)
         }
         _ => false,
@@ -3130,6 +3132,20 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("fn xor_exec (x : bool) -> u8 { 7 }"), "{plain}");
             assert!(!plain.contains("xor_ghost"), "{plain}");
+        }
+
+        #[test]
+        fn continues_clauses_after_block_expressions_with_when_and_via() {
+            let input = quote! {
+                pub open spec fn down(n: int) -> int
+                    decreases if n > 0 { n } else { 0 } when n >= 0 via down_dec
+                { if n <= 0 { 0 } else { down(n - 1) } }
+                pub fn keep() -> u8 { 7 }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("down"), "{plain}");
+            assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
         }
 
         #[test]

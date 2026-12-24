@@ -395,6 +395,17 @@ parity_case!(xor_after_match_in_clause, 7u8, {
     }
 });
 
+parity_case!(when_and_via_after_block_in_decreases, 7u8, {
+    pub open spec fn down(n: int) -> int
+        decreases if n > 0 { n } else { 0 } when n >= 0 via down_dec
+    {
+        if n <= 0 { 0 } else { down(n - 1) }
+    }
+    #[via_fn]
+    proof fn down_dec(n: int) {}
+    pub fn run() -> (r: u8) ensures r == 7 { 7 }
+});
+
 parity_case!(when_paren_ctl, 7u8, {
     pub open spec fn down(n: int) -> int
         decreases (if n > 0 { n } else { 0 }) when n >= 0
