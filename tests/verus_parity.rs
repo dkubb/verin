@@ -143,6 +143,47 @@ fn neg_literal_method_and_cast_preserve_grouping() {
     assert_eq!(run(), 7u8);
 }
 
+macro_rules! invoke_drop_call_block {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($b:block) => {
+                $verus_mac! {
+                    pub fn set(a: &mut u8) ensures *final(a) == 7 { *a = 7; }
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        let mut a = 1u8;
+                        let x = 7u8;
+                        assert(x * 1 == x) by (nonlinear_arith) requires x == 7 $b
+                        set(&mut a);
+                        a
+                    }
+                }
+            };
+        }
+        inner!({});
+    };
+}
+parity_macro_case!(raw_drop_call_block, 7u8, invoke_drop_call_block);
+
+macro_rules! invoke_by_block_fragment {
+    ($verus_mac:path) => {
+        macro_rules! inner {
+            ($b:block) => {
+                $verus_mac! {
+                    pub fn run() -> (r: u8) ensures r == 7 {
+                        assert(true) by $b
+                        assert forall|k: int| k == k by $b
+                        if true $b
+                        assert(true);
+                        7
+                    }
+                }
+            };
+        }
+        inner!({});
+    };
+}
+parity_macro_case!(raw_by_block_fragment, 7u8, invoke_by_block_fragment);
+
 macro_rules! invoke_drop_call_tt_ctl {
     ($verus_mac:path) => {
         macro_rules! inner {

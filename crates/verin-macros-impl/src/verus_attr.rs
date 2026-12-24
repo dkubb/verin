@@ -804,15 +804,20 @@ fn can_start_statement(prev: Option<&TokenTree>) -> bool {
     match prev {
         None => true,
         Some(TokenTree::Punct(p)) => p.as_char() == ';',
-        Some(TokenTree::Group(g)) => {
-            matches!(g.delimiter(), Delimiter::Brace | Delimiter::Bracket)
-        }
+        Some(tt) if unwrap_brace_group(tt).is_some() => true,
+        Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Bracket,
         Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
     }
 }
 
 fn is_group(token: Option<&TokenTree>, delimiter: Delimiter) -> bool {
-    matches!(token, Some(TokenTree::Group(g)) if g.delimiter() == delimiter)
+    token.is_some_and(|tt| {
+        if delimiter == Delimiter::Brace {
+            unwrap_brace_group(tt).is_some()
+        } else {
+            matches!(tt, TokenTree::Group(g) if g.delimiter() == delimiter)
+        }
+    })
 }
 
 fn is_word(token: Option<&TokenTree>, word: &str) -> bool {
@@ -942,11 +947,12 @@ fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Op
     if ctx != BraceContext::Block {
         return None;
     }
-    let (TokenTree::Ident(id), Some(TokenTree::Group(group))) = (&tokens[i], tokens.get(i + 1))
+    let (TokenTree::Ident(id), Some(group)) =
+        (&tokens[i], tokens.get(i + 1).and_then(unwrap_brace_group))
     else {
         return None;
     };
-    if id != "proof" || group.delimiter() != Delimiter::Brace {
+    if id != "proof" {
         return None;
     }
     if !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx))) {
@@ -954,7 +960,7 @@ fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Op
     }
     // At a statement boundary Verus treats `proof {}` as a proof statement,
     // so whatever follows starts a fresh expression rather than indexing it.
-    if !group.stream().is_empty() && is_rust_struct_lit_or_pat(&tokens[i], group) {
+    if !group.stream().is_empty() && is_rust_struct_lit_or_pat(&tokens[i], &group) {
         return None;
     }
     let has_semi = matches!(tokens.get(i + 2), Some(TokenTree::Punct(p)) if p.as_char() == ';');
@@ -3015,6 +3021,28 @@ mod tests {
             assert!(plain.contains("# [cfg (all ())]"));
             assert!(native.contains("ensures r == (1 + 2) * 2 { (1 + 2) * 2 }"));
             assert!(native.contains("# [cfg (all ())]"));
+        }
+
+        #[test]
+        fn recognizes_none_wrapped_block_fragments_in_ghost_assertions() {
+            let block = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!({}));
+            let input = quote! {
+                fn f(a: &mut u8) -> u8 {
+                    let x = 7u8;
+                    assert(x * 1 == x) by (nonlinear_arith) requires x == 7 #block
+                    set(a);
+                    assert(true) by #block
+                    assert forall|k: int| k == k by #block
+                    if true #block
+                    assert(true);
+                    *a
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("set (a) ;"));
+            assert!(!plain.contains("assert"));
+            assert!(!plain.contains("nonlinear_arith"));
         }
 
         #[test]

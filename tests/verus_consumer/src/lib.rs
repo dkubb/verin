@@ -5821,6 +5821,9 @@ pub mod custom_rule {
 
 /// Regression proofs and runtime parity tests for `verin::verus!`.
 pub mod review4_verus_macro {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::int;
+
     macro_rules! compound_expr_case {
         ($n:expr, $e:expr, $m:meta) => {
             verin::verus! {
@@ -5875,6 +5878,41 @@ pub mod review4_verus_macro {
     }
 
     neg_range_literal_case!(-1);
+
+    macro_rules! assert_by_block_case {
+        ($b:block) => {
+            verin::verus! {
+                /// Triggered spec predicate for quantifier block tests.
+                pub open spec fn triv(_k: int) -> bool {
+                    true
+                }
+
+                /// Sets `*a` to `7`.
+                pub fn set_seven(a: &mut u8)
+                    ensures
+                        *final(a) == 7,
+                {
+                    *a = 7;
+                }
+
+                /// Proves `$b:block` in `assert(..) by (..) requires .. $b` does not drop the next statement.
+                pub fn assert_by_requires_keeps_call() -> (r: u8)
+                    ensures
+                        r == 7,
+                {
+                    let mut a = 1u8;
+                    let _x = 7u8;
+                    assert(_x * 1 == _x) by (nonlinear_arith) requires _x == 7 $b
+                    set_seven(&mut a);
+                    assert(true) by $b
+                    assert forall|k: int| #[trigger] triv(k) by $b
+                    a
+                }
+            }
+        };
+    }
+
+    assert_by_block_case!({});
 
     /// Defaults module whose glob import introduces a same-named type.
     pub mod model_self_defaults {
@@ -5950,6 +5988,7 @@ pub mod review4_verus_macro {
             assert_eq!(scaled_const(), 6);
             assert_eq!(negated(), 9);
             assert_eq!(neg_range_match(3), 7);
+            assert_eq!(assert_by_requires_keeps_call(), 7);
             assert!(SelfCheckedModel::try_new(3).is_ok());
             assert!(SelfCheckedModel::try_new(20).is_err());
         }
