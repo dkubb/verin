@@ -313,15 +313,13 @@ impl<F> Debug for CheckedModelSeal<F> {
     }
 }
 
-/// Cross-field invariant check for model `M`, indexed by position `CHECK`.
-///
-/// `#[verin::model]` implements this trait for the model itself or for a tuple
-/// of borrowed fields so generated check impls can refer to caller types and
-/// expressions without introducing generated type/trait names into scope.
+/// Cross-field invariant check implemented directly on a `#[verin::model]`
+/// type, indexed by position `CHECK`, so `Self` inside check callbacks natively
+/// resolves to the model without rewriting tokens or exposing generated names.
 #[doc(hidden)]
-pub trait ModelCheck<M, const CHECK: usize> {
-    /// Returns `true` when the invariant holds.
-    fn holds(&self) -> bool;
+pub trait ModelCheck<Args, const CHECK: usize> {
+    /// Returns `true` when the invariant holds for `args`.
+    fn holds(args: Args) -> bool;
 }
 
 /// Return whether the field borrowed by `_field` needs drop, inferring its type

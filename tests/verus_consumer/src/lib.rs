@@ -5876,6 +5876,70 @@ pub mod review4_verus_macro {
 
     neg_range_literal_case!(-1);
 
+    /// Defaults module whose glob import introduces a same-named type.
+    pub mod model_self_defaults {
+        /// Shadowing type with the same name as `SelfCheckedModel`.
+        pub struct SelfCheckedModel;
+
+        impl SelfCheckedModel {
+            /// Permissive check that must not be selected via glob import.
+            #[allow(dead_code)]
+            pub fn ok(_n: &u8) -> bool {
+                true
+            }
+        }
+
+        verin::verus! {
+            /// Lower limit brought into scope by glob import.
+            pub const MIN: u8 = 1;
+        }
+    }
+
+    macro_rules! self_exec_policy {
+        ($ty:ty) => {
+            <$ty>::check_in_range
+        };
+    }
+
+    #[allow(unused_macros)]
+    macro_rules! self_spec_policy {
+        ($ty:ty) => {
+            <$ty>::spec_in_range
+        };
+    }
+
+    /// Model whose verified `exec`/`spec` check uses `Self` inside a macro and glob import.
+    #[verin::model]
+    #[verin::check(
+        OutOfRange,
+        "must be in 1..10",
+        exec = self_exec_policy!(Self),
+        spec = self_spec_policy!(Self)
+    )]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SelfCheckedModel {
+        n: u8,
+    }
+
+    verin::verus! {
+        impl SelfCheckedModel {
+            /// Specification range check on `Self`.
+            pub open spec fn spec_in_range(n: u8) -> bool {
+                n >= model_self_defaults::MIN && n < 10
+            }
+
+            /// Executable check matching [`Self::spec_in_range`] alongside a glob import.
+            pub fn check_in_range(n: &u8) -> (out: bool)
+                ensures
+                    out == Self::spec_in_range(*n),
+            {
+                #[allow(unused_imports)]
+                use model_self_defaults::*;
+                *n >= MIN && *n < 10
+            }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -5886,6 +5950,8 @@ pub mod review4_verus_macro {
             assert_eq!(scaled_const(), 6);
             assert_eq!(negated(), 9);
             assert_eq!(neg_range_match(3), 7);
+            assert!(SelfCheckedModel::try_new(3).is_ok());
+            assert!(SelfCheckedModel::try_new(20).is_err());
         }
     }
 }

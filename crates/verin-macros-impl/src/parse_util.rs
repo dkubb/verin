@@ -730,6 +730,42 @@ pub(crate) fn replace_model_self(tokens: TokenStream, owner: &syn::Ident) -> Tok
     replace_self_inner(tokens, owner, true)
 }
 
+/// Returns `true` when `tokens` contains a glob `use ...::*;` or macro
+/// invocation that could bring a type shadowing `Self`'s replacement into scope.
+fn has_glob_or_macro(tokens: TokenStream, mut in_use: bool) -> bool {
+    let items: Vec<TokenTree> = tokens.into_iter().collect();
+    for (i, tt) in items.iter().enumerate() {
+        match tt {
+            TokenTree::Ident(id) if id == "use" => in_use = true,
+            TokenTree::Punct(p) if p.as_char() == ';' => in_use = false,
+            TokenTree::Punct(p) if in_use && p.as_char() == '*' => return true,
+            TokenTree::Group(g)
+                if (in_use && has_glob_or_macro(g.stream(), true))
+                    || (g.delimiter() == Delimiter::None
+                        && has_glob_or_macro(g.stream(), in_use)) =>
+            {
+                return true;
+            }
+            TokenTree::Ident(id)
+                if matches!(
+                    (items.get(i + 1), items.get(i + 2)),
+                    (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+                        if is_macro_invocation_head(
+                            i.checked_sub(1).and_then(|p| items.get(p)),
+                            id,
+                            bang,
+                            g,
+                        )
+                ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn replace_self_inner(
     tokens: TokenStream,
     replacement: &syn::Ident,
@@ -792,14 +828,16 @@ fn replace_self_inner(
             }
             TokenTree::Group(g) => {
                 let mut body = replace_self_inner(g.stream(), replacement, alias_imports);
-                // When a block imports the owner's name alongside `Self`, bind a
-                // fresh outer alias before the import takes effect. Comparing the
-                // block with itself skips inner scopes with their own imports.
+                // When a block imports the owner's name (explicitly, via glob, or
+                // via a macro) alongside `Self`, bind a fresh outer alias before
+                // the import takes effect. Comparing the block with itself skips
+                // inner scopes with their own imports.
                 if alias_imports
                     && g.delimiter() == Delimiter::Brace
                     && body.to_string() != g.stream().to_string()
-                    && declared_in_block(g.stream(), &g.stream(), replacement, true, None, true)
+                    && (declared_in_block(g.stream(), &g.stream(), replacement, true, None, true)
                         .is_some()
+                        || has_glob_or_macro(g.stream(), false))
                 {
                     let mut reserved =
                         std::collections::BTreeSet::from([crate::unraw_ident(replacement)]);
@@ -2184,6 +2222,61 @@ mod tests {
                 "Node :: B + union"
             );
             assert_eq!(replace_self_tokens(quote!(u8), &node).to_string(), "u8");
+
+            // `replace_model_self` aliases `Self` outside glob imports, grouped glob imports,
+            // and macro invocations inside blocks while leaving arithmetic `*` unaliased.
+            let glob = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        use defaults::*;
+                        Self::MAX
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(glob.contains("type __VerinOwner = Node ;"), "{glob}");
+            let grouped_glob = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        use defaults::{a, *};
+                        Self::MAX
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(grouped_glob.contains("type __VerinOwner = Node ;"), "{grouped_glob}");
+            let macro_import = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        with_other!();
+                        Self::MAX
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(macro_import.contains("type __VerinOwner = Node ;"), "{macro_import}");
+            let forwarded_macro =
+                proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(with_other!();));
+            let forwarded = super::super::replace_model_self(
+                quote!([u8; { #forwarded_macro Self::MAX }]),
+                &node,
+            )
+            .to_string();
+            assert!(forwarded.contains("type __VerinOwner = Node ;"), "{forwarded}");
+            let mul = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        use other::{A, B};
+                        if !(true) { 1 } else { 2 * Self::MAX }
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(!mul.contains("__VerinOwner"), "{mul}");
         }
     }
 
