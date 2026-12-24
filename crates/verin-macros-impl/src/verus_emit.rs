@@ -336,8 +336,8 @@ fn const_value_gate_stmt(
                     let m = i128::from(*v - 1);
                     quote!(#m)
                 }
-                UsizeBound::Const(path) => {
-                    let resolved = crate::replace_self_tokens(quote!(#path), owner);
+                UsizeBound::Const(_) => {
+                    let resolved = n.verus_usize_expr(owner);
                     quote!({ (#resolved as ::core::primitive::i128) - 1 })
                 }
             };

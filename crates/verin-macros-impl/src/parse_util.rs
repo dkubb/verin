@@ -616,6 +616,11 @@ pub(crate) fn model_owner(tokens: TokenStream, owner: &syn::Ident) -> syn::Resul
     checked_owner(tokens, owner, false)
 }
 
+enum HiddenOwner {
+    Named(syn::Ident),
+    Glob(Span),
+}
+
 fn checked_owner(
     tokens: TokenStream,
     owner: &syn::Ident,
@@ -625,11 +630,20 @@ fn checked_owner(
     let resolved = replace_self_tokens(tokens.clone(), owner);
     let hidden = declared_in_block(tokens.clone(), &resolved, owner, false, None, reject_imports)
         .filter(|_| resolved.to_string() != written);
-    if let Some(item) = hidden {
-        Err(syn::Error::new(
-            item.span(),
-            format!("`{item}` hides the type of this name, so `Self` cannot be used beside it"),
-        ))
+    if let Some(hidden) = hidden {
+        let error = match hidden {
+            HiddenOwner::Named(item) => syn::Error::new(
+                item.span(),
+                format!("`{item}` hides the type of this name, so `Self` cannot be used beside it"),
+            ),
+            HiddenOwner::Glob(span) => syn::Error::new(
+                span,
+                format!(
+                    "glob import may hide `{owner}`, so `Self` cannot be used beside it; import the needed names explicitly"
+                ),
+            ),
+        };
+        Err(error)
     } else if reject_imports {
         Ok(resolved)
     } else {
@@ -637,9 +651,10 @@ fn checked_owner(
     }
 }
 
-/// Find a local or imported item named `owner` in a scope where `Self` changed.
-/// Inside a `use` group, `group_path` carries the segment before `{...}` so
-/// `self` inside the group resolves to that segment.
+/// Find a local or imported item named `owner` (or a glob import when
+/// `reject_imports` is set) in a scope where `Self` changed. Inside a `use`
+/// group, `group_path` carries the segment before `{...}` so `self` inside the
+/// group resolves to that segment.
 fn declared_in_block(
     tokens: TokenStream,
     resolved: &TokenStream,
@@ -647,7 +662,7 @@ fn declared_in_block(
     in_block: bool,
     group_path: Option<&syn::Ident>,
     reject_imports: bool,
-) -> Option<syn::Ident> {
+) -> Option<HiddenOwner> {
     let mut declares = false;
     let mut path = group_path.cloned();
     let mut following = tokens.clone().into_iter().skip(1);
@@ -691,12 +706,15 @@ fn declared_in_block(
                 if path.is_some() || (in_block && id == "use") {
                     path = Some(name.clone());
                 }
-                named.then_some(name)
+                named.then_some(HiddenOwner::Named(name))
             }
             (TokenTree::Punct(p), _) => {
                 match p.as_char() {
                     ';' => path = None,
                     ',' => path = group_path.cloned(),
+                    '*' if reject_imports && path.is_some() => {
+                        return Some(HiddenOwner::Glob(p.span()));
+                    }
                     _ => {}
                 }
                 None
@@ -730,40 +748,25 @@ pub(crate) fn replace_model_self(tokens: TokenStream, owner: &syn::Ident) -> Tok
     replace_self_inner(tokens, owner, true)
 }
 
-/// Returns `true` when `tokens` contains a glob `use ...::*;` or macro
-/// invocation that could bring a type shadowing `Self`'s replacement into scope.
-fn has_glob_or_macro(tokens: TokenStream, mut in_use: bool) -> bool {
+/// Returns `true` when `tokens` contains a macro invocation (including inside
+/// transparent `Delimiter::None` groups) that could bring a type shadowing
+/// `Self`'s replacement into scope.
+fn has_macro_invocation(tokens: TokenStream) -> bool {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
-    for (i, tt) in items.iter().enumerate() {
-        match tt {
-            TokenTree::Ident(id) if id == "use" => in_use = true,
-            TokenTree::Punct(p) if p.as_char() == ';' => in_use = false,
-            TokenTree::Punct(p) if in_use && p.as_char() == '*' => return true,
-            TokenTree::Group(g)
-                if (in_use && has_glob_or_macro(g.stream(), true))
-                    || (g.delimiter() == Delimiter::None
-                        && has_glob_or_macro(g.stream(), in_use)) =>
-            {
-                return true;
-            }
-            TokenTree::Ident(id)
-                if matches!(
-                    (items.get(i + 1), items.get(i + 2)),
-                    (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
-                        if is_macro_invocation_head(
-                            i.checked_sub(1).and_then(|p| items.get(p)),
-                            id,
-                            bang,
-                            g,
-                        )
-                ) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
+    items.iter().enumerate().any(|(i, tt)| match tt {
+        TokenTree::Group(g) if g.delimiter() == Delimiter::None => has_macro_invocation(g.stream()),
+        TokenTree::Ident(id) => matches!(
+            (items.get(i + 1), items.get(i + 2)),
+            (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+                if is_macro_invocation_head(
+                    i.checked_sub(1).and_then(|p| items.get(p)),
+                    id,
+                    bang,
+                    g,
+                )
+        ),
+        _ => false,
+    })
 }
 
 fn replace_self_inner(
@@ -837,7 +840,7 @@ fn replace_self_inner(
                     && body.to_string() != g.stream().to_string()
                     && (declared_in_block(g.stream(), &g.stream(), replacement, true, None, true)
                         .is_some()
-                        || has_glob_or_macro(g.stream(), false))
+                        || has_macro_invocation(g.stream()))
                 {
                     let mut reserved =
                         std::collections::BTreeSet::from([crate::unraw_ident(replacement)]);
@@ -2023,6 +2026,23 @@ mod tests {
                 assert!(error.to_string().contains("hides the type of this name"));
                 let alone = quote!([u8; { #item 1 }]);
                 assert_eq!(name_owner(alone.clone(), &tag).unwrap().to_string(), alone.to_string());
+            }
+            for glob in [
+                quote!(
+                    use other::*;
+                ),
+                quote!(
+                    use other::{Width, *};
+                ),
+            ] {
+                let error = name_owner(quote!([u8; { #glob Self::MIN }]), &tag).unwrap_err();
+                assert!(error.to_string().contains("glob import may hide `Tag`"));
+                let alone = quote!([u8; { #glob 1 }]);
+                assert_eq!(name_owner(alone.clone(), &tag).unwrap().to_string(), alone.to_string());
+                let aliased = super::super::model_owner(quote!([u8; { #glob Self::MIN }]), &tag)
+                    .unwrap()
+                    .to_string();
+                assert!(aliased.contains("type __VerinOwner = Tag ;"), "{aliased}");
             }
         }
 

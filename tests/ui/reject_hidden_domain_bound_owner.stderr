@@ -1,0 +1,35 @@
+error: `Band` hides the type of this name, so `Self` cannot be used beside it
+  --> tests/ui/reject_hidden_domain_bound_owner.rs:24:44
+   |
+24 | #[verin::domain(1..=Limit::<{ use Other as Band; Self::MAX }>::MAX)]
+   |                                            ^^^^
+
+error: `Ceiling` hides the type of this name, so `Self` cannot be used beside it
+  --> tests/ui/reject_hidden_domain_bound_owner.rs:31:35
+   |
+31 | #[verin::domain(..=Limit::<{ type Ceiling = Other; Self::MAX }>::MAX)]
+   |                                   ^^^^^^^
+
+error: glob import may hide `Floor`, so `Self` cannot be used beside it; import the needed names explicitly
+  --> tests/ui/reject_hidden_domain_bound_owner.rs:38:41
+   |
+38 | #[verin::domain(Limit::<{ use defaults::*; Self::MIN }>::MAX..)]
+   |                                         ^
+
+error: `Idx` hides the type of this name, so `Self` cannot be used beside it
+  --> tests/ui/reject_hidden_domain_bound_owner.rs:45:55
+   |
+45 | #[verin::domain(index_below(LenLimit::<{ use Other as Idx; Self::LEN }>::LEN))]
+   |                                                       ^^^
+
+error: `Tag` hides the type of this name, so `Self` cannot be used beside it
+  --> tests/ui/reject_hidden_domain_bound_owner.rs:52:45
+   |
+52 | #[verin::domain(bytes(1..=LenLimit::<{ type Tag = Other; Self::LEN }>::LEN))]
+   |                                             ^^^
+
+error: `Label` hides the type of this name, so `Self` cannot be used beside it
+  --> tests/ui/reject_hidden_domain_bound_owner.rs:59:53
+   |
+59 | #[verin::domain(chars(1..=LenLimit::<{ use Other as Label; Self::LEN }>::LEN))]
+   |                                                     ^^^^^

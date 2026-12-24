@@ -65,3 +65,9 @@ All notable changes to `verin` are documented in this file.
     `README.md`, `skills/verin/SKILL.md`, `llms.txt`, `llms-full.txt`, and
     three downstream consumers (`plain_consumer`, `no_std_consumer`,
     `verus_consumer`).
+
+### Changed
+
+- `#[verin::domain]` const bounds now reject glob imports (`use ...::*;`) beside
+    `Self` so a glob cannot silently shadow the domain type; import the needed
+    names explicitly instead.
