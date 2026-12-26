@@ -3322,7 +3322,8 @@ tasks:
 - id: NH-390
   title: Upgrade Kani and restore workspace rust-version to 1.100.1
   description: 'NH-001 follow-up: workspace crates keep rust-version = 1.100.0 while pinned Kani 0.68.0 bundles rustc 1.100.0-nightly (verus_consumer already stays at 1.100.1). Once a Kani release bundles rustc >= 1.100.1, upgrade Kani and restore workspace rust-version = 1.100.1.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - NH-001
+  evidence: 'commits 77f06e78 (Kani 0.69.0 bundling rustc 1.102.0-beta.1 via PR #8) and 0d933c0d (workspace, xtask, plain_consumer, no_std_consumer rust-version = 1.100.1 and MSRV 1.100.1 CI/xtask/docs); verified with fmt-check, llms-full-check, lint, verify, shell-lint, deny, msrv (1.100.1), plain-consumers, kani 0.69.0 (16/16), xtask tests, and 100.00% 4-axis coverage'

@@ -124,7 +124,7 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
 ## Crate & Module Layout
 
 ```text
-verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.100.0)
+verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.100.1)
 ├── crates/verin-core        (#![no_std] + alloc, #![forbid(unsafe_code)])
 │   ├── kernel/              Layer 0: `Refined<T, P>` (`pub(in crate::kernel) fn from_proven`),
 │   │                        `Value`, `ModelSeal`, `Predicate`, `Normalize`, `Implies`, `DomainType`
@@ -187,7 +187,7 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
     - Kani CBMC bit-precise proofs (16 harnesses covering IEEE-754 floats,
       `Duration`, `Decimal`, `NaiveDate`, and RFC 9562 UUIDs).
     - Three downstream consumer fixtures: `tests/plain_consumer` (strict
-      `clippy::restriction`, zero `vstd`, MSRV 1.100.0 checked),
+      `clippy::restriction`, zero `vstd`, MSRV 1.100.1 checked),
       `tests/no_std_consumer` (`#![no_std]` + `alloc`, zero `vstd`), and
       `tests/verus_consumer` (`cargo-verus verify`, 0 auto-chosen trigger
       notes).

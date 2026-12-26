@@ -102,7 +102,7 @@ pub enum Tool {
 pub enum StaticEnvValue {
     #[verin(wire = "--deny warnings")]
     RustdocDenyWarnings,
-    #[verin(wire = "1.100.0")]
+    #[verin(wire = "1.100.1")]
     MsrvToolchain,
     #[verin(wire = "nightly-2026-12-09")]
     NightlyToolchain,
