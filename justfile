@@ -87,7 +87,7 @@ consumers:
 deny:
     cargo xtask deny
 
-# Verify MSRV 1.100.0 on standalone plain_consumer
+# Verify MSRV 1.100.1 on standalone plain_consumer
 msrv:
     cargo xtask msrv
 

@@ -4,7 +4,7 @@
 name         = "plain_consumer"
 version      = "0.0.0"
 edition      = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 publish      = false
 description  = "Standalone downstream plain-Rust consumer fixture verifying zero vstd leakage and clean macro expansion."
 
