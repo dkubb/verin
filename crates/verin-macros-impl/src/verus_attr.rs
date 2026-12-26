@@ -423,7 +423,11 @@ fn consume_verus_spec_path(input: ParseStream<'_>) -> syn::Result<()> {
         } else if peek_turbofish_angles(input) {
             drop(input.parse::<Token![::]>());
             consume_balanced_angles(input)?;
-        } else if input.peek(syn::token::Paren)
+        }
+        if seg == "proof_fn" && input.peek(syn::token::Bracket) {
+            drop(input.parse::<Group>());
+        }
+        if input.peek(syn::token::Paren)
             && matches!(
                 seg.to_string().as_str(),
                 "spec_fn" | "FnSpec" | "proof_fn" | "Fn" | "FnMut" | "FnOnce"
@@ -432,6 +436,7 @@ fn consume_verus_spec_path(input: ParseStream<'_>) -> syn::Result<()> {
             // After any other name (e.g. `x as int (y)`), parentheses are not part of the type.
             drop(input.parse::<Group>());
             if input.parse::<Token![->]>().is_ok() {
+                drop(try_parse_keyword(input, "tracked"));
                 consume_verus_spec_type(input)?;
             }
         } else if seg == "spec_fn" {
@@ -636,6 +641,69 @@ fn consume_optional_return_mode(input: ParseStream<'_>) {
     }
 }
 
+fn is_fn_clause_token(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Ident(id) if is_verus_clause(&id.to_string()))
+}
+
+/// Locate the body brace `{ ... }` of a contracted closure by scanning its
+/// Verus contract clauses forward instead of inspecting tokens after the body.
+fn nested_fn_body_index(tokens: &[TokenTree]) -> Option<(usize, Group)> {
+    let is_comma =
+        |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == ',');
+    let mut i = 0;
+    while let Some(token) = tokens.get(i) {
+        if let Some(body) = unwrap_brace_group(token) {
+            return Some((i, body));
+        }
+        let TokenTree::Ident(id) = token else {
+            return None;
+        };
+        match id.to_string().as_str() {
+            "opens_invariants" => {
+                i += 1;
+                if is_word(tokens.get(i), "none") {
+                    i += 1;
+                } else if is_word(tokens.get(i), "any") {
+                    i += 1;
+                    if matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == '/') {
+                        i = spec_expr_end(tokens, i + 1, ExprPart::FnClause)?;
+                    }
+                } else {
+                    i = spec_expr_end(tokens, i, ExprPart::FnClause)?;
+                }
+                if is_comma(tokens.get(i)) {
+                    i += 1;
+                }
+            }
+            "requires" | "ensures" => {
+                i += 1;
+                loop {
+                    if tokens.get(i).is_none_or(|t| {
+                        is_comma(Some(t))
+                            || is_semi(Some(t))
+                            || (is_fn_clause_token(t)
+                                && !is_word(Some(t), "requires")
+                                && !is_word(Some(t), "recommends"))
+                    }) {
+                        break;
+                    }
+                    if unwrap_brace_group(&tokens[i]).is_some() {
+                        break;
+                    }
+                    i = spec_expr_end(tokens, i, ExprPart::FnClause)?;
+                    if is_comma(tokens.get(i)) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Result<()> {
     if input.parse::<Token![->]>().is_ok() {
         consume_optional_return_mode(input);
@@ -762,6 +830,8 @@ fn is_rust_struct_lit_or_pat(proof_ident: &TokenTree, group: &Group) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BraceContext {
     NonBlock,
+    Match,
+    Pattern,
     Type,
     Block,
 }
@@ -1177,7 +1247,20 @@ fn starts_statement(tokens: &[TokenTree]) -> bool {
         || syn::parse2::<syn::Expr>(suffix).is_ok()
 }
 
-// Return the token index immediately after the prefix matched by `parser`.
+fn flat_none_len(tokens: &[TokenTree]) -> usize {
+    tokens
+        .iter()
+        .map(|token| match token {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
+                flat_none_len(&g.stream().into_iter().collect::<Vec<_>>())
+            }
+            _ => 1,
+        })
+        .sum()
+}
+
+// Return the token index immediately after the prefix matched by `parser`,
+// rejecting underflow, non-progress, or partial consumption of a `None` group.
 fn prefix_end<T>(
     tokens: &[TokenTree],
     start: usize,
@@ -1185,9 +1268,11 @@ fn prefix_end<T>(
 ) -> Option<usize> {
     let parse = |input: ParseStream<'_>| {
         parser(input)?;
-        Ok(tokens.len() - input.parse::<TokenStream>().unwrap_or_default().into_iter().count())
+        Ok(input.parse::<TokenStream>().unwrap_or_default().into_iter().collect::<Vec<_>>())
     };
-    syn::parse::Parser::parse2(parse, tokens[start..].iter().cloned().collect()).ok()
+    let rem = syn::parse::Parser::parse2(parse, tokens[start..].iter().cloned().collect()).ok()?;
+    let end = tokens.len().checked_sub(rem.len()).filter(|&end| end > start)?;
+    (flat_none_len(&rem) == flat_none_len(&tokens[end..])).then_some(end)
 }
 
 // Match a Rust or Verus binary/spec operator starting at `tokens[0]`, returning
@@ -1206,8 +1291,11 @@ fn clause_operator_len(tokens: &[TokenTree]) -> usize {
             2
         }
         [TokenTree::Punct(first), ..] => {
-            // In `i < <T>::MAX`, the first `<` is not joint so `<<` must not match.
-            let joint = first.spacing() == Spacing::Joint;
+            // Multi-char operators that collide with spaced unary/closure tokens
+            // (`i < <T>::MAX`, `a & &mut b`, `|| |x| x`, `& & &mut x`) require `Spacing::Joint`.
+            let joint0 = first.spacing() == Spacing::Joint;
+            let joint1 =
+                matches!(tokens.get(1), Some(TokenTree::Punct(p)) if p.spacing() == Spacing::Joint);
             let mut punct = String::new();
             for token in tokens.iter().take(4) {
                 let TokenTree::Punct(p) = token else { break };
@@ -1215,10 +1303,20 @@ fn clause_operator_len(tokens: &[TokenTree]) -> usize {
             }
             [
                 "<==>", "=~~=", "!~~=", "==>", "<==", "=~=", "!~=", "===", "!==", "&&&", "|||",
-                "->", ":+", "<=", ">=", "==", "!=", "<<", ">>", "<", ">",
+                "<<=", ">>=", "->", ":+", "<=", ">=", "==", "!=", "<<", ">>", "&&", "||", "+=",
+                "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<", ">", "+", "-", "*", "/", "%", "&",
+                "|", "^",
             ]
             .iter()
-            .find(|op| punct.starts_with(**op) && (joint || **op != "<<"))
+            .find(|op| {
+                punct.starts_with(**op)
+                    && match **op {
+                        "&&&" | "|||" | "<<=" | ">>=" => joint0 && joint1,
+                        "&&" | "||" | "<<" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|="
+                        | "^=" => joint0,
+                        _ => true,
+                    }
+            })
             .map_or(0, |op| op.len())
         }
         _ => 0,
@@ -1233,10 +1331,12 @@ fn clause_expr_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
 fn ends_in_path(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Path(_) => true,
-        syn::Expr::Binary(binary) => ends_in_path(&binary.right),
         syn::Expr::Reference(reference) => ends_in_path(&reference.expr),
+        syn::Expr::RawAddr(raw) => ends_in_path(&raw.expr),
         syn::Expr::Unary(unary) => ends_in_path(&unary.expr),
         syn::Expr::Closure(closure) => ends_in_path(&closure.body),
+        syn::Expr::Range(range) => range.end.as_deref().is_some_and(ends_in_path),
+        syn::Expr::Group(group) => matches!(*group.expr, syn::Expr::Path(_)),
         _ => false,
     }
 }
@@ -1265,6 +1365,8 @@ fn holds_fields(group: &Group) -> bool {
 enum ExprPart {
     /// Loop specification clause where a brace after a path opens the loop body.
     LoopClause,
+    /// Nested function specification clause (`requires`, `ensures`, `decreases`, etc.).
+    FnClause,
     /// `assert(...) by (...) requires` condition where a brace opens the proof block.
     Condition,
     /// Complete ghost statement value where a brace after a path is a struct literal.
@@ -1280,7 +1382,12 @@ fn is_index(group: &Group) -> bool {
 
 /// Prefix that may only appear before an operand (attribute, quantifier binders,
 /// or `proof_fn` closure marker), returning the next index and placeholder tokens.
-fn operand_prefix(tokens: &[TokenTree], i: usize) -> Option<(usize, TokenStream)> {
+fn operand_prefix(
+    tokens: &[TokenTree],
+    i: usize,
+    in_closure_params: bool,
+    operand_empty: bool,
+) -> Option<(usize, TokenStream)> {
     let is_punct =
         |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
     if is_punct(i, '#') {
@@ -1288,8 +1395,23 @@ fn operand_prefix(tokens: &[TokenTree], i: usize) -> Option<(usize, TokenStream)
         let complete = matches!(tokens.get(group), Some(TokenTree::Group(_)));
         return Some((if complete { group + 1 } else { tokens.len() }, TokenStream::new()));
     }
+    if in_closure_params {
+        return None;
+    }
     let TokenTree::Ident(id) = &tokens[i] else { return None };
-    if !is_punct(i + 1, '|') || is_punct(i - 1, '.') {
+    let is_pair = |a, b| i >= 2 && is_punct(i - 2, a) && is_punct(i - 1, b);
+    let is_field = is_punct(i - 1, '.') && !is_pair('.', '.');
+    if is_field || is_pair(':', ':') || is_pair('-', '>') {
+        return None;
+    }
+    if id == "proof" && tokens.get(i + 1).and_then(unwrap_brace_group).is_some() {
+        return Some((i + 1, TokenStream::new()));
+    }
+    let proof_fn_placeholder = || if operand_empty { quote!(move) } else { TokenStream::new() };
+    if id == "proof_fn" && is_group(tokens.get(i + 1), Delimiter::Bracket) && is_punct(i + 2, '|') {
+        return Some((i + 2, proof_fn_placeholder()));
+    }
+    if !is_punct(i + 1, '|') {
         return None;
     }
     match id.to_string().as_str() {
@@ -1297,29 +1419,336 @@ fn operand_prefix(tokens: &[TokenTree], i: usize) -> Option<(usize, TokenStream)
             let close = (i + 2..tokens.len()).find(|k| is_punct(*k, '|'));
             Some((close.map_or(tokens.len(), |close| close + 1), quote!(||)))
         }
-        "proof_fn" => Some((i + 1, TokenStream::new())),
+        "proof_fn" => Some((i + 1, proof_fn_placeholder())),
         _ => None,
     }
+}
+
+fn is_spec_expr_terminator(token: &TokenTree, part: ExprPart) -> bool {
+    unwrap_brace_group(token).is_some()
+        || match part {
+            ExprPart::FnClause => is_fn_clause_token(token),
+            _ => is_loop_clause_token(token) || is_word(Some(token), "opens_invariants"),
+        }
+        || matches!(
+            token,
+            TokenTree::Punct(p)
+                if p.as_char() == ',' || (part == ExprPart::FnClause && p.as_char() == ';')
+        )
+}
+
+/// Return the type start index and plain-Rust placeholder when `tokens[i]`
+/// introduces a Verus specification type (`as T`, closure param `: T`, or
+/// closure return `-> T`).
+fn spec_type_introducer(
+    tokens: &[TokenTree],
+    i: usize,
+    operand_non_empty: bool,
+) -> Option<(usize, TokenStream)> {
+    let is_punct =
+        |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    match &tokens[i] {
+        TokenTree::Ident(id) if id == "as" => Some((i + 1, quote!(as u8))),
+        TokenTree::Punct(p)
+            if operand_non_empty
+                && p.as_char() == ':'
+                && !is_punct(i - 1, ':')
+                && !is_punct(i + 1, ':')
+                && !is_punct(i - 2, '\'') =>
+        {
+            Some((i + 1, quote!(: u8)))
+        }
+        TokenTree::Punct(p)
+            if operand_non_empty
+                && p.as_char() == '-'
+                && p.spacing() == Spacing::Joint
+                && is_punct(i + 1, '>') =>
+        {
+            Some((i + 2 + usize::from(is_word(tokens.get(i + 2), "tracked")), quote!(-> u8)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `operand` just finished an optional-tail prefix (`..`, `return`,
+/// `break`, or `break 'label`), returning whether a following `{ ... }` block
+/// continues the expression (matching `verus_syn`'s `ExprReturn::parse`,
+/// `expr_break`, and `parse_range_end`). Inspecting `operand` rather than raw
+/// source tokens ensures a `.` inside a consumed `matches 1..` pattern is never
+/// mistaken for an open range expression.
+fn optional_expr_tail_allow_brace(operand: &TokenStream, allow_struct: bool) -> Option<bool> {
+    let tokens: Vec<TokenTree> = operand.clone().into_iter().collect();
+    let last = tokens.last()?;
+    if is_word(Some(last), "return") {
+        Some(true)
+    } else if matches!(last, TokenTree::Punct(p) if p.as_char() == '.')
+        || is_word(Some(last), "break")
+        || (tokens.len() >= 3
+            && is_word(tokens.get(tokens.len() - 3), "break")
+            && tokens[tokens.len() - 2].to_string() == "'")
+    {
+        Some(allow_struct)
+    } else {
+        None
+    }
+}
+
+/// Whether `tokens[i]` starts an optional trailing expression after `..`,
+/// `return`, or `break ['label]` (matching `verus_syn`'s `Expr::peek` and
+/// `parse_range_end`).
+fn continues_expr_tail(tokens: &[TokenTree], i: usize, allow_brace: bool) -> bool {
+    let next_punct = match tokens.get(i + 1) {
+        Some(TokenTree::Punct(p)) => Some(p.as_char()),
+        _ => None,
+    };
+    match &tokens[i] {
+        TokenTree::Ident(id) => id != "as",
+        TokenTree::Literal(_) => true,
+        TokenTree::Group(_) => unwrap_brace_group(&tokens[i]).is_none() || allow_brace,
+        TokenTree::Punct(p) => match p.as_char() {
+            '#' => true,
+            '-' => !matches!(next_punct, Some('=' | '>')),
+            '&' | '*' | '|' => next_punct != Some('='),
+            '<' => {
+                next_punct != Some('=')
+                    && !(next_punct == Some('<')
+                        && tokens.get(i + 2).is_some_and(|t| t.to_string() == "="))
+            }
+            '\'' => !is_word(Some(&tokens[i - 1]), "break"),
+            ':' => next_punct == Some(':'),
+            '!' => !matches!(next_punct, Some('=' | '~')),
+            '.' => next_punct == Some('.'),
+            _ => false,
+        },
+    }
+}
+
+/// Position relative to an unparenthesized closure header while scanning a
+/// specification expression in [`spec_expr_end`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClosureState {
+    None,
+    ZeroArgBar,
+    Params,
+    AfterHeader,
+    AfterRet,
+}
+
+fn next_bar_closure_state(
+    state: ClosureState,
+    tokens: &[TokenTree],
+    i: usize,
+    p: &Punct,
+) -> ClosureState {
+    let next_bar = matches!(tokens.get(i + 1), Some(TokenTree::Punct(q)) if q.as_char() == '|');
+    if matches!(state, ClosureState::Params | ClosureState::ZeroArgBar) {
+        ClosureState::AfterHeader
+    } else if p.spacing() == Spacing::Joint && next_bar {
+        ClosureState::ZeroArgBar
+    } else {
+        ClosureState::Params
+    }
+}
+
+fn is_closure_contract_start(state: ClosureState, token: &TokenTree) -> bool {
+    matches!(state, ClosureState::AfterHeader | ClosureState::AfterRet)
+        && (is_word(Some(token), "requires")
+            || is_word(Some(token), "ensures")
+            || (state == ClosureState::AfterRet && is_word(Some(token), "opens_invariants")))
+}
+
+fn is_ident_token(token: Option<&TokenTree>) -> bool {
+    match token {
+        Some(TokenTree::Ident(_)) => true,
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::None => {
+            syn::parse2::<syn::Ident>(g.stream()).is_ok()
+        }
+        _ => false,
+    }
+}
+
+fn matches_or_fragment_end(tokens: &[TokenTree], next: usize) -> Option<usize> {
+    let mut changed = false;
+    let normalized: Vec<TokenTree> = tokens[next..]
+        .iter()
+        .map(|token| match token {
+            TokenTree::Group(g)
+                if g.delimiter() == Delimiter::None
+                    && matches!(
+                        syn::parse::Parser::parse2(
+                            syn::Pat::parse_multi_with_leading_vert,
+                            g.stream(),
+                        ),
+                        Ok(syn::Pat::Or(_))
+                    ) =>
+            {
+                changed = true;
+                TokenTree::Group(Group::new(Delimiter::Parenthesis, g.stream()))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    changed
+        .then(|| prefix_end(&normalized, 0, syn::Pat::parse_single))
+        .flatten()
+        .map(|len| next + len)
+}
+
+fn advance_clause_operator(
+    tokens: &[TokenTree],
+    i: usize,
+    op: usize,
+    operand: &mut TokenStream,
+) -> Option<usize> {
+    let next = i + op;
+    // Model Verus `e->field` projection as a field access so a following brace
+    // is never misread as a struct literal when `allow_struct` is active.
+    *operand = if matches!(&tokens[i], TokenTree::Punct(p) if p.as_char() == '-')
+        && op == 2
+        && tokens[i + 1].to_string() == ">"
+    {
+        quote!(x.)
+    } else {
+        TokenStream::new()
+    };
+    let end = match &tokens[next - 1] {
+        TokenTree::Ident(id) if id == "matches" => prefix_end(tokens, next, syn::Pat::parse_single)
+            .or_else(|| matches_or_fragment_end(tokens, next))?,
+        TokenTree::Ident(id) if id == "is" || id == "isnt" => {
+            is_ident_token(tokens.get(next)).then_some(next + 1)?
+        }
+        _ => return Some(next),
+    };
+    if is_group(tokens.get(end), Delimiter::Parenthesis)
+        || is_group(tokens.get(end), Delimiter::Bracket)
+    {
+        return None;
+    }
+    operand.extend(quote!(()));
+    Some(end)
+}
+
+fn push_spec_expr_token(
+    tokens: &[TokenTree],
+    i: usize,
+    part: ExprPart,
+    operand: &mut TokenStream,
+    closure: &mut ClosureState,
+) -> Option<usize> {
+    let token = &tokens[i];
+    match token {
+        // A `<` outside binary operator position opens qualified, turbofish, or `for<'a>` angles.
+        TokenTree::Punct(p) if p.as_char() == '<' => {
+            let end = prefix_end(tokens, i, consume_balanced_angles)?;
+            let placeholder =
+                if is_word(tokens.get(i - 1), "for") { quote!(<'a>) } else { quote!(<()>) };
+            operand.extend(placeholder);
+            return Some(end);
+        }
+        // Track unparenthesized closure headers `|...|` and `||`.
+        TokenTree::Punct(p) if p.as_char() == '|' => {
+            *closure = next_bar_closure_state(*closure, tokens, i, p);
+            operand.extend([skeletonize_token(token)]);
+        }
+        // Substitute reserved keyword `final` (`final(x)`) with a plain identifier for `syn`.
+        TokenTree::Ident(id) if id == "final" => operand.extend(quote!(last)),
+        // Strip `tracked` parameter mode inside `proof_fn |tracked pat: T| ...` closures.
+        TokenTree::Ident(id)
+            if id == "tracked"
+                && *closure == ClosureState::Params
+                && matches!(&tokens[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '|' | ','))
+                && !matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if matches!(p.as_char(), ':' | ',' | '|')) =>
+            {}
+        // Consume `let <pat>` patterns (`if let a @ Some(_) = opt`, or-patterns)
+        // so `@` and `|` inside patterns are never rewritten as view/closure tokens.
+        TokenTree::Ident(id) if id == "let" => {
+            let end = prefix_end(tokens, i + 1, syn::Pat::parse_multi_with_leading_vert)?;
+            operand.extend(quote!(let _));
+            return Some(end);
+        }
+        // `if` / `match` / `while` / `loop` / `for` conditions and loop clauses may contain Verus syntax.
+        TokenTree::Ident(id) if id == "if" || id == "match" || id == "while" => {
+            let mut end = clause_expr_end(tokens, i + 1)?;
+            if id == "while" && tokens.get(end).is_some_and(is_loop_clause_token) {
+                end = find_loop_body_brace(tokens, end, BraceContext::NonBlock)?.0;
+            }
+            operand.extend(quote!(#id true));
+            return Some(end);
+        }
+        TokenTree::Ident(id)
+            if id == "loop" && tokens.get(i + 1).is_some_and(is_loop_clause_token) =>
+        {
+            operand.extend(quote!(loop));
+            return Some(find_loop_body_brace(tokens, i + 1, BraceContext::NonBlock)?.0);
+        }
+        TokenTree::Ident(id)
+            if id == "for"
+                && !matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '<') =>
+        {
+            let (_, mut end) = for_header(tokens, i, BraceContext::NonBlock)?;
+            if tokens.get(end).is_some_and(is_loop_clause_token) {
+                end = find_loop_body_brace(tokens, end, BraceContext::NonBlock)?.0;
+            }
+            operand.extend(quote!(for _ in x));
+            return Some(end);
+        }
+        // Replace parenthesized/bracketed groups with plain Rust placeholders.
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
+            operand.extend(quote!(()));
+        }
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
+            // After a complete operand, a bracket group must be a single index expression.
+            if !matches!(part, ExprPart::LoopClause | ExprPart::FnClause)
+                && expr_remainder(operand.clone()) == Some(0)
+                && !is_index(g)
+            {
+                return None;
+            }
+            operand.extend(quote!([u8]));
+        }
+        // Model Verus postfix `@` view as postfix `?` for expression-end detection.
+        TokenTree::Punct(p) if p.as_char() == '@' && *closure != ClosureState::Params => {
+            operand.extend(quote!(?));
+        }
+        _ => operand.extend([skeletonize_token(token)]),
+    }
+    Some(i + 1)
 }
 
 fn spec_expr_end(tokens: &[TokenTree], start: usize, part: ExprPart) -> Option<usize> {
     let mut i = start;
     let mut operand = TokenStream::new();
+    let mut closure = ClosureState::None;
+    let mut allow_struct = part == ExprPart::Value;
     while let Some(token) = tokens.get(i) {
-        if let Some((end, seen)) = operand_prefix(tokens, i) {
-            if expr_remainder(operand.clone()) == Some(0) {
-                return None;
-            }
-            operand.extend(seen);
-            i = end;
-            continue;
-        }
-        if part == ExprPart::Value
+        if allow_struct
             && unwrap_brace_group(token).is_some_and(|group| holds_fields(&group))
             && syn::parse2(operand.clone()).is_ok_and(|operand| ends_in_path(&operand))
         {
             operand.extend(quote!(()));
             i += 1;
+            continue;
+        }
+        if let Some(allow_brace) = optional_expr_tail_allow_brace(&operand, allow_struct)
+            && expr_remainder(operand.clone()) == Some(0)
+            && continues_expr_tail(tokens, i, allow_brace)
+        {
+            allow_struct |= !matches!(&tokens[i - 1], TokenTree::Punct(_));
+            operand = TokenStream::new();
+            closure = ClosureState::None;
+            continue;
+        }
+        if let Some((end, seen)) =
+            operand_prefix(tokens, i, closure == ClosureState::Params, operand.is_empty())
+        {
+            if expr_remainder(operand.clone()) == Some(0) {
+                return None;
+            }
+            operand.extend(seen);
+            if closure != ClosureState::Params {
+                closure = ClosureState::None;
+            }
+            i = end;
             continue;
         }
         let op = clause_operator_len(&tokens[i..]);
@@ -1328,75 +1757,35 @@ fn spec_expr_end(tokens: &[TokenTree], start: usize, part: ExprPart) -> Option<u
                 i += op;
                 continue;
             }
-        } else if (op > 0
-            || unwrap_brace_group(token).is_some()
-            || is_loop_clause_token(token)
-            || is_word(Some(token), "opens_invariants")
-            || matches!(token, TokenTree::Punct(p) if p.as_char() == ','))
+        } else if (op > 0 || is_spec_expr_terminator(token, part))
             && expr_remainder(operand.clone()) == Some(0)
         {
             if op == 0 {
                 return Some(i);
             }
-            i += op;
-            operand = TokenStream::new();
-            i = match &tokens[i - 1] {
-                TokenTree::Ident(id) if id == "matches" => {
-                    prefix_end(tokens, i, syn::Pat::parse_single)?
-                }
-                TokenTree::Ident(id) if id == "is" || id == "isnt" => {
-                    prefix_end(tokens, i, <syn::Ident as syn::parse::Parse>::parse)?
-                }
-                _ => continue,
-            };
-            if is_group(tokens.get(i), Delimiter::Parenthesis)
-                || is_group(tokens.get(i), Delimiter::Bracket)
-            {
-                return None;
-            }
-            operand.extend(quote!(()));
+            i = advance_clause_operator(tokens, i, op, &mut operand)?;
+            closure = ClosureState::None;
             continue;
         }
-        match token {
-            // Consume full Verus spec types after `as` (including generic args and `spec_fn`).
-            TokenTree::Ident(id) if id == "as" => {
-                i = prefix_end(tokens, i + 1, consume_verus_spec_type)?;
-                operand.extend(quote!(as u8));
-                continue;
+        if let Some((type_start, placeholder)) =
+            spec_type_introducer(tokens, i, !operand.is_empty())
+        {
+            if closure == ClosureState::AfterHeader {
+                closure = ClosureState::AfterRet;
             }
-            // A `<` outside binary operator position opens qualified or turbofish angles.
-            TokenTree::Punct(p) if p.as_char() == '<' => {
-                i = prefix_end(tokens, i, consume_balanced_angles)?;
-                operand.extend(quote!(<()>));
-                continue;
-            }
-            // Substitute reserved keyword `final` (`final(x)`) with a plain identifier for `syn`.
-            TokenTree::Ident(id) if id == "final" => operand.extend(quote!(last)),
-            // `if` / `match` conditions may themselves contain Verus operators.
-            TokenTree::Ident(id) if id == "if" || id == "match" => {
-                i = clause_expr_end(tokens, i + 1)?;
-                operand.extend(quote!(#id true));
-                continue;
-            }
-            // Replace parenthesized/bracketed groups with plain Rust placeholders.
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
-                operand.extend(quote!(()));
-            }
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
-                // After a complete operand, a bracket group must be a single index expression.
-                if part != ExprPart::LoopClause
-                    && expr_remainder(operand.clone()) == Some(0)
-                    && !is_index(g)
-                {
-                    return None;
-                }
-                operand.extend(quote!([0]));
-            }
-            // Model Verus postfix `@` view as postfix `?` for expression-end detection.
-            TokenTree::Punct(p) if p.as_char() == '@' => operand.extend(quote!(?)),
-            _ => operand.extend([skeletonize_token(token)]),
+            i = prefix_end(tokens, type_start, consume_verus_spec_type)?;
+            operand.extend(placeholder);
+            continue;
         }
-        i += 1;
+        if is_closure_contract_start(closure, token) {
+            i += nested_fn_body_index(&tokens[i..])?.0;
+            closure = ClosureState::None;
+            continue;
+        }
+        if matches!(closure, ClosureState::AfterHeader | ClosureState::AfterRet) {
+            closure = ClosureState::None;
+        }
+        i = push_spec_expr_token(tokens, i, part, &mut operand, &mut closure)?;
     }
     None
 }
@@ -1590,10 +1979,17 @@ fn rewrite_loop(
 /// statement that does not require a trailing semicolon (e.g. `if`, `match`,
 /// item, or macro block), so the following token starts a new statement.
 fn ends_block_statement(tokens: &[TokenTree]) -> bool {
-    tokens.last().is_some_and(|last| unwrap_brace_group(last).is_some())
-        && syn::parse::Parser::parse2(
-            syn::Block::parse_within,
-            tokens.iter().map(skeletonize_token).collect(),
+    tokens.last().is_some_and(|last| unwrap_brace_group(last).is_some()) && {
+        let start = (0..tokens.len())
+            .rev()
+            .find(|&k| is_semi(Some(&tokens[k])) || is_fat_arrow_before(tokens, k + 1))
+            .map_or(0, |sep| sep + 1);
+        syn::parse::Parser::parse2(
+            |input: ParseStream<'_>| {
+                drop(input.call(syn::Attribute::parse_inner));
+                syn::Block::parse_within(input)
+            },
+            tokens[start..].iter().map(skeletonize_token).collect(),
         )
         .is_ok_and(|statements| {
             matches!(
@@ -1614,6 +2010,265 @@ fn ends_block_statement(tokens: &[TokenTree]) -> bool {
                 )
             )
         })
+    }
+}
+
+fn is_angle_arrow(out: &[TokenTree], k: usize) -> bool {
+    matches!(out.get(k.wrapping_sub(1)), Some(t) if matches!(t.to_string().as_str(), "=" | "-"))
+}
+
+fn matching_angle_open(out: &[TokenTree]) -> Option<usize> {
+    let mut depth = 0usize;
+    for k in (0..out.len()).rev() {
+        match &out[k] {
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                if !is_angle_arrow(out, k) {
+                    depth += 1;
+                } else if depth == 0 {
+                    return None;
+                }
+            }
+            TokenTree::Punct(p) if p.as_char() == '<' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            TokenTree::Punct(p) if matches!(p.as_char(), ';' | '|') => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `out` (ending in `>`) ends with a turbofish (`f::<T>`), cast
+/// (`x as Id<bool>`), or type annotation (`v: Vec<u8>`) rather than a
+/// comparison or arrow.
+fn ends_angle_operand(out: &[TokenTree]) -> bool {
+    let Some(lt) = matching_angle_open(out) else {
+        return false;
+    };
+    if lt >= 2 && out[lt - 1].to_string() == ":" && out[lt - 2].to_string() == ":" {
+        return true;
+    }
+    let mut depth = 0usize;
+    for k in (1..lt).rev() {
+        match &out[k] {
+            TokenTree::Punct(p) if p.as_char() == '>' && !is_angle_arrow(out, k) => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '<' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            TokenTree::Punct(p) if matches!(p.as_char(), ';' | ',' | '|' | '=') => return false,
+            TokenTree::Ident(id) if id == "as" => {
+                return syn::parse2::<syn::Type>(out[k + 1..].iter().cloned().collect()).is_ok();
+            }
+            TokenTree::Punct(p)
+                if p.as_char() == ':'
+                    && out[k - 1].to_string() != ":"
+                    && out[k + 1].to_string() != ":" =>
+            {
+                return syn::parse2::<syn::Type>(out[k + 1..].iter().cloned().collect()).is_ok();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `out[k]` (`for`) belongs to an `impl ... for ...` header rather
+/// than a `for`-loop pattern.
+fn is_impl_for(out: &[TokenTree], k: usize) -> bool {
+    let mut depth = 0usize;
+    for j in (0..k).rev() {
+        match &out[j] {
+            TokenTree::Punct(p) if p.as_char() == '>' && !is_angle_arrow(out, j) => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '<' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            TokenTree::Ident(id) if id == "impl" => return true,
+            TokenTree::Punct(p)
+                if matches!(p.as_char(), ';' | '|') || is_fat_arrow_before(out, j + 1) =>
+            {
+                return false;
+            }
+            t if unwrap_brace_group(t).is_some() => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `out[k]` (`,`) ends a `match` arm: the tokens since `=>` parse as a
+/// complete expression, so the comma is not inside a generic argument list.
+fn ends_arm_at_comma(out: &[TokenTree], k: usize) -> bool {
+    let start = (0..k).rev().find(|&j| is_fat_arrow_before(out, j + 1)).map_or(0, |j| j + 1);
+    syn::parse2::<syn::Expr>(out[start..k].iter().map(skeletonize_token).collect()).is_ok()
+}
+
+/// Whether the block `out[k]` ends a `match` arm rather than continuing via a
+/// postfix `.` or `?` or forming a brace macro call (`m! { ... } + ...`).
+fn ends_block_arm(out: &[TokenTree], k: usize) -> bool {
+    if unwrap_brace_group(&out[k]).is_none() {
+        return false;
+    }
+    let is = |j: usize, s: &str| out.get(j).map(ToString::to_string).as_deref() == Some(s);
+    let continues = is(k + 1, "?") || (is(k + 1, ".") && !is(k + 2, "."));
+    let is_macro = is(k.wrapping_sub(1), "!");
+    !continues && !is_macro && ends_block_statement(&out[..=k])
+}
+
+/// Incremental bar scanner across `out` so each token is inspected at most
+/// once per block/group, tracking whether a following `|` closes an open
+/// closure header, finishes a binary `||` operator, or separates alternatives
+/// in a `let`, `for`, or `match` arm pattern.
+#[derive(Default, PartialEq, Eq)]
+enum BarPhase {
+    #[default]
+    Idle,
+    AfterClosedBar,
+    OpenClosure,
+    HalfOr,
+    InPattern,
+}
+
+struct BarState {
+    scanned: usize,
+    phase: BarPhase,
+}
+
+impl BarState {
+    fn new(ctx: BraceContext) -> Self {
+        Self {
+            scanned: 0,
+            phase: if ctx == BraceContext::Match { BarPhase::InPattern } else { BarPhase::Idle },
+        }
+    }
+
+    fn advance(&mut self, out: &[TokenTree], ctx: BraceContext) {
+        for k in self.scanned..out.len() {
+            if is_semi(Some(&out[k]))
+                || is_fat_arrow_before(out, k + 1)
+                || is_word(Some(&out[k]), "if")
+                || is_word(Some(&out[k]), "else")
+            {
+                self.phase = BarPhase::Idle;
+                continue;
+            }
+            if self.phase == BarPhase::InPattern {
+                let ends_pat = is_word(Some(&out[k]), "in")
+                    || (out[k].to_string() == ":"
+                        && out.get(k.wrapping_sub(1)).map(ToString::to_string).as_deref()
+                            != Some(":")
+                        && out.get(k + 1).map(ToString::to_string).as_deref() != Some(":"))
+                    || (out[k].to_string() == "="
+                        && !out.get(k.wrapping_sub(1)).is_some_and(|t| {
+                            matches!(
+                                t,
+                                TokenTree::Punct(p)
+                                    if p.as_char() == '.' && p.spacing() == Spacing::Joint
+                            )
+                        }));
+                if ends_pat {
+                    self.phase = BarPhase::Idle;
+                }
+                continue;
+            }
+            if self.phase != BarPhase::OpenClosure {
+                if ctx == BraceContext::Match
+                    && ((out[k].to_string() == "," && ends_arm_at_comma(out, k))
+                        || ends_block_arm(out, k))
+                {
+                    self.phase = BarPhase::InPattern;
+                    continue;
+                }
+                if is_word(Some(&out[k]), "let") {
+                    self.phase = BarPhase::InPattern;
+                    continue;
+                }
+                if is_word(Some(&out[k]), "for") {
+                    let non_pattern = is_impl_for(out, k)
+                        || (out.get(k + 1).map(ToString::to_string).as_deref() == Some("<")
+                            && prefix_end(
+                                out,
+                                k,
+                                <syn::BoundLifetimes as syn::parse::Parse>::parse,
+                            )
+                            .is_some());
+                    self.phase = if non_pattern { BarPhase::Idle } else { BarPhase::InPattern };
+                    continue;
+                }
+            }
+            let bar = match &out[k] {
+                TokenTree::Punct(p) if p.as_char() == '|' => Some(p),
+                _ => None,
+            };
+            let Some(p) = bar else {
+                if self.phase != BarPhase::OpenClosure {
+                    self.phase = BarPhase::Idle;
+                }
+                continue;
+            };
+            self.phase = match self.phase {
+                BarPhase::OpenClosure | BarPhase::HalfOr => BarPhase::AfterClosedBar,
+                BarPhase::Idle if is_non_bar_operand(&out[..k], ctx) => {
+                    if p.spacing() == Spacing::Joint {
+                        BarPhase::HalfOr
+                    } else {
+                        BarPhase::AfterClosedBar
+                    }
+                }
+                _ => BarPhase::OpenClosure,
+            };
+        }
+        self.scanned = out.len();
+    }
+
+    fn blocks_closure(&mut self, out: &[TokenTree], ctx: BraceContext) -> bool {
+        self.advance(out, ctx);
+        matches!(self.phase, BarPhase::OpenClosure | BarPhase::HalfOr | BarPhase::InPattern)
+    }
+}
+
+fn is_non_bar_operand(out: &[TokenTree], ctx: BraceContext) -> bool {
+    let is_operand = match out.last() {
+        None => false,
+        Some(TokenTree::Punct(p)) => match p.as_char() {
+            '>' => ends_angle_operand(out),
+            '!' => out.last_chunk::<3>().is_some_and(|[a, b, _]| format!("{a}{b}") == "->"),
+            c => c == '?',
+        },
+        Some(TokenTree::Ident(id)) => {
+            let is_break_label = out.len() >= 3
+                && is_word(out.get(out.len() - 3), "break")
+                && out[out.len() - 2].to_string() == "'";
+            !is_break_label
+                && !matches!(
+                    id.to_string().as_str(),
+                    "move"
+                        | "return"
+                        | "break"
+                        | "async"
+                        | "static"
+                        | "const"
+                        | "mut"
+                        | "match"
+                        | "if"
+                        | "while"
+                        | "in"
+                )
+        }
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket => {
+            let is_attr = (out.len() >= 2 && out[out.len() - 2].to_string() == "#")
+                || (out.len() >= 3
+                    && out[out.len() - 2].to_string() == "!"
+                    && out[out.len() - 3].to_string() == "#");
+            !is_attr
+        }
+        Some(_) => true,
+    };
+    is_operand && !(ctx == BraceContext::Block && ends_block_statement(out))
+}
+
+fn is_operand_before_bar(out: &[TokenTree], ctx: BraceContext, bar_state: &mut BarState) -> bool {
+    bar_state.blocks_closure(out, ctx) || is_non_bar_operand(out, ctx)
 }
 
 /// Strips a Verus closure contract (`|x: u8| -> (y: u8) requires ..., { .. }`)
@@ -1624,28 +2279,14 @@ fn rewrite_closure(
     i: usize,
     ctx: BraceContext,
     out: &mut Vec<TokenTree>,
+    bar_state: &mut BarState,
 ) -> Option<usize> {
     let is_punct =
         |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
     let is_clause = |k: usize| {
         ["requires", "ensures", "opens_invariants"].iter().any(|word| is_word(tokens.get(k), word))
     };
-    let is_operand = match out.last() {
-        None => false,
-        Some(TokenTree::Punct(p)) => match p.as_char() {
-            '>' => !is_fat_arrow_before(out, out.len()),
-            '|' => p.spacing() == Spacing::Joint,
-            c => c == '?',
-        },
-        Some(TokenTree::Ident(id)) => !matches!(
-            id.to_string().as_str(),
-            "move" | "return" | "break" | "async" | "static" | "const"
-        ),
-        Some(_) => true,
-    };
-    if !is_punct(i, '|')
-        || (is_operand && !(ctx == BraceContext::Block && ends_block_statement(out)))
-    {
+    if !is_punct(i, '|') || is_operand_before_bar(out, ctx, bar_state) {
         return None;
     }
     let params_end = 1 + (i + 1..tokens.len()).find(|k| is_punct(*k, '|'))?;
@@ -1678,24 +2319,18 @@ fn rewrite_closure(
     if !only_named && !has_contract {
         return None;
     }
-    let body = loop {
-        if let Some(body) = tokens.get(next).and_then(unwrap_brace_group) {
-            break body;
-        }
-        if is_word(tokens.get(next), "opens_invariants") {
-            let end = clause_expr_end(tokens, next + 1)?;
-            next = end + usize::from(is_punct(end, ','));
-            break tokens.get(next).and_then(unwrap_brace_group)?;
-        }
-        next = if is_clause(next) {
-            next + 1
-        } else {
-            let end = clause_expr_end(tokens, next)?;
-            end + usize::from(is_punct(end, ','))
-        };
-    };
-    let params = tokens[i..params_end].iter().cloned().collect();
-    out.extend(strip_proof_blocks(params, BraceContext::NonBlock));
+    let params =
+        strip_proof_blocks(tokens[i..params_end].iter().cloned().collect(), BraceContext::NonBlock);
+    let header: TokenStream = params.clone().into_iter().chain(quote!(())).collect();
+    syn::parse2::<syn::ExprClosure>(header).ok()?;
+    let (body_offset, body) = nested_fn_body_index(&tokens[next..])?;
+    next += body_offset;
+    if result.is_empty()
+        && tokens.get(next + 1).is_some_and(|t| !matches!(t.to_string().as_str(), "," | ";"))
+    {
+        result.extend(quote!(-> _));
+    }
+    out.extend(params);
     out.extend(result);
     let mut rebuilt =
         Group::new(Delimiter::Brace, strip_proof_blocks(body.stream(), BraceContext::Block));
@@ -1724,9 +2359,65 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
     strip_proof_blocks_inner(stream, ctx).0
 }
 
+fn rebuild_stripped_group(
+    tokens: &[TokenTree],
+    i: usize,
+    g: &Group,
+    ctx: BraceContext,
+    in_pattern: bool,
+) -> Group {
+    if g.delimiter() == Delimiter::None {
+        let (delim, inner) = if ctx == BraceContext::Type {
+            (Delimiter::None, strip_proof_blocks(g.stream(), BraceContext::Type))
+        } else {
+            let inner_ctx = if in_pattern { BraceContext::Pattern } else { BraceContext::NonBlock };
+            let inner = strip_proof_blocks(g.stream(), inner_ctx);
+            let delim = if crate::parse_util::none_group_needs_parens(&inner, &tokens[i + 1..]) {
+                Delimiter::Parenthesis
+            } else {
+                Delimiter::None
+            };
+            (delim, inner)
+        };
+        let mut rebuilt = Group::new(delim, inner);
+        rebuilt.set_span(g.span());
+        return rebuilt;
+    }
+    let (inner, inner_erased) = if ctx == BraceContext::Type {
+        match g.delimiter() {
+            Delimiter::Bracket => (strip_type_bracket_group(g.stream()), false),
+            Delimiter::Brace => strip_proof_blocks_inner(g.stream(), BraceContext::Block),
+            _ => (strip_proof_blocks(g.stream(), BraceContext::Type), false),
+        }
+    } else {
+        let inner_ctx = if g.delimiter() == Delimiter::Brace {
+            if in_pattern && !is_word(i.checked_sub(1).and_then(|k| tokens.get(k)), "const") {
+                BraceContext::Pattern
+            } else if find_match_head(tokens, i).is_some() {
+                BraceContext::Match
+            } else {
+                BraceContext::Block
+            }
+        } else if in_pattern {
+            BraceContext::Pattern
+        } else {
+            BraceContext::NonBlock
+        };
+        strip_proof_blocks_inner(g.stream(), inner_ctx)
+    };
+    let mut rebuilt = Group::new(g.delimiter(), inner);
+    rebuilt.set_span(if g.delimiter() == Delimiter::Brace && inner_erased {
+        Span::mixed_site()
+    } else {
+        g.span()
+    });
+    rebuilt
+}
+
 fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStream, bool) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
+    let mut bar_state = BarState::new(ctx);
     let mut erased_proof = false;
     let mut i = 0;
     while i < tokens.len() {
@@ -1761,58 +2452,20 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
             i += arm_len;
             continue;
         }
-        if ctx != BraceContext::Type
+        if !matches!(ctx, BraceContext::Type | BraceContext::Pattern)
             && let Some(next) = rewrite_loop(&tokens, i, ctx, &mut out)
-                .or_else(|| rewrite_closure(&tokens, i, ctx, &mut out))
+                .or_else(|| rewrite_closure(&tokens, i, ctx, &mut out, &mut bar_state))
         {
             i = next;
             continue;
         }
         match &tokens[i] {
-            TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
-                if ctx == BraceContext::Type {
-                    let inner = strip_proof_blocks(g.stream(), BraceContext::Type);
-                    let mut rebuilt = Group::new(Delimiter::None, inner);
-                    rebuilt.set_span(g.span());
-                    out.push(TokenTree::Group(rebuilt));
-                } else {
-                    let inner = strip_proof_blocks(g.stream(), BraceContext::NonBlock);
-                    let delim =
-                        if crate::parse_util::none_group_needs_parens(&inner, &tokens[i + 1..]) {
-                            Delimiter::Parenthesis
-                        } else {
-                            Delimiter::None
-                        };
-                    let mut rebuilt = Group::new(delim, inner);
-                    rebuilt.set_span(g.span());
-                    out.push(TokenTree::Group(rebuilt));
-                }
-            }
-            TokenTree::Group(g) if ctx == BraceContext::Type => {
-                let (inner, inner_erased) = match g.delimiter() {
-                    Delimiter::Bracket => (strip_type_bracket_group(g.stream()), false),
-                    Delimiter::Brace => strip_proof_blocks_inner(g.stream(), BraceContext::Block),
-                    _ => (strip_proof_blocks(g.stream(), BraceContext::Type), false),
-                };
-                let mut rebuilt = Group::new(g.delimiter(), inner);
-                rebuilt.set_span(if inner_erased { Span::mixed_site() } else { g.span() });
-                out.push(TokenTree::Group(rebuilt));
-            }
             TokenTree::Group(g) => {
-                let inner_ctx =
-                    if g.delimiter() == Delimiter::Brace && find_match_head(&tokens, i).is_none() {
-                        BraceContext::Block
-                    } else {
-                        BraceContext::NonBlock
-                    };
-                let (inner, inner_erased) = strip_proof_blocks_inner(g.stream(), inner_ctx);
-                let mut rebuilt = Group::new(g.delimiter(), inner);
-                rebuilt.set_span(if g.delimiter() == Delimiter::Brace && inner_erased {
-                    Span::mixed_site()
-                } else {
-                    g.span()
-                });
-                out.push(TokenTree::Group(rebuilt));
+                let in_pattern = ctx == BraceContext::Pattern || {
+                    bar_state.advance(&out, ctx);
+                    bar_state.phase == BarPhase::InPattern
+                };
+                out.push(TokenTree::Group(rebuild_stripped_group(&tokens, i, g, ctx, in_pattern)));
             }
             other => out.push(other.clone()),
         }
@@ -2970,7 +3623,7 @@ fn assert_loop_operators(value: &TokenStream) {
         quote!(*final(x) == 0),
         quote!(final(x)@ == old(x)@.push(1)),
         quote!(x->Some_0.y == 1int),
-        quote!(x matches Some(y) &&& y is A),
+        "x matches Some(y) &&& y is A".parse().unwrap(),
         quote!((a, b) == f(|k: spec_fn(int) -> int| k(0))),
         quote!(i < <Pair<u8, u16>>::MAX),
         quote!(i <= <Pair<u8, u16>>::MAX),
@@ -3122,6 +3775,12 @@ fn assert_invalid_loop_clauses(value: &TokenStream) {
         quote!(loop invariant @ {}),
         quote!(loop invariant ==> true {}),
         quote!(loop invariant true ==> true),
+        quote!(loop invariant p.. .x {}),
+        quote!(loop invariant if let + = x {}),
+        quote!(loop invariant || while i < 2 invariant true;),
+        quote!(loop invariant || loop invariant true;),
+        quote!(loop invariant || for + {}),
+        quote!(loop invariant || for i in 0..1 invariant true;),
     ] {
         let expanded = expand(&quote!(fn f() { #invalid })).unwrap().to_string();
         assert!(expanded.contains("cannot determine loop body"));
@@ -3466,6 +4125,434 @@ mod tests {
             assert!(plain.contains("let _s = proof { a : 1 } ;"), "{plain}");
             assert!(plain.contains("let _q = self :: proof { a : 1 } ;"), "{plain}");
             assert!(plain.contains("struct proof { a : u8 }"), "{plain}");
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn scans_loop_closure_and_match_arm_clauses_and_bars() {
+            let malformed_closures: proc_macro2::TokenStream = concat!(
+                "pub fn g() { ",
+                "let _ = |v: u8| requires + { v }; ",
+                "let _ = |v: u8| requires true 123 { v }; ",
+                "let _ = |v: u8| requires true foo { v }; ",
+                "let _ = |v: u8| requires , { v }; ",
+                "let _ = |v: u8| requires ; { v }; ",
+                "let _ = |v: u8| requires true; { v }; ",
+                "let _ = |v: u8| -> u8 opens_invariants any / + { v }; ",
+                "let _ = |v: u8| -> u8 opens_invariants + { v }; ",
+                "let _ = |v: u8| ensures o is 123 { v }; ",
+                "let _ = |v: u8| ensures |w: u8| requires + { w } { v }; ",
+                "}",
+            )
+            .parse()
+            .unwrap();
+            assert!(expand(&malformed_closures).is_ok());
+
+            let scanner_cases: proc_macro2::TokenStream = r"
+                pub fn scanner_expressions(x: bool) -> u8 {
+                    let _cl_empty_req = |v: u8| requires { v };
+                    let _cl_empty_ens = |v: u8| requires v == 1, ensures { v };
+                    let _cl_inv_none = |v: u8| -> u8 opens_invariants none { v };
+                    let _cl_inv_none_c = |v: u8| -> u8 opens_invariants none, { v };
+                    let _cl_inv_any = |v: u8| -> u8 opens_invariants any { v };
+                    let _cl_inv_any_c = |v: u8| -> u8 opens_invariants any, { v };
+                    let _cl_inv_any_compl = |v: u8| -> u8 opens_invariants any / [a] { v };
+                    let _cl_inv_expr = |v: u8| -> u8 opens_invariants my_set { v };
+                    let _cl_named_clauses = |requires: u8, recommends: u8|
+                        ensures requires == 1, recommends == 1
+                    { 7 };
+                    let _cl_proof_op = |a: bool| ensures a :+ proof { true } { a };
+                    let _cl_proof_var = |proof: bool| ensures proof == true { proof };
+                    let _cl_dot_proof = |s: S| ensures s.proof == 1 { 7 };
+                    let _cl_path_proof = |v: u8| ensures v == m::proof { v };
+                    let _cl_arrow_proof = |e: E| ensures e->proof { 7 };
+                    let _cl_ret_proof = |f: u8|
+                        ensures f == |v: u8| -> proof { v }
+                    { 7 };
+                    let _cl_curried_spec = |f: u8|
+                        ensures f == || |n: int| n
+                    { 7 };
+                    let _cl_spaced_refs = |x: &mut u8, p: &&&mut u8|
+                        ensures p == & & &mut *x && (1u8 & 1u8) == 1u8
+                    { 7 };
+                    let _cl_array_ret = |f: u8|
+                        ensures f == |n: int| -> [u8; 2] { [0, 0] }
+                    { 7 };
+                    let _cl_slice_ret = |f: u8|
+                        ensures f == |n: int| -> &[u8] { &[] }
+                    { 7 };
+                    let _cl_comma = |v: u8|
+                        ensures |w: u8| requires w > 0, { w },
+                    { v };
+                    let _cl_match_pat = |o: P| requires o matches P { a } { 7 };
+                    let _cl_match_scrut = |v: u8| ensures match { v } { _ => true } { v };
+                    let _cl_else_if = |b: bool| -> (r: u8)
+                        ensures if b { r == 7 } else if !b { r == 7 } else { r == 7 }
+                    { 7 };
+                    let _cl_spec_exprs = |v: u8|
+                        ensures (|k: spec_fn(int) -> bool| k(0)) == |k:&spec_fn(int) -> bool| k(0)
+                            && (|k: proof_fn(int) -> bool| k(0)) == |k: proof_fn(int) -> bool| k(0)
+                            && (|k: proof_fn[Copy](tracked int) -> tracked bool| k(0))
+                                == |k: proof_fn[Copy](tracked int) -> tracked bool| k(0)
+                            && (|n: int| -> tracked int { n }) == |n: int| -> tracked int { n }
+                            && (|n: int| -> FnSpec(int) -> int { |m: int| m + n })
+                                == |n: int| -> spec_fn(int) -> int { |m: int| m + n }
+                            && FnSpec(1) == E::FnSpec(1)
+                            && s.spec_fn(1) == 1
+                            && e->spec_fn(1) == 1
+                            && (|w: u8| FnSpec(w)) == |w: u8| FnSpec(w)
+                            && f == proof_fn[Copy] |tracked a: u8, tracked (b, c): (u8, u8), tracked &d: &u8| a + b + c + d
+                            && proof_fn[0] == 1
+                            && tracked == 1
+                            && (|tracked: u8| tracked) == |tracked: u8| tracked
+                            && (|mut tracked: u8| tracked) == |mut tracked: u8| tracked
+                            && (|m::tracked(x): m::tracked| x) == |m::tracked(x): m::tracked| x
+                            && (|&tracked { a }: &tracked| a) == |&tracked { a }: &tracked| a
+                            && (|k @ tracked { a }: tracked| a) == |k @ tracked { a }: tracked| a
+                            && (|| tracked as int) == || tracked as int
+                            && (|_: u8| tracked is Some) == |_: u8| tracked is Some
+                            && (|w: u8| requires w > 0 { w }) == |w: u8| requires w > 0 { w }
+                            && (|w: u8| requires w > 0, { w }) == |w: u8| requires w > 0, { w }
+                            && (proof_fn |w: u8| ensures true { w }) == proof_fn |w: u8| ensures true { w }
+                            && (proof_fn |&a: &u8, tracked b: u8| a + b)
+                                == proof_fn |&a: &u8, tracked b: u8| a + b
+                            && (|&w: &u8| tracked is Some) == |&w: &u8| tracked is Some
+                            && (|k @ (_, _): (u8, u8)| k.0) == |k @ (_, _): (u8, u8)| k.0
+                            && (|#[allow(unused)] w: u8| requires w > 0 { w })
+                                == |#[allow(unused)] w: u8| requires w > 0 { w }
+                            && (|#[allow(unused)] k @ (_, _): (u8, u8)| k.0)
+                                == |#[allow(unused)] k @ (_, _): (u8, u8)| k.0
+                            && (|forall| forall) == |forall| forall
+                            && (|proof_fn| proof_fn) == |proof_fn| proof_fn
+                            && (|w: u8| -> u8 opens_invariants none, { w })
+                                == |w: u8| -> u8 opens_invariants none, { w }
+                            && (|w: i8| -w) == |w: i8| -w
+                            && (|w: i8| -!w) == |w: i8| -!w
+                            && g == for<'a> |w: &'a u8| w
+                            && if let a @ Some(_) = opt { a is Some } else { true }
+                            && if let 1 | 2 | requires = x { true } else { true }
+                            && r == p..&mut *q
+                            && r_dbl == p..&&mut *q
+                            && r_raw == p..&&raw const *q
+                            && r_cl == p..|w: u8| w
+                            && r_cl0 == p..|| -> u8 { 5 }
+                            && r_qpath == p..<&'static str as Default>::default()
+                            && r_qpath2 == p..<<T as A>::B as C>::D
+                            && r_kw == 0..when
+                            && r_lit == 0..10
+                            && r_paren == 0..(1 + 2)
+                            && r_not == 0..!x
+                            && r_attr == 0..#[allow(unused)] x
+                            && r_rr == 0.. ..1
+                            && r_path == 0..::m::N
+                            && r_op == 0.. :+ y
+                            && r_choose == 0u8..choose|n: u8| n > 3
+                            && r_proof == ()..proof {}
+                            && r_as == (0.. as RangeFrom<u8>)
+                            && (proof_fn || return { () }) == proof_fn || return { () }
+                            && (proof_fn || return 'a: { () }) == proof_fn || return 'a: { () }
+                            && (proof_fn || return S { a: 1 }) == proof_fn || return S { a: 1 }
+                            && (proof_fn || return Empty {}) == proof_fn || return Empty {}
+                            && (proof_fn || return e->x) == proof_fn || return e->x
+                            && (|| break 'a) == || break 'a
+                            && (|| break 'a 7) == || break 'a 7
+                            && (|| break 7) == || break 7
+                            && (|| break -1) == || break -1
+                            && (|| break -= 1) == || break -= 1
+                            && (|| break &= 1) == || break &= 1
+                            && (|| break <<= 1) == || break <<= 1
+                            && (|| break as u8) == || break as u8
+                            && v matches 1.. || requires
+                            && (|a: u8||b: u8| requires b > 0 { a + b })
+                                == |a: u8||b: u8| requires b > 0 { a + b }
+                            && (|a: u8||b: Seq<u8>| b@) == |a: u8||b: Seq<u8>| b@
+                            && (|a: u8||| 7) == |a: u8||| 7
+                            && f == proof_fn|||w: u8| w
+                            && f == proof_fn[Copy]|||w: u8| w
+                            && f == proof_fn||||p
+                            && f == move proof_fn |w: u8| w
+                            && (proof_fn || return->x) == proof_fn || return->x
+                            && (|mut y: u8| y += 1) == |mut y: u8| y += 1
+                            && (|mut y: u8| y -= 1) == |mut y: u8| y -= 1
+                            && (|mut y: u8| y <<= 1) == |mut y: u8| y <<= 1
+                            && (|| while i < 2 { break; }) == || while i < 2 { break; }
+                            && (|| while i < 2 invariant true { break; })
+                                == || while i < 2 invariant true { break; }
+                            && (|| loop { break; }) == || loop { break; }
+                            && (|| loop invariant true { break; }) == || loop invariant true { break; }
+                            && (|| for &k in xs {}) == || for &k in xs {}
+                            && (|| for k in 0..1 invariant true {}) == || for k in 0..1 invariant true {}
+                            && p.. == r2
+                            && p.. <= r2
+                            && p.. != r2
+                            && p.. !~= r2
+                            && r2 == p.. && true
+                    { v };
+                    assert(true) by (nonlinear_arith)
+                        requires (proof_fn || return S { a: 1 }) == proof_fn || return S { a: 1 }
+                    { return; }
+                    let _cblk = const { 1 };
+                    let tracked _pf = proof_fn |v: u8| requires v > 0, { v };
+                    let tracked _pf1 = proof_fn || return { () };
+                    let tracked _pf2 = proof_fn || return S { a: 1 };
+                    let tracked _pf3 = proof_fn || return proof { () };
+                    let tracked _pf4 = proof_fn || return ensures;
+                    let ghost _b1 = || break 'a { () };
+                    let ghost _raw_s = &raw const S { a: 1 };
+                    let ghost _rng_s = a..S { x: 1 };
+                    let ghost _rng_inc = a..=S { x: 1 };
+                    let ghost _rng_blk = a..{ 5 };
+                    let _cl_req = |v: u8| -> (r: u8) ensures requires == v { v };
+                    let _cl_curried = |a: u8||b: u8| requires b > 0 { a + b };
+                    let _cl_brk = 'a: loop { break 'a |x: u8| -> (r: u8) ensures r == x { x }; };
+                    let _cl_brk_op = loop { break !b | c; };
+                    let _cl_match = match |x: u8| -> (r: u8) ensures r == x { x } { g => g(7) };
+                    let _cl_mut = &mut |x: u8| -> (r: u8) requires x > 0 { x };
+                    let _cl_attr = #[allow(unused_variables)] |x: u8| -> (r: u8) requires x > 0 { x };
+                    let _cl_inner = { #![allow(unused_variables)] |x: u8| -> (r: u8) requires x > 0 { x } };
+                    let _cl_arr = ([1] | 1, arr[0] | 1, vec![1] | 1);
+                    let _cl_gt = 10u8 > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_shr = 28u8 >> |y: u8| -> (out: u8) ensures out == y { y }(2);
+                    let _cl_cmp_gt = a < b && c > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_tf = S::<Vec<u8>> | x;
+                    let _cl_tf_fn = S::<fn() -> u8> | x;
+                    let _cl_semi_gt = a < b;
+                    let _cl_after_semi_gt = 10u8 > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_spaced_zero = | | x || y | requires { v: true };
+                    let _cl_spaced_curried = | | |x: u8||y: u8| requires y > 0 { y };
+                    let _cl_curried3 = |a: u8||b: u8||c: u8| -> (r: u8) ensures r == a + b + c { a + b + c };
+                    let _cl_glued_tuple = (|a: bool|| | a || b | requires(true), { *x = 7; true });
+                    let _cl_lead_arm = match x { | a => |y: u8||z: u8| requires z > 0 { z } };
+                    let _cl_bitor_curried = a | |x: u8||y: u8| requires y > 0 { y };
+                    let _cl_or_or = if a || b || c | requires { *x = 1; } else { *x = 7; };
+                    let _cl_cast_gt = if c as Id<bool> || requires { return; } { *x = 7; };
+                    let _cl_gen_param = |v: Vec<u8>| if a | requires { 1u8 } else { 2u8 };
+                    let _cl_typed_gt: bool = 10u8 > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_bitor_or = a | b || c | requires(x);
+                    let _cl_semi_or = a || b;
+                    let _cl_after_semi = on || c | requires(x);
+                    let ghost _p = m::proof { a: 1 };
+                    let ghost _sf = |k: spec_fn(int) -> bool| k(0);
+                    let ghost _fs = FnSpec(1);
+                    let ghost _efs = E::FnSpec(1);
+                    let ghost _lbl = 'a: { break 'a true };
+                    7
+                }
+            "
+            .parse()
+            .unwrap();
+            let scanner_out = expand(&scanner_cases).unwrap().to_string();
+            let (scanner_plain, _) =
+                scanner_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!scanner_plain.contains("ensures"), "{scanner_plain}");
+            assert!(!scanner_plain.contains("opens_invariants"), "{scanner_plain}");
+            assert!(!scanner_plain.contains("let ghost"), "{scanner_plain}");
+            assert!(!scanner_plain.contains("let tracked"), "{scanner_plain}");
+            let truncated: Vec<proc_macro2::TokenTree> = quote!(requires).into_iter().collect();
+            assert!(super::super::nested_fn_body_index(&truncated).is_none());
+            let fwd_s = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(S),
+            ));
+            let fwd_not = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(!T),
+            ));
+            let fwd_or = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(true | false),
+            ));
+            let fwd_long_or = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(1u8 | 2u8 | 3u8 | 4u8 | 5u8 | 6u8 | 7u8),
+            ));
+            let fwd_body = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!({ 7 }),
+            ));
+            let fwd_variant = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(A),
+            ));
+            let fwd_struct = expand(&quote! {
+                fn f() {
+                    let ghost _ = #fwd_s { a: 1 };
+                    let ghost _ = a matches #fwd_or;
+                    let _c1 = |a: bool| requires a matches #fwd_or { a };
+                    let _c1_ref = |a: &bool| requires a matches &#fwd_or { a };
+                    let _c1_mut = |a: &mut bool| requires a matches &mut #fwd_or { a };
+                    let _c1_bind = |a: bool| requires a matches x @ #fwd_or { a };
+                    let _c2 = |a: u8| requires a matches #fwd_long_or { a };
+                    let _c2b = |o: Option<u8>| requires o matches #fwd_s(_) { o };
+                    let _c2c = |s: S| requires s matches #fwd_s { a } { s };
+                    let _c3 = || ensures (proof_fn || true) == proof_fn || return #fwd_not {};
+                    let _c4 = |r: RangeFrom<u8>| requires r == 0.. #fwd_body;
+                    let _c5 = |e: E| requires e is #fwd_variant { e };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (fwd_plain, _) = fwd_struct.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!fwd_plain.contains("let ghost"), "{fwd_plain}");
+            assert!(!fwd_plain.contains("requires"), "{fwd_plain}");
+            assert!(!fwd_plain.contains("ensures"), "{fwd_plain}");
+            // Partial consumption of a `None`-delimited group must return `None`, never underflow or loop.
+            let short_or_tokens: Vec<proc_macro2::TokenTree> =
+                quote!(let ghost #fwd_or = true;).into_iter().collect();
+            assert!(
+                super::super::prefix_end(&short_or_tokens, 2, syn::Pat::parse_single).is_none()
+            );
+            let long_or_tokens: Vec<proc_macro2::TokenTree> =
+                quote!(let ghost #fwd_long_or = 1u8;).into_iter().collect();
+            assert!(super::super::prefix_end(&long_or_tokens, 2, syn::Pat::parse_single).is_none());
+            assert!(
+                expand(&quote!(fn f() { loop invariant a matches #fwd_not {} }))
+                    .unwrap()
+                    .to_string()
+                    .contains("cannot determine loop body")
+            );
+            for (toks, expected) in [
+                (quote!(>), false),
+                (quote!(->), false),
+                (quote!(<u8>), false),
+                (quote!(a: <u8>), false),
+                (quote!(a; <u8>), false),
+                (quote!(a | <u8>), false),
+                (quote!(let x = a < b && c >), false),
+                (quote!(a < b && c >), false),
+                (quote!(a as fn() -> Id<bool>), true),
+                (quote!(v: <T as m::Trait<Item = u8>>::Assoc<u8>), true),
+                (quote!(a: foo::Bar<u8>), true),
+                (quote!(S::<u8>), true),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(super::super::ends_angle_operand(&v), expected, "{toks}");
+            }
+            // Repeated generic casts scale linearly instead of rescanning prior bars.
+            let cast_chain =
+                core::iter::repeat_n("a as Id<bool>", 200).collect::<Vec<_>>().join(" || ");
+            let cast_src: proc_macro2::TokenStream =
+                format!("pub fn f(a: bool) -> bool {{ {cast_chain} }}").parse().unwrap();
+            assert!(expand(&cast_src).is_ok());
+            // Leading match-arm bars, spaced empty closure headers, and trailing-comma
+            // closure headers must not swallow a following `requires` identifier.
+            let non_open = expand(&quote! {
+                pub fn f(a: bool, requires: bool) -> u8 {
+                    let g = | | if a | requires { 7u8 } else { 1u8 };
+                    let h = |v: u8,| if a | requires { v } else { 1u8 };
+                    let m = match 0u8 { | 0 => if a | requires { 7u8 } else { 1u8 }, _ => 0u8 };
+                    g() + h(7) + m
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (non_open_plain, _) =
+                non_open.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(non_open_plain.matches("requires").count(), 4, "{non_open_plain}");
+            // Range or-patterns (`1.. | 0`, `1..=2 | 3`), `for` patterns, `for<'a>` closures,
+            // `fn() -> !` casts, and postfixes after contracted closures without `->`.
+            let pat_and_postfix = expand(&quote! {
+                pub fn f(x: u8, a: bool, b: bool, requires: bool) -> u8 {
+                    if let 1.. | 0 = x {}
+                    if let 1..=2 | 3 = x {}
+                    let _typed: Option<u8> = Some(|v: u8| requires v > 0 { v }(7));
+                    let 0u8.. = |v: u8| requires v > 0 { v }.apply();
+                    let <S as T>::A.. | 0u8 = |v: u8| requires v > 0 { v }.apply();
+                    for <S as T>::A.. | 0u8 in |v: u8| requires v > 0 { [v] }.apply() {}
+                    let _ = match 0u8 { 0 => for _i in |v: u8| requires v > 0 { [v] } {}, _ => () };
+                    for _i in [0u8] {}
+                    let _after_impl = {
+                        #![allow(unused)]
+                        impl T for S {}
+                        move |v: u8| requires v > 0 { v }
+                    };
+                    let _hrtb = for<'a> |r: &'a u8| requires true { *r };
+                    let _hrtb_param = |_f: for<'a> fn(&'a u8)| a | requires;
+                    let _neg = !|v: u8| requires true { v };
+                    let _fn_never = x as fn() -> ! | requires;
+                    let g = |v: u8| requires v == 7 { v }(7);
+                    let h = |v: u8| requires v == 7 { v } as fn(u8) -> u8;
+                    let _z = a || b | requires;
+                    g + h(7)
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (pat_plain, _) =
+                pat_and_postfix.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(pat_plain.contains("-> _ { v } (7)"), "{pat_plain}");
+            assert!(pat_plain.contains("-> _ { v } as fn"), "{pat_plain}");
+            assert_eq!(pat_plain.matches("requires").count(), 4, "{pat_plain}");
+            // Leading-`|` or-patterns with `ensures` / `requires` struct variants in `match`
+            // arms, nested `(...)` / `[...]` / `{...}` patterns, `const { ... }` patterns,
+            // `impl Trait<{ 1 }> for S {}`, and match-arm turbofish commas.
+            let pat_or_ensures = expand(&quote! {
+                pub fn pat_or(e: E, opt: Option<E>, arr: [E; 1], w: W, x: u8, c: bool) -> u8 {
+                    let _m1 = match e {
+                        | A { x } | ensures { x } => { x }
+                        | B { x } | ensures { x } if x > 0 => foo::<Option<u8>, fn() -> u8>(|v: u8| requires v > 0 { v }),
+                        C => if c { 1 } else { |v: u8| requires v > 0 { v }(7) },
+                        D => a < b,
+                        | E { x } | requires { x } => x,
+                    };
+                    let _m2 = match opt {
+                        None => { 0 }
+                        Some(| A { x } | ensures { x }) => x,
+                    };
+                    if let Some(| A { x } | ensures { x }) = opt { x }
+                    if let (| A { x } | ensures { x }) = e { x }
+                    if let [| A { x } | ensures { x }] = arr { x }
+                    if let W { f: | A { x } | ensures { x } } = w { x }
+                    if let const { |v: u8| requires v > 0 { v }(7) } = x { x }
+                    let _cl_for = |_: u8| for _i in [0u8] {};
+                    let _blk_for = {
+                        impl T<fn() -> u8, { 1 }> for S {}
+                        for _i in [0u8] {}
+                    };
+                    let _start_for = { for _i in [0u8] {} };
+                    let _none_pat = if let #fwd_or = true { 1 } else { 0 };
+                    7
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (pat_or_plain, _) =
+                pat_or_ensures.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(pat_or_plain.matches("ensures").count(), 7, "{pat_or_plain}");
+            assert_eq!(pat_or_plain.matches("requires").count(), 1, "{pat_or_plain}");
+            // Non-closure tokens between bars must be rejected by `rewrite_closure` header validation.
+            assert!(expand(&quote!(pub fn bad_bar() { | 1 + 2 | requires { 1 } })).is_ok());
+            // Match arm bodies continued by `.` / `?`, brace macros, generic commas in return/qpath
+            // types, and block arms followed by `..=5` range patterns.
+            let match_arm_cont = expand(&quote! {
+                pub fn arm_cont(o: Option<u8>, x: u8) -> Option<u8> {
+                    let _a = match x {
+                        1 => { o }.map(|v: u8| { proof { assert(v == v); } v }),
+                        2 => { Some(o) }?.map(|v: u8| requires v > 0 { v }),
+                        3 => val! { 3u8 } + app(|v: u8| requires v > 0 { v }),
+                        4 => { 0u8 }
+                        ..=5 => 7u8,
+                        _ => 0u8,
+                    };
+                    let _b = match x {
+                        y if <Pair<u8, u8>>::ap(|v: u8| requires v > 0 { v }) == y => {
+                            |v: u8| -> Result<u8, u8> { proof { assert(true); } Ok(v) }
+                        }
+                        _ => |v: u8| -> Result<u8, u8> { Err(v) },
+                    };
+                    let _c = match x {
+                        1 => |v: u8| -> Result<u8, u8> { proof { assert(true); } Ok(v) },
+                        _ => |v: u8| -> Result<u8, u8> { Err(v) },
+                    };
+                    o
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (arm_cont_plain, _) =
+                match_arm_cont.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!arm_cont_plain.contains("proof"), "{arm_cont_plain}");
+            assert!(!arm_cont_plain.contains("requires"), "{arm_cont_plain}");
         }
 
         #[test]
@@ -6164,8 +7251,8 @@ mod proptests {
                 quote!(=~~=),
                 quote!(===),
                 quote!(!==),
-                quote!(&&&),
-                quote!(|||),
+                "&&&".parse().unwrap(),
+                "|||".parse().unwrap(),
                 quote!(has),
                 quote!(<),
                 quote!(<=),
