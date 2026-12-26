@@ -295,27 +295,27 @@ jobs:
         with:
           workspaces: xtask -> target
           cache-bin: false
-      - name: Cache Kani 0.68.0 binaries, bundle, and pinned toolchain
+      - name: Cache Kani 0.69.0 binaries, bundle, and pinned toolchain
         uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/bin/cargo-kani
             ~/.cargo/bin/kani
-            ~/.kani/kani-0.68.0
-            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
-          key: kani-0.68.0-${{ runner.os }}-${{ runner.arch }}
-      - name: Install and set up Kani 0.68.0
+            ~/.kani/kani-0.69.0
+            ~/.rustup/toolchains/beta-2026-12-22-x86_64-unknown-linux-gnu
+          key: kani-0.69.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Install and set up Kani 0.69.0
         run: |
-          if [[ ! -x "${HOME}/.cargo/bin/cargo-kani" || ! -d "${HOME}/.kani/kani-0.68.0" ]]; then
-              cargo install --force --locked --version 0.68.0 kani-verifier
+          if [[ ! -x "${HOME}/.cargo/bin/cargo-kani" || ! -d "${HOME}/.kani/kani-0.69.0" ]]; then
+              cargo install --force --locked --version 0.69.0 kani-verifier
               tmp="$(mktemp --directory)"
               trap 'rm --force --recursive "${tmp}"' EXIT
               curl --fail --location --output "${tmp}/kani.tar.gz" --show-error --silent \
-                  "https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz"
-              printf '%s  %s\n' "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3" "${tmp}/kani.tar.gz" | sha256sum --check -
+                  "https://github.com/model-checking/kani/releases/download/kani-0.69.0/kani-0.69.0-x86_64-unknown-linux-gnu.tar.gz"
+              printf '%s  %s\n' "1e1085ea784c153027bc0160b37fc530efbebad31751158f2a8063684de23e35" "${tmp}/kani.tar.gz" | sha256sum --check -
               cargo kani setup --use-local-bundle "${tmp}/kani.tar.gz"
           fi
-          test -d "${HOME}/.kani/kani-0.68.0"
+          test -d "${HOME}/.kani/kani-0.69.0"
           cargo kani --version
       - name: Pin vstd
         uses: $/.github/actions/pin-vstd
