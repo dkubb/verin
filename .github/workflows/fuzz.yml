@@ -43,6 +43,7 @@ jobs:
             fuzz -> target
             skills/verin-to-rust/tests/fuzz -> target
             xtask -> target
+          cache-bin: false
       - name: Cache cargo-fuzz 0.13.2
         uses: actions/cache@v6.1.0
         with:
@@ -50,8 +51,9 @@ jobs:
           key: cargo-fuzz-0.13.2-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-fuzz 0.13.2
         run: |
-          if [[ ! -x "${HOME}/.cargo/bin/cargo-fuzz" ]]; then
-              cargo +nightly-2026-12-09 install --locked --version 0.13.2 cargo-fuzz
+          if ! fuzz_version="$(cargo fuzz --version 2> /dev/null)" \
+              || [[ ${fuzz_version} != *"0.13.2"* ]]; then
+              cargo +nightly-2026-12-09 install --force --locked --version 0.13.2 cargo-fuzz
           fi
           cargo fuzz --version
       - name: Fuzz serde streaming caps

@@ -12,7 +12,7 @@ cargo-fuzz = true
 
 [dependencies]
 arbitrary         = { version = "1.5", features = ["derive"] }
-jsonschema        = { version = "0.65", default-features = false }
+jsonschema        = { version = "0.67", default-features = false }
 libfuzzer-sys     = "0.4"
 proc-macro2       = "1.0"
 schemars          = { version = "1.2", default-features = false }
