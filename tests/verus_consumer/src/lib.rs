@@ -5818,3 +5818,244 @@ pub mod custom_rule {
         }
     }
 }
+
+/// Regression proofs and runtime parity tests for `verin::verus!`.
+pub mod review4_verus_macro {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::int;
+    use vstd::prelude::{Ghost, Tracked};
+
+    macro_rules! compound_expr_case {
+        ($n:expr, $e:expr, $m:meta) => {
+            verin::verus! {
+                /// Proves `$n * 2` keeps compound grouping `(1 + 2) * 2 == 6` in both Verus and plain Cargo.
+                #[$m]
+                pub fn dbl() -> (r: u8)
+                    ensures
+                        r == 6,
+                {
+                    $n * 2
+                }
+
+                /// Proves compound `$n:expr` grouping in a `const` item.
+                pub const SCALED: u8 = $n * 2;
+
+                /// Proves `!$e` keeps compound grouping `!(false || true) == false`.
+                pub fn negated() -> (r: u8)
+                    ensures
+                        r == 9,
+                {
+                    if !$e { 7 } else { 9 }
+                }
+
+                /// Proves `SCALED == 6` matches runtime value.
+                pub fn scaled_const() -> (r: u8)
+                    ensures
+                        r == 6,
+                {
+                    SCALED
+                }
+            }
+        };
+    }
+
+    compound_expr_case!(1 + 2, false || true, allow(dead_code));
+
+    macro_rules! neg_range_literal_case {
+        ($lo:literal) => {
+            verin::verus! {
+                /// Proves negative `$lo:literal` stays a valid range pattern bound on both sides.
+                pub fn neg_range_match(x: i8) -> (r: u8)
+                    ensures
+                        r == 7,
+                {
+                    match x {
+                        $lo..=5 => 7,
+                        _ => 7,
+                    }
+                }
+            }
+        };
+    }
+
+    neg_range_literal_case!(-1);
+
+    macro_rules! assert_by_block_case {
+        ($b:block) => {
+            verin::verus! {
+                /// Triggered spec predicate for quantifier block tests.
+                pub open spec fn triv(_k: int) -> bool {
+                    true
+                }
+
+                /// Sets `*a` to `7`.
+                pub fn set_seven(a: &mut u8)
+                    ensures
+                        *final(a) == 7,
+                {
+                    *a = 7;
+                }
+
+                /// Proves `$b:block` in `assert(..) by (..) requires .. $b` does not drop the next statement.
+                pub fn assert_by_requires_keeps_call() -> (r: u8)
+                    ensures
+                        r == 7,
+                {
+                    let mut a = 1u8;
+                    let _x = 7u8;
+                    assert(_x * 1 == _x) by (nonlinear_arith) requires _x == 7 $b
+                    set_seven(&mut a);
+                    assert(true) by $b
+                    assert forall|k: int| #[trigger] triv(k) by $b
+                    a
+                }
+            }
+        };
+    }
+
+    assert_by_block_case!({});
+
+    macro_rules! ensures {
+        (9) => {
+            /// Associated constant expanded after a `no_unwind` method.
+            pub const LAST: u8 = 9;
+        };
+    }
+
+    verin::verus! {
+        /// Marker type testing an associated `ensures!` macro after a `no_unwind` method.
+        pub struct UnwindMacro;
+
+        impl UnwindMacro {
+            /// Proves the method returns `7` and is not replaced by the following `ensures! { 9 }`.
+            pub fn contracted() -> (r: u8)
+                ensures
+                    r == 7,
+                no_unwind
+            {
+                7
+            }
+
+            ensures! { 9 }
+        }
+
+        /// Proves a ghost assertion directly in a match arm is erased in plain Cargo.
+        pub fn match_arm_assert(x: bool) -> (r: u8)
+            requires
+                x,
+            ensures
+                r == 7,
+        {
+            match x {
+                true => assert(x),
+                false => (),
+            }
+            7
+        }
+
+        /// Consumes `Ghost<u8>` and `Tracked<()>` parameters with wrapper patterns.
+        pub fn consume_wrappers(
+            Ghost(gv): vstd::prelude::Ghost<u8>,
+            Tracked(_tv): vstd::prelude::Tracked<()>,
+        ) -> (r: u8)
+            requires
+                gv == 7,
+            ensures
+                r == 7,
+        {
+            7
+        }
+
+        /// Proves `Ghost(..)` and `Tracked(..)` call and `let` pattern erasure.
+        pub fn wrapper_roundtrip(t: vstd::prelude::Tracked<()>) -> (r: u8)
+            ensures
+                r == 7,
+        {
+            let Tracked(_u) = t;
+            consume_wrappers(Ghost(7u8), Tracked(()))
+        }
+    }
+
+    /// Defaults module whose glob import introduces a same-named type.
+    pub mod model_self_defaults {
+        /// Shadowing type with the same name as `SelfCheckedModel`.
+        pub struct SelfCheckedModel;
+
+        impl SelfCheckedModel {
+            /// Permissive check that must not be selected via glob import.
+            #[allow(dead_code)]
+            pub fn ok(_n: &u8) -> bool {
+                true
+            }
+        }
+
+        verin::verus! {
+            /// Lower limit brought into scope by glob import.
+            pub const MIN: u8 = 1;
+        }
+    }
+
+    macro_rules! self_exec_policy {
+        ($ty:ty) => {
+            <$ty>::check_in_range
+        };
+    }
+
+    #[allow(unused_macros)]
+    macro_rules! self_spec_policy {
+        ($ty:ty) => {
+            <$ty>::spec_in_range
+        };
+    }
+
+    /// Model whose verified `exec`/`spec` check uses `Self` inside a macro and glob import.
+    #[verin::model]
+    #[verin::check(
+        OutOfRange,
+        "must be in 1..10",
+        exec = self_exec_policy!(Self),
+        spec = self_spec_policy!(Self)
+    )]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SelfCheckedModel {
+        n: u8,
+    }
+
+    verin::verus! {
+        impl SelfCheckedModel {
+            /// Specification range check on `Self`.
+            pub open spec fn spec_in_range(n: u8) -> bool {
+                n >= model_self_defaults::MIN && n < 10
+            }
+
+            /// Executable check matching [`Self::spec_in_range`] alongside a glob import.
+            pub fn check_in_range(n: &u8) -> (out: bool)
+                ensures
+                    out == Self::spec_in_range(*n),
+            {
+                #[allow(unused_imports)]
+                use model_self_defaults::*;
+                *n >= MIN && *n < 10
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn compound_expr_matches_verus_proof() {
+            assert_eq!(dbl(), 6);
+            assert_eq!(scaled_const(), 6);
+            assert_eq!(negated(), 9);
+            assert_eq!(neg_range_match(3), 7);
+            assert_eq!(assert_by_requires_keeps_call(), 7);
+            assert_eq!((UnwindMacro::contracted(), UnwindMacro::LAST), (7, 9));
+            assert_eq!(match_arm_assert(true), 7);
+            assert_eq!(wrapper_roundtrip(vstd::prelude::Tracked::assume_new()), 7);
+            assert!(SelfCheckedModel::try_new(3).is_ok());
+            assert!(SelfCheckedModel::try_new(20).is_err());
+        }
+    }
+}

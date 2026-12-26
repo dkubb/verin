@@ -6562,3 +6562,179 @@ mod forbidden_clippy_lints {
         assert_eq!(pair.delay().as_inner().as_millis(), 3);
     }
 }
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+mod model_check_self_resolution {
+    mod defaults {
+        pub struct Count;
+        impl Count {
+            pub fn ok(_: &u8) -> bool {
+                true
+            }
+            pub const MAX: usize = 30;
+        }
+        pub const MIN: u8 = 1;
+    }
+
+    mod other {
+        pub struct Count;
+        impl Count {
+            pub const MAX: u8 = 30;
+        }
+    }
+
+    trait Limit {
+        fn ok(n: &u8) -> bool;
+    }
+
+    impl<T> Limit for T {
+        fn ok(_: &u8) -> bool {
+            true
+        }
+    }
+
+    macro_rules! policy {
+        ($ty:ty) => {
+            <$ty>::ok
+        };
+    }
+
+    macro_rules! with_other {
+        () => {
+            #[allow(unused_imports)]
+            use super::other::Count;
+        };
+    }
+
+    macro_rules! shadow_type {
+        () => {
+            #[allow(dead_code)]
+            type Count = super::other::Count;
+        };
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(OutOfRange, "out of range", exec = |v: &u8| matches!(*v, Self::MIN..=Self::MAX))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct MatchesModel {
+        v: u8,
+    }
+
+    impl MatchesModel {
+        const MIN: u8 = 1;
+        const MAX: u8 = 10;
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(TooBig, "too big", exec = policy!(Self))]
+    #[derive(Debug, PartialEq, Eq)]
+    struct PolicyModel {
+        n: u8,
+    }
+
+    impl PolicyModel {
+        fn ok(n: &u8) -> bool {
+            *n < 10
+        }
+    }
+
+    #[verin::model(no_proptest)]
+    #[verin::check(TooBig, "too big", exec = |n: &u8| {
+        #[allow(unused_imports)]
+        use defaults::*;
+        *n >= MIN && Self::ok(n)
+    })]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Count {
+        n: u8,
+    }
+
+    impl Count {
+        fn ok(n: &u8) -> bool {
+            *n < 10
+        }
+    }
+
+    mod macro_import_case {
+        #[verin::model(no_proptest)]
+        #[verin::check(TooBig, "too big", exec = |v: &u8| {
+            with_other!();
+            *v <= Self::MAX
+        })]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct Count {
+            v: u8,
+        }
+
+        impl Count {
+            const MAX: u8 = 10;
+        }
+    }
+
+    mod macro_type_case {
+        #[verin::model(no_proptest)]
+        #[verin::check(TooBig, "too big", exec = |v: &u8| {
+            shadow_type!();
+            *v <= Self::MAX
+        })]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct Count {
+            v: u8,
+        }
+
+        impl Count {
+            const MAX: u8 = 10;
+        }
+    }
+
+    mod field_glob_case {
+        #[verin::model(no_proptest, no_serde, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct Count {
+            buf: [u8; {
+                #[allow(unused_imports)]
+                use super::defaults::*;
+                Self::MAX
+            }],
+        }
+
+        impl Count {
+            const MAX: usize = 2;
+        }
+    }
+
+    #[test]
+    fn model_checks_bind_self_to_model_across_macros_and_glob_imports() {
+        assert!(MatchesModel::try_new(5).is_ok());
+        assert!(MatchesModel::try_new(20).is_err());
+        assert!(MatchesModel::try_new_all(20).is_err());
+
+        assert!(PolicyModel::try_new(3).is_ok());
+        assert!(PolicyModel::try_new(20).is_err());
+        assert!(PolicyModel::try_new_all(20).is_err());
+
+        assert!(Count::try_new(3).is_ok());
+        assert!(Count::try_new(20).is_err());
+        assert!(Count::try_new_all(20).is_err());
+
+        assert!(macro_import_case::Count::try_new(3).is_ok());
+        assert!(macro_import_case::Count::try_new(20).is_err());
+        assert!(macro_import_case::Count::try_new_all(20).is_err());
+
+        assert!(macro_type_case::Count::try_new(3).is_ok());
+        assert!(macro_type_case::Count::try_new(20).is_err());
+        assert!(macro_type_case::Count::try_new_all(20).is_err());
+
+        let buf_model = field_glob_case::Count::new([1, 2]);
+        assert_eq!(buf_model.buf().len(), 2);
+
+        #[cfg(feature = "serde")]
+        {
+            assert!(serde_json::from_str::<MatchesModel>(r#"{"v":20}"#).is_err());
+            assert!(serde_json::from_str::<PolicyModel>(r#"{"n":20}"#).is_err());
+            assert!(serde_json::from_str::<Count>(r#"{"n":20}"#).is_err());
+            assert!(serde_json::from_str::<macro_import_case::Count>(r#"{"v":20}"#).is_err());
+            assert!(serde_json::from_str::<macro_type_case::Count>(r#"{"v":20}"#).is_err());
+        }
+    }
+}

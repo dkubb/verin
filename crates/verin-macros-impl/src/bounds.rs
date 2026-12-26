@@ -74,6 +74,13 @@ impl IntBound {
         }
     }
 
+    pub(crate) fn check_owner(&self, owner: &Ident) -> syn::Result<()> {
+        if let Self::Const(path) = self {
+            crate::name_owner(quote!(#path), owner)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn const_i128_arg(&self, owner: &Ident) -> TokenStream {
         match self {
             Self::Lit(v) => quote!(#v),
@@ -155,6 +162,17 @@ impl<T: UsizeLiteral> UsizeBound<T> {
             Self::Lit(v) => Some(*v),
             Self::Const(_) => None,
         }
+    }
+
+    /// Validate that any `Self` inside a `Const` bound is not shadowed by a
+    /// local declaration or import, returning the path when `Self` appeared.
+    pub(crate) fn check_owner(&self, owner: &Ident) -> syn::Result<Option<&syn::ExprPath>> {
+        let Self::Const(path) = self else {
+            return Ok(None);
+        };
+        let tokens = quote!(#path);
+        let resolved = crate::name_owner(tokens.clone(), owner)?;
+        Ok((resolved.to_string() != tokens.to_string()).then_some(path.as_ref()))
     }
 
     pub(crate) fn collect_idents(&self, out: &mut std::collections::BTreeSet<String>) {
@@ -294,6 +312,57 @@ mod tests {
                 let pair = DistinctPair::try_new(40_usize, 64).unwrap();
                 assert_eq!(pair.second(), 64);
             }
+        }
+    }
+
+    mod check_owner {
+        use quote::format_ident;
+
+        use super::super::{IntBound, UsizeBound};
+
+        #[test]
+        fn validates_int_and_usize_bounds_against_hidden_owner() {
+            let owner = format_ident!("Band");
+            assert!(IntBound::Lit(1).check_owner(&owner).is_ok());
+            assert!(
+                IntBound::Const(Box::new(syn::parse_quote!(Self::MAX))).check_owner(&owner).is_ok()
+            );
+            let int_err = IntBound::Const(Box::new(syn::parse_quote!(
+                Limit::<
+                    {
+                        use Other as Band;
+                        Self::MAX
+                    },
+                >::MAX
+            )))
+            .check_owner(&owner)
+            .unwrap_err();
+            assert!(int_err.to_string().contains("hides the type of this name"));
+
+            assert!(UsizeBound::Lit(1_usize).check_owner(&owner).unwrap().is_none());
+            assert!(
+                UsizeBound::<usize>::Const(Box::new(syn::parse_quote!(super::MAX)))
+                    .check_owner(&owner)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                UsizeBound::<usize>::Const(Box::new(syn::parse_quote!(Self::MAX)))
+                    .check_owner(&owner)
+                    .unwrap()
+                    .is_some()
+            );
+            let usize_err = UsizeBound::<usize>::Const(Box::new(syn::parse_quote!(
+                Limit::<
+                    {
+                        type Band = Other;
+                        Self::MAX
+                    },
+                >::MAX
+            )))
+            .check_owner(&owner)
+            .unwrap_err();
+            assert!(usize_err.to_string().contains("hides the type of this name"));
         }
     }
 }

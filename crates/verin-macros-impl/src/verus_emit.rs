@@ -336,8 +336,8 @@ fn const_value_gate_stmt(
                     let m = i128::from(*v - 1);
                     quote!(#m)
                 }
-                UsizeBound::Const(path) => {
-                    let resolved = crate::replace_self_tokens(quote!(#path), owner);
+                UsizeBound::Const(_) => {
+                    let resolved = n.verus_usize_expr(owner);
                     quote!({ (#resolved as ::core::primitive::i128) - 1 })
                 }
             };
@@ -1535,14 +1535,10 @@ pub fn emit_model_verus(
         .map(|ty| crate::parse_util::replace_model_self(quote!(#ty), name))
         .collect();
     let mod_into_parts_ret = crate::parse_util::replace_model_self(into_parts_ret.clone(), name);
-    let mod_exec_exprs: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| crate::parse_util::replace_model_self(c.exec_expr.clone(), name))
-        .collect();
-    let mod_spec_exprs: Vec<TokenStream> = checks
-        .iter()
-        .map(|c| crate::parse_util::replace_model_self(c.spec_expr.clone(), name))
-        .collect();
+    // Check callbacks expand directly inside `impl #name`, so `Self` already
+    // resolves to `#name` without rewriting tokens.
+    let mod_exec_exprs: Vec<TokenStream> = checks.iter().map(|c| c.exec_expr.clone()).collect();
+    let mod_spec_exprs: Vec<TokenStream> = checks.iter().map(|c| c.spec_expr.clone()).collect();
 
     let key_tys: Vec<&Type> = field_checks.iter().filter_map(|f| f.key_ty.as_ref()).collect();
     let (requires_clause, btree_broadcast) = if key_tys.is_empty() {

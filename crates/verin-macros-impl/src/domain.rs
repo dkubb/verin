@@ -48,6 +48,19 @@ pub(crate) enum NumericConstraint {
     IndexBelow(UsizeBound<u64>),
 }
 
+impl NumericConstraint {
+    pub(crate) fn check_owner(&self, owner: &Ident) -> syn::Result<()> {
+        match self {
+            Self::Within { min, max } => {
+                min.check_owner(owner)?;
+                max.check_owner(owner)
+            }
+            Self::AtLeast(bound) | Self::AtMost(bound) => bound.check_owner(owner),
+            Self::IndexBelow(bound) => bound.check_owner(owner).map(|_| ()),
+        }
+    }
+}
+
 struct DomainArgs {
     const_param: Option<&'static str>,
     kind: DomainKind,
@@ -756,6 +769,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             );
         }
         DomainKind::Numeric { constraint, widens_to, no_proptest } => {
+            constraint.check_owner(name)?;
             (constraint, widens_to, no_proptest)
         }
     };
@@ -2682,6 +2696,51 @@ mod tests {
             ] {
                 let output = expand(quote!(1..=9), quote! { struct Amount(#ty); }).unwrap();
                 assert!(!output.to_string().contains("DecimalInRange"));
+            }
+        }
+
+        #[test]
+        fn rejects_hidden_owner_in_numeric_and_string_bounds() {
+            for (attr, item, expected) in [
+                (
+                    "1..=Limit::<{ use Other as Band; Self::MAX }>::MAX",
+                    "struct Band(u8);",
+                    "hides the type of this name",
+                ),
+                (
+                    "Limit::<{ type Band = Other; Self::MIN }>::MIN..=10",
+                    "struct Band(u8);",
+                    "hides the type of this name",
+                ),
+                (
+                    "Limit::<{ use defaults::*; Self::MIN }>::MIN..",
+                    "struct Band(u8);",
+                    "glob import may hide `Band`",
+                ),
+                (
+                    "..=Limit::<{ type Band = Other; Self::MAX }>::MAX",
+                    "struct Band(u8);",
+                    "hides the type of this name",
+                ),
+                (
+                    "index_below(Limit::<{ use Other as Band; Self::MAX }>::MAX)",
+                    "struct Band(usize);",
+                    "hides the type of this name",
+                ),
+                (
+                    "bytes(1..=Limit::<{ type Band = Other; Self::MAX }>::MAX)",
+                    "struct Band(String);",
+                    "hides the type of this name",
+                ),
+                (
+                    "chars(Limit::<{ use Other as Band; Self::MIN }>::MIN..=10)",
+                    "struct Band(String);",
+                    "hides the type of this name",
+                ),
+            ] {
+                let err =
+                    expand(attr.parse().unwrap(), item.parse().unwrap()).unwrap_err().to_string();
+                assert!(err.contains(expected), "{err}");
             }
         }
 

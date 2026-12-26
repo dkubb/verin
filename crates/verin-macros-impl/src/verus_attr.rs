@@ -7,11 +7,17 @@
 //! `recommends`, `opens_invariants`, `no_unwind`), loop clauses (`invariant`,
 //! `invariant_except_break`, `invariant_ensures`, `ensures`, `decreases`),
 //! named return bindings (`-> (out: T)`), ghost (`spec`/`proof`/`ghost`/`tracked`)
-//! items and fields, `#[verifier::...]` attributes, standalone Verus
+//! items, `#[verifier::...]` attributes, standalone Verus
 //! `proof { ... }` statements, and `let ghost`, `let tracked`, `assert(...)`,
-//! `assert forall`, and `assume(...)` statements while preserving all Rust attributes, macro
-//! definitions/invocations, type signatures, `where` bounds, and Rust struct
+//! `assert forall`, `assume(...)`, `reveal(...)`, `reveal_with_fuel(...)`,
+//! `hide(...)`, and `broadcast use` statements while preserving all Rust attributes,
+//! macro definitions/invocations, type signatures, `where` bounds, and Rust struct
 //! patterns named `proof`. Use `r#proof {}` for an empty struct literal.
+//! `ghost` and `tracked` field modifiers on exec `struct` / `enum` definitions are
+//! rejected with a compile error; use `Ghost<T>` / `Tracked<T>` fields or a
+//! `ghost struct` / `ghost enum` instead. Verus `matches`, `&&&`, and `|||`
+//! operators in exec code are likewise rejected with a compile error pointing
+//! to `core::matches!(...)`, `&&`, and `||`.
 //!
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
 //! stream to `::verin::__private::verus! { ... }`, attaching targeted
@@ -166,15 +172,20 @@ fn is_verus_clause_peek(input: ParseStream<'_>) -> bool {
     fork.parse::<syn::Ident>().is_ok_and(|id| is_verus_clause(&id.to_string()))
 }
 
+fn is_associated_macro_item(input: ParseStream<'_>) -> bool {
+    let fork = input.fork();
+    fork.parse::<syn::ImplItemMacro>().is_ok() && try_parse_brace_group(&fork).is_none()
+}
+
 fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
-    if input.peek(syn::token::Brace) {
+    if try_parse_brace_group(&input.fork()).is_some() {
         return true;
     }
     let fork = input.fork();
     match fork.parse::<TokenTree>() {
         Ok(TokenTree::Punct(p)) => matches!(
             p.as_char(),
-            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%' | '@'
+            ',' | '=' | '&' | '|' | '!' | '<' | '>' | '+' | '-' | '.' | '*' | '/' | '%' | '@' | '^'
         ),
         // Postfix index or call continuation; no Rust item begins with `[` or `(`.
         Ok(TokenTree::Group(g)) => {
@@ -182,10 +193,13 @@ fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
         }
         Ok(TokenTree::Ident(id)) => {
             let s = id.to_string();
-            matches!(s.as_str(), "else" | "as" | "matches" | "is" | "isnt" | "has" | "hasnt")
-                // Do not mistake an associated macro item (e.g. `has! { .. }`) for a clause operator.
-                && input.fork().parse::<syn::ImplItemMacro>().is_err()
-                || is_verus_clause(&s)
+            // Do not mistake an associated macro item (e.g. `has! { .. }`, `ensures! { .. }`)
+            // for a clause operator or a following Verus clause.
+            (matches!(
+                s.as_str(),
+                "else" | "as" | "matches" | "is" | "isnt" | "has" | "hasnt" | "when" | "via"
+            ) || is_verus_clause(&s))
+                && !is_associated_macro_item(input)
         }
         _ => false,
     }
@@ -276,14 +290,7 @@ fn try_parse_named_return(input: ParseStream<'_>) -> Option<syn::Type> {
     let stripped = strip_proof_blocks(group.stream(), BraceContext::Type);
     let ty = syn::parse::Parser::parse2(
         |inner: ParseStream<'_>| -> syn::Result<syn::Type> {
-            if inner.peek(syn::token::Paren) {
-                syn::Pat::parse_single(inner)?;
-            } else {
-                inner.parse::<syn::Ident>()?;
-            }
-            if inner.peek(Token![::]) {
-                return Err(inner.error("path separator"));
-            }
+            syn::Pat::parse_single(inner)?;
             let _colon: Token![:] = inner.parse()?;
             let ty: syn::Type = inner.parse()?;
             if !inner.is_empty() {
@@ -415,7 +422,11 @@ fn consume_verus_spec_path(input: ParseStream<'_>) -> syn::Result<()> {
         } else if peek_turbofish_angles(input) {
             drop(input.parse::<Token![::]>());
             consume_balanced_angles(input)?;
-        } else if input.peek(syn::token::Paren)
+        }
+        if seg == "proof_fn" && input.peek(syn::token::Bracket) {
+            drop(input.parse::<Group>());
+        }
+        if input.peek(syn::token::Paren)
             && matches!(
                 seg.to_string().as_str(),
                 "spec_fn" | "FnSpec" | "proof_fn" | "Fn" | "FnMut" | "FnOnce"
@@ -424,6 +435,7 @@ fn consume_verus_spec_path(input: ParseStream<'_>) -> syn::Result<()> {
             // After any other name (e.g. `x as int (y)`), parentheses are not part of the type.
             drop(input.parse::<Group>());
             if input.parse::<Token![->]>().is_ok() {
+                drop(try_parse_keyword(input, "tracked"));
                 consume_verus_spec_type(input)?;
             }
         } else if seg == "spec_fn" {
@@ -608,15 +620,158 @@ fn is_unexpected_item_boundary(
     }
 }
 
-fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Result<()> {
+fn consume_optional_by_prover(input: ParseStream<'_>) {
+    let fork = input.fork();
+    if fork.parse::<syn::Ident>().is_ok_and(|id| id == "by")
+        && fork.parse::<Group>().is_ok_and(|g| g.delimiter() == Delimiter::Parenthesis)
+    {
+        input.advance_to(&fork);
+    }
+}
+
+fn consume_optional_return_mode(input: ParseStream<'_>) {
+    let fork = input.fork();
+    if fork.parse::<syn::Ident>().is_ok_and(|id| id == "tracked" || id == "ghost")
+        && !is_verus_clause_peek(&fork)
+        && !fork.peek(Token![where])
+        && consume_verus_spec_type(&fork.fork()).is_ok()
+    {
+        input.advance_to(&fork);
+    }
+}
+
+fn is_fn_clause_token(token: &TokenTree) -> bool {
+    matches!(
+        token,
+        TokenTree::Ident(id)
+            if is_verus_clause(&id.to_string()) || matches!(id.to_string().as_str(), "when" | "via")
+    )
+}
+
+/// Locate the body brace `{ ... }` of a nested contracted function or closure
+/// by scanning its Verus signature clauses forward using the
+/// `verus_syn::SignatureSpec` grammar instead of inspecting tokens after the body.
+fn nested_fn_body_index(
+    tokens: &[TokenTree],
+    allow_braced_clauses: bool,
+) -> Option<(usize, Group)> {
+    let is_comma =
+        |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == ',');
+    let mut i = 0;
+    while let Some(token) = tokens.get(i) {
+        if let Some(body) = unwrap_brace_group(token) {
+            return Some((i, body));
+        }
+        let TokenTree::Ident(id) = token else {
+            return None;
+        };
+        let kw = id.to_string();
+        match kw.as_str() {
+            "no_unwind" => {
+                i += 1;
+                if is_word(tokens.get(i), "when") {
+                    i = spec_expr_end(tokens, i + 1, ExprPart::FnClause)?;
+                }
+            }
+            "opens_invariants" => {
+                i += 1;
+                if is_word(tokens.get(i), "none") {
+                    i += 1;
+                } else if is_word(tokens.get(i), "any") {
+                    i += 1;
+                    if matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == '/') {
+                        i = spec_expr_end(tokens, i + 1, ExprPart::FnClause)?;
+                    }
+                } else {
+                    i = spec_expr_end(tokens, i, ExprPart::FnClause)?;
+                }
+                if is_comma(tokens.get(i)) {
+                    i += 1;
+                }
+            }
+            "requires" | "recommends" | "ensures" | "default_ensures" | "returns" | "decreases" => {
+                i += 1;
+                loop {
+                    if tokens.get(i).is_none_or(|t| {
+                        is_comma(Some(t))
+                            || is_semi(Some(t))
+                            || (is_fn_clause_token(t)
+                                && !is_word(Some(t), "requires")
+                                && !is_word(Some(t), "recommends"))
+                    }) {
+                        break;
+                    }
+                    if unwrap_brace_group(&tokens[i]).is_some() {
+                        if allow_braced_clauses && is_comma(tokens.get(i + 1)) {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i = spec_expr_end(tokens, i, ExprPart::FnClause)?;
+                    if is_comma(tokens.get(i)) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if kw == "decreases" && is_word(tokens.get(i), "when") {
+                    i = spec_expr_end(tokens, i + 1, ExprPart::FnClause)?;
+                }
+                if matches!(kw.as_str(), "decreases" | "recommends")
+                    && is_word(tokens.get(i), "via")
+                {
+                    i = spec_expr_end(tokens, i + 1, ExprPart::FnClause)?;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn consume_nested_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
+    if let Some(body) = try_parse_brace_group(input) {
+        return Ok(body);
+    }
+    if !is_verus_clause_peek(input) {
+        return Err(syn::Error::new(
+            input.span(),
+            "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
+        ));
+    }
+    let tokens: Vec<TokenTree> =
+        input.fork().parse::<TokenStream>().unwrap_or_default().into_iter().collect();
+    let Some((body_idx, body)) = nested_fn_body_index(&tokens, true) else {
+        return Err(syn::Error::new(
+            input.span(),
+            "`verin::verus!` encountered trailing tokens without a function body `{ ... }`",
+        ));
+    };
+    for _ in 0..=body_idx {
+        drop(input.parse::<TokenTree>());
+    }
+    Ok(body)
+}
+
+fn consume_ghost_remainder(
+    input: ParseStream<'_>,
+    allow_semi: bool,
+    nested: bool,
+) -> syn::Result<()> {
     if input.parse::<Token![->]>().is_ok() {
+        consume_optional_return_mode(input);
         consume_verus_spec_type(input)?;
     }
     drop(parse_verus_where_clause(input));
+    consume_optional_by_prover(input);
     if allow_semi && input.parse::<Token![;]>().is_ok() {
         return Ok(());
     }
-    if try_parse_brace_group(input).is_some() {
+    if !allow_semi && nested {
+        return consume_nested_clauses_and_body(input).map(|_| ());
+    }
+    if !allow_semi && try_parse_brace_group(input).is_some() {
         return Ok(());
     }
     if !is_verus_clause_peek(input) {
@@ -636,7 +791,7 @@ fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Res
                 "`verin::verus!` requires a `{ ... }` body on ghost functions before any `;` or subsequent item",
             ));
         }
-        if unwrap_brace_group(&tt).is_some() && !is_clause_continuation_peek(input) {
+        if !allow_semi && unwrap_brace_group(&tt).is_some() && !is_clause_continuation_peek(input) {
             return Ok(());
         }
         prev = Some(tt);
@@ -647,7 +802,10 @@ fn consume_ghost_remainder(input: ParseStream<'_>, allow_semi: bool) -> syn::Res
     ))
 }
 
-fn consume_clauses_and_body(input: ParseStream<'_>) -> syn::Result<Group> {
+fn consume_clauses_and_body(input: ParseStream<'_>, nested: bool) -> syn::Result<Group> {
+    if nested {
+        return consume_nested_clauses_and_body(input);
+    }
     if let Some(body) = try_parse_brace_group(input) {
         return Ok(body);
     }
@@ -732,6 +890,8 @@ fn is_rust_struct_lit_or_pat(proof_ident: &TokenTree, group: &Group) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BraceContext {
     NonBlock,
+    Match,
+    Pattern,
     Type,
     Block,
 }
@@ -804,15 +964,20 @@ fn can_start_statement(prev: Option<&TokenTree>) -> bool {
     match prev {
         None => true,
         Some(TokenTree::Punct(p)) => p.as_char() == ';',
-        Some(TokenTree::Group(g)) => {
-            matches!(g.delimiter(), Delimiter::Brace | Delimiter::Bracket)
-        }
+        Some(tt) if unwrap_brace_group(tt).is_some() => true,
+        Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Bracket,
         Some(TokenTree::Ident(_) | TokenTree::Literal(_)) => false,
     }
 }
 
 fn is_group(token: Option<&TokenTree>, delimiter: Delimiter) -> bool {
-    matches!(token, Some(TokenTree::Group(g)) if g.delimiter() == delimiter)
+    token.is_some_and(|tt| {
+        if delimiter == Delimiter::Brace {
+            unwrap_brace_group(tt).is_some()
+        } else {
+            matches!(tt, TokenTree::Group(g) if g.delimiter() == delimiter)
+        }
+    })
 }
 
 fn is_word(token: Option<&TokenTree>, word: &str) -> bool {
@@ -900,8 +1065,131 @@ fn assert_requires_end(words: &[TokenTree], start: usize) -> Option<usize> {
     Some(next.min(semi))
 }
 
-/// Length of a Verus ghost statement (`let ghost`, `let tracked`, `assert(...)`,
-/// `assert forall`, or `assume(...)`) at `tokens[i]`, or `None` to leave intact.
+fn is_match_arm_ghost_end(token: Option<&TokenTree>) -> bool {
+    token.is_none() || matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ',')
+}
+
+/// Returns `true` when `args` matches `reveal(path)`, `hide(path)`, or
+/// `reveal_with_fuel(path, fuel)`. Arbitrary expressions such as
+/// `hide(&mut a)` return `false` so ordinary Rust functions with those names
+/// stay intact.
+fn is_reveal_or_hide_args(name: &str, stream: TokenStream) -> bool {
+    let with_fuel = name == "reveal_with_fuel";
+    syn::parse::Parser::parse2(
+        |input: ParseStream<'_>| -> syn::Result<()> {
+            let path: syn::ExprPath = input.parse()?;
+            if path.qself.is_some() {
+                return Err(input.error("not a plain path"));
+            }
+            if with_fuel {
+                let _: Token![,] = input.parse()?;
+                let _fuel: syn::Expr = input.parse()?;
+            }
+            drop(input.parse::<Token![,]>());
+            if !input.is_empty() {
+                return Err(input.error("trailing tokens"));
+            }
+            Ok(())
+        },
+        stream,
+    )
+    .is_ok()
+}
+
+/// Length of an `assert(...)`, `assert forall ... by { ... }`, `assume(...)`,
+/// `reveal(...)`, `reveal_with_fuel(...)`, or `hide(...)` directive at
+/// `words[0]`. In match-arm position (`in_match_arm`), a trailing `,` is left
+/// unconsumed so the caller can substitute `{}`.
+fn ghost_directive_len(words: &[TokenTree], in_match_arm: bool) -> Option<usize> {
+    let at = |k: usize| words.get(k);
+    let assert = is_word(at(0), "assert");
+    let reveal_or_hide = match at(0) {
+        Some(TokenTree::Ident(id)) => {
+            let s = id.to_string();
+            matches!(s.as_str(), "reveal" | "reveal_with_fuel" | "hide").then_some(s)
+        }
+        _ => None,
+    };
+    let directive = assert || is_word(at(0), "assume") || reveal_or_hide.is_some();
+    let at_end = |tok: Option<&TokenTree>| {
+        if in_match_arm { is_match_arm_ghost_end(tok) } else { is_semi(tok) || tok.is_none() }
+    };
+    let len = if assert && is_word(at(1), "forall") {
+        assert_forall_len(words)?
+    } else if !directive {
+        return None;
+    } else {
+        let Some(TokenTree::Group(g)) = at(1) else {
+            return None;
+        };
+        if g.delimiter() != Delimiter::Parenthesis {
+            return None;
+        }
+        if let Some(name) = reveal_or_hide {
+            if !is_reveal_or_hide_args(&name, g.stream()) || !at_end(at(2)) {
+                return None;
+            }
+            2
+        } else if assert && is_word(at(2), "by") {
+            let prover = is_group(at(3), Delimiter::Parenthesis);
+            let mut end = if prover { 4 } else { 3 };
+            if is_word(at(end), "requires") {
+                end = assert_requires_end(words, end + 1)?;
+            }
+            if is_group(at(end), Delimiter::Brace) {
+                end + 1
+            } else if prover && at_end(at(end)) {
+                end
+            } else {
+                return None;
+            }
+        } else if at_end(at(2)) {
+            2
+        } else {
+            return None;
+        }
+    };
+    Some(if in_match_arm { len } else { len + usize::from(is_semi(at(len))) })
+}
+
+/// Consume one `broadcast use` path or braced group (`a::b`, `a::<T>::b`,
+/// `{ a, b }`, or `a::{ b, c }`).
+fn consume_broadcast_use_entry(input: ParseStream<'_>) -> syn::Result<()> {
+    drop(input.parse::<Token![::]>());
+    loop {
+        if try_parse_brace_group(input).is_some() {
+            return Ok(());
+        }
+        let _seg = input.call(syn::Ident::parse_any)?;
+        if peek_turbofish_angles(input) {
+            drop(input.parse::<Token![::]>());
+            consume_balanced_angles(input)?;
+        }
+        if input.parse::<Token![::]>().is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// Consume the body and trailing `;` of a `broadcast use ...;` item or statement.
+fn consume_broadcast_use(input: ParseStream<'_>) -> syn::Result<()> {
+    loop {
+        if input.peek(Token![;]) {
+            break;
+        }
+        consume_broadcast_use_entry(input)?;
+        if input.parse::<Token![,]>().is_err() {
+            break;
+        }
+    }
+    input.parse::<Token![;]>().map(|_| ()).map_err(|_| {
+        syn::Error::new(input.span(), "`verin::verus!` expected `;` at end of `broadcast use`")
+    })
+}
+
+/// Length of a Verus ghost statement (`let ghost`, `let tracked`, `broadcast use`,
+/// `assert(...)`, `assert forall`, `assume(...)`, `reveal(...)`,
+/// `reveal_with_fuel(...)`, or `hide(...)`) at `tokens[i]`, or `None` to leave intact.
 fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
     if ctx != BraceContext::Block
         || !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx)))
@@ -909,44 +1197,64 @@ fn ghost_statement_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Opt
         return None;
     }
     let words = &tokens[i..];
-    let at = |k: usize| words.get(k);
-    let assert = is_word(at(0), "assert");
-    let len = if is_word(at(0), "let") && (is_word(at(1), "ghost") || is_word(at(1), "tracked")) {
+    if is_word(words.first(), "let")
+        && (is_word(words.get(1), "ghost") || is_word(words.get(1), "tracked"))
+    {
         return ghost_let_len(words);
-    } else if assert && is_word(at(1), "forall") {
-        assert_forall_len(words)?
-    } else if !(assert || is_word(at(0), "assume")) || !is_group(at(1), Delimiter::Parenthesis) {
+    }
+    if is_word(words.first(), "broadcast") && is_word(words.get(1), "use") {
+        let semi = words.iter().position(|t| is_semi(Some(t)))?;
+        return prefix_end(&words[..=semi], 2, consume_broadcast_use);
+    }
+    ghost_directive_len(words, false)
+}
+
+/// Length of a match-arm Verus ghost directive (`pat => assert(...)`,
+/// `pat => assume(...)`, `pat => reveal(...)`, etc.) at `tokens[i]`.
+fn ghost_match_arm_len(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
+    if ctx == BraceContext::Type || !is_fat_arrow_before(tokens, i) {
         return None;
-    } else if assert && is_word(at(2), "by") {
-        let prover = is_group(at(3), Delimiter::Parenthesis);
-        let mut end = if prover { 4 } else { 3 };
-        if is_word(at(end), "requires") {
-            end = assert_requires_end(words, end + 1)?;
-        }
-        if is_group(at(end), Delimiter::Brace) {
-            end + 1
-        } else if prover && (is_semi(at(end)) || at(end).is_none()) {
-            end
-        } else {
-            return None;
-        }
-    } else if is_semi(at(2)) || at(2).is_none() {
-        2
-    } else {
-        return None;
+    }
+    ghost_directive_len(&tokens[i..], true)
+}
+
+fn is_verus_proof_expr(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> bool {
+    if ctx == BraceContext::Type {
+        return false;
+    }
+    let (TokenTree::Ident(id), Some(group)) =
+        (&tokens[i], tokens.get(i + 1).and_then(unwrap_brace_group))
+    else {
+        return false;
     };
-    Some(len + usize::from(is_semi(at(len))))
+    if id != "proof" || group.stream().is_empty() {
+        return false;
+    }
+    let prev2 = i.checked_sub(2).and_then(|idx| tokens.get(idx)).map(ToString::to_string);
+    let starts_expr = is_fat_arrow_before(tokens, i)
+        || match i.checked_sub(1).and_then(|idx| tokens.get(idx)) {
+            None => ctx == BraceContext::NonBlock,
+            Some(TokenTree::Punct(p)) if p.as_char() == '=' => {
+                !matches!(prev2.as_deref(), Some("=" | "<" | ">" | "!"))
+            }
+            Some(TokenTree::Punct(p)) if p.as_char() == ':' => prev2.as_deref() != Some(":"),
+            Some(TokenTree::Punct(p)) => matches!(p.as_char(), '|' | ','),
+            Some(TokenTree::Ident(kw)) => kw == "return" || kw == "break",
+            _ => false,
+        };
+    starts_expr && !is_rust_struct_lit_or_pat(&tokens[i], &group)
 }
 
 fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Option<usize> {
     if ctx != BraceContext::Block {
         return None;
     }
-    let (TokenTree::Ident(id), Some(TokenTree::Group(group))) = (&tokens[i], tokens.get(i + 1))
+    let (TokenTree::Ident(id), Some(group)) =
+        (&tokens[i], tokens.get(i + 1).and_then(unwrap_brace_group))
     else {
         return None;
     };
-    if id != "proof" || group.delimiter() != Delimiter::Brace {
+    if id != "proof" {
         return None;
     }
     if !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx))) {
@@ -954,7 +1262,7 @@ fn is_verus_proof_block(tokens: &[TokenTree], i: usize, ctx: BraceContext) -> Op
     }
     // At a statement boundary Verus treats `proof {}` as a proof statement,
     // so whatever follows starts a fresh expression rather than indexing it.
-    if !group.stream().is_empty() && is_rust_struct_lit_or_pat(&tokens[i], group) {
+    if !group.stream().is_empty() && is_rust_struct_lit_or_pat(&tokens[i], &group) {
         return None;
     }
     let has_semi = matches!(tokens.get(i + 2), Some(TokenTree::Punct(p)) if p.as_char() == ';');
@@ -999,7 +1307,20 @@ fn starts_statement(tokens: &[TokenTree]) -> bool {
         || syn::parse2::<syn::Expr>(suffix).is_ok()
 }
 
-// Return the token index immediately after the prefix matched by `parser`.
+fn flat_none_len(tokens: &[TokenTree]) -> usize {
+    tokens
+        .iter()
+        .map(|token| match token {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
+                flat_none_len(&g.stream().into_iter().collect::<Vec<_>>())
+            }
+            _ => 1,
+        })
+        .sum()
+}
+
+// Return the token index immediately after the prefix matched by `parser`,
+// rejecting underflow, non-progress, or partial consumption of a `None` group.
 fn prefix_end<T>(
     tokens: &[TokenTree],
     start: usize,
@@ -1007,9 +1328,11 @@ fn prefix_end<T>(
 ) -> Option<usize> {
     let parse = |input: ParseStream<'_>| {
         parser(input)?;
-        Ok(tokens.len() - input.parse::<TokenStream>().unwrap_or_default().into_iter().count())
+        Ok(input.parse::<TokenStream>().unwrap_or_default().into_iter().collect::<Vec<_>>())
     };
-    syn::parse::Parser::parse2(parse, tokens[start..].iter().cloned().collect()).ok()
+    let rem = syn::parse::Parser::parse2(parse, tokens[start..].iter().cloned().collect()).ok()?;
+    let end = tokens.len().checked_sub(rem.len()).filter(|&end| end > start)?;
+    (flat_none_len(&rem) == flat_none_len(&tokens[end..])).then_some(end)
 }
 
 // Match a Rust or Verus binary/spec operator starting at `tokens[0]`, returning
@@ -1028,8 +1351,11 @@ fn clause_operator_len(tokens: &[TokenTree]) -> usize {
             2
         }
         [TokenTree::Punct(first), ..] => {
-            // In `i < <T>::MAX`, the first `<` is not joint so `<<` must not match.
-            let joint = first.spacing() == Spacing::Joint;
+            // Multi-char operators that collide with spaced unary/closure tokens
+            // (`i < <T>::MAX`, `a & &mut b`, `|| |x| x`, `& & &mut x`) require `Spacing::Joint`.
+            let joint0 = first.spacing() == Spacing::Joint;
+            let joint1 =
+                matches!(tokens.get(1), Some(TokenTree::Punct(p)) if p.spacing() == Spacing::Joint);
             let mut punct = String::new();
             for token in tokens.iter().take(4) {
                 let TokenTree::Punct(p) = token else { break };
@@ -1037,10 +1363,20 @@ fn clause_operator_len(tokens: &[TokenTree]) -> usize {
             }
             [
                 "<==>", "=~~=", "!~~=", "==>", "<==", "=~=", "!~=", "===", "!==", "&&&", "|||",
-                "->", ":+", "<=", ">=", "==", "!=", "<<", ">>", "<", ">",
+                "<<=", ">>=", "->", ":+", "<=", ">=", "==", "!=", "<<", ">>", "&&", "||", "+=",
+                "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<", ">", "+", "-", "*", "/", "%", "&",
+                "|", "^",
             ]
             .iter()
-            .find(|op| punct.starts_with(**op) && (joint || **op != "<<"))
+            .find(|op| {
+                punct.starts_with(**op)
+                    && match **op {
+                        "&&&" | "|||" | "<<=" | ">>=" => joint0 && joint1,
+                        "&&" | "||" | "<<" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|="
+                        | "^=" => joint0,
+                        _ => true,
+                    }
+            })
             .map_or(0, |op| op.len())
         }
         _ => 0,
@@ -1055,10 +1391,12 @@ fn clause_expr_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
 fn ends_in_path(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Path(_) => true,
-        syn::Expr::Binary(binary) => ends_in_path(&binary.right),
         syn::Expr::Reference(reference) => ends_in_path(&reference.expr),
+        syn::Expr::RawAddr(raw) => ends_in_path(&raw.expr),
         syn::Expr::Unary(unary) => ends_in_path(&unary.expr),
         syn::Expr::Closure(closure) => ends_in_path(&closure.body),
+        syn::Expr::Range(range) => range.end.as_deref().is_some_and(ends_in_path),
+        syn::Expr::Group(group) => matches!(*group.expr, syn::Expr::Path(_)),
         _ => false,
     }
 }
@@ -1087,6 +1425,8 @@ fn holds_fields(group: &Group) -> bool {
 enum ExprPart {
     /// Loop specification clause where a brace after a path opens the loop body.
     LoopClause,
+    /// Nested function specification clause (`requires`, `ensures`, `decreases`, etc.).
+    FnClause,
     /// `assert(...) by (...) requires` condition where a brace opens the proof block.
     Condition,
     /// Complete ghost statement value where a brace after a path is a struct literal.
@@ -1102,7 +1442,12 @@ fn is_index(group: &Group) -> bool {
 
 /// Prefix that may only appear before an operand (attribute, quantifier binders,
 /// or `proof_fn` closure marker), returning the next index and placeholder tokens.
-fn operand_prefix(tokens: &[TokenTree], i: usize) -> Option<(usize, TokenStream)> {
+fn operand_prefix(
+    tokens: &[TokenTree],
+    i: usize,
+    in_closure_params: bool,
+    operand_empty: bool,
+) -> Option<(usize, TokenStream)> {
     let is_punct =
         |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
     if is_punct(i, '#') {
@@ -1110,8 +1455,23 @@ fn operand_prefix(tokens: &[TokenTree], i: usize) -> Option<(usize, TokenStream)
         let complete = matches!(tokens.get(group), Some(TokenTree::Group(_)));
         return Some((if complete { group + 1 } else { tokens.len() }, TokenStream::new()));
     }
+    if in_closure_params {
+        return None;
+    }
     let TokenTree::Ident(id) = &tokens[i] else { return None };
-    if !is_punct(i + 1, '|') || is_punct(i - 1, '.') {
+    let is_pair = |a, b| i >= 2 && is_punct(i - 2, a) && is_punct(i - 1, b);
+    let is_field = is_punct(i - 1, '.') && !is_pair('.', '.');
+    if is_field || is_pair(':', ':') || is_pair('-', '>') {
+        return None;
+    }
+    if id == "proof" && tokens.get(i + 1).and_then(unwrap_brace_group).is_some() {
+        return Some((i + 1, TokenStream::new()));
+    }
+    let proof_fn_placeholder = || if operand_empty { quote!(move) } else { TokenStream::new() };
+    if id == "proof_fn" && is_group(tokens.get(i + 1), Delimiter::Bracket) && is_punct(i + 2, '|') {
+        return Some((i + 2, proof_fn_placeholder()));
+    }
+    if !is_punct(i + 1, '|') {
         return None;
     }
     match id.to_string().as_str() {
@@ -1119,29 +1479,336 @@ fn operand_prefix(tokens: &[TokenTree], i: usize) -> Option<(usize, TokenStream)
             let close = (i + 2..tokens.len()).find(|k| is_punct(*k, '|'));
             Some((close.map_or(tokens.len(), |close| close + 1), quote!(||)))
         }
-        "proof_fn" => Some((i + 1, TokenStream::new())),
+        "proof_fn" => Some((i + 1, proof_fn_placeholder())),
         _ => None,
     }
+}
+
+fn is_spec_expr_terminator(token: &TokenTree, part: ExprPart) -> bool {
+    unwrap_brace_group(token).is_some()
+        || match part {
+            ExprPart::FnClause => is_fn_clause_token(token),
+            _ => is_loop_clause_token(token) || is_word(Some(token), "opens_invariants"),
+        }
+        || matches!(
+            token,
+            TokenTree::Punct(p)
+                if p.as_char() == ',' || (part == ExprPart::FnClause && p.as_char() == ';')
+        )
+}
+
+/// Return the type start index and plain-Rust placeholder when `tokens[i]`
+/// introduces a Verus specification type (`as T`, closure param `: T`, or
+/// closure return `-> T`).
+fn spec_type_introducer(
+    tokens: &[TokenTree],
+    i: usize,
+    operand_non_empty: bool,
+) -> Option<(usize, TokenStream)> {
+    let is_punct =
+        |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    match &tokens[i] {
+        TokenTree::Ident(id) if id == "as" => Some((i + 1, quote!(as u8))),
+        TokenTree::Punct(p)
+            if operand_non_empty
+                && p.as_char() == ':'
+                && !is_punct(i - 1, ':')
+                && !is_punct(i + 1, ':')
+                && !is_punct(i - 2, '\'') =>
+        {
+            Some((i + 1, quote!(: u8)))
+        }
+        TokenTree::Punct(p)
+            if operand_non_empty
+                && p.as_char() == '-'
+                && p.spacing() == Spacing::Joint
+                && is_punct(i + 1, '>') =>
+        {
+            Some((i + 2 + usize::from(is_word(tokens.get(i + 2), "tracked")), quote!(-> u8)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `operand` just finished an optional-tail prefix (`..`, `return`,
+/// `break`, or `break 'label`), returning whether a following `{ ... }` block
+/// continues the expression (matching `verus_syn`'s `ExprReturn::parse`,
+/// `expr_break`, and `parse_range_end`). Inspecting `operand` rather than raw
+/// source tokens ensures a `.` inside a consumed `matches 1..` pattern is never
+/// mistaken for an open range expression.
+fn optional_expr_tail_allow_brace(operand: &TokenStream, allow_struct: bool) -> Option<bool> {
+    let tokens: Vec<TokenTree> = operand.clone().into_iter().collect();
+    let last = tokens.last()?;
+    if is_word(Some(last), "return") {
+        Some(true)
+    } else if matches!(last, TokenTree::Punct(p) if p.as_char() == '.')
+        || is_word(Some(last), "break")
+        || (tokens.len() >= 3
+            && is_word(tokens.get(tokens.len() - 3), "break")
+            && tokens[tokens.len() - 2].to_string() == "'")
+    {
+        Some(allow_struct)
+    } else {
+        None
+    }
+}
+
+/// Whether `tokens[i]` starts an optional trailing expression after `..`,
+/// `return`, or `break ['label]` (matching `verus_syn`'s `Expr::peek` and
+/// `parse_range_end`).
+fn continues_expr_tail(tokens: &[TokenTree], i: usize, allow_brace: bool) -> bool {
+    let next_punct = match tokens.get(i + 1) {
+        Some(TokenTree::Punct(p)) => Some(p.as_char()),
+        _ => None,
+    };
+    match &tokens[i] {
+        TokenTree::Ident(id) => id != "as",
+        TokenTree::Literal(_) => true,
+        TokenTree::Group(_) => unwrap_brace_group(&tokens[i]).is_none() || allow_brace,
+        TokenTree::Punct(p) => match p.as_char() {
+            '#' => true,
+            '-' => !matches!(next_punct, Some('=' | '>')),
+            '&' | '*' | '|' => next_punct != Some('='),
+            '<' => {
+                next_punct != Some('=')
+                    && !(next_punct == Some('<')
+                        && tokens.get(i + 2).is_some_and(|t| t.to_string() == "="))
+            }
+            '\'' => !is_word(Some(&tokens[i - 1]), "break"),
+            ':' => next_punct == Some(':'),
+            '!' => !matches!(next_punct, Some('=' | '~')),
+            '.' => next_punct == Some('.'),
+            _ => false,
+        },
+    }
+}
+
+/// Position relative to an unparenthesized closure header while scanning a
+/// specification expression in [`spec_expr_end`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClosureState {
+    None,
+    ZeroArgBar,
+    Params,
+    AfterHeader,
+    AfterRet,
+}
+
+fn next_bar_closure_state(
+    state: ClosureState,
+    tokens: &[TokenTree],
+    i: usize,
+    p: &Punct,
+) -> ClosureState {
+    let next_bar = matches!(tokens.get(i + 1), Some(TokenTree::Punct(q)) if q.as_char() == '|');
+    if matches!(state, ClosureState::Params | ClosureState::ZeroArgBar) {
+        ClosureState::AfterHeader
+    } else if p.spacing() == Spacing::Joint && next_bar {
+        ClosureState::ZeroArgBar
+    } else {
+        ClosureState::Params
+    }
+}
+
+fn is_closure_contract_start(state: ClosureState, token: &TokenTree) -> bool {
+    matches!(state, ClosureState::AfterHeader | ClosureState::AfterRet)
+        && (is_word(Some(token), "requires")
+            || is_word(Some(token), "ensures")
+            || (state == ClosureState::AfterRet && is_word(Some(token), "opens_invariants")))
+}
+
+fn is_ident_token(token: Option<&TokenTree>) -> bool {
+    match token {
+        Some(TokenTree::Ident(_)) => true,
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::None => {
+            syn::parse2::<syn::Ident>(g.stream()).is_ok()
+        }
+        _ => false,
+    }
+}
+
+fn matches_or_fragment_end(tokens: &[TokenTree], next: usize) -> Option<usize> {
+    let mut changed = false;
+    let normalized: Vec<TokenTree> = tokens[next..]
+        .iter()
+        .map(|token| match token {
+            TokenTree::Group(g)
+                if g.delimiter() == Delimiter::None
+                    && matches!(
+                        syn::parse::Parser::parse2(
+                            syn::Pat::parse_multi_with_leading_vert,
+                            g.stream(),
+                        ),
+                        Ok(syn::Pat::Or(_))
+                    ) =>
+            {
+                changed = true;
+                TokenTree::Group(Group::new(Delimiter::Parenthesis, g.stream()))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    changed
+        .then(|| prefix_end(&normalized, 0, syn::Pat::parse_single))
+        .flatten()
+        .map(|len| next + len)
+}
+
+fn advance_clause_operator(
+    tokens: &[TokenTree],
+    i: usize,
+    op: usize,
+    operand: &mut TokenStream,
+) -> Option<usize> {
+    let next = i + op;
+    // Model Verus `e->field` projection as a field access so a following brace
+    // is never misread as a struct literal when `allow_struct` is active.
+    *operand = if matches!(&tokens[i], TokenTree::Punct(p) if p.as_char() == '-')
+        && op == 2
+        && tokens[i + 1].to_string() == ">"
+    {
+        quote!(x.)
+    } else {
+        TokenStream::new()
+    };
+    let end = match &tokens[next - 1] {
+        TokenTree::Ident(id) if id == "matches" => prefix_end(tokens, next, syn::Pat::parse_single)
+            .or_else(|| matches_or_fragment_end(tokens, next))?,
+        TokenTree::Ident(id) if id == "is" || id == "isnt" => {
+            is_ident_token(tokens.get(next)).then_some(next + 1)?
+        }
+        _ => return Some(next),
+    };
+    if is_group(tokens.get(end), Delimiter::Parenthesis)
+        || is_group(tokens.get(end), Delimiter::Bracket)
+    {
+        return None;
+    }
+    operand.extend(quote!(()));
+    Some(end)
+}
+
+fn push_spec_expr_token(
+    tokens: &[TokenTree],
+    i: usize,
+    part: ExprPart,
+    operand: &mut TokenStream,
+    closure: &mut ClosureState,
+) -> Option<usize> {
+    let token = &tokens[i];
+    match token {
+        // A `<` outside binary operator position opens qualified, turbofish, or `for<'a>` angles.
+        TokenTree::Punct(p) if p.as_char() == '<' => {
+            let end = prefix_end(tokens, i, consume_balanced_angles)?;
+            let placeholder =
+                if is_word(tokens.get(i - 1), "for") { quote!(<'a>) } else { quote!(<()>) };
+            operand.extend(placeholder);
+            return Some(end);
+        }
+        // Track unparenthesized closure headers `|...|` and `||`.
+        TokenTree::Punct(p) if p.as_char() == '|' => {
+            *closure = next_bar_closure_state(*closure, tokens, i, p);
+            operand.extend([skeletonize_token(token)]);
+        }
+        // Substitute reserved keyword `final` (`final(x)`) with a plain identifier for `syn`.
+        TokenTree::Ident(id) if id == "final" => operand.extend(quote!(last)),
+        // Strip `tracked` parameter mode inside `proof_fn |tracked pat: T| ...` closures.
+        TokenTree::Ident(id)
+            if id == "tracked"
+                && *closure == ClosureState::Params
+                && matches!(&tokens[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '|' | ','))
+                && !matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if matches!(p.as_char(), ':' | ',' | '|')) =>
+            {}
+        // Consume `let <pat>` patterns (`if let a @ Some(_) = opt`, or-patterns)
+        // so `@` and `|` inside patterns are never rewritten as view/closure tokens.
+        TokenTree::Ident(id) if id == "let" => {
+            let end = prefix_end(tokens, i + 1, syn::Pat::parse_multi_with_leading_vert)?;
+            operand.extend(quote!(let _));
+            return Some(end);
+        }
+        // `if` / `match` / `while` / `loop` / `for` conditions and loop clauses may contain Verus syntax.
+        TokenTree::Ident(id) if id == "if" || id == "match" || id == "while" => {
+            let mut end = clause_expr_end(tokens, i + 1)?;
+            if id == "while" && tokens.get(end).is_some_and(is_loop_clause_token) {
+                end = find_loop_body_brace(tokens, end, BraceContext::NonBlock)?.0;
+            }
+            operand.extend(quote!(#id true));
+            return Some(end);
+        }
+        TokenTree::Ident(id)
+            if id == "loop" && tokens.get(i + 1).is_some_and(is_loop_clause_token) =>
+        {
+            operand.extend(quote!(loop));
+            return Some(find_loop_body_brace(tokens, i + 1, BraceContext::NonBlock)?.0);
+        }
+        TokenTree::Ident(id)
+            if id == "for"
+                && !matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '<') =>
+        {
+            let (_, mut end) = for_header(tokens, i, BraceContext::NonBlock)?;
+            if tokens.get(end).is_some_and(is_loop_clause_token) {
+                end = find_loop_body_brace(tokens, end, BraceContext::NonBlock)?.0;
+            }
+            operand.extend(quote!(for _ in x));
+            return Some(end);
+        }
+        // Replace parenthesized/bracketed groups with plain Rust placeholders.
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
+            operand.extend(quote!(()));
+        }
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
+            // After a complete operand, a bracket group must be a single index expression.
+            if !matches!(part, ExprPart::LoopClause | ExprPart::FnClause)
+                && expr_remainder(operand.clone()) == Some(0)
+                && !is_index(g)
+            {
+                return None;
+            }
+            operand.extend(quote!([u8]));
+        }
+        // Model Verus postfix `@` view as postfix `?` for expression-end detection.
+        TokenTree::Punct(p) if p.as_char() == '@' && *closure != ClosureState::Params => {
+            operand.extend(quote!(?));
+        }
+        _ => operand.extend([skeletonize_token(token)]),
+    }
+    Some(i + 1)
 }
 
 fn spec_expr_end(tokens: &[TokenTree], start: usize, part: ExprPart) -> Option<usize> {
     let mut i = start;
     let mut operand = TokenStream::new();
+    let mut closure = ClosureState::None;
+    let mut allow_struct = part == ExprPart::Value;
     while let Some(token) = tokens.get(i) {
-        if let Some((end, seen)) = operand_prefix(tokens, i) {
-            if expr_remainder(operand.clone()) == Some(0) {
-                return None;
-            }
-            operand.extend(seen);
-            i = end;
-            continue;
-        }
-        if part == ExprPart::Value
+        if allow_struct
             && unwrap_brace_group(token).is_some_and(|group| holds_fields(&group))
             && syn::parse2(operand.clone()).is_ok_and(|operand| ends_in_path(&operand))
         {
             operand.extend(quote!(()));
             i += 1;
+            continue;
+        }
+        if let Some(allow_brace) = optional_expr_tail_allow_brace(&operand, allow_struct)
+            && expr_remainder(operand.clone()) == Some(0)
+            && continues_expr_tail(tokens, i, allow_brace)
+        {
+            allow_struct |= !matches!(&tokens[i - 1], TokenTree::Punct(_));
+            operand = TokenStream::new();
+            closure = ClosureState::None;
+            continue;
+        }
+        if let Some((end, seen)) =
+            operand_prefix(tokens, i, closure == ClosureState::Params, operand.is_empty())
+        {
+            if expr_remainder(operand.clone()) == Some(0) {
+                return None;
+            }
+            operand.extend(seen);
+            if closure != ClosureState::Params {
+                closure = ClosureState::None;
+            }
+            i = end;
             continue;
         }
         let op = clause_operator_len(&tokens[i..]);
@@ -1150,75 +1817,35 @@ fn spec_expr_end(tokens: &[TokenTree], start: usize, part: ExprPart) -> Option<u
                 i += op;
                 continue;
             }
-        } else if (op > 0
-            || unwrap_brace_group(token).is_some()
-            || is_loop_clause_token(token)
-            || is_word(Some(token), "opens_invariants")
-            || matches!(token, TokenTree::Punct(p) if p.as_char() == ','))
+        } else if (op > 0 || is_spec_expr_terminator(token, part))
             && expr_remainder(operand.clone()) == Some(0)
         {
             if op == 0 {
                 return Some(i);
             }
-            i += op;
-            operand = TokenStream::new();
-            i = match &tokens[i - 1] {
-                TokenTree::Ident(id) if id == "matches" => {
-                    prefix_end(tokens, i, syn::Pat::parse_single)?
-                }
-                TokenTree::Ident(id) if id == "is" || id == "isnt" => {
-                    prefix_end(tokens, i, <syn::Ident as syn::parse::Parse>::parse)?
-                }
-                _ => continue,
-            };
-            if is_group(tokens.get(i), Delimiter::Parenthesis)
-                || is_group(tokens.get(i), Delimiter::Bracket)
-            {
-                return None;
-            }
-            operand.extend(quote!(()));
+            i = advance_clause_operator(tokens, i, op, &mut operand)?;
+            closure = ClosureState::None;
             continue;
         }
-        match token {
-            // Consume full Verus spec types after `as` (including generic args and `spec_fn`).
-            TokenTree::Ident(id) if id == "as" => {
-                i = prefix_end(tokens, i + 1, consume_verus_spec_type)?;
-                operand.extend(quote!(as u8));
-                continue;
+        if let Some((type_start, placeholder)) =
+            spec_type_introducer(tokens, i, !operand.is_empty())
+        {
+            if closure == ClosureState::AfterHeader {
+                closure = ClosureState::AfterRet;
             }
-            // A `<` outside binary operator position opens qualified or turbofish angles.
-            TokenTree::Punct(p) if p.as_char() == '<' => {
-                i = prefix_end(tokens, i, consume_balanced_angles)?;
-                operand.extend(quote!(<()>));
-                continue;
-            }
-            // Substitute reserved keyword `final` (`final(x)`) with a plain identifier for `syn`.
-            TokenTree::Ident(id) if id == "final" => operand.extend(quote!(last)),
-            // `if` / `match` conditions may themselves contain Verus operators.
-            TokenTree::Ident(id) if id == "if" || id == "match" => {
-                i = clause_expr_end(tokens, i + 1)?;
-                operand.extend(quote!(#id true));
-                continue;
-            }
-            // Replace parenthesized/bracketed groups with plain Rust placeholders.
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
-                operand.extend(quote!(()));
-            }
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
-                // After a complete operand, a bracket group must be a single index expression.
-                if part != ExprPart::LoopClause
-                    && expr_remainder(operand.clone()) == Some(0)
-                    && !is_index(g)
-                {
-                    return None;
-                }
-                operand.extend(quote!([0]));
-            }
-            // Model Verus postfix `@` view as postfix `?` for expression-end detection.
-            TokenTree::Punct(p) if p.as_char() == '@' => operand.extend(quote!(?)),
-            _ => operand.extend([skeletonize_token(token)]),
+            i = prefix_end(tokens, type_start, consume_verus_spec_type)?;
+            operand.extend(placeholder);
+            continue;
         }
-        i += 1;
+        if is_closure_contract_start(closure, token) {
+            i += nested_fn_body_index(&tokens[i..], false)?.0;
+            closure = ClosureState::None;
+            continue;
+        }
+        if matches!(closure, ClosureState::AfterHeader | ClosureState::AfterRet) {
+            closure = ClosureState::None;
+        }
+        i = push_spec_expr_token(tokens, i, part, &mut operand, &mut closure)?;
     }
     None
 }
@@ -1412,10 +2039,17 @@ fn rewrite_loop(
 /// statement that does not require a trailing semicolon (e.g. `if`, `match`,
 /// item, or macro block), so the following token starts a new statement.
 fn ends_block_statement(tokens: &[TokenTree]) -> bool {
-    tokens.last().is_some_and(|last| unwrap_brace_group(last).is_some())
-        && syn::parse::Parser::parse2(
-            syn::Block::parse_within,
-            tokens.iter().map(skeletonize_token).collect(),
+    tokens.last().is_some_and(|last| unwrap_brace_group(last).is_some()) && {
+        let start = (0..tokens.len())
+            .rev()
+            .find(|&k| is_semi(Some(&tokens[k])) || is_fat_arrow_before(tokens, k + 1))
+            .map_or(0, |sep| sep + 1);
+        syn::parse::Parser::parse2(
+            |input: ParseStream<'_>| {
+                drop(input.call(syn::Attribute::parse_inner));
+                syn::Block::parse_within(input)
+            },
+            tokens[start..].iter().map(skeletonize_token).collect(),
         )
         .is_ok_and(|statements| {
             matches!(
@@ -1436,6 +2070,265 @@ fn ends_block_statement(tokens: &[TokenTree]) -> bool {
                 )
             )
         })
+    }
+}
+
+fn is_angle_arrow(out: &[TokenTree], k: usize) -> bool {
+    matches!(out.get(k.wrapping_sub(1)), Some(t) if matches!(t.to_string().as_str(), "=" | "-"))
+}
+
+fn matching_angle_open(out: &[TokenTree]) -> Option<usize> {
+    let mut depth = 0usize;
+    for k in (0..out.len()).rev() {
+        match &out[k] {
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                if !is_angle_arrow(out, k) {
+                    depth += 1;
+                } else if depth == 0 {
+                    return None;
+                }
+            }
+            TokenTree::Punct(p) if p.as_char() == '<' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            TokenTree::Punct(p) if matches!(p.as_char(), ';' | '|') => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `out` (ending in `>`) ends with a turbofish (`f::<T>`), cast
+/// (`x as Id<bool>`), or type annotation (`v: Vec<u8>`) rather than a
+/// comparison or arrow.
+fn ends_angle_operand(out: &[TokenTree]) -> bool {
+    let Some(lt) = matching_angle_open(out) else {
+        return false;
+    };
+    if lt >= 2 && out[lt - 1].to_string() == ":" && out[lt - 2].to_string() == ":" {
+        return true;
+    }
+    let mut depth = 0usize;
+    for k in (1..lt).rev() {
+        match &out[k] {
+            TokenTree::Punct(p) if p.as_char() == '>' && !is_angle_arrow(out, k) => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '<' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            TokenTree::Punct(p) if matches!(p.as_char(), ';' | ',' | '|' | '=') => return false,
+            TokenTree::Ident(id) if id == "as" => {
+                return syn::parse2::<syn::Type>(out[k + 1..].iter().cloned().collect()).is_ok();
+            }
+            TokenTree::Punct(p)
+                if p.as_char() == ':'
+                    && out[k - 1].to_string() != ":"
+                    && out[k + 1].to_string() != ":" =>
+            {
+                return syn::parse2::<syn::Type>(out[k + 1..].iter().cloned().collect()).is_ok();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `out[k]` (`for`) belongs to an `impl ... for ...` header rather
+/// than a `for`-loop pattern.
+fn is_impl_for(out: &[TokenTree], k: usize) -> bool {
+    let mut depth = 0usize;
+    for j in (0..k).rev() {
+        match &out[j] {
+            TokenTree::Punct(p) if p.as_char() == '>' && !is_angle_arrow(out, j) => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '<' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            TokenTree::Ident(id) if id == "impl" => return true,
+            TokenTree::Punct(p)
+                if matches!(p.as_char(), ';' | '|') || is_fat_arrow_before(out, j + 1) =>
+            {
+                return false;
+            }
+            t if unwrap_brace_group(t).is_some() => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `out[k]` (`,`) ends a `match` arm: the tokens since `=>` parse as a
+/// complete expression, so the comma is not inside a generic argument list.
+fn ends_arm_at_comma(out: &[TokenTree], k: usize) -> bool {
+    let start = (0..k).rev().find(|&j| is_fat_arrow_before(out, j + 1)).map_or(0, |j| j + 1);
+    syn::parse2::<syn::Expr>(out[start..k].iter().map(skeletonize_token).collect()).is_ok()
+}
+
+/// Whether the block `out[k]` ends a `match` arm rather than continuing via a
+/// postfix `.` or `?` or forming a brace macro call (`m! { ... } + ...`).
+fn ends_block_arm(out: &[TokenTree], k: usize) -> bool {
+    if unwrap_brace_group(&out[k]).is_none() {
+        return false;
+    }
+    let is = |j: usize, s: &str| out.get(j).map(ToString::to_string).as_deref() == Some(s);
+    let continues = is(k + 1, "?") || (is(k + 1, ".") && !is(k + 2, "."));
+    let is_macro = is(k.wrapping_sub(1), "!");
+    !continues && !is_macro && ends_block_statement(&out[..=k])
+}
+
+/// Incremental bar scanner across `out` so each token is inspected at most
+/// once per block/group, tracking whether a following `|` closes an open
+/// closure header, finishes a binary `||` operator, or separates alternatives
+/// in a `let`, `for`, or `match` arm pattern.
+#[derive(Default, PartialEq, Eq)]
+enum BarPhase {
+    #[default]
+    Idle,
+    AfterClosedBar,
+    OpenClosure,
+    HalfOr,
+    InPattern,
+}
+
+struct BarState {
+    scanned: usize,
+    phase: BarPhase,
+}
+
+impl BarState {
+    fn new(ctx: BraceContext) -> Self {
+        Self {
+            scanned: 0,
+            phase: if ctx == BraceContext::Match { BarPhase::InPattern } else { BarPhase::Idle },
+        }
+    }
+
+    fn advance(&mut self, out: &[TokenTree], ctx: BraceContext) {
+        for k in self.scanned..out.len() {
+            if is_semi(Some(&out[k]))
+                || is_fat_arrow_before(out, k + 1)
+                || is_word(Some(&out[k]), "if")
+                || is_word(Some(&out[k]), "else")
+            {
+                self.phase = BarPhase::Idle;
+                continue;
+            }
+            if self.phase == BarPhase::InPattern {
+                let ends_pat = is_word(Some(&out[k]), "in")
+                    || (out[k].to_string() == ":"
+                        && out.get(k.wrapping_sub(1)).map(ToString::to_string).as_deref()
+                            != Some(":")
+                        && out.get(k + 1).map(ToString::to_string).as_deref() != Some(":"))
+                    || (out[k].to_string() == "="
+                        && !out.get(k.wrapping_sub(1)).is_some_and(|t| {
+                            matches!(
+                                t,
+                                TokenTree::Punct(p)
+                                    if p.as_char() == '.' && p.spacing() == Spacing::Joint
+                            )
+                        }));
+                if ends_pat {
+                    self.phase = BarPhase::Idle;
+                }
+                continue;
+            }
+            if self.phase != BarPhase::OpenClosure {
+                if ctx == BraceContext::Match
+                    && ((out[k].to_string() == "," && ends_arm_at_comma(out, k))
+                        || ends_block_arm(out, k))
+                {
+                    self.phase = BarPhase::InPattern;
+                    continue;
+                }
+                if is_word(Some(&out[k]), "let") {
+                    self.phase = BarPhase::InPattern;
+                    continue;
+                }
+                if is_word(Some(&out[k]), "for") {
+                    let non_pattern = is_impl_for(out, k)
+                        || (out.get(k + 1).map(ToString::to_string).as_deref() == Some("<")
+                            && prefix_end(
+                                out,
+                                k,
+                                <syn::BoundLifetimes as syn::parse::Parse>::parse,
+                            )
+                            .is_some());
+                    self.phase = if non_pattern { BarPhase::Idle } else { BarPhase::InPattern };
+                    continue;
+                }
+            }
+            let bar = match &out[k] {
+                TokenTree::Punct(p) if p.as_char() == '|' => Some(p),
+                _ => None,
+            };
+            let Some(p) = bar else {
+                if self.phase != BarPhase::OpenClosure {
+                    self.phase = BarPhase::Idle;
+                }
+                continue;
+            };
+            self.phase = match self.phase {
+                BarPhase::OpenClosure | BarPhase::HalfOr => BarPhase::AfterClosedBar,
+                BarPhase::Idle if is_non_bar_operand(&out[..k], ctx) => {
+                    if p.spacing() == Spacing::Joint {
+                        BarPhase::HalfOr
+                    } else {
+                        BarPhase::AfterClosedBar
+                    }
+                }
+                _ => BarPhase::OpenClosure,
+            };
+        }
+        self.scanned = out.len();
+    }
+
+    fn blocks_closure(&mut self, out: &[TokenTree], ctx: BraceContext) -> bool {
+        self.advance(out, ctx);
+        matches!(self.phase, BarPhase::OpenClosure | BarPhase::HalfOr | BarPhase::InPattern)
+    }
+}
+
+fn is_non_bar_operand(out: &[TokenTree], ctx: BraceContext) -> bool {
+    let is_operand = match out.last() {
+        None => false,
+        Some(TokenTree::Punct(p)) => match p.as_char() {
+            '>' => ends_angle_operand(out),
+            '!' => out.last_chunk::<3>().is_some_and(|[a, b, _]| format!("{a}{b}") == "->"),
+            c => c == '?',
+        },
+        Some(TokenTree::Ident(id)) => {
+            let is_break_label = out.len() >= 3
+                && is_word(out.get(out.len() - 3), "break")
+                && out[out.len() - 2].to_string() == "'";
+            !is_break_label
+                && !matches!(
+                    id.to_string().as_str(),
+                    "move"
+                        | "return"
+                        | "break"
+                        | "async"
+                        | "static"
+                        | "const"
+                        | "mut"
+                        | "match"
+                        | "if"
+                        | "while"
+                        | "in"
+                )
+        }
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket => {
+            let is_attr = (out.len() >= 2 && out[out.len() - 2].to_string() == "#")
+                || (out.len() >= 3
+                    && out[out.len() - 2].to_string() == "!"
+                    && out[out.len() - 3].to_string() == "#");
+            !is_attr
+        }
+        Some(_) => true,
+    };
+    is_operand && !(ctx == BraceContext::Block && ends_block_statement(out))
+}
+
+fn is_operand_before_bar(out: &[TokenTree], ctx: BraceContext, bar_state: &mut BarState) -> bool {
+    bar_state.blocks_closure(out, ctx) || is_non_bar_operand(out, ctx)
 }
 
 /// Strips a Verus closure contract (`|x: u8| -> (y: u8) requires ..., { .. }`)
@@ -1446,28 +2339,14 @@ fn rewrite_closure(
     i: usize,
     ctx: BraceContext,
     out: &mut Vec<TokenTree>,
+    bar_state: &mut BarState,
 ) -> Option<usize> {
     let is_punct =
         |k: usize, c| matches!(tokens.get(k), Some(TokenTree::Punct(p)) if p.as_char() == c);
     let is_clause = |k: usize| {
         ["requires", "ensures", "opens_invariants"].iter().any(|word| is_word(tokens.get(k), word))
     };
-    let is_operand = match out.last() {
-        None => false,
-        Some(TokenTree::Punct(p)) => match p.as_char() {
-            '>' => !is_fat_arrow_before(out, out.len()),
-            '|' => p.spacing() == Spacing::Joint,
-            c => c == '?',
-        },
-        Some(TokenTree::Ident(id)) => !matches!(
-            id.to_string().as_str(),
-            "move" | "return" | "break" | "async" | "static" | "const"
-        ),
-        Some(_) => true,
-    };
-    if !is_punct(i, '|')
-        || (is_operand && !(ctx == BraceContext::Block && ends_block_statement(out)))
-    {
+    if !is_punct(i, '|') || is_operand_before_bar(out, ctx, bar_state) {
         return None;
     }
     let params_end = 1 + (i + 1..tokens.len()).find(|k| is_punct(*k, '|'))?;
@@ -1500,24 +2379,18 @@ fn rewrite_closure(
     if !only_named && !has_contract {
         return None;
     }
-    let body = loop {
-        if let Some(body) = tokens.get(next).and_then(unwrap_brace_group) {
-            break body;
-        }
-        if is_word(tokens.get(next), "opens_invariants") {
-            let end = clause_expr_end(tokens, next + 1)?;
-            next = end + usize::from(is_punct(end, ','));
-            break tokens.get(next).and_then(unwrap_brace_group)?;
-        }
-        next = if is_clause(next) {
-            next + 1
-        } else {
-            let end = clause_expr_end(tokens, next)?;
-            end + usize::from(is_punct(end, ','))
-        };
-    };
-    let params = tokens[i..params_end].iter().cloned().collect();
-    out.extend(strip_proof_blocks(params, BraceContext::NonBlock));
+    let params =
+        strip_proof_blocks(tokens[i..params_end].iter().cloned().collect(), BraceContext::NonBlock);
+    let header: TokenStream = params.clone().into_iter().chain(quote!(())).collect();
+    syn::parse2::<syn::ExprClosure>(header).ok()?;
+    let (body_offset, body) = nested_fn_body_index(&tokens[next..], false)?;
+    next += body_offset;
+    if result.is_empty()
+        && tokens.get(next + 1).is_some_and(|t| !matches!(t.to_string().as_str(), "," | ";"))
+    {
+        result.extend(quote!(-> _));
+    }
+    out.extend(params);
     out.extend(result);
     let mut rebuilt =
         Group::new(Delimiter::Brace, strip_proof_blocks(body.stream(), BraceContext::Block));
@@ -1546,9 +2419,488 @@ fn strip_proof_blocks(stream: TokenStream, ctx: BraceContext) -> TokenStream {
     strip_proof_blocks_inner(stream, ctx).0
 }
 
+fn next_continues_nested_fn_clause(tok: Option<&TokenTree>) -> bool {
+    match tok {
+        Some(TokenTree::Punct(p)) => p.as_char() != ';' && p.as_char() != '#',
+        Some(TokenTree::Group(_)) => true,
+        Some(TokenTree::Ident(id)) => matches!(
+            id.to_string().as_str(),
+            "else"
+                | "requires"
+                | "ensures"
+                | "default_ensures"
+                | "decreases"
+                | "recommends"
+                | "opens_invariants"
+                | "no_unwind"
+                | "returns"
+                | "when"
+                | "via"
+                | "as"
+                | "is"
+                | "isnt"
+                | "has"
+                | "hasnt"
+                | "matches"
+                | "implies"
+                | "by"
+        ),
+        _ => false,
+    }
+}
+
+/// Fast O(1) prefix check and bounded end index for a nested `fn`, `spec fn`,
+/// `proof fn`, `spec const`, `ghost struct`, `ghost enum`, or `broadcast group`
+/// at `tokens[start]`, avoiding quadratic copying of the rest of the body.
+fn nested_item_slice_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
+    let mut j = start;
+    if is_word(tokens.get(j), "pub") {
+        j += 1;
+        if is_group(tokens.get(j), Delimiter::Parenthesis) {
+            j += 1;
+        }
+    }
+    let mut has_ghost_mod = false;
+    let mut is_broadcast = false;
+    let mut is_uninterp = false;
+    loop {
+        let Some(TokenTree::Ident(id)) = tokens.get(j) else {
+            return None;
+        };
+        match id.to_string().as_str() {
+            "fn" => {
+                let mut last = None;
+                let mut k = j + 1;
+                while k < tokens.len() {
+                    if is_semi(Some(&tokens[k])) {
+                        return last.or_else(|| has_ghost_mod.then_some(k + 1));
+                    }
+                    if !is_uninterp && unwrap_brace_group(&tokens[k]).is_some() {
+                        last = Some(k + 1);
+                        if !next_continues_nested_fn_clause(tokens.get(k + 1)) {
+                            return last;
+                        }
+                    }
+                    k += 1;
+                }
+                return last;
+            }
+            "const" if is_const_fn_modifier_token(tokens, j + 1) => {
+                j += 1;
+            }
+            "const" if has_ghost_mod => {
+                let semi = tokens[j + 1..].iter().position(|t| is_semi(Some(t)))?;
+                return Some(j + 1 + semi + 1);
+            }
+            "struct" | "enum" if has_ghost_mod => {
+                let mut angle = 0usize;
+                for (offset, tok) in tokens[j + 1..].iter().enumerate() {
+                    match tok {
+                        TokenTree::Punct(p) if p.as_char() == '<' => angle += 1,
+                        TokenTree::Punct(p)
+                            if p.as_char() == '>' && !is_angle_arrow(tokens, j + 1 + offset) =>
+                        {
+                            angle = angle.saturating_sub(1);
+                        }
+                        _ if angle == 0
+                            && (is_semi(Some(tok)) || unwrap_brace_group(tok).is_some()) =>
+                        {
+                            return Some(j + 1 + offset + 1);
+                        }
+                        _ => {}
+                    }
+                }
+                return None;
+            }
+            "group" if is_broadcast => {
+                let brace = tokens[j + 1..].iter().position(|t| unwrap_brace_group(t).is_some())?;
+                return Some(j + 1 + brace + 1);
+            }
+            "async" | "unsafe" | "exec" => j += 1,
+            "extern" => {
+                j += 1;
+                if matches!(tokens.get(j), Some(TokenTree::Literal(_))) {
+                    j += 1;
+                }
+            }
+            "spec" | "open" => {
+                has_ghost_mod = true;
+                j += 1;
+                if is_group(tokens.get(j), Delimiter::Parenthesis) {
+                    j += 1;
+                }
+            }
+            "proof" | "closed" | "ghost" | "tracked" => {
+                has_ghost_mod = true;
+                j += 1;
+            }
+            "uninterp" => {
+                has_ghost_mod = true;
+                is_uninterp = true;
+                j += 1;
+            }
+            "broadcast" => {
+                has_ghost_mod = true;
+                is_broadcast = true;
+                j += 1;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Rewrites or erases a nested Verus `fn`, `spec fn`, `proof fn`, `spec const`,
+/// `ghost struct`, `ghost enum`, or `broadcast group` declared at statement
+/// position inside an exec body.
+fn rewrite_nested_fn(
+    tokens: &[TokenTree],
+    i: usize,
+    ctx: BraceContext,
+    out: &mut Vec<TokenTree>,
+) -> Option<(usize, bool)> {
+    if ctx != BraceContext::Block
+        || !can_start_statement(i.checked_sub(1).and_then(|idx| tokens.get(idx)))
+    {
+        return None;
+    }
+    let end = nested_item_slice_end(tokens, i)?;
+    let slice: TokenStream = tokens[i..end].iter().cloned().collect();
+    let (plain_fn, is_ghost, leftover) = syn::parse::Parser::parse2(
+        |input: ParseStream<'_>| -> syn::Result<(TokenStream, bool, usize)> {
+            let vis: syn::Visibility = input.parse()?;
+            let mut is_ghost = false;
+            let mut is_uninterp = false;
+            let mut rust_quals = Vec::<TokenStream>::new();
+            loop {
+                if let Ok(fn_tok) = input.parse::<Token![fn]>() {
+                    let plain = parse_verus_fn_body(
+                        &[],
+                        &vis,
+                        is_ghost,
+                        is_uninterp,
+                        true,
+                        &rust_quals,
+                        fn_tok,
+                        input,
+                    )?;
+                    let rem = input.parse::<TokenStream>().unwrap_or_default().into_iter().count();
+                    return Ok((plain, is_ghost, rem));
+                }
+                if let Ok(const_tok) = input.parse::<Token![const]>() {
+                    if is_const_fn_modifier_peek(input) {
+                        rust_quals.push(quote!(#const_tok));
+                    } else {
+                        consume_ghost_const(input)?;
+                        let rem =
+                            input.parse::<TokenStream>().unwrap_or_default().into_iter().count();
+                        return Ok((TokenStream::new(), true, rem));
+                    }
+                } else if input.parse::<Token![struct]>().is_ok()
+                    || input.parse::<Token![enum]>().is_ok()
+                {
+                    consume_ghost_type_item(input)?;
+                    let rem = input.parse::<TokenStream>().unwrap_or_default().into_iter().count();
+                    return Ok((TokenStream::new(), true, rem));
+                } else if let Ok(tok) = input.parse::<Token![async]>() {
+                    rust_quals.push(quote!(#tok));
+                } else if let Some(tok) = try_parse_keyword(input, "unsafe") {
+                    rust_quals.push(quote!(#tok));
+                } else if let Ok(tok) = input.parse::<Token![extern]>() {
+                    if let Ok(abi) = input.parse::<syn::LitStr>() {
+                        rust_quals.push(quote!(#tok #abi));
+                    } else {
+                        rust_quals.push(quote!(#tok));
+                    }
+                } else {
+                    match consume_verus_modifier(input, &mut is_ghost, &mut is_uninterp)? {
+                        VerusModifier::Continue => {}
+                        VerusModifier::ErasedItem => {
+                            let rem = input
+                                .parse::<TokenStream>()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .count();
+                            return Ok((TokenStream::new(), true, rem));
+                        }
+                    }
+                }
+            }
+        },
+        slice,
+    )
+    .ok()?;
+    if is_ghost {
+        pop_trailing_outer_attrs(out);
+    } else {
+        out.extend(plain_fn);
+    }
+    Some((end - leftover, is_ghost))
+}
+
+/// If `tokens[start..]` starts with `::<...>(...)`, returns `(paren_idx, end)`
+/// without copying the rest of the enclosing body.
+fn turbofish_call_end(tokens: &[TokenTree], start: usize) -> Option<(usize, usize)> {
+    let (Some(TokenTree::Punct(c1)), Some(TokenTree::Punct(c2)), Some(TokenTree::Punct(lt))) =
+        (tokens.get(start), tokens.get(start + 1), tokens.get(start + 2))
+    else {
+        return None;
+    };
+    if c1.as_char() != ':' || c2.as_char() != ':' || lt.as_char() != '<' {
+        return None;
+    }
+    let mut depth = 1_usize;
+    let mut j = start + 3;
+    while j < tokens.len() && depth > 0 {
+        match &tokens[j] {
+            TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                let arrow = matches!(
+                    tokens.get(j - 1),
+                    Some(TokenTree::Punct(prev)) if prev.as_char() == '-'
+                );
+                if !arrow {
+                    depth -= 1;
+                }
+            }
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            _ => {}
+        }
+        j += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    matches!(tokens.get(j), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+        .then_some((j, j + 1))
+}
+
+/// Rewrites `Ghost::<T>(...)` / `Tracked::<T>(...)` and non-pattern
+/// `Ghost(expr)` / `Tracked(expr)` calls to `Ghost::assume_new()` /
+/// `Tracked::assume_new()` before `syn::Item` parsing so arbitrary Verus spec
+/// expressions inside the wrapper never reach `syn`. Any `Ghost(...)` /
+/// `Tracked(...)` whose inner tokens parse as a Rust pattern stays intact for
+/// AST disambiguation in [`erase_proof_expressions`].
+fn rewrite_ghost_wrapper_call(
+    tokens: &[TokenTree],
+    i: usize,
+    ctx: BraceContext,
+    out: &mut Vec<TokenTree>,
+) -> Option<usize> {
+    if ctx == BraceContext::Type {
+        return None;
+    }
+    let TokenTree::Ident(id) = &tokens[i] else {
+        return None;
+    };
+    if id != "Ghost" && id != "Tracked" {
+        return None;
+    }
+    let prev = i.checked_sub(1).and_then(|idx| tokens.get(idx));
+    if matches!(prev, Some(TokenTree::Punct(p)) if matches!(p.as_char(), '.' | ':'))
+        || matches!(
+            prev,
+            Some(TokenTree::Ident(kw))
+                if matches!(
+                    kw.to_string().as_str(),
+                    "fn" | "struct" | "enum" | "trait" | "type" | "mod" | "impl"
+                )
+        )
+    {
+        return None;
+    }
+    if let Some(TokenTree::Group(g)) = tokens.get(i + 1)
+        && g.delimiter() == Delimiter::Parenthesis
+    {
+        let candidate: TokenStream =
+            [tokens[i].clone(), TokenTree::Group(g.clone())].into_iter().collect();
+        if syn::parse::Parser::parse2(syn::Pat::parse_single, candidate).is_ok() {
+            return None;
+        }
+        out.extend(quote!(#id::assume_new()));
+        return Some(i + 2);
+    }
+    let (paren_idx, end) = turbofish_call_end(tokens, i + 1)?;
+    let turbofish: TokenStream = tokens[i + 1..paren_idx].iter().cloned().collect();
+    out.extend(quote!(#id #turbofish ::assume_new()));
+    Some(end)
+}
+
+fn is_exec_matches_op(prev: Option<&TokenTree>, next: &TokenTree) -> bool {
+    let after_operand = match prev {
+        Some(TokenTree::Literal(_)) => true,
+        Some(TokenTree::Ident(p)) => !matches!(
+            p.to_string().as_str(),
+            "if" | "while"
+                | "match"
+                | "return"
+                | "break"
+                | "let"
+                | "mut"
+                | "ref"
+                | "in"
+                | "else"
+                | "as"
+                | "move"
+                | "const"
+                | "static"
+                | "unsafe"
+                | "async"
+                | "pub"
+                | "fn"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "impl"
+                | "type"
+                | "mod"
+                | "use"
+                | "for"
+                | "loop"
+        ),
+        Some(TokenTree::Group(g)) => g.delimiter() != Delimiter::Brace,
+        _ => false,
+    };
+    let starts_pat = matches!(next, TokenTree::Ident(_) | TokenTree::Literal(_))
+        || matches!(
+            next,
+            TokenTree::Group(g) if matches!(g.delimiter(), Delimiter::Parenthesis | Delimiter::Bracket)
+        )
+        || matches!(next, TokenTree::Punct(p) if matches!(p.as_char(), '&' | ':'));
+    after_operand && starts_pat
+}
+
+/// Rejects unsupported Verus exec-mode operators (`&&&`, `|||`, and infix
+/// `matches`) remaining in a stripped exec body so callers get a direct
+/// diagnostic pointing to plain Rust equivalents.
+fn reject_unsupported_exec_ops(stream: TokenStream) -> syn::Result<()> {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut in_unstripped_ghost_let = false;
+    let mut prev_non_attr: Option<&TokenTree> = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some((attr_len, _)) = opaque_attr_len(&tokens, i) {
+            i += attr_len;
+            continue;
+        }
+        if let Some(mac_len) = opaque_macro_len(&tokens, i) {
+            prev_non_attr = tokens.get(i + mac_len - 1);
+            i += mac_len;
+            continue;
+        }
+        if is_semi(tokens.get(i)) {
+            in_unstripped_ghost_let = false;
+            prev_non_attr = tokens.get(i);
+            i += 1;
+            continue;
+        }
+        if is_word(tokens.get(i), "let")
+            && (is_word(tokens.get(i + 1), "ghost") || is_word(tokens.get(i + 1), "tracked"))
+        {
+            in_unstripped_ghost_let = true;
+        }
+        let prev = prev_non_attr;
+        match &tokens[i..] {
+            [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Punct(c), ..]
+                if matches!((a.as_char(), b.as_char(), c.as_char()), ('&', '&', '&'))
+                    && a.spacing() == Spacing::Joint
+                    && b.spacing() == Spacing::Joint
+                    && !matches!(prev, Some(TokenTree::Punct(p)) if matches!(p.as_char(), ':' | '>')) =>
+            {
+                return Err(syn::Error::new(
+                    a.span(),
+                    "`verin::verus!` does not support Verus `&&&` conjunctions in exec code; use `&&` instead (or `& & &` for nested references)",
+                ));
+            }
+            [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Punct(c), ..]
+                if matches!((a.as_char(), b.as_char(), c.as_char()), ('|', '|', '|'))
+                    && a.spacing() == Spacing::Joint
+                    && b.spacing() == Spacing::Joint =>
+            {
+                return Err(syn::Error::new(
+                    a.span(),
+                    "`verin::verus!` does not support Verus `|||` disjunctions in exec code; use `||` instead (or `|| |...|` for nested closures)",
+                ));
+            }
+            [TokenTree::Ident(id), next, ..]
+                if !in_unstripped_ghost_let
+                    && id == "matches"
+                    && is_exec_matches_op(prev, next) =>
+            {
+                return Err(syn::Error::new(
+                    id.span(),
+                    "`verin::verus!` does not support Verus `matches` in exec code; use `core::matches!(...)` or `if let` instead",
+                ));
+            }
+            [TokenTree::Group(g), ..] => {
+                reject_unsupported_exec_ops(g.stream())?;
+            }
+            _ => {}
+        }
+        prev_non_attr = tokens.get(i);
+        i += 1;
+    }
+    Ok(())
+}
+
+fn rebuild_stripped_group(
+    tokens: &[TokenTree],
+    i: usize,
+    g: &Group,
+    ctx: BraceContext,
+    in_pattern: bool,
+) -> Group {
+    if g.delimiter() == Delimiter::None {
+        let (delim, inner) = if ctx == BraceContext::Type {
+            (Delimiter::None, strip_proof_blocks(g.stream(), BraceContext::Type))
+        } else {
+            let inner_ctx = if in_pattern { BraceContext::Pattern } else { BraceContext::NonBlock };
+            let inner = strip_proof_blocks(g.stream(), inner_ctx);
+            let delim = if crate::parse_util::none_group_needs_parens(&inner, &tokens[i + 1..]) {
+                Delimiter::Parenthesis
+            } else {
+                Delimiter::None
+            };
+            (delim, inner)
+        };
+        let mut rebuilt = Group::new(delim, inner);
+        rebuilt.set_span(g.span());
+        return rebuilt;
+    }
+    let (inner, inner_erased) = if ctx == BraceContext::Type {
+        match g.delimiter() {
+            Delimiter::Bracket => (strip_type_bracket_group(g.stream()), false),
+            Delimiter::Brace => strip_proof_blocks_inner(g.stream(), BraceContext::Block),
+            _ => (strip_proof_blocks(g.stream(), BraceContext::Type), false),
+        }
+    } else {
+        let inner_ctx = if g.delimiter() == Delimiter::Brace {
+            if in_pattern && !is_word(i.checked_sub(1).and_then(|k| tokens.get(k)), "const") {
+                BraceContext::Pattern
+            } else if find_match_head(tokens, i).is_some() {
+                BraceContext::Match
+            } else {
+                BraceContext::Block
+            }
+        } else if in_pattern {
+            BraceContext::Pattern
+        } else {
+            BraceContext::NonBlock
+        };
+        strip_proof_blocks_inner(g.stream(), inner_ctx)
+    };
+    let mut rebuilt = Group::new(g.delimiter(), inner);
+    rebuilt.set_span(if g.delimiter() == Delimiter::Brace && inner_erased {
+        Span::mixed_site()
+    } else {
+        g.span()
+    });
+    rebuilt
+}
+
 fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStream, bool) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut out = Vec::with_capacity(tokens.len());
+    let mut bar_state = BarState::new(ctx);
     let mut erased_proof = false;
     let mut i = 0;
     while i < tokens.len() {
@@ -1572,57 +2924,41 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
             i += proof_len;
             continue;
         }
-        if ctx != BraceContext::Type
+        if let Some(arm_len) = ghost_match_arm_len(&tokens, i, ctx)
+            .or_else(|| is_verus_proof_expr(&tokens, i, ctx).then_some(2))
+        {
+            pop_trailing_outer_attrs(&mut out);
+            let mut unit = Group::new(Delimiter::Brace, TokenStream::new());
+            unit.set_span(Span::mixed_site());
+            out.push(TokenTree::Group(unit));
+            erased_proof = true;
+            i += arm_len;
+            continue;
+        }
+        if let Some((next, ghost_fn)) = rewrite_nested_fn(&tokens, i, ctx, &mut out) {
+            erased_proof |= ghost_fn;
+            i = next;
+            continue;
+        }
+        if let Some(next) = rewrite_ghost_wrapper_call(&tokens, i, ctx, &mut out) {
+            erased_proof = true;
+            i = next;
+            continue;
+        }
+        if !matches!(ctx, BraceContext::Type | BraceContext::Pattern)
             && let Some(next) = rewrite_loop(&tokens, i, ctx, &mut out)
-                .or_else(|| rewrite_closure(&tokens, i, ctx, &mut out))
+                .or_else(|| rewrite_closure(&tokens, i, ctx, &mut out, &mut bar_state))
         {
             i = next;
             continue;
         }
         match &tokens[i] {
-            TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
-                if ctx == BraceContext::Type {
-                    let inner = strip_proof_blocks(g.stream(), BraceContext::Type);
-                    let mut rebuilt = Group::new(Delimiter::None, inner);
-                    rebuilt.set_span(g.span());
-                    out.push(TokenTree::Group(rebuilt));
-                } else {
-                    let inner = strip_proof_blocks(g.stream(), BraceContext::NonBlock);
-                    let delim = if crate::parse_util::none_group_needs_parens(&inner) {
-                        Delimiter::Parenthesis
-                    } else {
-                        Delimiter::None
-                    };
-                    let mut rebuilt = Group::new(delim, inner);
-                    rebuilt.set_span(g.span());
-                    out.push(TokenTree::Group(rebuilt));
-                }
-            }
-            TokenTree::Group(g) if ctx == BraceContext::Type => {
-                let (inner, inner_erased) = match g.delimiter() {
-                    Delimiter::Bracket => (strip_type_bracket_group(g.stream()), false),
-                    Delimiter::Brace => strip_proof_blocks_inner(g.stream(), BraceContext::Block),
-                    _ => (strip_proof_blocks(g.stream(), BraceContext::Type), false),
-                };
-                let mut rebuilt = Group::new(g.delimiter(), inner);
-                rebuilt.set_span(if inner_erased { Span::mixed_site() } else { g.span() });
-                out.push(TokenTree::Group(rebuilt));
-            }
             TokenTree::Group(g) => {
-                let inner_ctx =
-                    if g.delimiter() == Delimiter::Brace && find_match_head(&tokens, i).is_none() {
-                        BraceContext::Block
-                    } else {
-                        BraceContext::NonBlock
-                    };
-                let (inner, inner_erased) = strip_proof_blocks_inner(g.stream(), inner_ctx);
-                let mut rebuilt = Group::new(g.delimiter(), inner);
-                rebuilt.set_span(if g.delimiter() == Delimiter::Brace && inner_erased {
-                    Span::mixed_site()
-                } else {
-                    g.span()
-                });
-                out.push(TokenTree::Group(rebuilt));
+                let in_pattern = ctx == BraceContext::Pattern || {
+                    bar_state.advance(&out, ctx);
+                    bar_state.phase == BarPhase::InPattern
+                };
+                out.push(TokenTree::Group(rebuild_stripped_group(&tokens, i, g, ctx, in_pattern)));
             }
             other => out.push(other.clone()),
         }
@@ -1711,47 +3047,25 @@ fn is_field_modifier(input: ParseStream<'_>, keyword: &str, is_named: bool) -> b
     }
 }
 
-/// Strips a Verus field mode: drops the entire field for `ghost`/`tracked` and
-/// returns `true`, or strips only the `exec` keyword and returns `false`.
-fn skip_ghost_field(content: ParseStream<'_>, is_named: bool) -> bool {
+/// Strips an `exec` field modifier or rejects deprecated `ghost`/`tracked`
+/// field modifiers on exec structs and enums (which would otherwise shift
+/// tuple field indices or break struct literals/patterns under plain Cargo).
+fn strip_exec_or_reject_ghost_field(content: ParseStream<'_>, is_named: bool) -> syn::Result<()> {
     if is_field_modifier(content, "exec", is_named) {
         drop(content.parse::<syn::Ident>());
-        return false;
+        return Ok(());
     }
-    let is_ghost =
-        ["ghost", "tracked"].iter().any(|mode| is_field_modifier(content, mode, is_named));
-    if is_ghost {
-        consume_until_comma_or_end(content);
-    }
-    is_ghost
-}
-
-fn consume_until_comma_or_end(content: ParseStream<'_>) {
-    let mut angle_depth: usize = 0;
-    let mut prev_dash = false;
-    while let Ok(tt) = content.parse::<TokenTree>() {
-        match tt {
-            TokenTree::Punct(p) if p.as_char() == '<' => {
-                angle_depth += 1;
-                prev_dash = false;
-            }
-            TokenTree::Punct(p) if p.as_char() == '>' => {
-                if !prev_dash {
-                    angle_depth = angle_depth.saturating_sub(1);
-                }
-                prev_dash = false;
-            }
-            TokenTree::Punct(p) if p.as_char() == '-' => {
-                prev_dash = true;
-            }
-            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 => {
-                return;
-            }
-            _ => {
-                prev_dash = false;
-            }
+    for mode in ["ghost", "tracked"] {
+        if is_field_modifier(content, mode, is_named) {
+            return Err(syn::Error::new(
+                content.span(),
+                format!(
+                    "`verin::verus!` does not support `{mode}` field modifiers on exec structs or enums; use `Ghost<T>` or `Tracked<T>` fields, or a `ghost struct` / `ghost enum`"
+                ),
+            ));
         }
     }
+    Ok(())
 }
 
 fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream> {
@@ -1759,9 +3073,7 @@ fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
     while !content.is_empty() {
         let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
         let field_vis: syn::Visibility = content.parse()?;
-        if skip_ghost_field(content, true) {
-            continue;
-        }
+        strip_exec_or_reject_ghost_field(content, true)?;
         let name: syn::Ident = content.parse()?;
         let colon: Token![:] = content.parse()?;
         let ty: syn::Type = parse_with_stripped_type_braces(content, true)?;
@@ -1783,9 +3095,7 @@ fn parse_plain_tuple_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
     while !content.is_empty() {
         let field_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
         let field_vis: syn::Visibility = content.parse()?;
-        if skip_ghost_field(content, false) {
-            continue;
-        }
+        strip_exec_or_reject_ghost_field(content, false)?;
         let ty: syn::Type = parse_with_stripped_type_braces(content, true)?;
         let plain_ty = sanitize_plain_type(&ty);
         let comma = content.parse::<Token![,]>().ok();
@@ -2041,8 +3351,9 @@ fn parse_plain_const(
     let ty: syn::Type = parse_with_stripped_type_braces(input, true)?;
     let plain_ty = sanitize_plain_type(&ty);
     if is_verus_clause_peek(input) {
-        let body = consume_clauses_and_body(input)?;
+        let body = consume_clauses_and_body(input, false)?;
         let plain_body = strip_proof_blocks(body.stream(), BraceContext::Block);
+        reject_unsupported_exec_ops(plain_body.clone())?;
         return Ok(quote! {
             #(#attrs)*
             #vis #(#rust_quals)* #const_tok #name_tok #colon #plain_ty = { #plain_body };
@@ -2065,6 +3376,7 @@ fn parse_plain_const(
         ));
     };
     let plain_expr = strip_proof_blocks(raw_expr, BraceContext::NonBlock);
+    reject_unsupported_exec_ops(plain_expr.clone())?;
     let _validated: syn::Expr = syn::parse2(plain_expr.clone())?;
     Ok(quote! {
         #(#attrs)*
@@ -2190,11 +3502,13 @@ fn parse_impl_item(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_verus_fn_body(
     attrs: &[syn::Attribute],
     vis: &syn::Visibility,
     is_ghost: bool,
     is_uninterp: bool,
+    nested: bool,
     rust_quals: &[TokenStream],
     fn_tok: Token![fn],
     input: ParseStream<'_>,
@@ -2216,7 +3530,7 @@ fn parse_verus_fn_body(
     }
 
     if is_ghost {
-        consume_ghost_remainder(input, is_uninterp)?;
+        consume_ghost_remainder(input, is_uninterp, nested)?;
         return Ok(TokenStream::new());
     }
 
@@ -2233,13 +3547,14 @@ fn parse_verus_fn_body(
     };
 
     let where_tokens = strip_proof_blocks(parse_verus_where_clause(input), BraceContext::Type);
-    let body = consume_clauses_and_body(input)?;
+    let body = consume_clauses_and_body(input, nested)?;
 
     let plain_params = strip_proof_blocks(params_group.stream(), BraceContext::Type);
     let mut rebuilt_params = Group::new(Delimiter::Parenthesis, plain_params);
     rebuilt_params.set_span(params_group.span());
     let plain_generics = sanitize_plain_generics(&generics);
     let plain_body = strip_proof_blocks(body.stream(), BraceContext::Block);
+    reject_unsupported_exec_ops(plain_body.clone())?;
     Ok(quote! {
         #(#attrs)*
         #vis #(#rust_quals)* #fn_tok #fn_ident #plain_generics #rebuilt_params #ret_tokens #where_tokens {
@@ -2248,22 +3563,35 @@ fn parse_verus_fn_body(
     })
 }
 
+fn is_const_fn_modifier_word(name: &str) -> bool {
+    matches!(
+        name,
+        "unsafe" | "exec" | "spec" | "proof" | "open" | "closed" | "broadcast" | "uninterp"
+    )
+}
+
+fn is_const_fn_modifier_token(tokens: &[TokenTree], idx: usize) -> bool {
+    let Some(TokenTree::Ident(id)) = tokens.get(idx) else {
+        return false;
+    };
+    let name = id.to_string();
+    matches!(name.as_str(), "fn" | "extern")
+        || (is_const_fn_modifier_word(&name)
+            && tokens.get(idx + 1).is_none_or(|t| t.to_string() != ":"))
+}
+
 fn is_const_fn_modifier_peek(input: ParseStream<'_>) -> bool {
     if input.peek(Token![fn]) || input.peek(Token![extern]) {
         return true;
     }
     let fork = input.fork();
-    fork.call(syn::Ident::parse_any).is_ok_and(|id| {
-        matches!(
-            id.to_string().as_str(),
-            "unsafe" | "exec" | "spec" | "proof" | "open" | "closed" | "broadcast" | "uninterp"
-        ) && !fork.peek(Token![:])
-    })
+    fork.call(syn::Ident::parse_any)
+        .is_ok_and(|id| is_const_fn_modifier_word(&id.to_string()) && !fork.peek(Token![:]))
 }
 
 enum VerusModifier {
     Continue,
-    BroadcastGroup,
+    ErasedItem,
 }
 
 fn consume_verus_modifier(
@@ -2315,7 +3643,11 @@ fn consume_verus_modifier(
                     ));
                 }
                 drop(input.parse::<Token![;]>());
-                return Ok(VerusModifier::BroadcastGroup);
+                return Ok(VerusModifier::ErasedItem);
+            }
+            if input.parse::<Token![use]>().is_ok() {
+                consume_broadcast_use(input)?;
+                return Ok(VerusModifier::ErasedItem);
             }
             Ok(VerusModifier::Continue)
         }
@@ -2365,6 +3697,7 @@ fn parse_verus_vis_item(
                     &vis,
                     is_ghost,
                     is_uninterp,
+                    false,
                     &rust_quals,
                     fn_tok,
                     input,
@@ -2444,7 +3777,7 @@ fn parse_verus_vis_item(
             rust_quals.push(quote!(#tok));
         } else if matches!(
             consume_verus_modifier(input, &mut is_ghost, &mut is_uninterp)?,
-            VerusModifier::BroadcastGroup
+            VerusModifier::ErasedItem
         ) {
             return Ok((TokenStream::new(), None));
         }
@@ -2506,15 +3839,17 @@ fn parse_items_in_ctx(input: ParseStream<'_>, ctx: ItemContext) -> syn::Result<P
     Ok(ParsedItems { plain, verus_items })
 }
 
-// Empty `proof {}` in expression position evaluates to `()` in Verus.
-// Parsing the item via `syn` separates expression literals from patterns,
+// Empty `proof {}` in expression position evaluates to `()` in Verus, and
+// simple `Ghost(x)` / `Tracked(x)` forms erase to `::assume_new()` in
+// expression position and `Ghost { .. }` / `Tracked { .. }` in pattern
+// position. Parsing the item via `syn` separates expressions from patterns,
 // paths, and macro bodies cleanly.
 #[derive(Default)]
-struct UnitProofs {
+struct PlainVerusRewriter {
     changed: bool,
 }
 
-impl syn::visit_mut::VisitMut for UnitProofs {
+impl syn::visit_mut::VisitMut for PlainVerusRewriter {
     fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
         match expr {
             syn::Expr::Struct(lit)
@@ -2524,12 +3859,59 @@ impl syn::visit_mut::VisitMut for UnitProofs {
                 *expr = syn::parse_quote!(#(#attrs)* ());
                 self.changed = true;
             }
+            syn::Expr::Call(call) if call.args.len() == 1 => {
+                if let syn::Expr::Path(path) = call.func.as_ref()
+                    && path.qself.is_none()
+                    && (path.path.is_ident("Ghost") || path.path.is_ident("Tracked"))
+                {
+                    let id = &path.path;
+                    let attrs = &call.attrs;
+                    *expr = syn::parse_quote!(#(#attrs)* #id::assume_new());
+                    self.changed = true;
+                    return;
+                }
+                syn::visit_mut::visit_expr_mut(self, expr);
+            }
             _ => syn::visit_mut::visit_expr_mut(self, expr),
         }
     }
+
+    fn visit_pat_mut(&mut self, pat: &mut syn::Pat) {
+        if let syn::Pat::TupleStruct(pts) = pat
+            && is_irrefutable_wrapper_tuple_struct(pts)
+        {
+            let id = &pts.path;
+            let attrs = &pts.attrs;
+            *pat = syn::parse_quote!(#(#attrs)* #id { .. });
+            self.changed = true;
+            return;
+        }
+        syn::visit_mut::visit_pat_mut(self, pat);
+    }
 }
 
-fn has_empty_proof(tokens: TokenStream) -> bool {
+fn is_irrefutable_wrapper_tuple_struct(pts: &syn::PatTupleStruct) -> bool {
+    pts.qself.is_none()
+        && pts.elems.len() == 1
+        && (pts.path.is_ident("Ghost") || pts.path.is_ident("Tracked"))
+        && pts.elems.iter().all(is_irrefutable_wrapper_inner_pat)
+}
+
+fn is_irrefutable_wrapper_inner_pat(pat: &syn::Pat) -> bool {
+    match pat {
+        syn::Pat::Wild(_) => true,
+        syn::Pat::Ident(id) => {
+            id.subpat.is_none()
+                && !id.ident.to_string().trim_start_matches("r#").starts_with(char::is_uppercase)
+        }
+        syn::Pat::Tuple(t) => t.elems.iter().all(is_irrefutable_wrapper_inner_pat),
+        syn::Pat::Paren(p) => is_irrefutable_wrapper_inner_pat(&p.pat),
+        syn::Pat::TupleStruct(pts) => is_irrefutable_wrapper_tuple_struct(pts),
+        _ => false,
+    }
+}
+
+fn needs_ast_erasure(tokens: TokenStream) -> bool {
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         match token {
@@ -2542,7 +3924,15 @@ fn has_empty_proof(tokens: TokenStream) -> bool {
                     return true;
                 }
             }
-            TokenTree::Group(g) if has_empty_proof(g.stream()) => return true,
+            TokenTree::Ident(id) if id == "Ghost" || id == "Tracked" => {
+                if matches!(
+                    tokens.peek(),
+                    Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                ) {
+                    return true;
+                }
+            }
+            TokenTree::Group(g) if needs_ast_erasure(g.stream()) => return true,
             _ => {}
         }
     }
@@ -2551,7 +3941,7 @@ fn has_empty_proof(tokens: TokenStream) -> bool {
 
 fn erase_proof_expressions(tokens: TokenStream) -> TokenStream {
     use syn::visit_mut::VisitMut;
-    if !has_empty_proof(tokens.clone()) {
+    if !needs_ast_erasure(tokens.clone()) {
         return tokens;
     }
     let Ok(mut item) = syn::parse2::<syn::Item>(tokens.clone()) else {
@@ -2559,9 +3949,9 @@ fn erase_proof_expressions(tokens: TokenStream) -> TokenStream {
             ::core::compile_error!("cannot disambiguate `proof {}` in this item; use `r#proof {}` for a struct or put the proof in its own block");
         };
     };
-    let mut proofs = UnitProofs::default();
-    proofs.visit_item_mut(&mut item);
-    if proofs.changed { quote!(#item) } else { tokens }
+    let mut rewriter = PlainVerusRewriter::default();
+    rewriter.visit_item_mut(&mut item);
+    if rewriter.changed { quote!(#item) } else { tokens }
 }
 
 /// Expand `verin::verus! { ... }` into dual plain-Rust and Verus-verified items.
@@ -2583,7 +3973,8 @@ pub fn expand(input: &TokenStream) -> syn::Result<TokenStream> {
         input.clone(),
     )?;
     let plain_items = parsed.plain.into_iter().map(erase_proof_expressions);
-    let verus_items = parsed.verus_items;
+    let verus_items =
+        parsed.verus_items.into_iter().map(crate::parse_util::preserve_expr_none_groups);
 
     Ok(quote! {
         ::verin::__verin_if_not_verus! {
@@ -2775,7 +4166,7 @@ fn assert_loop_operators(value: &TokenStream) {
         quote!(*final(x) == 0),
         quote!(final(x)@ == old(x)@.push(1)),
         quote!(x->Some_0.y == 1int),
-        quote!(x matches Some(y) &&& y is A),
+        "x matches Some(y) &&& y is A".parse().unwrap(),
         quote!((a, b) == f(|k: spec_fn(int) -> int| k(0))),
         quote!(i < <Pair<u8, u16>>::MAX),
         quote!(i <= <Pair<u8, u16>>::MAX),
@@ -2927,6 +4318,12 @@ fn assert_invalid_loop_clauses(value: &TokenStream) {
         quote!(loop invariant @ {}),
         quote!(loop invariant ==> true {}),
         quote!(loop invariant true ==> true),
+        quote!(loop invariant p.. .x {}),
+        quote!(loop invariant if let + = x {}),
+        quote!(loop invariant || while i < 2 invariant true;),
+        quote!(loop invariant || loop invariant true;),
+        quote!(loop invariant || for + {}),
+        quote!(loop invariant || for i in 0..1 invariant true;),
     ] {
         let expanded = expand(&quote!(fn f() { #invalid })).unwrap().to_string();
         assert!(expanded.contains("cannot determine loop body"));
@@ -2995,6 +4392,1222 @@ mod tests {
             assert!(native.contains(&input.to_string()));
             let invalid = expand(&quote!(fn f() { let x = (proof {}); let; })).unwrap();
             assert!(invalid.to_string().contains("cannot disambiguate"));
+        }
+
+        #[test]
+        fn preserves_compound_none_groups_on_both_plain_and_verus_sides() {
+            let add = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(1 + 2));
+            let meta = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(cfg(all())));
+            let input = quote! {
+                #[#meta]
+                fn dbl() -> (r: u8) ensures r == #add * 2 {
+                    #add * 2
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, native) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("(1 + 2) * 2"));
+            assert!(plain.contains("# [cfg (all ())]"));
+            assert!(native.contains("ensures r == (1 + 2) * 2 { (1 + 2) * 2 }"));
+            assert!(native.contains("# [cfg (all ())]"));
+        }
+
+        #[test]
+        fn recognizes_none_wrapped_block_fragments_in_ghost_assertions() {
+            let block = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!({}));
+            let input = quote! {
+                fn f(a: &mut u8) -> u8 {
+                    let x = 7u8;
+                    assert(x * 1 == x) by (nonlinear_arith) requires x == 7 #block
+                    set(a);
+                    assert(true) by #block
+                    assert forall|k: int| k == k by #block
+                    if true #block
+                    assert(true);
+                    *a
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("set (a) ;"));
+            assert!(!plain.contains("assert"));
+            assert!(!plain.contains("nonlinear_arith"));
+        }
+
+        #[test]
+        fn distinguishes_clause_names_from_associated_macros() {
+            let block = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!({ 7 }));
+            let input = quote! {
+                impl S {
+                    fn contracted() -> u8 no_unwind { 7 }
+                    ensures! { 9 }
+                    proof fn lemma() ensures true { }
+                    requires! { 10 }
+                    fn neg_block(x: bool) -> u8
+                        requires if x { true } else { false }
+                        ensures !{ false }
+                    { 7 }
+                    fn forwarded_body(x: bool) -> u8
+                        requires if x { true } else { false }
+                    #block
+                    fn macro_clause_body() -> u8
+                        ensures flag!()
+                    { 7 }
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn contracted () -> u8 { 7 } ensures ! { 9 }"));
+            assert!(plain.contains("requires ! { 10 }"));
+            assert!(plain.contains("fn neg_block (x : bool) -> u8 { 7 }"));
+            assert!(plain.contains("fn forwarded_body (x : bool) -> u8 { 7 }"), "{plain}");
+            assert!(plain.contains("fn macro_clause_body () -> u8 { 7 }"), "{plain}");
+        }
+
+        #[test]
+        fn continues_clauses_after_block_expressions_with_xor() {
+            let input = quote! {
+                fn xor_exec(x: bool) -> u8
+                    ensures match x { true => false, false => false } ^ true
+                { 7 }
+                proof fn xor_ghost(x: bool)
+                    ensures match x { true => false, false => false } ^ true
+                {}
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn xor_exec (x : bool) -> u8 { 7 }"), "{plain}");
+            assert!(!plain.contains("xor_ghost"), "{plain}");
+        }
+
+        #[test]
+        fn continues_clauses_after_block_expressions_with_when_and_via() {
+            let input = quote! {
+                pub open spec fn down(n: int) -> int
+                    decreases if n > 0 { n } else { 0 } when n >= 0 via down_dec
+                { if n <= 0 { 0 } else { down(n - 1) } }
+                pub fn keep() -> u8 { 7 }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("down"), "{plain}");
+            assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
+        }
+
+        #[test]
+        fn erases_ghost_functions_with_by_prover_clauses() {
+            let input = quote! {
+                pub proof fn mul(x: int, y: int) by (nonlinear_arith)
+                    requires x >= 0, y >= 0
+                    ensures x * y >= 0
+                {}
+                pub proof fn bv(x: u8) by (bit_vector)
+                    ensures x & 0 == 0
+                {}
+                pub broadcast proof fn bmul(x: int) by (nonlinear_arith)
+                    ensures #[trigger] (x * 0) == 0
+                {}
+                pub struct S;
+                impl S {
+                    pub proof fn method_bv(x: u8) by (bit_vector) {}
+                }
+                pub fn keep() -> u8 { 7 }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("mul"), "{plain}");
+            assert!(!plain.contains("bv"), "{plain}");
+            assert!(!plain.contains("method_bv"), "{plain}");
+            assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
+            assert!(expand(&quote!(proof fn bad() by { })).is_err());
+        }
+
+        #[test]
+        fn erases_ghost_functions_with_unnamed_tracked_return_types() {
+            let input = quote! {
+                pub proof fn identity(tracked x: u8) -> tracked u8 { x }
+                pub proof fn ghost_ret(x: u8) -> ghost u8 { x }
+                pub proof fn opt(tracked x: Option<u8>) -> tracked Option<u8> { x }
+                pub proof fn as_type(x: tracked) -> tracked requires true { x }
+                pub proof fn as_type_where<T>(x: tracked) -> tracked where T: Copy { x }
+                pub proof fn as_type_body(x: tracked) -> tracked { x }
+                pub fn keep() -> u8 { 7 }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("identity"), "{plain}");
+            assert!(!plain.contains("ghost_ret"), "{plain}");
+            assert!(!plain.contains("opt"), "{plain}");
+            assert!(!plain.contains("as_type"), "{plain}");
+            assert!(plain.contains("pub fn keep () -> u8 { 7 }"), "{plain}");
+        }
+
+        #[test]
+        fn erases_inline_reveal_reveal_with_fuel_and_hide_directives() {
+            let input = quote! {
+                #[verifier::opaque]
+                spec fn fact() -> bool { true }
+                fn f(x: bool, a: &mut u8) -> u8 {
+                    reveal(fact);
+                    reveal(a::<u8>::b);
+                    reveal_with_fuel(fact, 3);
+                    hide(fact);
+                    hide(&mut *a);
+                    reveal(&mut *a);
+                    reveal_with_fuel(&mut *a, 7);
+                    reveal(<T as Tr>::fact);
+                    reveal(fact, 2);
+                    reveal_with_fuel(other);
+                    reveal_with_fuel(other,);
+                    reveal(other) + 1;
+                    reveal[0];
+                    match x {
+                        true => reveal(fact),
+                        false => hide(fact),
+                    }
+                    match x {
+                        true => reveal(&mut *a),
+                        false => (),
+                    }
+                    self::reveal(x);
+                    7
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("reveal (fact)"), "{plain}");
+            assert!(!plain.contains("reveal (a :: < u8 > :: b)"), "{plain}");
+            assert!(!plain.contains("reveal_with_fuel (fact"), "{plain}");
+            assert!(!plain.contains("hide (fact)"), "{plain}");
+            assert!(plain.contains("hide (& mut * a) ;"), "{plain}");
+            assert!(plain.contains("reveal (& mut * a) ;"), "{plain}");
+            assert!(plain.contains("reveal_with_fuel (& mut * a , 7) ;"), "{plain}");
+            assert!(plain.contains("reveal (< T as Tr > :: fact) ;"), "{plain}");
+            assert!(plain.contains("reveal (fact , 2) ;"), "{plain}");
+            assert!(plain.contains("true => { } , false => { } ,"), "{plain}");
+            assert!(plain.contains("true => reveal (& mut * a) ,"), "{plain}");
+            assert!(plain.contains("self :: reveal (x) ;"), "{plain}");
+        }
+
+        #[test]
+        fn erases_broadcast_use_at_module_level_and_in_exec_bodies() {
+            let input = quote! {
+                broadcast use vstd::laws_eq::group_laws_eq;
+                broadcast use vstd::seq_lib::{group_seq_properties, lemma_seq_empty};
+                broadcast use { vstd::seq_lib::group_seq_properties, vstd::laws_eq::group_laws_eq, };
+                pub fn f() -> u8 {
+                    broadcast use vstd::seq_lib::group_seq_properties;
+                    broadcast use vstd::laws_eq::group_laws_eq::<u8>, vstd::seq_lib::group_seq_properties,;
+                    broadcast use { vstd::seq_lib::group_seq_properties };
+                    7
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("broadcast"), "{plain}");
+            assert!(plain.contains("pub fn f () -> u8 { 7 }"), "{plain}");
+
+            let missing_semi =
+                expand(&quote!(broadcast use vstd::laws_eq::group_laws_eq)).unwrap_err();
+            assert!(missing_semi.to_string().contains("expected `;`"), "{missing_semi}");
+            assert!(expand(&quote!(broadcast use 123;)).is_err());
+            assert!(expand(&quote!(broadcast use a::<T;)).is_err());
+            let unterminated_body =
+                expand(&quote!(fn g() { broadcast use a })).unwrap().to_string();
+            assert!(unterminated_body.contains("broadcast use a"), "{unterminated_body}");
+        }
+
+        #[test]
+        fn erases_non_empty_proof_blocks_in_expression_positions() {
+            let input = quote! {
+                proof fn lemma() {}
+                fn f(x: bool, proof: bool) -> u8 {
+                    if proof {
+                        let _ = 1;
+                    }
+                    if x == proof {
+                        let _ = 1;
+                    }
+                    if (x) proof {
+                        let _ = 1;
+                    }
+                    match x {
+                        true => proof { lemma(); },
+                        false => (),
+                    }
+                    let _g = || proof { lemma(); };
+                    let _y = proof { lemma(); };
+                    let _a = take(proof { lemma(); }, proof { lemma(); });
+                    let _f = S { unit: proof { lemma(); } };
+                    let _s = proof { a: 1 };
+                    let _q = self::proof { a: 1 };
+                    struct proof { a: u8 }
+                    loop {
+                        break proof { lemma(); };
+                    }
+                    if x {
+                        let _ = || {
+                            return proof { lemma(); };
+                        };
+                    }
+                    7
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("lemma"), "{plain}");
+            assert!(plain.contains("if proof { let _ = 1 ; }"), "{plain}");
+            assert!(plain.contains("if x == proof { let _ = 1 ; }"), "{plain}");
+            assert!(plain.contains("true => { } ,"), "{plain}");
+            assert!(plain.contains("let _g = || { } ;"), "{plain}");
+            assert!(plain.contains("let _y = { } ;"), "{plain}");
+            assert!(plain.contains("take ({ } , { })"), "{plain}");
+            assert!(plain.contains("S { unit : { } }"), "{plain}");
+            assert!(plain.contains("break { } ;"), "{plain}");
+            assert!(plain.contains("return { } ;"), "{plain}");
+            assert!(plain.contains("let _s = proof { a : 1 } ;"), "{plain}");
+            assert!(plain.contains("let _q = self :: proof { a : 1 } ;"), "{plain}");
+            assert!(plain.contains("struct proof { a : u8 }"), "{plain}");
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn scans_loop_closure_and_match_arm_clauses_and_bars() {
+            let malformed_closures: proc_macro2::TokenStream = concat!(
+                "pub fn g() { ",
+                "let _ = |v: u8| requires + { v }; ",
+                "let _ = |v: u8| requires true 123 { v }; ",
+                "let _ = |v: u8| requires true foo { v }; ",
+                "let _ = |v: u8| requires , { v }; ",
+                "let _ = |v: u8| requires ; { v }; ",
+                "let _ = |v: u8| requires true; { v }; ",
+                "let _ = |v: u8| -> u8 opens_invariants any / + { v }; ",
+                "let _ = |v: u8| -> u8 opens_invariants + { v }; ",
+                "let _ = |v: u8| ensures o is 123 { v }; ",
+                "let _ = |v: u8| ensures |w: u8| requires + { w } { v }; ",
+                "}",
+            )
+            .parse()
+            .unwrap();
+            assert!(expand(&malformed_closures).is_ok());
+
+            let scanner_cases: proc_macro2::TokenStream = r"
+                pub fn scanner_expressions(x: bool) -> u8 {
+                    let _cl_empty_req = |v: u8| requires { v };
+                    let _cl_empty_ens = |v: u8| requires v == 1, ensures { v };
+                    let _cl_inv_none = |v: u8| -> u8 opens_invariants none { v };
+                    let _cl_inv_none_c = |v: u8| -> u8 opens_invariants none, { v };
+                    let _cl_inv_any = |v: u8| -> u8 opens_invariants any { v };
+                    let _cl_inv_any_c = |v: u8| -> u8 opens_invariants any, { v };
+                    let _cl_inv_any_compl = |v: u8| -> u8 opens_invariants any / [a] { v };
+                    let _cl_inv_expr = |v: u8| -> u8 opens_invariants my_set { v };
+                    let _cl_named_clauses = |requires: u8, recommends: u8|
+                        ensures requires == 1, recommends == 1
+                    { 7 };
+                    let _cl_proof_op = |a: bool| ensures a :+ proof { true } { a };
+                    let _cl_proof_var = |proof: bool| ensures proof == true { proof };
+                    let _cl_dot_proof = |s: S| ensures s.proof == 1 { 7 };
+                    let _cl_path_proof = |v: u8| ensures v == m::proof { v };
+                    let _cl_arrow_proof = |e: E| ensures e->proof { 7 };
+                    let _cl_ret_proof = |f: u8|
+                        ensures f == |v: u8| -> proof { v }
+                    { 7 };
+                    let _cl_curried_spec = |f: u8|
+                        ensures f == || |n: int| n
+                    { 7 };
+                    let _cl_spaced_refs = |x: &mut u8, p: &&&mut u8|
+                        ensures p == & & &mut *x && (1u8 & 1u8) == 1u8
+                    { 7 };
+                    let _cl_array_ret = |f: u8|
+                        ensures f == |n: int| -> [u8; 2] { [0, 0] }
+                    { 7 };
+                    let _cl_slice_ret = |f: u8|
+                        ensures f == |n: int| -> &[u8] { &[] }
+                    { 7 };
+                    let _cl_comma = |v: u8|
+                        ensures |w: u8| requires w > 0, { w },
+                    { v };
+                    let _cl_match_pat = |o: P| requires o matches P { a } { 7 };
+                    let _cl_match_scrut = |v: u8| ensures match { v } { _ => true } { v };
+                    let _cl_else_if = |b: bool| -> (r: u8)
+                        ensures if b { r == 7 } else if !b { r == 7 } else { r == 7 }
+                    { 7 };
+                    let _cl_spec_exprs = |v: u8|
+                        ensures (|k: spec_fn(int) -> bool| k(0)) == |k:&spec_fn(int) -> bool| k(0)
+                            && (|k: proof_fn(int) -> bool| k(0)) == |k: proof_fn(int) -> bool| k(0)
+                            && (|k: proof_fn[Copy](tracked int) -> tracked bool| k(0))
+                                == |k: proof_fn[Copy](tracked int) -> tracked bool| k(0)
+                            && (|n: int| -> tracked int { n }) == |n: int| -> tracked int { n }
+                            && (|n: int| -> FnSpec(int) -> int { |m: int| m + n })
+                                == |n: int| -> spec_fn(int) -> int { |m: int| m + n }
+                            && FnSpec(1) == E::FnSpec(1)
+                            && s.spec_fn(1) == 1
+                            && e->spec_fn(1) == 1
+                            && (|w: u8| FnSpec(w)) == |w: u8| FnSpec(w)
+                            && f == proof_fn[Copy] |tracked a: u8, tracked (b, c): (u8, u8), tracked &d: &u8| a + b + c + d
+                            && proof_fn[0] == 1
+                            && tracked == 1
+                            && (|tracked: u8| tracked) == |tracked: u8| tracked
+                            && (|mut tracked: u8| tracked) == |mut tracked: u8| tracked
+                            && (|m::tracked(x): m::tracked| x) == |m::tracked(x): m::tracked| x
+                            && (|&tracked { a }: &tracked| a) == |&tracked { a }: &tracked| a
+                            && (|k @ tracked { a }: tracked| a) == |k @ tracked { a }: tracked| a
+                            && (|| tracked as int) == || tracked as int
+                            && (|_: u8| tracked is Some) == |_: u8| tracked is Some
+                            && (|w: u8| requires w > 0 { w }) == |w: u8| requires w > 0 { w }
+                            && (|w: u8| requires w > 0, { w }) == |w: u8| requires w > 0, { w }
+                            && (proof_fn |w: u8| ensures true { w }) == proof_fn |w: u8| ensures true { w }
+                            && (proof_fn |&a: &u8, tracked b: u8| a + b)
+                                == proof_fn |&a: &u8, tracked b: u8| a + b
+                            && (|&w: &u8| tracked is Some) == |&w: &u8| tracked is Some
+                            && (|k @ (_, _): (u8, u8)| k.0) == |k @ (_, _): (u8, u8)| k.0
+                            && (|#[allow(unused)] w: u8| requires w > 0 { w })
+                                == |#[allow(unused)] w: u8| requires w > 0 { w }
+                            && (|#[allow(unused)] k @ (_, _): (u8, u8)| k.0)
+                                == |#[allow(unused)] k @ (_, _): (u8, u8)| k.0
+                            && (|forall| forall) == |forall| forall
+                            && (|proof_fn| proof_fn) == |proof_fn| proof_fn
+                            && (|w: u8| -> u8 opens_invariants none, { w })
+                                == |w: u8| -> u8 opens_invariants none, { w }
+                            && (|w: i8| -w) == |w: i8| -w
+                            && (|w: i8| -!w) == |w: i8| -!w
+                            && g == for<'a> |w: &'a u8| w
+                            && if let a @ Some(_) = opt { a is Some } else { true }
+                            && if let 1 | 2 | requires = x { true } else { true }
+                            && r == p..&mut *q
+                            && r_dbl == p..&&mut *q
+                            && r_raw == p..&&raw const *q
+                            && r_cl == p..|w: u8| w
+                            && r_cl0 == p..|| -> u8 { 5 }
+                            && r_qpath == p..<&'static str as Default>::default()
+                            && r_qpath2 == p..<<T as A>::B as C>::D
+                            && r_kw == 0..when
+                            && r_lit == 0..10
+                            && r_paren == 0..(1 + 2)
+                            && r_not == 0..!x
+                            && r_attr == 0..#[allow(unused)] x
+                            && r_rr == 0.. ..1
+                            && r_path == 0..::m::N
+                            && r_op == 0.. :+ y
+                            && r_choose == 0u8..choose|n: u8| n > 3
+                            && r_proof == ()..proof {}
+                            && r_as == (0.. as RangeFrom<u8>)
+                            && (proof_fn || return { () }) == proof_fn || return { () }
+                            && (proof_fn || return 'a: { () }) == proof_fn || return 'a: { () }
+                            && (proof_fn || return S { a: 1 }) == proof_fn || return S { a: 1 }
+                            && (proof_fn || return Empty {}) == proof_fn || return Empty {}
+                            && (proof_fn || return e->x) == proof_fn || return e->x
+                            && (|| break 'a) == || break 'a
+                            && (|| break 'a 7) == || break 'a 7
+                            && (|| break 7) == || break 7
+                            && (|| break -1) == || break -1
+                            && (|| break -= 1) == || break -= 1
+                            && (|| break &= 1) == || break &= 1
+                            && (|| break <<= 1) == || break <<= 1
+                            && (|| break as u8) == || break as u8
+                            && v matches 1.. || requires
+                            && (|a: u8||b: u8| requires b > 0 { a + b })
+                                == |a: u8||b: u8| requires b > 0 { a + b }
+                            && (|a: u8||b: Seq<u8>| b@) == |a: u8||b: Seq<u8>| b@
+                            && (|a: u8||| 7) == |a: u8||| 7
+                            && f == proof_fn|||w: u8| w
+                            && f == proof_fn[Copy]|||w: u8| w
+                            && f == proof_fn||||p
+                            && f == move proof_fn |w: u8| w
+                            && (proof_fn || return->x) == proof_fn || return->x
+                            && (|mut y: u8| y += 1) == |mut y: u8| y += 1
+                            && (|mut y: u8| y -= 1) == |mut y: u8| y -= 1
+                            && (|mut y: u8| y <<= 1) == |mut y: u8| y <<= 1
+                            && (|| while i < 2 { break; }) == || while i < 2 { break; }
+                            && (|| while i < 2 invariant true { break; })
+                                == || while i < 2 invariant true { break; }
+                            && (|| loop { break; }) == || loop { break; }
+                            && (|| loop invariant true { break; }) == || loop invariant true { break; }
+                            && (|| for &k in xs {}) == || for &k in xs {}
+                            && (|| for k in 0..1 invariant true {}) == || for k in 0..1 invariant true {}
+                            && p.. == r2
+                            && p.. <= r2
+                            && p.. != r2
+                            && p.. !~= r2
+                            && r2 == p.. && true
+                    { v };
+                    assert(true) by (nonlinear_arith)
+                        requires (proof_fn || return S { a: 1 }) == proof_fn || return S { a: 1 }
+                    { return; }
+                    let _cblk = const { 1 };
+                    let tracked _pf = proof_fn |v: u8| requires v > 0, { v };
+                    let tracked _pf1 = proof_fn || return { () };
+                    let tracked _pf2 = proof_fn || return S { a: 1 };
+                    let tracked _pf3 = proof_fn || return proof { () };
+                    let tracked _pf4 = proof_fn || return ensures;
+                    let ghost _b1 = || break 'a { () };
+                    let ghost _raw_s = &raw const S { a: 1 };
+                    let ghost _rng_s = a..S { x: 1 };
+                    let ghost _rng_inc = a..=S { x: 1 };
+                    let ghost _rng_blk = a..{ 5 };
+                    let _cl_req = |v: u8| -> (r: u8) ensures requires == v { v };
+                    let _cl_curried = |a: u8||b: u8| requires b > 0 { a + b };
+                    let _cl_brk = 'a: loop { break 'a |x: u8| -> (r: u8) ensures r == x { x }; };
+                    let _cl_brk_op = loop { break !b | c; };
+                    let _cl_match = match |x: u8| -> (r: u8) ensures r == x { x } { g => g(7) };
+                    let _cl_mut = &mut |x: u8| -> (r: u8) requires x > 0 { x };
+                    let _cl_attr = #[allow(unused_variables)] |x: u8| -> (r: u8) requires x > 0 { x };
+                    let _cl_inner = { #![allow(unused_variables)] |x: u8| -> (r: u8) requires x > 0 { x } };
+                    let _cl_arr = ([1] | 1, arr[0] | 1, vec![1] | 1);
+                    let _cl_gt = 10u8 > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_shr = 28u8 >> |y: u8| -> (out: u8) ensures out == y { y }(2);
+                    let _cl_cmp_gt = a < b && c > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_tf = S::<Vec<u8>> | x;
+                    let _cl_tf_fn = S::<fn() -> u8> | x;
+                    let _cl_semi_gt = a < b;
+                    let _cl_after_semi_gt = 10u8 > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_spaced_zero = | | x || y | requires { v: true };
+                    let _cl_spaced_curried = | | |x: u8||y: u8| requires y > 0 { y };
+                    let _cl_curried3 = |a: u8||b: u8||c: u8| -> (r: u8) ensures r == a + b + c { a + b + c };
+                    let _cl_glued_tuple = (|a: bool|| | a || b | requires(true), { *x = 7; true });
+                    let _cl_lead_arm = match x { | a => |y: u8||z: u8| requires z > 0 { z } };
+                    let _cl_bitor_curried = a | |x: u8||y: u8| requires y > 0 { y };
+                    let _cl_or_or = if a || b || c | requires { *x = 1; } else { *x = 7; };
+                    let _cl_cast_gt = if c as Id<bool> || requires { return; } { *x = 7; };
+                    let _cl_gen_param = |v: Vec<u8>| if a | requires { 1u8 } else { 2u8 };
+                    let _cl_typed_gt: bool = 10u8 > |y: u8| -> (out: u8) ensures out == y { y }(7);
+                    let _cl_bitor_or = a | b || c | requires(x);
+                    let _cl_semi_or = a || b;
+                    let _cl_after_semi = on || c | requires(x);
+                    let ghost _p = m::proof { a: 1 };
+                    let ghost _sf = |k: spec_fn(int) -> bool| k(0);
+                    let ghost _fs = FnSpec(1);
+                    let ghost _efs = E::FnSpec(1);
+                    let ghost _lbl = 'a: { break 'a true };
+                    7
+                }
+            "
+            .parse()
+            .unwrap();
+            let scanner_out = expand(&scanner_cases).unwrap().to_string();
+            let (scanner_plain, _) =
+                scanner_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!scanner_plain.contains("ensures"), "{scanner_plain}");
+            assert!(!scanner_plain.contains("opens_invariants"), "{scanner_plain}");
+            assert!(!scanner_plain.contains("let ghost"), "{scanner_plain}");
+            assert!(!scanner_plain.contains("let tracked"), "{scanner_plain}");
+            let truncated: Vec<proc_macro2::TokenTree> = quote!(requires).into_iter().collect();
+            assert!(super::super::nested_fn_body_index(&truncated, false).is_none());
+            let fwd_s = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(S),
+            ));
+            let fwd_not = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(!T),
+            ));
+            let fwd_or = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(true | false),
+            ));
+            let fwd_long_or = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(1u8 | 2u8 | 3u8 | 4u8 | 5u8 | 6u8 | 7u8),
+            ));
+            let fwd_body = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!({ 7 }),
+            ));
+            let fwd_variant = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(A),
+            ));
+            let fwd_struct = expand(&quote! {
+                fn f() {
+                    let ghost _ = #fwd_s { a: 1 };
+                    let ghost _ = a matches #fwd_or;
+                    let _c1 = |a: bool| requires a matches #fwd_or { a };
+                    let _c1_ref = |a: &bool| requires a matches &#fwd_or { a };
+                    let _c1_mut = |a: &mut bool| requires a matches &mut #fwd_or { a };
+                    let _c1_bind = |a: bool| requires a matches x @ #fwd_or { a };
+                    let _c2 = |a: u8| requires a matches #fwd_long_or { a };
+                    let _c2b = |o: Option<u8>| requires o matches #fwd_s(_) { o };
+                    let _c2c = |s: S| requires s matches #fwd_s { a } { s };
+                    let _c3 = || ensures (proof_fn || true) == proof_fn || return #fwd_not {};
+                    let _c4 = |r: RangeFrom<u8>| requires r == 0.. #fwd_body;
+                    let _c5 = |e: E| requires e is #fwd_variant { e };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (fwd_plain, _) = fwd_struct.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!fwd_plain.contains("let ghost"), "{fwd_plain}");
+            assert!(!fwd_plain.contains("requires"), "{fwd_plain}");
+            assert!(!fwd_plain.contains("ensures"), "{fwd_plain}");
+            // Partial consumption of a `None`-delimited group must return `None`, never underflow or loop.
+            let short_or_tokens: Vec<proc_macro2::TokenTree> =
+                quote!(let ghost #fwd_or = true;).into_iter().collect();
+            assert!(
+                super::super::prefix_end(&short_or_tokens, 2, syn::Pat::parse_single).is_none()
+            );
+            let long_or_tokens: Vec<proc_macro2::TokenTree> =
+                quote!(let ghost #fwd_long_or = 1u8;).into_iter().collect();
+            assert!(super::super::prefix_end(&long_or_tokens, 2, syn::Pat::parse_single).is_none());
+            assert!(expand(&quote!(fn f() { loop invariant a matches #fwd_not {} })).is_err());
+            for (toks, expected) in [
+                (quote!(>), false),
+                (quote!(->), false),
+                (quote!(<u8>), false),
+                (quote!(a: <u8>), false),
+                (quote!(a; <u8>), false),
+                (quote!(a | <u8>), false),
+                (quote!(let x = a < b && c >), false),
+                (quote!(a < b && c >), false),
+                (quote!(a as fn() -> Id<bool>), true),
+                (quote!(v: <T as m::Trait<Item = u8>>::Assoc<u8>), true),
+                (quote!(a: foo::Bar<u8>), true),
+                (quote!(S::<u8>), true),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(super::super::ends_angle_operand(&v), expected, "{toks}");
+            }
+            // Repeated generic casts scale linearly instead of rescanning prior bars.
+            let cast_chain =
+                core::iter::repeat_n("a as Id<bool>", 200).collect::<Vec<_>>().join(" || ");
+            let cast_src: proc_macro2::TokenStream =
+                format!("pub fn f(a: bool) -> bool {{ {cast_chain} }}").parse().unwrap();
+            assert!(expand(&cast_src).is_ok());
+            // Leading match-arm bars, spaced empty closure headers, and trailing-comma
+            // closure headers must not swallow a following `requires` identifier.
+            let non_open = expand(&quote! {
+                pub fn f(a: bool, requires: bool) -> u8 {
+                    let g = | | if a | requires { 7u8 } else { 1u8 };
+                    let h = |v: u8,| if a | requires { v } else { 1u8 };
+                    let m = match 0u8 { | 0 => if a | requires { 7u8 } else { 1u8 }, _ => 0u8 };
+                    g() + h(7) + m
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (non_open_plain, _) =
+                non_open.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(non_open_plain.matches("requires").count(), 4, "{non_open_plain}");
+            // Range or-patterns (`1.. | 0`, `1..=2 | 3`), `for` patterns, `for<'a>` closures,
+            // `fn() -> !` casts, and postfixes after contracted closures without `->`.
+            let pat_and_postfix = expand(&quote! {
+                pub fn f(x: u8, a: bool, b: bool, requires: bool) -> u8 {
+                    if let 1.. | 0 = x {}
+                    if let 1..=2 | 3 = x {}
+                    let _typed: Option<u8> = Some(|v: u8| requires v > 0 { v }(7));
+                    let 0u8.. = |v: u8| requires v > 0 { v }.apply();
+                    let <S as T>::A.. | 0u8 = |v: u8| requires v > 0 { v }.apply();
+                    for <S as T>::A.. | 0u8 in |v: u8| requires v > 0 { [v] }.apply() {}
+                    let _ = match 0u8 { 0 => for _i in |v: u8| requires v > 0 { [v] } {}, _ => () };
+                    for _i in [0u8] {}
+                    let _after_impl = {
+                        #![allow(unused)]
+                        impl T for S {}
+                        move |v: u8| requires v > 0 { v }
+                    };
+                    let _hrtb = for<'a> |r: &'a u8| requires true { *r };
+                    let _hrtb_param = |_f: for<'a> fn(&'a u8)| a | requires;
+                    let _neg = !|v: u8| requires true { v };
+                    let _fn_never = x as fn() -> ! | requires;
+                    let g = |v: u8| requires v == 7 { v }(7);
+                    let h = |v: u8| requires v == 7 { v } as fn(u8) -> u8;
+                    let _z = a || b | requires;
+                    g + h(7)
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (pat_plain, _) =
+                pat_and_postfix.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(pat_plain.contains("-> _ { v } (7)"), "{pat_plain}");
+            assert!(pat_plain.contains("-> _ { v } as fn"), "{pat_plain}");
+            assert_eq!(pat_plain.matches("requires").count(), 4, "{pat_plain}");
+            // Leading-`|` or-patterns with `ensures` / `requires` struct variants in `match`
+            // arms, nested `(...)` / `[...]` / `{...}` patterns, `const { ... }` patterns,
+            // `impl Trait<{ 1 }> for S {}`, and match-arm turbofish commas.
+            let pat_or_ensures = expand(&quote! {
+                pub fn pat_or(e: E, opt: Option<E>, arr: [E; 1], w: W, x: u8, c: bool) -> u8 {
+                    let _m1 = match e {
+                        | A { x } | ensures { x } => { x }
+                        | B { x } | ensures { x } if x > 0 => foo::<Option<u8>, fn() -> u8>(|v: u8| requires v > 0 { v }),
+                        C => if c { 1 } else { |v: u8| requires v > 0 { v }(7) },
+                        D => a < b,
+                        | E { x } | requires { x } => x,
+                    };
+                    let _m2 = match opt {
+                        None => { 0 }
+                        Some(| A { x } | ensures { x }) => x,
+                    };
+                    if let Some(| A { x } | ensures { x }) = opt { x }
+                    if let (| A { x } | ensures { x }) = e { x }
+                    if let [| A { x } | ensures { x }] = arr { x }
+                    if let W { f: | A { x } | ensures { x } } = w { x }
+                    if let const { |v: u8| requires v > 0 { v }(7) } = x { x }
+                    let _cl_for = |_: u8| for _i in [0u8] {};
+                    let _blk_for = {
+                        impl T<fn() -> u8, { 1 }> for S {}
+                        for _i in [0u8] {}
+                    };
+                    let _start_for = { for _i in [0u8] {} };
+                    let _none_pat = if let #fwd_or = true { 1 } else { 0 };
+                    7
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (pat_or_plain, _) =
+                pat_or_ensures.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(pat_or_plain.matches("ensures").count(), 7, "{pat_or_plain}");
+            assert_eq!(pat_or_plain.matches("requires").count(), 1, "{pat_or_plain}");
+            // Non-closure tokens between bars must be rejected by `rewrite_closure` header validation.
+            assert!(expand(&quote!(pub fn bad_bar() { | 1 + 2 | requires { 1 } })).is_ok());
+            // Match arm bodies continued by `.` / `?`, brace macros, generic commas in return/qpath
+            // types, and block arms followed by `..=5` range patterns.
+            let match_arm_cont = expand(&quote! {
+                pub fn arm_cont(o: Option<u8>, x: u8) -> Option<u8> {
+                    let _a = match x {
+                        1 => { o }.map(|v: u8| { proof { assert(v == v); } v }),
+                        2 => { Some(o) }?.map(|v: u8| requires v > 0 { v }),
+                        3 => val! { 3u8 } + app(|v: u8| requires v > 0 { v }),
+                        4 => { 0u8 }
+                        ..=5 => 7u8,
+                        _ => 0u8,
+                    };
+                    let _b = match x {
+                        y if <Pair<u8, u8>>::ap(|v: u8| requires v > 0 { v }) == y => {
+                            |v: u8| -> Result<u8, u8> { proof { assert(true); } Ok(v) }
+                        }
+                        _ => |v: u8| -> Result<u8, u8> { Err(v) },
+                    };
+                    let _c = match x {
+                        1 => |v: u8| -> Result<u8, u8> { proof { assert(true); } Ok(v) },
+                        _ => |v: u8| -> Result<u8, u8> { Err(v) },
+                    };
+                    o
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (arm_cont_plain, _) =
+                match_arm_cont.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!arm_cont_plain.contains("proof"), "{arm_cont_plain}");
+            assert!(!arm_cont_plain.contains("requires"), "{arm_cont_plain}");
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn strips_nested_exec_spec_and_proof_functions_inside_bodies() {
+            let input: proc_macro2::TokenStream = r#"
+                pub fn f() -> u8 {
+                    const K: u8 = 1;
+                    fn h() -> (r: u8) ensures r == 7 { 7 }
+                    fn clause_block(x: bool) -> u8
+                        requires if x { true } else { false },
+                    { 1 }
+                    const fn c() -> u8 ensures true { 1 }
+                    const unsafe fn cu() -> u8 { 1 }
+                    async fn a() -> u8 { 1 }
+                    unsafe fn u() -> u8 { 1 }
+                    extern "C" fn ec() -> u8 { 1 }
+                    extern fn ep() -> u8 { 1 }
+                    struct LocalS;
+                    enum LocalE { A }
+                    group();
+                    #[allow(dead_code)]
+                    spec fn s() -> int { 1 }
+                    open spec(checked) fn cs() -> int { 1 }
+                    proof fn p() {}
+                    spec const SC: int = 1;
+                    ghost struct Gs { x: int }
+                    ghost struct Unit;
+                    ghost enum Ge { A }
+                    broadcast group g { p }
+                    assert(s() == 1);
+                    h()
+                }
+            "#
+            .parse()
+            .unwrap();
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("const K : u8 = 1 ;"), "{plain}");
+            assert!(plain.contains("fn h () -> u8 { 7 }"), "{plain}");
+            assert!(plain.contains("fn clause_block (x : bool) -> u8 { 1 }"), "{plain}");
+            assert!(plain.contains("const fn c () -> u8 { 1 }"), "{plain}");
+            assert!(plain.contains("async fn a () -> u8 { 1 }"), "{plain}");
+            assert!(plain.contains("unsafe fn u () -> u8 { 1 }"), "{plain}");
+            assert!(plain.contains("extern \"C\" fn ec () -> u8 { 1 }"), "{plain}");
+            assert!(plain.contains("extern fn ep () -> u8 { 1 }"), "{plain}");
+            assert!(!plain.contains("spec fn"), "{plain}");
+            assert!(!plain.contains("proof fn"), "{plain}");
+            assert!(!plain.contains("spec const"), "{plain}");
+            assert!(!plain.contains("ghost struct"), "{plain}");
+            assert!(!plain.contains("ghost enum"), "{plain}");
+            assert!(!plain.contains("broadcast group"), "{plain}");
+            let malformed_nested: proc_macro2::TokenStream = concat!(
+                "pub fn g() { pub(in 123) fn a() {} fn 123() {} fn incomplete() }",
+                "pub fn g1() { fn incomplete_semi(); fn bad_clause() ensures + { 1 } fn bad_head() 123 { 1 } }",
+                "pub fn g2() { spec const UNCLOSED }",
+                "pub fn g3() { ghost struct UNCLOSED }",
+                "pub fn g4() { broadcast group UNCLOSED }",
+                "pub fn g5() { spec const 123; ghost struct 123; broadcast group 123 {} spec fn bad_ghost() ensures true, ; spec fn bad_ghost_semi() ensures true; fn bad_comma() requires , { 1 } fn bad_kw() no_unwind foo { 1 } fn bad_nw() no_unwind when + { 1 } fn bad_inv1() opens_invariants any / + { 1 } fn bad_inv2() opens_invariants + { 1 } fn bad_dw() decreases n when + { 1 } fn bad_dv() decreases n via + { 1 } fn bad_is() ensures o is 123 { 1 } fn bad_cl() ensures |v: u8| requires + { 1 } { 1 } }",
+            )
+            .parse()
+            .unwrap();
+            assert!(expand(&malformed_nested).is_ok());
+
+            let punct_after: proc_macro2::TokenStream = r"
+                pub fn after_attr() -> u8 {
+                    spec fn s() -> int { 7 }
+                    #[allow(unused_variables)]
+                    let y = 1u8;
+                    7
+                }
+                pub fn after_deref(x: &mut u8) -> u8 {
+                    fn h() -> (r: u8) ensures r == 7 { 7 }
+                    *x = h();
+                    *x
+                }
+                pub fn after_deref_block(x: &mut u8, arr: &mut [u8; 1]) -> u8 {
+                    fn h() -> (r: u8) ensures r == 3 { 3 }
+                    *x = { proof { assert(true); } 7 };
+                    fn h_paren() -> (r: u8) ensures r == 3 { 3 }
+                    (*x) = { proof { assert(true); } 7 };
+                    fn h_bracket() -> (r: u8) ensures r == 3 { 3 }
+                    [arr][0][0] = { 7 };
+                    fn h_loop() -> (r: u8) ensures r == 3 { 3 }
+                    *x = loop invariant true { break 7; };
+                    *x
+                }
+                pub fn after_closure() -> u8 {
+                    fn h() -> (r: u8) ensures r == 7 { 7 }
+                    let f = || { h() };
+                    fn h2() -> (r: u8) ensures r == 7 { 7 }
+                    || { 9u8 };
+                    f()
+                }
+                pub fn after_tail(x: &u8) -> u8 {
+                    fn h() -> (r: u8) ensures r == 7 { 7 }
+                    *x + h()
+                }
+                pub fn after_tail_comma(x: &u8) -> u8 {
+                    fn h() -> (r: u8) ensures r == 3, { 3 }
+                    *x + { 4 }
+                }
+                pub fn after_semi() -> u8 {
+                    fn h() -> (r: u8) ensures r == 7 { 7 };
+                    h()
+                }
+                pub fn nested_uninterp_and_matches(x: bool) -> u8 {
+                    uninterp spec fn u(n: int) -> int;
+                    uninterp spec fn u_rec(n: int) -> int recommends n > 0, n < 10;
+                    uninterp spec fn u_blk(b: bool) -> int recommends match b { _ => true };
+                    uninterp spec fn u_braced(n: int) -> int recommends { n > 0 } && n < 10;
+                    fn empty_req() -> u8 requires { 7 }
+                    fn empty_ens(v: u8) -> (r: u8) requires v == 1, ensures { 7 }
+                    fn braced_comma() -> (r: u8) ensures r > 1, { r == 7 }, { 7 }
+                    fn braced_op() -> (r: u8) ensures ({ let y = 7u8; y }) == r { 7 }
+                    fn braced_next_clause(v: u8) -> (r: u8) requires { v == 7 }, ensures r == v { v }
+                    fn braced_second() -> (r: bool) ensures true, { true }, { true }
+                    fn when_via(n: u8) -> u8 decreases n when n > 0 via helper { n }
+                    fn decreases_only(n: u8) -> u8 decreases n { n }
+                    spec fn rec_via(n: int) -> int recommends n > 0 via helper { n }
+                    spec fn rec_only(n: int) -> int recommends n > 0 { n }
+                    fn clause_named_params(requires: u8, recommends: u8) -> u8
+                        ensures requires == 1, recommends == 1
+                    { 7 }
+                    proof fn proof_in_clause() ensures proof { true } { return; }
+                    proof fn proof_after_op(a: bool) ensures a :+ proof { true } { return; }
+                    fn h_comma() -> u8
+                        ensures |v: u8| requires v > 0, { v },
+                    { 7 }
+                    fn h_ret_block()
+                        ensures (proof_fn || return { () }) == proof_fn || return { () }
+                    { *x = 1; }
+                    proof fn h_ret_struct()
+                        ensures (proof_fn || return S { a: 1 }) == proof_fn || return S { a: 1 }
+                    { return; }
+                    fn h_ret_empty_struct()
+                        ensures (proof_fn || return Empty {}) == proof_fn || return Empty {}
+                    { *x = 1; }
+                    proof fn h_ret_arrow(e: E)
+                        ensures (proof_fn || return e->x) == proof_fn || return e->x
+                    { return; }
+                    fn h_brk_label()
+                        ensures (|| break 'a) == || break 'a
+                    { 7 }
+                    const exec fn h_const_exec() -> (r: u8) ensures r == 7 { 7 }
+                    const extern fn h_const_ext() -> (r: u8) ensures r == 7 { 7 }
+                    const spec fn h_const_spec() -> int { 7 }
+                    const exec: u8 = 1;
+                    fn no_unwind_when(b: bool) -> u8 no_unwind when b { 7 }
+                    fn inv_none(x: &mut u8) opens_invariants none, { *x = 7; }
+                    fn inv_any() opens_invariants any {}
+                    fn inv_any_comma() opens_invariants any, {}
+                    fn inv_any_compl() opens_invariants any / [a] {}
+                    fn inv_expr() opens_invariants my_set {}
+                    fn match_pat(o: P) -> u8 requires o matches P { a } { 7 }
+                    fn match_braced_scrut(v: u8) -> u8 ensures match { v } { _ => true } { 7 }
+                    fn unsafe_clause(v: u8) -> u8 ensures unsafe { f(v) } { 7 }
+                    fn closure_clause(s: S) -> u8 ensures s == |n: int| -> int { n } { 7 }
+                    fn macro_clause(s: S) -> u8 ensures set!{ 1 } * s == s { 7 }
+                    fn else_if_clause(b: bool) -> (r: u8)
+                        ensures if b { r == 7 } else if !b { r == 7 } else { r == 7 }
+                    { 7 }
+                    fn match_sub_semi(b: bool, n: int)
+                        decreases match b { true => 1int, false => 2int } - n
+                    {};
+                    fn m(b: bool) -> u8
+                        requires if b { Some(1) } else { None } matches Some(_)
+                        no_unwind
+                    { 7 }
+                    fn with_match_paren(b: bool) -> u8
+                        ensures match (b) { true => true, false => true }
+                    { 7 }
+                    7
+                }
+                pub fn nested_tail_expr(x: &u8) -> u8 {
+                    fn h() -> (r: u8) ensures r == 3 { 3 }
+                    *x + { 4 }
+                }
+                pub fn nested_tail_bracket(arr: [u8; 1]) -> u8 {
+                    fn h() -> (r: u8) ensures r == 3 { 3 }
+                    [arr[0]][{ 0 }]
+                }
+                pub fn nested_no_unwind_bare_block(x: &mut u8, n: u8) {
+                    proof fn p1() no_unwind {}
+                    { *x = 7; }
+                    proof fn p2() requires {}
+                    { *x = 7; }
+                    proof fn p3() ensures true {}
+                    { *x = 7; }
+                    proof fn p4(n: u8) ensures n == n {}
+                    { *x = 7; }
+                    proof fn p5() opens_invariants none, {}
+                    { *x = 7; }
+                    fn h() -> u8 no_unwind { 3 }
+                    { *x = 7; }
+                    fn h_proof(n: u8) ensures n == n { proof {} }
+                    { *x = 7; }
+                    fn h_view(s: Seq<u8>) -> (r: u8) ensures r == s@ { 3 }
+                    { *x = 7; }
+                }
+                pub fn nested_eof_proof(b: bool, x: bool, n: int) {
+                    proof fn p1(b: bool, x: bool)
+                        ensures match b { true => true, false => true } && x
+                    {}
+                    proof fn p2(b: bool, n: int)
+                        ensures match b { true => 7, false => 7 } - n == n
+                    {}
+                    proof fn p3(b: bool, n: int)
+                        ensures match b { true => 7, false => 7 } < 10
+                    {}
+                }
+            "
+            .parse()
+            .unwrap();
+            let punct_out = expand(&punct_after).unwrap().to_string();
+            let (punct_plain, _) = punct_out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!punct_plain.contains("spec fn"), "{punct_plain}");
+            assert!(!punct_plain.contains("ensures"), "{punct_plain}");
+            assert!(punct_plain.contains("let y = 1u8 ;"), "{punct_plain}");
+            assert!(punct_plain.contains("* x = h () ;"), "{punct_plain}");
+            assert!(punct_plain.contains("* x + h ()"), "{punct_plain}");
+            let truncated: Vec<proc_macro2::TokenTree> = quote!(no_unwind).into_iter().collect();
+            assert!(super::super::nested_fn_body_index(&truncated, true).is_none());
+            let fwd_s = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(S),
+            ));
+            let fwd_not = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(!T),
+            ));
+            let fwd_or = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(true | false),
+            ));
+            let fwd_long_or = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(1u8 | 2u8 | 3u8 | 4u8 | 5u8 | 6u8 | 7u8),
+            ));
+            let fwd_body = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!({ 7 }),
+            ));
+            let fwd_variant = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(A),
+            ));
+            let fwd_nested = expand(&quote! {
+                fn f() {
+                    fn h1(a: bool) requires a matches #fwd_or {}
+                    fn h1_ref(a: &bool) requires a matches &#fwd_or {}
+                    fn h1_mut(a: &mut bool) requires a matches &mut #fwd_or {}
+                    fn h1_bind(a: bool) requires a matches x @ #fwd_or {}
+                    fn h2(a: u8) requires a matches #fwd_long_or {}
+                    fn h2b(o: Option<u8>) requires o matches #fwd_s(_) {}
+                    proof fn h2c(s: S) requires s matches #fwd_s { a } { return; }
+                    proof fn h3() ensures (proof_fn || true) == proof_fn || return #fwd_not {}
+                    fn h4(r: RangeFrom<u8>) -> u8 requires r == 0.. #fwd_body
+                    fn h5(e: E) requires e is #fwd_variant {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (fwd_plain, _) = fwd_nested.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!fwd_plain.contains("requires"), "{fwd_plain}");
+            assert!(!fwd_plain.contains("ensures"), "{fwd_plain}");
+            // Nested ghost/tracked structs & enums with const-generic `{ ... }` blocks and `->`
+            // in generics/where clauses must be erased cleanly without truncating at `{ 1 }`.
+            let nested_ghost_types = expand(&quote! {
+                pub fn g() -> u8 {
+                    ghost struct S<T = fn() -> u8, const N: usize = { 1 }> {
+                        x: int,
+                        t: T,
+                    }
+                    ghost enum E<const N: usize = { 1 }> { A }
+                    tracked struct U<const N: usize = { 1 }>(int);
+                    42
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (ghost_types_plain, _) =
+                nested_ghost_types.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!ghost_types_plain.contains("ghost"), "{ghost_types_plain}");
+            assert!(!ghost_types_plain.contains("tracked"), "{ghost_types_plain}");
+            assert!(ghost_types_plain.contains("42"), "{ghost_types_plain}");
+            assert!(
+                expand(&quote!(pub fn incomplete() { ghost struct Bad<const N: usize = { 1 }> }))
+                    .is_ok()
+            );
+        }
+
+        #[test]
+        fn rejects_ghost_and_tracked_field_modifiers_on_exec_structs_and_enums() {
+            for (bad, mode) in [
+                (quote!(pub struct Acc(pub ghost u8, pub u8, pub u8);), "ghost"),
+                (quote!(pub struct Pair { pub x: u8, pub ghost y: u8 }), "ghost"),
+                (quote!(pub struct TrackedField { pub a: u8, pub tracked g: () }), "tracked"),
+                (quote!(pub struct TrackedTup(pub tracked u8, pub u8);), "tracked"),
+                (quote!(pub enum E { Step(u8, ghost int) }), "ghost"),
+                (quote!(pub enum E { Halt { code: u8, tracked w: () } }), "tracked"),
+                (
+                    quote!(
+                        struct S(u8, ghost::m::A);
+                    ),
+                    "ghost",
+                ),
+                (quote!(struct S(u8, tracked <u8 as T>::A);), "tracked"),
+            ] {
+                let err = expand(&bad).unwrap_err().to_string();
+                assert!(
+                    err.contains(&format!("does not support `{mode}` field modifiers")),
+                    "unexpected error for `{bad}`: {err}"
+                );
+                assert!(err.contains("Ghost<T>"), "{err}");
+            }
+        }
+
+        #[test]
+        fn erases_ghost_and_tracked_wrapper_calls_and_patterns() {
+            let input = quote! {
+                pub fn sink(
+                    Ghost(g): Ghost<u8>,
+                    Tracked(mut t): Tracked<()>,
+                    Ghost(_): Ghost<u8>,
+                ) -> (Ghost(out): Ghost<u8>) {
+                    let Tracked(u) = t;
+                    let Ghost((p, (q))) = g;
+                    let Tracked(ref r) = t;
+                    let Tracked(Ghost(nested)) = t;
+                    let Ghost(trail,) = g;
+                    let (a, Ghost(b)) = (7u8, Ghost(1u8));
+                    let _m = match k {
+                        Ghost(0) => 1,
+                        Ghost(1 | 2) => 1,
+                        Ghost(ZERO) => 1,
+                        Ghost(r#ZERO) => 1,
+                        Ghost((ZERO, _)) => 1,
+                        Ghost(x @ 1) => x,
+                        Ghost(_) => 2,
+                        Tracked(1) => 3,
+                        Tracked(None) => 4,
+                        Kind::Ghost(x) => x,
+                        _ => 7,
+                    };
+                    let _c = Ghost(a@ + 1int);
+                    let _d = Ghost::<int>(1int);
+                    let _fn_tf = Ghost::<fn(u8) -> Vec<u8>>(1int);
+                    let _e = Tracked(());
+                    let _f = Ghost(a);
+                    let _t = Tracked(a);
+                    let _q = self::Ghost(1u8);
+                    let _m = x.Ghost(1u8);
+                    let _k = Ghost::<u8>::assume_new();
+                    let _n = Ghost::new(1u8);
+                    let _st = Ghost::<u8> { f: 1 };
+                    let _sb = Ghost { f: 1 };
+                    let _indirect = (f)(1u8);
+                    let _qcall = <T as Tr>::f(1u8);
+                    let <T as Tr>::P(x) = v;
+                    let Pair(x, y) = p;
+                    let Some(x) = opt;
+                    struct Ghost(u8);
+                    Ghost(a)
+                }
+                pub fn no_ast_erasure() {
+                    let _ = Ghost { f: 1 };
+                    let _ = Tracked { f: 1 };
+                    let _ = Ghost == !x;
+                    let _ = Ghost := !x;
+                    let _ = Ghost :: *x;
+                    let _ = Ghost::<u8;
+                    let _ = Ghost::<u8
+                }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(
+                plain.contains(
+                    "pub fn sink (Ghost { .. } : Ghost < u8 > , Tracked { .. } : Tracked < () > , Ghost { .. } : Ghost < u8 > ,) -> Ghost < u8 >"
+                ),
+                "{plain}"
+            );
+            assert!(plain.contains("let Tracked { .. } = t ;"), "{plain}");
+            assert!(plain.contains("let Ghost { .. } = g ;"), "{plain}");
+            assert!(
+                plain.contains("let (a , Ghost { .. }) = (7u8 , Ghost :: assume_new ()) ;"),
+                "{plain}"
+            );
+            assert!(plain.contains("Ghost (0) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (1 | 2) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (ZERO) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (r#ZERO) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost ((ZERO , _)) => 1 ,"), "{plain}");
+            assert!(plain.contains("Ghost (x @ 1) => x ,"), "{plain}");
+            assert!(plain.contains("Ghost { .. } => 2 ,"), "{plain}");
+            assert!(plain.contains("Tracked (1) => 3 ,"), "{plain}");
+            assert!(plain.contains("Tracked (None) => 4 ,"), "{plain}");
+            assert!(plain.contains("Kind :: Ghost (x) => x ,"), "{plain}");
+            assert!(plain.contains("let _c = Ghost :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _d = Ghost :: < int > :: assume_new () ;"), "{plain}");
+            assert!(
+                plain
+                    .contains("let _fn_tf = Ghost :: < fn (u8) -> Vec < u8 > > :: assume_new () ;"),
+                "{plain}"
+            );
+            assert!(plain.contains("let _e = Tracked :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _f = Ghost :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _t = Tracked :: assume_new () ;"), "{plain}");
+            assert!(plain.contains("let _q = self :: Ghost (1u8) ;"), "{plain}");
+            assert!(plain.contains("struct Ghost (u8) ;"), "{plain}");
+        }
+
+        #[test]
+        fn rejects_verus_matches_bigand_and_bigor_in_exec_code() {
+            for (src, needle) in [
+                (
+                    "fn f(o: Option<u8>) -> u8 { if o matches Some(v) { v } else { 0 } }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f() -> bool { 1u8 matches (1u8) }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(o: &u8) -> bool { (o) matches &1u8 }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(o: [u8; 1]) -> bool { o matches [1] }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(o: Option<u8>) -> bool { o matches ::core::option::Option::None }",
+                    "does not support Verus `matches` in exec code",
+                ),
+                (
+                    "fn f(a: bool) -> bool { &&& a &&& true }",
+                    "does not support Verus `&&&` conjunctions in exec code",
+                ),
+                (
+                    "fn f(a: bool) -> bool { ||| a ||| false }",
+                    "does not support Verus `|||` disjunctions in exec code",
+                ),
+                (
+                    "const B: bool = { &&& true &&& false };",
+                    "does not support Verus `&&&` conjunctions in exec code",
+                ),
+                (
+                    "exec const C: bool ensures C { ||| true ||| false }",
+                    "does not support Verus `|||` disjunctions in exec code",
+                ),
+            ] {
+                let ts: proc_macro2::TokenStream = src.parse().unwrap();
+                let err = expand(&ts).unwrap_err().to_string();
+                assert!(err.contains(needle), "missing `{needle}` in `{err}`");
+            }
+            // Ordinary Rust identifiers/macros named `matches`, spaced refs/closures, and triple-ref types stay valid.
+            let ok: proc_macro2::TokenStream = "
+                fn f(x: &&&u8) -> bool {
+                    let r: &&&u8 = x;
+                    let _cl = || -> &&&u8 { x };
+                    let _spaced = & & &1u8;
+                    let _conj = true && &true;
+                    let _disj = false || |v: bool| v;
+                    let _spaced_or = 0u8 | || 1u8;
+                    let matches = true;
+                    let _ = 1 + matches;
+                    let _ = core::matches!(Some(1u8), Some(_));
+                    #[allow(unused)]
+                    matches(1);
+                    if matches { true } else { false }
+                }
+            "
+            .parse()
+            .unwrap();
+            assert!(expand(&ok).is_ok());
+        }
+
+        #[test]
+        fn erases_ghost_assertions_in_match_arms_and_preserves_other_calls() {
+            let input: proc_macro2::TokenStream = "
+                fn f(x: bool) {
+                    match x {
+                        true => assert(x),
+                        false => assume(true),
+                    }
+                    match x {
+                        true => assert(x) by {}
+                        false => assert forall|k: int| k == k by {}
+                    }
+                    match x {
+                        true => assert(x)
+                    }
+                    match x {
+                        true => assert(x) + 1,
+                        false => 0,
+                    }
+                    let _ = assert(x);
+                    let _q = self::assert(x);
+                    match v {
+                        A | assert(y) => (),
+                        _ => (),
+                    }
+                }
+            "
+            .parse()
+            .unwrap();
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("true => { } , false => { } ,"), "{plain}");
+            assert!(plain.contains("true => { } false => { }"), "{plain}");
+            assert!(plain.contains("true => { } }"), "{plain}");
+            assert!(plain.contains("true => assert (x) + 1 ,"), "{plain}");
+            assert!(plain.contains("let _ = assert (x) ;"), "{plain}");
+            assert!(plain.contains("let _q = self :: assert (x) ;"), "{plain}");
+            assert!(plain.contains("A | assert (y) => ()"), "{plain}");
         }
 
         #[test]
@@ -3342,16 +5955,13 @@ mod tests {
         #[test]
         fn strips_exec_mode_from_fields() {
             for (verus, rust) in [
-                (
-                    "struct S { pub exec a: u8, exec b: u8, ghost c: int }",
-                    "struct S { pub a: u8, b: u8, }",
-                ),
+                ("struct S { pub exec a: u8, exec b: u8 }", "struct S { pub a: u8, b: u8, }"),
                 ("struct S { exec: u8, b: u8 }", "struct S { exec: u8, b: u8, }"),
-                ("struct S(pub exec u8, ghost int);", "struct S(pub u8,);"),
+                ("struct S(pub exec u8);", "struct S(pub u8,);"),
+                ("struct S(exec u8,);", "struct S(u8,);"),
                 ("struct S(exec, exec<u8>, exec!(u8));", "struct S(exec, exec<u8> , exec!(u8),);"),
                 ("struct S(tracked::<u8>);", "struct S(tracked:: <u8> ,);"),
                 ("struct S(exec ::m::A, exec <u8 as T>::A);", "struct S(::m::A, <u8 as T> ::A,);"),
-                ("struct S(u8, ghost ::m::A, tracked <u8 as T>::A);", "struct S(u8,);"),
                 ("enum E { A { exec a: u8 }, B(exec u8) }", "enum E { A { a: u8, }, B(u8,), }"),
             ] {
                 let [verus, rust] =
@@ -4351,20 +6961,14 @@ mod tests {
                 where
                     T: Copy,
                 {
-                    #[verifier::spec]
-                    pub ghost map: Map<int, spec_fn(int) -> int>,
                     pub x: T,
                     pub ghost: bool,
-                    pub tracked tr: Tracked<u8>,
                     last: u8
                 }
 
                 pub struct TupleStruct<T>(
                     pub T,
-                    ghost int,
-                    pub tracked Tracked<u8>,
                     ghost,
-                    ghost::Inner,
                     ghost<u8>
                 ) where T: Copy;
 
@@ -4380,12 +6984,11 @@ mod tests {
                 {
                     /// Unit variant.
                     Idle = 0,
-                    /// Tuple variant with ghost field.
-                    Step(T, ghost int),
-                    /// Named variant with tracked field.
+                    /// Tuple variant.
+                    Step(T),
+                    /// Named variant.
                     Halt {
                         code: u8,
-                        tracked witness: Tracked<u8>,
                     }
                 }
 
@@ -5653,8 +8256,8 @@ mod proptests {
                 quote!(=~~=),
                 quote!(===),
                 quote!(!==),
-                quote!(&&&),
-                quote!(|||),
+                "&&&".parse().unwrap(),
+                "|||".parse().unwrap(),
                 quote!(has),
                 quote!(<),
                 quote!(<=),
@@ -6436,21 +9039,19 @@ mod proptests {
                     pub ghost enum GhostE { A(int) }
                     #[verifier::ext_equal]
                     pub struct #ty_name<T> where T: Copy {
-                        pub ghost map: Map<int, spec_fn(int) -> int>,
                         pub val: T,
                         pub ghost: bool,
-                        pub tracked tr: Tracked<u8>,
                         last: u8
                     }
-                    pub struct Tup<T>(pub T, ghost int, tracked Tracked<u8>, ghost, ghost::Inner, ghost<u8>) where T: Copy;
+                    pub struct Tup<T>(pub T, ghost, ghost<u8>) where T: Copy;
                     pub struct OnlyGhostTup(ghost);
                     struct ExecNamed { pub exec seen: #seen_ty, exec: u8 }
-                    struct ExecTup(exec #seen_ty, exec ::m::A, ghost ::m::A, exec <u8 as T>::A, exec);
+                    struct ExecTup(exec #seen_ty, exec ::m::A, exec <u8 as T>::A, exec);
                     pub struct UnitS;
                     pub enum Act<T> where T: Copy {
                         Idle = 0,
-                        Step(T, ghost int),
-                        Halt { code: u8, tracked w: Tracked<u8> }
+                        Step(T),
+                        Halt { code: u8 }
                     }
                     enum PrivAct { One, Two(u8) }
                     impl UnitS {

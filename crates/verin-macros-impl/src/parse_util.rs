@@ -137,8 +137,36 @@ pub(crate) fn is_macro_invocation_head(
         )
 }
 
-pub(crate) fn none_group_needs_parens(inner: &TokenStream) -> bool {
-    syn::parse2::<syn::Expr>(inner.clone()).is_ok_and(|expr| is_compound(&expr))
+/// Return `true` when `inner` is a compound expression that needs explicit
+/// parentheses to preserve precedence before `following`. Negative literals
+/// (such as a forwarded `$lo:literal` expanding to `-1`) are left
+/// unparenthesized so range patterns like `$lo..=5` stay valid, except before
+/// `.` method/field access (`$n.abs()`) or `as` casts (`$n as u8`).
+pub(crate) fn none_group_needs_parens(inner: &TokenStream, following: &[TokenTree]) -> bool {
+    let Ok(expr) = syn::parse2::<syn::Expr>(inner.clone()) else {
+        return false;
+    };
+    if is_negated_literal(&expr) {
+        return needs_parens_for_negated_literal(following);
+    }
+    is_compound(&expr)
+}
+
+fn is_negated_literal(expr: &syn::Expr) -> bool {
+    matches!(
+        peel_expr_group(expr),
+        syn::Expr::Unary(u)
+            if matches!(u.op, syn::UnOp::Neg(_))
+                && matches!(peel_expr_group(&u.expr), syn::Expr::Lit(_))
+    )
+}
+
+fn needs_parens_for_negated_literal(following: &[TokenTree]) -> bool {
+    match following {
+        [TokenTree::Punct(p), TokenTree::Ident(_), ..] if p.as_char() == '.' => true,
+        [TokenTree::Ident(id), ..] if id == "as" => true,
+        _ => false,
+    }
 }
 
 /// Return `true` when an adjacent operator could bind tighter than `expr`.
@@ -151,7 +179,17 @@ fn is_compound(expr: &syn::Expr) -> bool {
             | syn::Expr::Tuple(_)
             | syn::Expr::Array(_)
             | syn::Expr::Block(_)
+            | syn::Expr::If(_)
+            | syn::Expr::Match(_)
+            | syn::Expr::While(_)
+            | syn::Expr::ForLoop(_)
+            | syn::Expr::Loop(_)
+            | syn::Expr::Unsafe(_)
+            | syn::Expr::Const(_)
+            | syn::Expr::Async(_)
+            | syn::Expr::TryBlock(_)
             | syn::Expr::Macro(_)
+            | syn::Expr::Let(_)
     )
 }
 
@@ -176,17 +214,58 @@ impl syn::visit_mut::VisitMut for ForwardedOperands {
     }
 }
 
+/// Return `(consumed_len, is_inner, bracket_group)` if `items[i..]` starts an
+/// outer (`#[...]`) or inner (`#![...]`) attribute.
+fn attr_prefix(items: &[TokenTree], i: usize) -> Option<(usize, bool, &Group)> {
+    let TokenTree::Punct(hash) = &items[i] else {
+        return None;
+    };
+    if hash.as_char() != '#' {
+        return None;
+    }
+    match (items.get(i + 1), items.get(i + 2)) {
+        (Some(TokenTree::Group(g)), _) if g.delimiter() == Delimiter::Bracket => {
+            Some((2, false, g))
+        }
+        (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+            if bang.as_char() == '!' && g.delimiter() == Delimiter::Bracket =>
+        {
+            Some((3, true, g))
+        }
+        _ => None,
+    }
+}
+
 /// Convert non-macro `Delimiter::None` groups that wrap compound Rust
 /// expressions (such as a forwarded `$limit:expr` expanding to `1 + 1`) into
 /// explicit `(...)` parentheses so operator precedence (`$limit * 2` =>
 /// `(1 + 1) * 2`) survives `proc_macro` round-tripping, while leaving macro
-/// invocation payloads (`select!($limit)`) and atomic/type fragments intact.
+/// invocation payloads (`select!($limit)`), non-trigger attributes (`#[$m]`),
+/// and atomic/type fragments intact.
 pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
     let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = Vec::with_capacity(items.len());
     let mut i = 0;
     while i < items.len() {
         let prev = i.checked_sub(1).and_then(|p| items.get(p));
+        if let Some((len, is_inner, group)) = attr_prefix(&items, i) {
+            let mut inner_iter = group.stream().into_iter();
+            if is_inner
+                && let Some(TokenTree::Ident(id)) = inner_iter.next()
+                && id == "trigger"
+            {
+                let mut body = TokenStream::from(TokenTree::Ident(id));
+                body.extend(preserve_expr_none_groups(inner_iter.collect()));
+                let mut ng = Group::new(Delimiter::Bracket, body);
+                ng.set_span(group.span());
+                out.extend_from_slice(&items[i..i + 2]);
+                out.push(TokenTree::Group(ng));
+            } else {
+                out.extend_from_slice(&items[i..i + len]);
+            }
+            i += len;
+            continue;
+        }
         if matches!(
             (items.get(i), items.get(i + 1), items.get(i + 2), items.get(i + 3)),
             (
@@ -212,7 +291,7 @@ pub fn preserve_expr_none_groups(tokens: TokenStream) -> TokenStream {
         match &items[i] {
             TokenTree::Group(g) if g.delimiter() == Delimiter::None => {
                 let inner = preserve_expr_none_groups(g.stream());
-                let delim = if none_group_needs_parens(&inner) {
+                let delim = if none_group_needs_parens(&inner, &items[i + 1..]) {
                     Delimiter::Parenthesis
                 } else {
                     Delimiter::None
@@ -547,6 +626,11 @@ pub(crate) fn model_owner(tokens: TokenStream, owner: &syn::Ident) -> syn::Resul
     checked_owner(tokens, owner, false)
 }
 
+enum HiddenOwner {
+    Named(syn::Ident),
+    Glob(Span),
+}
+
 fn checked_owner(
     tokens: TokenStream,
     owner: &syn::Ident,
@@ -556,11 +640,20 @@ fn checked_owner(
     let resolved = replace_self_tokens(tokens.clone(), owner);
     let hidden = declared_in_block(tokens.clone(), &resolved, owner, false, None, reject_imports)
         .filter(|_| resolved.to_string() != written);
-    if let Some(item) = hidden {
-        Err(syn::Error::new(
-            item.span(),
-            format!("`{item}` hides the type of this name, so `Self` cannot be used beside it"),
-        ))
+    if let Some(hidden) = hidden {
+        let error = match hidden {
+            HiddenOwner::Named(item) => syn::Error::new(
+                item.span(),
+                format!("`{item}` hides the type of this name, so `Self` cannot be used beside it"),
+            ),
+            HiddenOwner::Glob(span) => syn::Error::new(
+                span,
+                format!(
+                    "glob import may hide `{owner}`, so `Self` cannot be used beside it; import the needed names explicitly"
+                ),
+            ),
+        };
+        Err(error)
     } else if reject_imports {
         Ok(resolved)
     } else {
@@ -568,9 +661,10 @@ fn checked_owner(
     }
 }
 
-/// Find a local or imported item named `owner` in a scope where `Self` changed.
-/// Inside a `use` group, `group_path` carries the segment before `{...}` so
-/// `self` inside the group resolves to that segment.
+/// Find a local or imported item named `owner` (or a glob import when
+/// `reject_imports` is set) in a scope where `Self` changed. Inside a `use`
+/// group, `group_path` carries the segment before `{...}` so `self` inside the
+/// group resolves to that segment.
 fn declared_in_block(
     tokens: TokenStream,
     resolved: &TokenStream,
@@ -578,7 +672,7 @@ fn declared_in_block(
     in_block: bool,
     group_path: Option<&syn::Ident>,
     reject_imports: bool,
-) -> Option<syn::Ident> {
+) -> Option<HiddenOwner> {
     let mut declares = false;
     let mut path = group_path.cloned();
     let mut following = tokens.clone().into_iter().skip(1);
@@ -622,12 +716,15 @@ fn declared_in_block(
                 if path.is_some() || (in_block && id == "use") {
                     path = Some(name.clone());
                 }
-                named.then_some(name)
+                named.then_some(HiddenOwner::Named(name))
             }
             (TokenTree::Punct(p), _) => {
                 match p.as_char() {
                     ';' => path = None,
                     ',' => path = group_path.cloned(),
+                    '*' if reject_imports && path.is_some() => {
+                        return Some(HiddenOwner::Glob(p.span()));
+                    }
                     _ => {}
                 }
                 None
@@ -659,6 +756,27 @@ pub fn replace_self_tokens(tokens: TokenStream, replacement: &syn::Ident) -> Tok
 
 pub(crate) fn replace_model_self(tokens: TokenStream, owner: &syn::Ident) -> TokenStream {
     replace_self_inner(tokens, owner, true)
+}
+
+/// Returns `true` when `tokens` contains a macro invocation (including inside
+/// transparent `Delimiter::None` groups) that could bring a type shadowing
+/// `Self`'s replacement into scope.
+fn has_macro_invocation(tokens: TokenStream) -> bool {
+    let items: Vec<TokenTree> = tokens.into_iter().collect();
+    items.iter().enumerate().any(|(i, tt)| match tt {
+        TokenTree::Group(g) if g.delimiter() == Delimiter::None => has_macro_invocation(g.stream()),
+        TokenTree::Ident(id) => matches!(
+            (items.get(i + 1), items.get(i + 2)),
+            (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g)))
+                if is_macro_invocation_head(
+                    i.checked_sub(1).and_then(|p| items.get(p)),
+                    id,
+                    bang,
+                    g,
+                )
+        ),
+        _ => false,
+    })
 }
 
 fn replace_self_inner(
@@ -723,14 +841,16 @@ fn replace_self_inner(
             }
             TokenTree::Group(g) => {
                 let mut body = replace_self_inner(g.stream(), replacement, alias_imports);
-                // When a block imports the owner's name alongside `Self`, bind a
-                // fresh outer alias before the import takes effect. Comparing the
-                // block with itself skips inner scopes with their own imports.
+                // When a block imports the owner's name (explicitly, via glob, or
+                // via a macro) alongside `Self`, bind a fresh outer alias before
+                // the import takes effect. Comparing the block with itself skips
+                // inner scopes with their own imports.
                 if alias_imports
                     && g.delimiter() == Delimiter::Brace
                     && body.to_string() != g.stream().to_string()
-                    && declared_in_block(g.stream(), &g.stream(), replacement, true, None, true)
+                    && (declared_in_block(g.stream(), &g.stream(), replacement, true, None, true)
                         .is_some()
+                        || has_macro_invocation(g.stream()))
                 {
                     let mut reserved =
                         std::collections::BTreeSet::from([crate::unraw_ident(replacement)]);
@@ -1413,7 +1533,8 @@ mod tests {
             let atom_group = Group::new(Delimiter::None, quote!(MyType));
             let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
             let ref_group = Group::new(Delimiter::None, quote!(&Limit));
-            let neg_group = Group::new(Delimiter::None, quote!(-1));
+            let neg_var_group = Group::new(Delimiter::None, quote!(-x));
+            let neg_lit_group = Group::new(Delimiter::None, quote!(-1));
             let cast_group = Group::new(Delimiter::None, quote!(1 as u8));
             let range_group = Group::new(Delimiter::None, quote!(1..2));
             let closure_group = Group::new(Delimiter::None, quote!(|x: u8| x));
@@ -1424,7 +1545,8 @@ mod tests {
                     TokenTree::Group(atom_group),
                     TokenTree::Group(non_expr),
                     TokenTree::Group(ref_group),
-                    TokenTree::Group(neg_group),
+                    TokenTree::Group(neg_var_group),
+                    TokenTree::Group(neg_lit_group),
                     TokenTree::Group(cast_group),
                     TokenTree::Group(range_group),
                     TokenTree::Group(closure_group),
@@ -1436,8 +1558,65 @@ mod tests {
             let preserved_brace = preserve_expr_none_groups(brace_ts);
             assert_eq!(
                 preserved_brace.to_string(),
-                "{ MyType fn (u8) -> u8 (& Limit) (- 1) (1 as u8) (1 .. 2) (| x : u8 | x) (x = 1) }"
+                "{ MyType fn (u8) -> u8 (& Limit) (- x) - 1 (1 as u8) (1 .. 2) (| x : u8 | x) (x = 1) }"
             );
+
+            // Outer/inner meta attributes stay intact while `#![trigger ...]` preserves groups.
+            let meta_group = Group::new(Delimiter::None, quote!(cfg(all())));
+            let outer_attr: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Group(Group::new(
+                    Delimiter::Bracket,
+                    TokenStream::from(TokenTree::Group(meta_group.clone())),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(outer_attr).to_string(), "# [cfg (all ())]");
+
+            let inner_attr: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Group(Group::new(
+                    Delimiter::Bracket,
+                    TokenStream::from(TokenTree::Group(meta_group)),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(inner_attr).to_string(), "# ! [cfg (all ())]");
+
+            let trigger_expr = Group::new(Delimiter::None, quote!(1 + 2));
+            let trigger_attr: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+                TokenTree::Group(Group::new(
+                    Delimiter::Bracket,
+                    [
+                        TokenTree::Ident(format_ident!("trigger")),
+                        TokenTree::Group(trigger_expr),
+                        TokenTree::Punct(Punct::new('*', Spacing::Alone)),
+                        TokenTree::Literal(proc_macro2::Literal::u8_unsuffixed(2)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                preserve_expr_none_groups(trigger_attr).to_string(),
+                "# ! [trigger (1 + 2) * 2]"
+            );
+
+            // Bare `#` not starting an attribute falls through untouched.
+            let bare_hash: TokenStream = [
+                TokenTree::Punct(Punct::new('#', Spacing::Alone)),
+                TokenTree::Punct(Punct::new('+', Spacing::Alone)),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(preserve_expr_none_groups(bare_hash).to_string(), "# +");
         }
     }
 
@@ -1784,16 +1963,37 @@ mod tests {
 
         #[test]
         fn parenthesizes_compound_expressions_and_keeps_atoms_and_non_exprs() {
-            assert!(none_group_needs_parens(&quote!(1 + 2)));
-            assert!(none_group_needs_parens(&quote!(&x)));
-            assert!(!none_group_needs_parens(&quote!(x)));
-            assert!(!none_group_needs_parens(&quote!(42)));
-            assert!(!none_group_needs_parens(&quote!((1 + 2))));
-            assert!(!none_group_needs_parens(&quote!((1, 2))));
-            assert!(!none_group_needs_parens(&quote!([1, 2])));
-            assert!(!none_group_needs_parens(&quote!({ 1 })));
-            assert!(!none_group_needs_parens(&quote!(foo!(1))));
-            assert!(!none_group_needs_parens(&quote!(pub struct)));
+            assert!(none_group_needs_parens(&quote!(1 + 2), &[]));
+            assert!(none_group_needs_parens(&quote!(&x), &[]));
+            assert!(!none_group_needs_parens(&quote!(x), &[]));
+            assert!(!none_group_needs_parens(&quote!(42), &[]));
+            assert!(!none_group_needs_parens(&quote!((1 + 2)), &[]));
+            assert!(!none_group_needs_parens(&quote!((1, 2)), &[]));
+            assert!(!none_group_needs_parens(&quote!([1, 2]), &[]));
+            assert!(!none_group_needs_parens(&quote!({ 1 }), &[]));
+            assert!(!none_group_needs_parens(
+                &quote!(if c {
+                    1
+                }),
+                &[]
+            ));
+            assert!(!none_group_needs_parens(&quote!(foo!(1)), &[]));
+            assert!(!none_group_needs_parens(&quote!(let x = 3u8), &[]));
+            assert!(!none_group_needs_parens(&quote!(pub struct), &[]));
+
+            // Negative literals skip parens in range patterns and general contexts,
+            // but keep parens before `.` method/field access and `as` casts.
+            let range_tail: Vec<proc_macro2::TokenTree> = quote!(..=5).into_iter().collect();
+            let method_tail: Vec<proc_macro2::TokenTree> = quote!(.abs()).into_iter().collect();
+            let cast_tail: Vec<proc_macro2::TokenTree> = quote!(as u8).into_iter().collect();
+            let plus_tail: Vec<proc_macro2::TokenTree> = quote!(+ x).into_iter().collect();
+            let ident_tail: Vec<proc_macro2::TokenTree> = quote!(foo).into_iter().collect();
+            assert!(!none_group_needs_parens(&quote!(-1), &[]));
+            assert!(!none_group_needs_parens(&quote!(-1), &range_tail));
+            assert!(!none_group_needs_parens(&quote!(-1), &plus_tail));
+            assert!(!none_group_needs_parens(&quote!(-1), &ident_tail));
+            assert!(none_group_needs_parens(&quote!(-1i8), &method_tail));
+            assert!(none_group_needs_parens(&quote!(-1i8), &cast_tail));
         }
     }
 
@@ -1843,6 +2043,23 @@ mod tests {
                 assert!(error.to_string().contains("hides the type of this name"));
                 let alone = quote!([u8; { #item 1 }]);
                 assert_eq!(name_owner(alone.clone(), &tag).unwrap().to_string(), alone.to_string());
+            }
+            for glob in [
+                quote!(
+                    use other::*;
+                ),
+                quote!(
+                    use other::{Width, *};
+                ),
+            ] {
+                let error = name_owner(quote!([u8; { #glob Self::MIN }]), &tag).unwrap_err();
+                assert!(error.to_string().contains("glob import may hide `Tag`"));
+                let alone = quote!([u8; { #glob 1 }]);
+                assert_eq!(name_owner(alone.clone(), &tag).unwrap().to_string(), alone.to_string());
+                let aliased = super::super::model_owner(quote!([u8; { #glob Self::MIN }]), &tag)
+                    .unwrap()
+                    .to_string();
+                assert!(aliased.contains("type __VerinOwner = Tag ;"), "{aliased}");
             }
         }
 
@@ -2042,6 +2259,61 @@ mod tests {
                 "Node :: B + union"
             );
             assert_eq!(replace_self_tokens(quote!(u8), &node).to_string(), "u8");
+
+            // `replace_model_self` aliases `Self` outside glob imports, grouped glob imports,
+            // and macro invocations inside blocks while leaving arithmetic `*` unaliased.
+            let glob = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        use defaults::*;
+                        Self::MAX
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(glob.contains("type __VerinOwner = Node ;"), "{glob}");
+            let grouped_glob = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        use defaults::{a, *};
+                        Self::MAX
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(grouped_glob.contains("type __VerinOwner = Node ;"), "{grouped_glob}");
+            let macro_import = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        with_other!();
+                        Self::MAX
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(macro_import.contains("type __VerinOwner = Node ;"), "{macro_import}");
+            let forwarded_macro =
+                proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(with_other!();));
+            let forwarded = super::super::replace_model_self(
+                quote!([u8; { #forwarded_macro Self::MAX }]),
+                &node,
+            )
+            .to_string();
+            assert!(forwarded.contains("type __VerinOwner = Node ;"), "{forwarded}");
+            let mul = super::super::replace_model_self(
+                quote!(
+                    [u8; {
+                        use other::{A, B};
+                        if !(true) { 1 } else { 2 * Self::MAX }
+                    }]
+                ),
+                &node,
+            )
+            .to_string();
+            assert!(!mul.contains("__VerinOwner"), "{mul}");
         }
     }
 
@@ -2364,16 +2636,16 @@ mod proptests {
             #[test]
             fn distinguishes_compound_expressions_from_atoms(a in 0_u32..100_u32, b in 0_u32..100_u32) {
                 let id = format_ident!("v_{a}");
-                prop_assert!(none_group_needs_parens(&quote!(#a + #b)));
-                prop_assert!(!none_group_needs_parens(&quote!(#id)));
-                prop_assert!(!none_group_needs_parens(&quote!(#a)));
-                prop_assert!(!none_group_needs_parens(&quote!((#a + #b))));
-                prop_assert!(!none_group_needs_parens(&quote!((#a, #b))));
-                prop_assert!(!none_group_needs_parens(&quote!([#a, #b])));
+                prop_assert!(none_group_needs_parens(&quote!(#a + #b), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(#id), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(#a), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!((#a + #b)), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!((#a, #b)), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!([#a, #b]), &[]));
                 let blk = quote!({ #a });
-                prop_assert!(!none_group_needs_parens(&blk));
-                prop_assert!(!none_group_needs_parens(&quote!(foo!(#a))));
-                prop_assert!(!none_group_needs_parens(&quote!(pub struct)));
+                prop_assert!(!none_group_needs_parens(&blk, &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(foo!(#a)), &[]));
+                prop_assert!(!none_group_needs_parens(&quote!(pub struct), &[]));
             }
         }
     }
@@ -2997,7 +3269,8 @@ mod proptests {
                 let atom = Group::new(Delimiter::None, quote!(#a));
                 let non_expr = Group::new(Delimiter::None, quote!(fn(u8) -> u8));
                 let ref_group = Group::new(Delimiter::None, quote!(&Limit));
-                let neg = Group::new(Delimiter::None, quote!(-#b));
+                let neg_var = Group::new(Delimiter::None, quote!(-x));
+                let neg_lit = Group::new(Delimiter::None, quote!(-#b));
                 let cast = Group::new(Delimiter::None, quote!(#a as u16));
                 let range = Group::new(Delimiter::None, quote!(#a..#b));
                 let closure = Group::new(Delimiter::None, quote!(|x: u8| x));
@@ -3008,7 +3281,8 @@ mod proptests {
                         TokenTree::Group(atom),
                         TokenTree::Group(non_expr),
                         TokenTree::Group(ref_group),
-                        TokenTree::Group(neg),
+                        TokenTree::Group(neg_var),
+                        TokenTree::Group(neg_lit),
                         TokenTree::Group(cast),
                         TokenTree::Group(range),
                         TokenTree::Group(closure),
@@ -3019,7 +3293,7 @@ mod proptests {
                 )));
                 let preserved_brace = preserve_expr_none_groups(brace);
                 let expected_brace = format!(
-                    "{{ {a}u8 fn (u8) -> u8 (& Limit) (- {b}u8) ({a}u8 as u16) ({a}u8 .. {b}u8) (| x : u8 | x) (x = {c}u8) }}"
+                    "{{ {a}u8 fn (u8) -> u8 (& Limit) (- x) - {b}u8 ({a}u8 as u16) ({a}u8 .. {b}u8) (| x : u8 | x) (x = {c}u8) }}"
                 );
                 prop_assert_eq!(preserved_brace.to_string(), expected_brace);
             }

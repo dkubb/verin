@@ -213,14 +213,14 @@ pub fn expand_collection_domain_with_emit(
         &args.kind
     {
         for bound in [len.min(), len.max()] {
-            let UsizeBound::Const(path) = bound else { continue };
-            let tokens = quote!(#path);
-            let resolved = match crate::name_owner(tokens.clone(), name) {
-                Ok(resolved) => resolved,
+            let self_path = match bound.check_owner(name) {
+                Ok(path) => path,
                 Err(error) => return error.to_compile_error(),
             };
             // A bare owner in a const argument could silently select its defaults.
-            if !generics.params.is_empty() && resolved.to_string() != tokens.to_string() {
+            if !generics.params.is_empty()
+                && let Some(path) = self_path
+            {
                 return syn::Error::new_spanned(
                     path,
                     "generic collection lengths cannot depend on Self",

@@ -1020,6 +1020,19 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let f_var = crate::fresh_hygienic_ident("__verin_fmt", &plain_reserved);
     let inner_var = crate::fresh_hygienic_ident("__verin_inner", &plain_reserved);
     let model_var = crate::fresh_hygienic_ident("__verin_model", &plain_reserved);
+    let checks_have_macro = checks.iter().any(|c| match &c.mode {
+        CheckMode::SelfRef(expr)
+        | CheckMode::FieldsExecOnly(expr)
+        | CheckMode::FieldsWithSpec { exec_expr: expr, .. } => has_macro_call(expr.clone()),
+    });
+    let check_args_ident = crate::fresh_hygienic_ident(
+        if has_hidden_names || checks_have_macro {
+            "__verin_check_input"
+        } else {
+            "__verin_check_args"
+        },
+        &plain_reserved,
+    );
 
     let check_allow = crate::parse_util::type_allow(&struct_attrs);
     let mut field_type_allow = TokenStream::new();
@@ -1253,30 +1266,32 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         });
         // Emit distinct `ModelCheck` impls for `try_new` and `try_new_all` so a
         // helper method written exclusively for a check has two call sites and
-        // does not trip `clippy::single_call_fn`.
+        // does not trip `clippy::single_call_fn`. Implementing `ModelCheck`
+        // directly `for #name` keeps `Self` natively bound to the model inside
+        // closures, macros, and glob imports without token rewriting.
         let all_idx = checks.len() + c_idx;
         let mut emit_check_impls =
-            |subject: TokenStream, test: TokenStream, exec: Option<&TokenStream>| {
+            |args_ty: TokenStream, test: TokenStream, exec: Option<&TokenStream>| {
                 let allow = exec.map(|_| &field_type_allow);
                 for idx in [c_idx, all_idx] {
                     check_defs.push(quote! {
                         #allow
-                        impl ::verin::__private::ModelCheck<#name, #idx> for #subject {
+                        impl ::verin::__private::ModelCheck<#args_ty, #idx> for #name {
                             #[inline]
-                            fn holds(&self) -> ::core::primitive::bool {
+                            fn holds(#check_args_ident: #args_ty) -> ::core::primitive::bool {
                                 #test
                             }
                         }
                     });
                 }
-                // Tuple-based impls carry field type allowances, so also emit an
-                // uncalled model-level impl where only field reads carry allowances
+                // Field-tuple impls carry field type allowances, so also emit an
+                // uncalled `&Self` impl where only field reads carry allowances
                 // to ensure deprecated check functions are still diagnosed.
                 if let Some(expr) = exec.filter(|_| !field_type_allow.is_empty()) {
                     check_defs.push(quote! {
-                        impl ::verin::__private::ModelCheck<#name, #c_idx> for #name {
-                            fn holds(&self) -> ::core::primitive::bool {
-                                (#expr)(#(#field_allow &self.#field_idents),*)
+                        impl ::verin::__private::ModelCheck<&Self, #c_idx> for #name {
+                            fn holds(#check_args_ident: &Self) -> ::core::primitive::bool {
+                                (#expr)(#(#field_allow &#check_args_ident.#field_idents),*)
                             }
                         }
                     });
@@ -1284,56 +1299,53 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             };
         match &check.mode {
             CheckMode::SelfRef(expr) => {
-                emit_check_impls(quote! { #name }, quote! { (#expr)(self) }, None);
+                emit_check_impls(quote! { &Self }, quote! { (#expr)(#check_args_ident) }, None);
                 inv_fast_checks.push(quote! {
-                    if !<Self as ::verin::__private::ModelCheck<Self, #c_idx>>::holds(#candidate_ident) {
+                    if !<Self as ::verin::__private::ModelCheck<&Self, #c_idx>>::holds(#candidate_ident) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !<Self as ::verin::__private::ModelCheck<Self, #all_idx>>::holds(#candidate_ident) {
+                    if !<Self as ::verin::__private::ModelCheck<&Self, #all_idx>>::holds(#candidate_ident) {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
             }
             CheckMode::FieldsExecOnly(exec_expr) => {
-                let resolved_exec = crate::parse_util::model_owner(exec_expr.clone(), name)?;
                 emit_check_impls(
                     quote! { (#(&#field_tys,)*) },
-                    quote! { (#resolved_exec)(#(self.#field_indices),*) },
-                    Some(&resolved_exec),
+                    quote! { (#exec_expr)(#(#check_args_ident.#field_indices),*) },
+                    Some(exec_expr),
                 );
-                let subject = if any_self_ref {
-                    quote! { &(#(&#candidate_ident.#field_idents,)*) }
+                let args = if any_self_ref {
+                    quote! { (#(&#candidate_ident.#field_idents,)*) }
                 } else {
-                    quote! { &(#(&#arg_idents,)*) }
+                    quote! { (#(&#arg_idents,)*) }
                 };
                 inv_fast_checks.push(quote! {
-                    if !::verin::__private::ModelCheck::<Self, #c_idx>::holds(#subject) {
+                    if !<Self as ::verin::__private::ModelCheck<_, #c_idx>>::holds(#args) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !::verin::__private::ModelCheck::<Self, #all_idx>::holds(#subject) {
+                    if !<Self as ::verin::__private::ModelCheck<_, #all_idx>>::holds(#args) {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
             }
             CheckMode::FieldsWithSpec { exec_expr, spec_expr } => {
-                let resolved_exec = crate::parse_util::model_owner(exec_expr.clone(), name)?;
-                crate::parse_util::model_owner(spec_expr.clone(), name)?;
                 emit_check_impls(
                     quote! { (#(&#field_tys,)*) },
-                    quote! { (#resolved_exec)(#(self.#field_indices),*) },
-                    Some(&resolved_exec),
+                    quote! { (#exec_expr)(#(#check_args_ident.#field_indices),*) },
+                    Some(exec_expr),
                 );
                 inv_fast_checks.push(quote! {
-                    if !::verin::__private::ModelCheck::<Self, #c_idx>::holds(&(#(&#arg_idents,)*)) {
+                    if !<Self as ::verin::__private::ModelCheck<_, #c_idx>>::holds((#(&#arg_idents,)*)) {
                         return ::core::result::Result::Err(#err_name::#variant);
                     }
                 });
                 inv_all_checks.push(quote! {
-                    if !::verin::__private::ModelCheck::<Self, #all_idx>::holds(&(#(&#arg_idents,)*)) {
+                    if !<Self as ::verin::__private::ModelCheck<_, #all_idx>>::holds((#(&#arg_idents,)*)) {
                         ::verin::ValidationCollector::push(&mut #collector_ident, #err_name::#variant);
                     }
                 });
@@ -1389,10 +1401,16 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let type_allow = quote!(#check_allow #field_type_allow);
     let item_allow = crate::parse_util::member_allow(&struct_attrs);
     let allow_dep = quote!(#item_allow #type_allow);
+    let check_args_mask = if has_hidden_names || checks_have_macro {
+        TokenStream::new()
+    } else {
+        crate::emit_local_masks(&[&check_args_ident])
+    };
     let checks_impl = (!check_defs.is_empty()).then(|| {
         quote! {
             #item_allow #check_allow
             const _: () = {
+                #check_args_mask
                 #(#check_defs)*
             };
         }
@@ -2380,18 +2398,17 @@ mod tests {
                     struct Tag { x: u8 }
                 }).unwrap().to_string();
                 for method in [quote!(valid), quote!(spec_valid)] {
-                    let expected =
-                        quote!({ type __VerinOwner = Tag; { #item __VerinOwner::#method } });
-                    assert!(checks.contains(&expected.to_string()));
+                    let preserved = quote!({ #item Self::#method });
+                    assert!(checks.contains(&preserved.to_string()));
                     assert!(!checks.contains(&quote!({ #item Tag::#method }).to_string()));
                 }
             }
         }
 
         #[test]
-        fn checks_owner_shadowing_in_spec_callback_alone() {
-            for (local, refused) in [(quote!(Packet), true), (quote!(Other), false)] {
-                let result = expand(
+        fn preserves_native_self_in_spec_callback_beside_local_items() {
+            for local in [quote!(Packet), quote!(Other)] {
+                let out = expand(
                     &quote!(),
                     quote! {
                         #[verin::check(Bad, "bad", exec = Self::valid, spec = {
@@ -2400,8 +2417,11 @@ mod tests {
                         })]
                         struct Packet { x: u8 }
                     },
-                );
-                assert_eq!(result.is_err(), refused);
+                )
+                .unwrap()
+                .to_string();
+                assert!(out.contains("Self :: valid_spec"), "{out}");
+                assert!(!out.contains("Packet :: valid_spec"), "{out}");
             }
         }
 
@@ -2424,12 +2444,19 @@ mod tests {
                 struct Packet;
                 Self::valid
             });
-            for item in [
+            let error = expand(
+                &quote!(),
                 quote!(
                     struct Packet {
                         x: [u8; #hidden],
                     }
                 ),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("hides the type of this name"));
+            // Check callbacks run directly inside `impl ModelCheck<_, _> for Packet`,
+            // so `Self` stays bound to `Packet` even beside a local item named `Packet`.
+            for item in [
                 quote!(
                     #[verin::check(Bad, "bad", exec = #hidden)]
                     struct Packet {
@@ -2443,8 +2470,8 @@ mod tests {
                     }
                 ),
             ] {
-                let error = expand(&quote!(), item).unwrap_err();
-                assert!(error.to_string().contains("hides the type of this name"));
+                let out = expand(&quote!(), item).unwrap().to_string();
+                assert!(out.contains("Self :: valid"), "{out}");
             }
         }
 
@@ -2589,11 +2616,9 @@ mod tests {
                     .count(),
                 2
             );
-            assert!(
-                allowed.contains(
-                    "} impl :: verin :: __private :: ModelCheck < Row , 0usize > for Row"
-                )
-            );
+            assert!(allowed.contains(
+                "} impl :: verin :: __private :: ModelCheck < & Self , 0usize > for Row"
+            ));
             let fields = quote!(
                 pub struct Row {
                     a: hidden!(),
@@ -2603,8 +2628,18 @@ mod tests {
             let parts =
                 expand(&quote!(), quote!(#[verin::check(Bad, "bad", exec = Self::ok)] #fields));
 
-            assert_eq!(whole.unwrap().to_string().matches("(Self :: ok) (self)").count(), 2);
-            assert_eq!(parts.unwrap().to_string().matches("(Row :: ok) (self . 0)").count(), 2);
+            assert_eq!(
+                whole.unwrap().to_string().matches("(Self :: ok) (__verin_check_input)").count(),
+                2
+            );
+            assert_eq!(
+                parts
+                    .unwrap()
+                    .to_string()
+                    .matches("(Self :: ok) (__verin_check_input . 0)")
+                    .count(),
+                2
+            );
         }
 
         #[test]
@@ -2697,8 +2732,8 @@ mod tests {
                 "pub fn try_new_all_capped",
                 "pub const fn start_date (& self) -> & NaiveDate { & self . start_date }",
                 "pub fn into_parts (self) -> (NaiveDate , NaiveDate , NaiveDate , Vec < u8 > , BTreeMap < u8 , u8 > , String , String , String , i8 , u8 , u8 , u8 , u8 , u8) { (self . start_date , self . _foo__bar , self . c , self . d , self . e , self . f , self . g , self . h , self . i , self . j , self . k , self . pct , self . ch , self . plain) }",
-                "(Self :: valid) (self)",
-                "if ! < Self as :: verin :: __private :: ModelCheck < Self , 0usize >> :: holds (__verin_candidate)",
+                "(Self :: valid) (__verin_check_args)",
+                "if ! < Self as :: verin :: __private :: ModelCheck < & Self , 0usize >> :: holds (__verin_candidate)",
                 "if let :: core :: option :: Option :: Some (__verin_report) = :: verin :: ValidationCollector :: into_report (__verin_collector)",
                 "impl :: verin :: Value for Multi",
             ] {
@@ -2750,9 +2785,13 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(exec_only.contains("CheckedModelSeal"));
-            assert!(exec_only.contains("(ExecOnly :: ordered) (self . 0 , self . 1)"));
+            assert!(
+                exec_only.contains(
+                    "(Self :: ordered) (__verin_check_args . 0 , __verin_check_args . 1)"
+                )
+            );
             assert!(exec_only.contains(
-                "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))"
+                "if ! < Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_arg_0 , & __verin_arg_1 ,))"
             ));
             assert!(!exec_only.contains("validate_candidate"));
             assert!(!exec_only.contains("__verin_if_not_verus"));
@@ -2772,14 +2811,18 @@ mod tests {
             .to_string();
             assert!(mixed_checks.contains("SelfRefModelSeal"));
             assert!(mixed_checks.contains("validate_candidate"));
-            assert!(mixed_checks.contains("(MixedChecks :: ordered) (self . 0 , self . 1)"));
+            assert!(
+                mixed_checks.contains(
+                    "(Self :: ordered) (__verin_check_args . 0 , __verin_check_args . 1)"
+                )
+            );
             assert!(mixed_checks.contains(
-                "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_candidate . lo , & __verin_candidate . hi ,))"
+                "if ! < Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_candidate . lo , & __verin_candidate . hi ,))"
             ));
-            assert!(mixed_checks.contains("(Self :: ok) (self)"));
+            assert!(mixed_checks.contains("(Self :: ok) (__verin_check_args)"));
             assert!(
                 mixed_checks
-                    .contains("if ! < Self as :: verin :: __private :: ModelCheck < Self , 1usize >> :: holds (__verin_candidate)")
+                    .contains("if ! < Self as :: verin :: __private :: ModelCheck < & Self , 1usize >> :: holds (__verin_candidate)")
             );
             assert!(ext_date.contains("ModelSeal"));
             assert!(!multi.contains("const _ : () = { } ;"));
@@ -2908,9 +2951,9 @@ mod tests {
             .to_string();
             assert!(verus_one.contains("__verin_if_not_verus !"));
             assert!(verus_one.contains("CheckedModelSeal"));
-            assert!(verus_one.contains("(VerifiedOne :: check_ok) (self . 0)"));
-            assert!(verus_one.contains(":: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 ,))"));
-            assert!(verus_one.contains("VerifiedOne :: spec_ok"));
+            assert!(verus_one.contains("(Self :: check_ok) (__verin_check_args . 0)"));
+            assert!(verus_one.contains("< Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_arg_0 ,))"));
+            assert!(verus_one.contains("Self :: spec_ok"));
             assert!(verus_one.contains("pub fn into_parts (self) -> usize { self . value }"));
 
             let verus_two = expand(
@@ -2929,12 +2972,14 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(verus_two.contains("__verin_if_not_verus !"));
-            assert!(verus_two.contains("(VerifiedTwo :: check_span) (self . 0 , self . 1)"));
+            assert!(verus_two.contains(
+                "(Self :: check_span) (__verin_check_args . 0 , __verin_check_args . 1)"
+            ));
             assert!(
                 verus_two
-                    .contains(":: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))")
+                    .contains("< Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_arg_0 , & __verin_arg_1 ,))")
             );
-            assert!(verus_two.contains("VerifiedTwo :: spec_span"));
+            assert!(verus_two.contains("Self :: spec_span"));
             assert!(verus_two.contains("const_try_new"));
             assert!(verus_two.contains(
                 "pub fn into_parts (self) -> (usize , usize) { (self . start , self . end) }"
@@ -3438,6 +3483,28 @@ mod tests {
                 ),
             );
             assert!(with_rule.unwrap().to_string().contains("verifier :: type_invariant"));
+        }
+
+        #[test]
+        fn omits_check_arg_mask_when_check_callback_contains_macro() {
+            for check_attr in [
+                quote!(#[verin::check(TooBig, "too big", exec = policy!(Self))]),
+                quote!(#[verin::check(TooBig, "too big", exec = policy!(Self), spec = Self::ok_spec)]),
+            ] {
+                let out = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        #check_attr
+                        pub struct PolicyItem {
+                            n: u8,
+                        }
+                    ),
+                )
+                .unwrap()
+                .to_string();
+                assert!(out.contains("policy ! (Self)"), "{out}");
+                assert!(!out.contains("fn __verin_check_input ()"), "{out}");
+            }
         }
 
         #[test]
@@ -3956,9 +4023,8 @@ mod proptests {
                     struct #owner { x: u8 }
                 }).unwrap().to_string();
                 for method in [quote!(valid), quote!(spec_valid)] {
-                    let expected =
-                        quote!({ type __VerinOwner = #owner; { #item __VerinOwner::#method } });
-                    prop_assert!(checks.contains(&expected.to_string()));
+                    let preserved = quote!({ #item Self::#method });
+                    prop_assert!(checks.contains(&preserved.to_string()));
                 }
                 Ok(())
             })
@@ -3966,7 +4032,7 @@ mod proptests {
         }
 
         #[test]
-        fn checks_owner_shadowing_in_spec_callback_alone() {
+        fn preserves_native_self_in_spec_callback_beside_local_items() {
             use proptest::test_runner::{Config, TestRunner};
             TestRunner::new(Config {
                 cases: 32,
@@ -3977,8 +4043,8 @@ mod proptests {
             })
             .run(&(0_u16..1000), |id| {
                 let owner = format_ident!("Packet{id}");
-                for (local, refused) in [(&owner, true), (&format_ident!("Other{id}"), false)] {
-                    let result = expand(
+                for local in [&owner, &format_ident!("Other{id}")] {
+                    let out = expand(
                         &quote!(),
                         quote! {
                             #[verin::check(Bad, "bad", exec = Self::valid, spec = {
@@ -3987,8 +4053,10 @@ mod proptests {
                             })]
                             struct #owner { x: u8 }
                         },
-                    );
-                    prop_assert_eq!(result.is_err(), refused);
+                    )
+                    .unwrap()
+                    .to_string();
+                    prop_assert!(out.contains("Self :: valid_spec"));
                 }
                 Ok(())
             })
@@ -4022,7 +4090,7 @@ mod proptests {
                     );
                     prop_assert_eq!(out.matches(&scoped).count(), 2);
                     let unscoped =
-                        "} impl :: verin :: __private :: ModelCheck < Row , 0usize > for Row";
+                        "} impl :: verin :: __private :: ModelCheck < & Self , 0usize > for Row";
                     prop_assert!(out.contains(unscoped));
                 }
                 Ok(())
@@ -4328,8 +4396,8 @@ mod proptests {
                     "pub fn try_new",
                     "pub fn try_new_all",
                     "pub fn try_new_all_capped",
-                    "(Self :: valid) (self)",
-                    "if ! < Self as :: verin :: __private :: ModelCheck < Self , 0usize >> :: holds (__verin_candidate)",
+                    "(Self :: valid) (__verin_check_args)",
+                    "if ! < Self as :: verin :: __private :: ModelCheck < & Self , 0usize >> :: holds (__verin_candidate)",
                     "if let :: core :: option :: Option :: Some (__verin_report) = :: verin :: ValidationCollector :: into_report (__verin_collector)",
                 ] {
                     prop_assert!(multi.contains(expected));
@@ -4381,11 +4449,12 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                let expected_ordered = format!("({name} :: ordered) (self . 0 , self . 1)");
+                let expected_ordered =
+                    "(Self :: ordered) (__verin_check_args . 0 , __verin_check_args . 1)";
                 prop_assert!(exec_only.contains("CheckedModelSeal"));
-                prop_assert!(exec_only.contains(&expected_ordered));
+                prop_assert!(exec_only.contains(expected_ordered));
                 prop_assert!(exec_only.contains(
-                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))"
+                    "if ! < Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_arg_0 , & __verin_arg_1 ,))"
                 ));
                 prop_assert!(!exec_only.contains("validate_candidate"));
                 prop_assert!(!exec_only.contains("__verin_if_not_verus"));
@@ -4405,13 +4474,13 @@ mod proptests {
                 .to_string();
                 prop_assert!(mixed_checks.contains("SelfRefModelSeal"));
                 prop_assert!(mixed_checks.contains("validate_candidate"));
-                prop_assert!(mixed_checks.contains(&expected_ordered));
+                prop_assert!(mixed_checks.contains(expected_ordered));
                 prop_assert!(mixed_checks.contains(
-                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_candidate . lo , & __verin_candidate . hi ,))"
+                    "if ! < Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_candidate . lo , & __verin_candidate . hi ,))"
                 ));
-                prop_assert!(mixed_checks.contains("(Self :: ok) (self)"));
+                prop_assert!(mixed_checks.contains("(Self :: ok) (__verin_check_args)"));
                 prop_assert!(mixed_checks.contains(
-                    "if ! < Self as :: verin :: __private :: ModelCheck < Self , 1usize >> :: holds (__verin_candidate)"
+                    "if ! < Self as :: verin :: __private :: ModelCheck < & Self , 1usize >> :: holds (__verin_candidate)"
                 ));
 
                 let ok_single = expand(
@@ -4520,13 +4589,13 @@ mod proptests {
                 let verus_one_into_parts = "pub fn into_parts (self) -> usize { self . value }";
                 prop_assert!(ok_verus_one.contains("__verin_if_not_verus !"));
                 prop_assert!(ok_verus_one.contains("CheckedModelSeal"));
-                let expected_spec_ok = format!("{name} :: spec_ok");
-                let expected_check_one = format!("({name} :: check_ok) (self . 0)");
-                prop_assert!(ok_verus_one.contains(&expected_check_one));
+                let expected_spec_ok = "Self :: spec_ok";
+                let expected_check_one = "(Self :: check_ok) (__verin_check_args . 0)";
+                prop_assert!(ok_verus_one.contains(expected_check_one));
                 prop_assert!(ok_verus_one.contains(
-                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 ,))"
+                    "if ! < Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_arg_0 ,))"
                 ));
-                prop_assert!(ok_verus_one.contains(&expected_spec_ok));
+                prop_assert!(ok_verus_one.contains(expected_spec_ok));
                 prop_assert!(ok_verus_one.contains(verus_one_into_parts));
 
                 let ok_verus_two = expand(
@@ -4546,13 +4615,14 @@ mod proptests {
                 .to_string();
                 let verus_two_into_parts =
                     "pub fn into_parts (self) -> (usize , usize) { (self . start , self . end) }";
-                let expected_check_two = format!("({name} :: check_ok) (self . 0 , self . 1)");
+                let expected_check_two =
+                    "(Self :: check_ok) (__verin_check_args . 0 , __verin_check_args . 1)";
                 prop_assert!(ok_verus_two.contains("__verin_if_not_verus !"));
-                prop_assert!(ok_verus_two.contains(&expected_check_two));
+                prop_assert!(ok_verus_two.contains(expected_check_two));
                 prop_assert!(ok_verus_two.contains(
-                    "if ! :: verin :: __private :: ModelCheck :: < Self , 0usize > :: holds (& (& __verin_arg_0 , & __verin_arg_1 ,))"
+                    "if ! < Self as :: verin :: __private :: ModelCheck < _ , 0usize >> :: holds ((& __verin_arg_0 , & __verin_arg_1 ,))"
                 ));
-                prop_assert!(ok_verus_two.contains(&expected_spec_ok));
+                prop_assert!(ok_verus_two.contains(expected_spec_ok));
                 prop_assert!(ok_verus_two.contains("const_try_new"));
                 prop_assert!(ok_verus_two.contains(verus_two_into_parts));
 
