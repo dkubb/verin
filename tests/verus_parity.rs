@@ -898,6 +898,687 @@ parity_case!(clause_scanner_loops_closures_and_match_arms, 7u8, {
     }
 });
 
+parity_case!(nested_contracted_spec_and_proof_fns, 7u8, {
+    pub fn run() -> (r: u8) ensures r == 7 {
+        fn h() -> (r: u8) ensures r == 7 { 7 }
+        spec fn s() -> int { 1 }
+        proof fn p() {}
+        spec const C: int = 1;
+        ghost struct Gs { x: int }
+        ghost enum Ge { A }
+        ghost struct LocalConstGhost<T = fn() -> u8, const N: usize = { 1 }> {
+            x: int,
+            t: T,
+        }
+        ghost enum LocalConstGhostEnum<const N: usize = { 1 }> {
+            A,
+        }
+        tracked struct LocalConstTracked<const N: usize = { 1 }>(int);
+        proof { p(); }
+        assert(s() == C);
+        h()
+    }
+});
+
+parity_case!(nested_fn_followed_by_attr_and_punct_stmts, 7u8, {
+    pub fn with_attr() -> (r: u8) ensures r == 7 {
+        spec fn s() -> int { 7 }
+        #[allow(unused_variables)]
+        let y = 1u8;
+        assert(s() == 7);
+        7
+    }
+    pub fn with_deref(x: &mut u8) ensures *final(x) == 7 {
+        fn h() -> (r: u8) ensures r == 7 { 7 }
+        *x = h();
+    }
+    pub fn with_punct_tails() -> (r: u8) ensures r == 7 {
+        let mut out = 0u8;
+        let flag = false;
+        let tup = {
+            fn h() -> (r: u8) ensures r == 7 { 7 }
+            (h(),).0
+        };
+        let arr = {
+            fn h() -> (r: u8) ensures r == 7 { 7 }
+            [h()][0]
+        };
+        let _r = {
+            fn h() -> (r: u8) ensures r == 7 { 7 }
+            &tup
+        };
+        let ok = {
+            fn h() -> (r: bool) ensures !r { false }
+            !flag && !h()
+        };
+        let qual = {
+            fn h() -> (r: u8) ensures r == 7 { 7 }
+            <u16 as core::convert::From<u8>>::from(h())
+        };
+        with_deref(&mut out);
+        if ok && out == 7 && tup == 7 && arr == 7 && qual == 7u16 { with_attr() } else { 0 }
+    }
+    pub fn run() -> (r: u8) ensures r == 7 {
+        with_punct_tails()
+    }
+});
+
+parity_case!(nested_fn_followed_by_block_and_punct_stmts, 7u8, {
+    pub fn st_block(x: &mut u8) { fn h() -> (r: u8) ensures r == 7 { 7 } *x = { 7 }; *x = 7; }
+    pub fn st_block_val(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 7 { 7 }
+        *x = { 9 };
+        if h() == 9 { *x = 1; } else { *x = 7; }
+    }
+    pub fn st_lost(x: &mut u8) { fn h() -> (r: u8) ensures r == 3 { 3 } *x = { 7 }; }
+    pub fn st_if(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x = if true { 7 } else { 9 };
+    }
+    pub fn st_req_comma(x: &mut u8) { fn h() -> (r: u8) ensures r == 3, { 3 } *x = { 7 }; }
+    pub fn st_noclause(x: &mut u8) { fn h() -> (r: u8) { 3 } *x = { 7 }; }
+    pub fn st_proof(x: &mut u8) { proof fn h() ensures 1 + 1 == 2 { } *x = { 7 }; }
+    pub fn st_proof_if(x: &mut u8) {
+        proof fn h() ensures 1 + 1 == 2 { }
+        *x = if true { 7 } else { 9 };
+    }
+    pub fn st_spec_dec(x: &mut u8) { spec fn s(n: nat) -> int decreases n { 3 } *x = { 7 }; }
+    pub fn st_index() -> (r: u8) ensures r == 7 {
+        let mut v = 1u8;
+        fn h() -> (r: u8) ensures r == 7 { 7 }
+        (v = { 7 });
+        v
+    }
+    pub fn st_ref_block() -> (r: u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        -{ 1i8 };
+        h() + 4
+    }
+    pub fn st_plain(x: &mut u8) { fn h() -> u8 { 3 } *x = { 7 }; }
+    pub fn run() -> u8 {
+        let mut ok = true;
+        for f in [
+            st_block as fn(&mut u8),
+            st_block_val,
+            st_lost,
+            st_if,
+            st_req_comma,
+            st_noclause,
+            st_proof,
+            st_proof_if,
+            st_spec_dec,
+            st_plain,
+        ] {
+            let mut a = 1u8;
+            f(&mut a);
+            ok = ok && a == 7;
+        }
+        if ok && st_index() == 7 && st_ref_block() == 7 {
+            7
+        } else {
+            0
+        }
+    }
+});
+
+// Native Verus (`verus_syn::Specification::parse_in`) rejects a bare block
+// immediately following a specification clause's body brace (`ensures ... { b } { s }`),
+// so these shapes stay plain-only to verify `verin::verus!` preserves the following block.
+#[test]
+fn nested_fn_followed_by_bare_block_keeps_block_plain() {
+    ::verin::verus! {
+        pub fn st_bare_block() -> (r: u8) ensures r == 7 {
+            fn h() -> (r: u8) ensures r == 3 { 3 }
+            { 7 }
+        }
+        pub fn st_spec_bare_block() -> (r: u8) ensures r == 7 {
+            spec fn s() -> int ensures true { 3 }
+            { 7 }
+        }
+        pub fn st_empty_req_bare_block(x: &mut u8) {
+            proof fn p() requires {}
+            { *x = 7; }
+        }
+        pub fn st_ident_and_proof_body(x: &mut u8, n: u8) -> u8 {
+            proof fn p_ident(n: u8) ensures n == n {}
+            { *x = 7; }
+            fn h_proof(n: u8) ensures n == n { proof {} }
+            { *x += 0; }
+            fn h_ident(n: u8) -> (r: u8) ensures r == n { n }
+            { 7 }
+        }
+        pub fn st_view_postfix(s: u8) -> u8 {
+            fn h(s: u8) -> (r: u8) ensures r == s@ { 3 }
+            { 7 }
+        }
+        // Native Verus rejects `uninterp spec fn` nested inside a function body.
+        pub fn st_uninterp_block() -> (r: u8) ensures r == 7 {
+            uninterp spec fn u_blk(b: bool) -> int recommends match b { _ => true };
+            uninterp spec fn u_braced(n: int) -> int recommends { n > 0 } && n < 10;
+            7
+        }
+    }
+    let mut b = 1u8;
+    st_empty_req_bare_block(&mut b);
+    assert_eq!(b, 7);
+    let mut d = 1u8;
+    assert_eq!(st_ident_and_proof_body(&mut d, 3), 7);
+    assert_eq!(d, 7);
+    assert_eq!(st_view_postfix(3), 7);
+    assert_eq!(st_bare_block(), 7);
+    assert_eq!(st_spec_bare_block(), 7);
+    assert_eq!(st_uninterp_block(), 7);
+}
+
+parity_case!(nested_fn_followed_by_verus_stmts_and_closures, 7u8, {
+    proof fn noop() {}
+    pub fn st_proof_block(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x = { proof { assert(true); } 7 };
+    }
+    pub fn st_let_ghost(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x = { let ghost k = true ==> true; 7 };
+    }
+    pub fn st_proof_implies(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x = { proof { assert(true ==> true); } 7 };
+    }
+    pub fn st_assert_by(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x = { assert(true) by {} 7 };
+    }
+    pub fn st_after_proof_fn(x: &mut u8) {
+        proof fn p() ensures true {}
+        *x = { proof { assert(true); } 7 };
+    }
+    pub fn st_paren_index(q: &mut [u8; 1]) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        (*q)[0] = { proof { assert(true); } 7 };
+    }
+    pub fn st_add_assign(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x += { proof { assert(true); } 6 };
+    }
+    pub fn st_loop_invariant(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x = loop invariant true { break 7; };
+    }
+    pub fn st_if_verus_stmt(x: &mut u8, c: bool) {
+        fn h() -> (r: u8) ensures r == 3 { 3 }
+        *x = if c { assert(forall|i: int| i == i); 7 } else { 9 };
+    }
+    pub fn st_no_unwind_block(x: &mut u8) {
+        proof fn p() no_unwind {}
+        { *x = 7; }
+    }
+    pub fn st_exec_no_unwind_return(x: &mut u8) {
+        fn h() no_unwind {}
+        { return; }
+        #[allow(unreachable_code)]
+        { *x = 9; }
+    }
+    pub fn st_exec_no_unwind_val() -> u8 {
+        fn h() -> u8 no_unwind { 3 }
+        { 7 }
+    }
+    pub fn st_opens_invariants_block(x: &mut u8) {
+        proof fn p() opens_invariants none, { noop(); }
+        { *x = 7; }
+    }
+    pub fn st_decreases_when_block(x: &mut u8) {
+        fn h(n: u8) -> u8 decreases n when n == n as int { 3 }
+        { *x = 7; }
+    }
+    pub fn st_closure_tail() -> u8 {
+        fn mk() -> impl Fn() -> u8 {
+            fn h() -> (r: u8) ensures r == 7 { 7 }
+            || { h() }
+        }
+        mk()()
+    }
+    pub fn st_closure_stmt(x: &mut u8) {
+        fn h() -> (r: u8) ensures r == 7 { 7 }
+        || { 9u8 };
+        *x = h();
+    }
+    pub fn run() -> u8 {
+        let mut ok = true;
+        for f in [
+            st_proof_block as fn(&mut u8),
+            st_let_ghost,
+            st_proof_implies,
+            st_assert_by,
+            st_after_proof_fn,
+            st_add_assign,
+            st_no_unwind_block,
+            st_opens_invariants_block,
+            st_decreases_when_block,
+            st_closure_stmt,
+        ] {
+            let mut a = 1u8;
+            f(&mut a);
+            ok = ok && a == 7;
+        }
+        let mut arr = [1u8; 1];
+        st_paren_index(&mut arr);
+        let mut l = 1u8;
+        st_loop_invariant(&mut l);
+        let mut iv = 1u8;
+        st_if_verus_stmt(&mut iv, true);
+        let mut r = 7u8;
+        st_exec_no_unwind_return(&mut r);
+        if ok
+            && arr[0] == 7
+            && l == 7
+            && iv == 7
+            && r == 7
+            && st_exec_no_unwind_val() == 7
+            && st_closure_tail() == 7
+        {
+            7
+        } else {
+            0
+        }
+    }
+});
+
+parity_case!(nested_fn_clauses_continuing_after_block_exprs, 7u8, {
+    pub fn cl_match_eq() -> (r: u8) ensures r == 7 {
+        fn h(b: bool) -> (r: u8) ensures match b { true => 7, false => 7 } == r { 7 }
+        h(true)
+    }
+    pub fn cl_match_mul() -> (r: u8) ensures r == 7 {
+        fn h(b: bool) -> (r: u8) ensures match b { true => 7int, false => 7int } * 1 == r { 7 }
+        h(true)
+    }
+    pub fn cl_match_minus() -> (r: u8) ensures r == 7 {
+        fn h(b: bool) -> (r: u8) ensures match b { true => 7int, false => 7int } - 0 == r, { 7 }
+        let _z = { 1u8 };
+        h(true)
+    }
+    pub fn cl_match_and() -> (r: u8) ensures r == 7 {
+        fn h(b: bool) -> (r: u8) ensures match b { true => true, false => true } && r == 7 { 7 }
+        h(true)
+    }
+    pub fn cl_if_index() -> (r: u8) ensures r == 7 {
+        fn h(b: bool) -> (r: u8) ensures if b { r == 7 } else if !b { r == 7 } else { r == 7 } { 7 }
+        h(true)
+    }
+    pub fn cl_comma_tail(x: &u8) -> (r: u8) ensures r == 7 {
+        fn h() -> (r: u8) ensures r == 3, { 3 }
+        *x + { 4 }
+    }
+    pub fn cl_match_sub_semi(b: bool, x: u8) -> (r: u8) ensures r == 7 {
+        fn h(b: bool, x: u8) decreases match b { true => 1int, false => 2int } - x {};
+        h(b, x);
+        7
+    }
+    pub fn cl_block_and_star(x: &mut u8) {
+        fn h(b: bool) -> (r: u8) ensures match b { true => true, false => true } && r == 7 { 7 }
+        *x = { h(true) };
+    }
+    pub fn cl_struct_body() -> (r: u8) ensures r == 7 {
+        fn h(b: bool, x: u8) -> (r: u8)
+            requires x == 7
+            ensures match b { true => true, false => true } && r == x
+        { x }
+        h(true, 7)
+    }
+    pub fn cl_eof_proof() {
+        proof fn p1(b: bool, x: bool)
+            ensures match b { true => true, false => true } && x
+        {}
+        proof fn p2(b: bool, n: int)
+            ensures match b { true => 7, false => 7 } - n == n
+        {}
+    }
+    pub fn cl_empty_and_braced_and_uninterp() -> (r: u8) ensures r == 7 {
+        #[derive(PartialEq, Eq)]
+        struct S {
+            a: u8,
+        }
+        #[derive(PartialEq, Eq)]
+        struct Empty {}
+        enum E {
+            A { a: u8 },
+            B { b: u8 },
+        }
+        fn empty_req() -> u8 requires { 7 }
+        fn empty_ens(x: u8) -> (r: u8) requires x == 1, ensures { 7 }
+        fn braced_comma() -> (r: u8) ensures r > 1, { r == 7 }, { 7 }
+        fn braced_op() -> (r: u8) ensures ({ let y = 7u8; y }) == r { 7 }
+        fn braced_next(x: u8) -> (r: u8) requires { x == 7 }, ensures r == x { x }
+        fn braced_second() -> (r: bool) ensures true, { true }, { return true; }
+        fn struct_shorthand(s: S, a: u8) -> u8 ensures s == (S { a }) { return 1; }
+        fn struct_empty(s: Empty) ensures s == (Empty {}) { return; }
+        fn struct_lhs(s: S, a: u8) -> (r: u8) ensures (S { a }) == s { 7 }
+        fn quant_or() -> (r: u8) ensures forall|n: int| { ||| n < 0 ||| n >= 0 }, { 7 }
+        fn matches_or(e: E) -> (r: u8) requires (e matches E::A { a } | E::B { b }) { 7 }
+        fn matches_unparen_struct(s: S, a: u8) -> u8 requires s matches S { a } { 7 }
+        fn match_braced_scrut(v: u8) -> u8 ensures match { v } { _ => true } { 7 }
+        fn closure_in_clause(s: u8) -> u8 ensures (|n: int| -> int { n })(s as int) == s as int { 7 }
+        spec fn rec_helper(n: int) -> bool { true }
+        spec fn rec_via(n: int) -> int recommends n > 0 via rec_helper { n }
+        proof fn braced_mid(b: bool) requires b, { b }, b ensures b {}
+        proof { braced_mid(true); }
+        struct_empty(Empty {});
+        if empty_req() == 7
+            && empty_ens(1) == 7
+            && braced_op() == 7
+            && braced_next(7) == 7
+            && braced_second()
+            && struct_shorthand(S { a: 1 }, 1) == 1
+            && struct_lhs(S { a: 1 }, 1) == 7
+            && quant_or() == 7
+            && matches_or(E::A { a: 1 }) == 7
+            && matches_unparen_struct(S { a: 1 }, 9) == 7
+            && match_braced_scrut(1) == 7
+            && closure_in_clause(1) == 7
+        {
+            braced_comma()
+        } else {
+            0
+        }
+    }
+    pub fn cl_closures_and_proof_names() -> (r: u8) ensures r == 7 {
+        fn curried_closure() -> u8
+            ensures (|| |n: int| n) == || |n: int| n
+        { 7 }
+        fn spaced_refs(x: &mut u8, p: &&&mut u8) -> u8
+            ensures p == & & &mut *x
+        { 7 }
+        fn array_ret_closure() -> u8
+            ensures (|n: int| -> [u8; 2] { [0, 0] }) == |n: int| -> [u8; 2] { [0, 0] }
+        { 7 }
+        fn slice_ret_closure() -> u8
+            ensures (|n: int| -> &[u8] { &[] }) == |n: int| -> &[u8] { &[] }
+        { 7 }
+        fn clause_named_params(requires: u8, recommends: u8) -> u8
+            ensures requires == 1, recommends == 1
+        { 7 }
+        mod m {
+            #[allow(non_upper_case_globals)]
+            pub const proof: u8 = 7;
+        }
+        enum ProofField {
+            A { proof: bool },
+        }
+        fn path_proof() -> (r: u8) ensures r == m::proof { 7 }
+        fn arrow_proof(e: ProofField) -> u8 ensures e->proof { 7 }
+        #[allow(non_camel_case_types)]
+        type proof = u8;
+        fn closure_ret_proof() -> u8
+            ensures (|v: u8| -> proof { v }) == |v: u8| -> proof { v }
+        { 7 }
+        proof fn proof_in_clause() ensures proof { true } { return; }
+        let mut proof_guard = 1u8;
+        {
+            proof fn p() ensures proof { true } { return; }
+            proof_guard = 7;
+        }
+        let mut rv = 1u8;
+        let mut rv2 = 1u8;
+        let r1 = &mut rv2;
+        let r2 = &r1;
+        let r3 = &r2;
+        if curried_closure() == 7
+            && spaced_refs(&mut rv, r3) == 7
+            && array_ret_closure() == 7
+            && slice_ret_closure() == 7
+            && clause_named_params(1, 1) == 7
+            && path_proof() == 7
+            && arrow_proof(ProofField::A { proof: true }) == 7
+            && closure_ret_proof() == 7
+            && proof_guard == 7
+        {
+            7
+        } else {
+            0
+        }
+    }
+    pub fn cl_spec_fn_calls_and_ranges() -> (r: u8) ensures r == 7 {
+        #[allow(non_snake_case)]
+        fn FnSpec(v: u8) -> u8 {
+            v
+        }
+        enum FnEnum {
+            FnSpec(u8),
+            A { spec_fn: fn(u8) -> u8 },
+        }
+        struct SpecCaller(u8);
+        impl SpecCaller {
+            fn spec_fn(&self, v: u8) -> u8 {
+                self.0 + v
+            }
+        }
+        fn spec_fn_expr_calls(sc: SpecCaller, fe: FnEnum, p: &u8) -> u8
+            ensures FnSpec(1) == FnSpec(1)
+                && FnEnum::FnSpec(1) == FnEnum::FnSpec(1)
+                && sc.spec_fn(1) == 1
+                && p == &FnSpec(1)
+                && fe->spec_fn(1) == 1
+                && (|v: u8| FnSpec(v)) == |v: u8| FnSpec(v)
+        { 7 }
+        fn spec_fn_closure_param() -> u8
+            ensures (|k: spec_fn(int) -> bool| k(0)) == |k:&spec_fn(int) -> bool| k(0)
+                && (|k: proof_fn[Copy](tracked int) -> tracked bool| k(0))
+                    == |k: proof_fn[Copy](tracked int) -> tracked bool| k(0)
+                && (|n: int| -> tracked int { n }) == |n: int| -> tracked int { n }
+        { 7 }
+        fn spec_fn_closure_ret() -> u8
+            ensures (|n: int| -> spec_fn(int) -> int { |m: int| m + n })
+                == |n: int| -> spec_fn(int) -> int { |m: int| m + n }
+        { 7 }
+        fn hrtb_closure(g: fn(&u8) -> &u8) -> u8
+            ensures g == for<'a> |v: &'a u8| v
+        { 7 }
+        fn range_mut_ref(r: core::ops::Range<&mut u8>, p: &mut u8, q: &mut u8) -> u8
+            ensures r == p..&mut *q
+        { 7 }
+        fn range_dbl_ref_and_closure(
+            r1: core::ops::Range<&&mut u8>,
+            p1: &&mut u8,
+            q: &mut u8,
+            r2: core::ops::Range<fn(u8) -> u8>,
+            p2: fn(u8) -> u8,
+        ) -> u8
+            ensures r1 == p1..&&mut *q, r2 == p2..|v: u8| v
+        { 7 }
+        let mut ra = 1u8;
+        let mut rb = 2u8;
+        let mut rc = 3u8;
+        let mut rd = 4u8;
+        let mut re = 5u8;
+        let mut rf = 6u8;
+        let mut rg = 7u8;
+        let mut rh = 8u8;
+        let mr1 = &mut re;
+        let mr2 = &mut rf;
+        let mr3 = &mut rg;
+        fn id_u8(v: u8) -> u8 {
+            v
+        }
+        if spec_fn_expr_calls(SpecCaller(0), FnEnum::FnSpec(1), &1u8) == 7
+            && spec_fn_closure_param() == 7
+            && spec_fn_closure_ret() == 7
+            && hrtb_closure(|v| v) == 7
+            && range_mut_ref(&mut ra..&mut rb, &mut rc, &mut rd) == 7
+            && range_dbl_ref_and_closure(&mr1..&mr2, &mr3, &mut rh, id_u8..id_u8, id_u8) == 7
+        {
+            7
+        } else {
+            0
+        }
+    }
+    pub fn cl_tracked_and_contracted_closures() -> (r: u8) ensures r == 7 {
+        #[allow(non_upper_case_globals)]
+        const tracked: Option<u8> = Some(1);
+        #[derive(PartialEq, Eq)]
+        enum Flag {
+            A {},
+            B {},
+        }
+        let mut flag = Flag::B {};
+        let slot = &mut flag;
+        fn h_comma()
+            requires (proof_fn |v: u8| v) == proof_fn |v: u8| requires v > 0, { v },
+            ensures true
+        {}
+        *slot = Flag::A {};
+        let requires = 7u8;
+        let when = 7u8;
+        let opt = Some(7u8);
+        fn h(opt: Option<u8>, when: u8, requires: u8) -> (r: u8)
+            ensures (|_: u8| tracked is Some) == |_: u8| tracked is Some
+                && (|&v: &u8| tracked is Some) == |&v: &u8| tracked is Some
+                && (proof_fn |&a: &u8, tracked b: u8| a + b)
+                    == proof_fn |&a: &u8, tracked b: u8| a + b
+                && (|k @ (_, _): (u8, u8)| k.0) == |k @ (_, _): (u8, u8)| k.0
+                && (|#[allow(unused)] v: u8| requires v > 0 { v })
+                    == |#[allow(unused)] v: u8| requires v > 0 { v }
+                && (|#[allow(unused)] k @ (_, _): (u8, u8)| k.0)
+                    == |#[allow(unused)] k @ (_, _): (u8, u8)| k.0
+                && (|forall: u8| forall) == |forall: u8| forall
+                && (|forall| forall + 0u8) == |forall| forall + 0u8
+                && (|exists: u8| exists) == |exists: u8| exists
+                && (|v: u8| requires v > 0 { v }) == |v: u8| requires v > 0 { v }
+                && (|v: u8| -> u8 opens_invariants none, { v })
+                    == |v: u8| -> u8 opens_invariants none, { v }
+                && (proof_fn |tracked (a, _b): (u8, u8), tracked &c: &u8| a + c)
+                    == proof_fn |tracked (a, _b): (u8, u8), tracked &c: &u8| a + c
+                && if let a @ Some(_) = opt { a is Some } else { true }
+                && if let 1u8 | 2u8 | requires = requires { requires == requires } else { true }
+                && (0u8..when) == 0u8..when
+                && (0u8..choose|n: u8| n > 3) == 0u8..choose|n: u8| n > 3
+                && (0u8..<u8 as Default>::default()) == 0u8..<u8 as Default>::default()
+                && (0..|| -> u8 { 5 }) == 0..|| -> u8 { 5 }
+                && r == 7
+        { 7 }
+        let mut proof_range_kept = 0u8;
+        let slot2 = &mut proof_range_kept;
+        fn h_proof_range(s: core::ops::Range<()>)
+            ensures s == ()..proof {}
+        { return; }
+        *slot2 = 7;
+        let mut flag_fn = Flag::B {};
+        let slot_fn = &mut flag_fn;
+        fn h_range_pat(v: u8, requires: bool) requires v matches 1.. || requires {}
+        *slot_fn = Flag::A {};
+        h_range_pat(2, true);
+        let mut flag_proof = Flag::B {};
+        let slot_proof = &mut flag_proof;
+        proof fn p_range_pat(v: u8, requires: bool) requires v matches 1.. || requires {}
+        *slot_proof = Flag::A {};
+        h_proof_range(()..());
+        h_comma();
+        match (flag, flag_fn, flag_proof) {
+            (Flag::A {}, Flag::A {}, Flag::A {}) if proof_range_kept == 7 => h(opt, when, requires),
+            _ => 0,
+        }
+    }
+    pub fn cl_return_and_const_clauses() -> (r: u8) ensures r == 7 {
+        enum Flag {
+            A {},
+        }
+        struct Pair {
+            a: u8,
+        }
+        mod m_tracked {
+            #[allow(non_camel_case_types)]
+            pub struct tracked(pub u8);
+        }
+        #[allow(non_camel_case_types)]
+        struct tracked {
+            a: u8,
+        }
+        fn h_tracked_pat() -> (r: u8)
+            ensures (|m_tracked::tracked(x): m_tracked::tracked| x)
+                    == |m_tracked::tracked(x): m_tracked::tracked| x
+                && (|&tracked { a }: &tracked| a) == |&tracked { a }: &tracked| a
+                && (|k @ tracked { a }: tracked| a) == |k @ tracked { a }: tracked| a
+                && r == 7
+        { 7 }
+        enum Arrow {
+            V { x: u8 },
+        }
+        const exec fn h_const_exec() -> (r: u8) ensures r == 7 { 7 }
+        const extern "C" fn h_const_ext() -> (r: u8) ensures r == 7 { 7 }
+        #[allow(non_upper_case_globals)]
+        const exec: u8 = 7;
+        let mut ret_block_kept = 0u8;
+        let x = &mut ret_block_kept;
+        proof fn h_ret_struct()
+            ensures (proof_fn || return Pair { a: 1 }) == proof_fn || return Pair { a: 1 }
+        { return; }
+        proof fn h_ret_arrow(e: Arrow)
+            ensures (proof_fn || return e->x) == proof_fn || return e->x
+                && (proof_fn || return->x) == proof_fn || return->x
+        { return; }
+        fn h_assign_and_while(i: u8) -> (r: u8)
+            ensures (|mut y: u8| y += 1) == |mut y: u8| y += 1
+                && (|mut y: u8| y -= 1) == |mut y: u8| y -= 1
+                && (|mut y: u8| y <<= 1) == |mut y: u8| y <<= 1
+                && (|| while i < 2 { break; }) == || while i < 2 { break; }
+                && (|| while i < 2 invariant true { break; })
+                    == || while i < 2 invariant true { break; }
+                && (|| loop invariant true { break; }) == || loop invariant true { break; }
+                && (|| for _k in 0..1 invariant true {}) == || for _k in 0..1 invariant true {}
+                && (|| break <<= 1) == || break <<= 1
+                && (|a: u8||b: u8| requires b > 0 { a + b })
+                    == |a: u8||b: u8| requires b > 0 { a + b }
+                && (|a: u8||b: Seq<u8>| b@) == |a: u8||b: Seq<u8>| b@
+                && (proof_fn|||v: u8| v) == proof_fn|||v: u8| v
+                && (proof_fn[Copy]|||v: u8| v) == proof_fn[Copy]|||v: u8| v
+                && (proof_fn||||i) == proof_fn||||i
+                && (move proof_fn |v: u8| v) == move proof_fn |v: u8| v
+                && r == 7
+        { 7 }
+        *x = 7;
+        fn h_ret_block(x: &mut u8)
+            ensures (proof_fn || return { () }) == proof_fn || return { () }
+        { *x = 1; }
+        fn h_ret_empty_struct(x: &mut u8)
+            ensures (proof_fn || return Flag::A {}) == proof_fn || return Flag::A {}
+        { *x = 1; }
+        let _ = (h_ret_block as fn(&mut u8), h_ret_empty_struct as fn(&mut u8));
+        if *x == 7
+            && h_const_exec() == 7
+            && h_const_ext() == 7
+            && exec == 7
+            && h_tracked_pat() == 7
+            && h_assign_and_while(0) == 7
+        {
+            7
+        } else {
+            0
+        }
+    }
+    pub fn run() -> u8 {
+        let mut a = 1u8;
+        cl_block_and_star(&mut a);
+        cl_eof_proof();
+        if cl_match_eq() == 7
+            && cl_match_mul() == 7
+            && cl_match_minus() == 7
+            && cl_match_and() == 7
+            && cl_if_index() == 7
+            && cl_comma_tail(&3u8) == 7
+            && cl_match_sub_semi(true, 1) == 7
+            && a == 7
+            && cl_struct_body() == 7
+            && cl_closures_and_proof_names() == 7
+            && cl_spec_fn_calls_and_ranges() == 7
+            && cl_tracked_and_contracted_closures() == 7
+            && cl_return_and_const_clauses() == 7
+        {
+            cl_empty_and_braced_and_uninterp()
+        } else {
+            0
+        }
+    }
+});
+
 parity_case!(nested_plain_fn_ctl, 7u8, {
     pub fn run() -> (r: u8) ensures r == 7 {
         fn h() -> u8 { 7 }
@@ -1151,6 +1832,23 @@ macro_rules! invoke_matches_or_pattern_macro_fragments {
                     pub fn run() -> (r: u8) ensures r == 7 {
                         let mut out = 0u8;
                         let slot = &mut out;
+                        fn h_exec(a: bool) requires a matches $p2 {}
+                        fn h_ref(a: &bool) -> (out: u8) requires a matches &$p2 ensures out == 7 { 7 }
+                        fn h_mut(a: &mut bool) -> (out: u8) requires a matches &mut $p2 ensures out == 7 { 7 }
+                        fn h_bind(a: bool) -> (out: u8) requires a matches x @ $p2 ensures out == 7 { 7 }
+                        proof fn h_proof(a: bool) requires a matches $p2 {}
+                        proof fn h_proof_mut(a: &mut bool) requires a matches &mut $p2 {}
+                        fn h_long(a: u8) requires a matches $p7 {}
+                        proof fn h_ret_frag()
+                            ensures (proof_fn || true) == proof_fn || return $e
+                        {}
+                        fn h_range_body(r: core::ops::RangeFrom<u8>) -> (out: u8)
+                            requires r == 0..
+                        $body
+                        fn h_variant(e: Choice) -> (out: u8)
+                            requires e is $v
+                            ensures out == 7
+                        { 7 }
                         let mut i = 0u8;
                         while i < 1
                             invariant true matches $p2, (&true) matches &$p2, Choice::A is $v
@@ -1169,7 +1867,18 @@ macro_rules! invoke_matches_or_pattern_macro_fragments {
                         $body;
                         let ghost _g = true matches $p2;
                         let ghost _g_ref = (&true) matches &$p2;
-                        if i == 1 && c_ret(true) == 7 && c_body(0..) == 7 {
+                        let mut flag_mut = true;
+                        h_exec(true);
+                        h_long(1u8);
+                        if i == 1
+                            && c_ret(true) == 7
+                            && c_body(0..) == 7
+                            && h_range_body(0..) == 7
+                            && h_variant(Choice::A) == 7
+                            && h_ref(&flag_mut) == 7
+                            && h_mut(&mut flag_mut) == 7
+                            && h_bind(flag_mut) == 7
+                        {
                             *slot = c(true);
                         }
                         *slot
@@ -1200,6 +1909,21 @@ macro_rules! invoke_matches_path_constructor_macro_fragments {
                         let slot = &mut out;
                         let rec = Rec { a: 7 };
                         let empty = EmptyRec {};
+                        // Silent-loss witness: `{ a }` must not become `h_proof`'s body.
+                        proof fn h_proof(s: Rec)
+                            requires s matches $struct_v { a }
+                        { return; }
+                        proof fn h_proof_rest(s: Rec)
+                            requires s matches $struct_v { .. }
+                        { return; }
+                        fn h_exec_tup(o: Option<u8>) -> (r: u8)
+                            requires o matches $opt_v(_)
+                            ensures r == 7
+                        { 7 }
+                        fn h_exec_struct(s: Rec) -> (r: u8)
+                            requires s matches $struct_v { a }
+                            ensures r == 7
+                        { 7 }
                         // Silent-hang witness: `{}` in `z matches $empty_v {}` must not become loop body.
                         let mut n = 0u8;
                         while n < 1
@@ -1220,7 +1944,11 @@ macro_rules! invoke_matches_path_constructor_macro_fragments {
                         assert(true) by (nonlinear_arith)
                             requires Some(1u8) matches $opt_v(_)
                         {}
-                        if n == 1 && c_struct(Rec { a: 7 }) == 7 {
+                        if n == 1
+                            && c_struct(Rec { a: 7 }) == 7
+                            && h_exec_tup(Some(1)) == 7
+                            && h_exec_struct(rec) == 7
+                        {
                             *slot = c(Some(1));
                         }
                         *slot
