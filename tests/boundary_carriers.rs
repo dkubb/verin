@@ -79,6 +79,23 @@ fn float_domain_macros() {
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct NegUndottedF64(f64);
 
+    // Integer-literal bounds on f64 and f32 route directly to `FloatInRange`.
+    #[verin::domain(0..=1)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct IntBoundF64(f64);
+
+    #[verin::domain(-2..=3)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct IntBoundF32(f32);
+
+    assert_eq!(*IntBoundF64::try_new(0.5).unwrap().as_inner(), 0.5);
+    assert_eq!(IntBoundF64::try_new(-0.1), Err(IntBoundF64Error::BelowMin { value: -0.1 }));
+    assert_eq!(IntBoundF64::try_new(1.1), Err(IntBoundF64Error::AboveMax { value: 1.1 }));
+    assert_eq!(IntBoundF64::try_new(f64::NAN), Err(IntBoundF64Error::IsNan));
+    assert_eq!(*IntBoundF32::try_new(-2.0).unwrap().as_inner(), -2.0);
+    assert_eq!(*IntBoundF32::try_new(3.0).unwrap().as_inner(), 3.0);
+    assert_eq!(IntBoundF32::try_new(3.5), Err(IntBoundF32Error::AboveMax { value: 3.5 }));
+
     #[verin::domain(1f32..=2.5)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct PosUndottedF32(f32);

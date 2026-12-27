@@ -208,7 +208,8 @@ pub fn parse_decimal_or_float_range(range: &ExprRange) -> syn::Result<(DecimalLi
     }
 }
 
-fn is_binary_float_type(ty: &Type) -> bool {
+/// Returns whether `ty` is spelled as `f32` or `f64` (including `core::primitive::f64`).
+pub fn is_binary_float_type(ty: &Type) -> bool {
     crate::verus_emit::extract_primitive_ident(ty)
         .is_some_and(|id| matches!(crate::unraw_ident(id).as_str(), "f32" | "f64"))
 }
