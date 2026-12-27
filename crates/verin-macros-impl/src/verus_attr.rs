@@ -9432,6 +9432,20 @@ mod tests {
             .to_string();
             assert!(out.contains("cannot determine loop body"), "{out}");
         }
+
+        #[test]
+        fn is_verus_proof_expr_preserves_non_empty_proof_blocks_after_path_sep_or_plus() {
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = m::proof { let y = 1; };
+                    let _ = x + proof { let y = 1; };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(plain.matches("proof { let y = 1 ; }").count(), 2, "{plain}");
+        }
     }
 }
 
