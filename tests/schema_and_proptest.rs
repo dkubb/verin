@@ -7117,3 +7117,61 @@ fn map_key_schemas_preserve_one_of_exclusivity_and_sibling_restrictions() {
         assert!(!val.is_valid(&json!({ "C": 1 })), "{label} must reject C");
     }
 }
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn map_key_schemas_preserve_percent_encoded_urn_and_relative_resource_refs() {
+    use serde_json::json;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    enum Key {
+        A,
+        B,
+    }
+
+    macro_rules! resource_key {
+        ($name:ident, $id:expr, $target:expr) => {
+            #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+            #[serde(transparent)]
+            struct $name(Key);
+            impl schemars::JsonSchema for $name {
+                fn schema_name() -> Cow<'static, str> {
+                    Cow::Borrowed(stringify!($name))
+                }
+                fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                    schemars::json_schema!({
+                        "$id": $id,
+                        "type": "string",
+                        "$defs": { "Letters": { "enum": ["A", "B"] } },
+                        "allOf": [{ "$ref": $target }]
+                    })
+                }
+            }
+        };
+    }
+
+    resource_key!(
+        EncodedRefKey,
+        "https://example.org/key",
+        "https://example.org/key#/%24defs/Letters"
+    );
+    resource_key!(UrnRefKey, "urn:example:key", "urn:example:key#/$defs/Letters");
+    resource_key!(RelativeRefKey, "https://example.org/key", "key#/$defs/Letters");
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Table<K: Ord>(BTreeMap<K, u8>);
+
+    for (schema, label) in [
+        (schemars::schema_for!(Table<EncodedRefKey>), "EncodedRefKey"),
+        (schemars::schema_for!(Table<UrnRefKey>), "UrnRefKey"),
+        (schemars::schema_for!(Table<RelativeRefKey>), "RelativeRefKey"),
+    ] {
+        let val = jsonschema::validator_for(schema.as_value()).unwrap();
+        assert!(val.is_valid(&json!({ "A": 1 })), "{label} should accept A");
+        assert!(val.is_valid(&json!({ "B": 1 })), "{label} should accept B");
+        assert!(!val.is_valid(&json!({ "C": 1 })), "{label} must reject C");
+    }
+}

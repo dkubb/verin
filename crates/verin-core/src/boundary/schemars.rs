@@ -586,18 +586,97 @@ fn value_contains_key(val: &Value, keys: &[&str]) -> bool {
     }
 }
 
-// Rewrite absolute `$ref` targets pointing into the copied `$defs`/`definitions`
-// to match the scoped `$id`. Recurse only into keywords that hold subschemas, so
-// data (`const`, `examples`) and unknown annotations keep `$ref`-like objects.
+fn has_uri_scheme(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn normalize_uri_path(path: &str) -> String {
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let _ = segs.pop();
+            }
+            other => segs.push(other),
+        }
+    }
+    let mut out = String::from("/");
+    out.push_str(&segs.join("/"));
+    if path.ends_with('/') && out.len() > 1 {
+        out.push('/');
+    }
+    out
+}
+
+fn resolve_ref_base(old_id: &str, target_base: &str) -> Option<String> {
+    if target_base == old_id {
+        return Some(String::from(old_id));
+    }
+    if has_uri_scheme(target_base) {
+        return None;
+    }
+    let (scheme, after_scheme) = old_id.split_once("://")?;
+    let (authority, old_rest) = match after_scheme.find(['/', '?']) {
+        Some(pos) => (&after_scheme[..pos], &after_scheme[pos..]),
+        None => (after_scheme, ""),
+    };
+    if target_base.starts_with("//") {
+        return Some(alloc::format!("{scheme}:{target_base}"));
+    }
+    let old_path = old_rest.split_once('?').map_or(old_rest, |(p, _)| p);
+    if target_base.starts_with('?') {
+        return Some(alloc::format!("{scheme}://{authority}{old_path}{target_base}"));
+    }
+    let (rel_path, rel_query) = match target_base.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (target_base, None),
+    };
+    let merged_path = if rel_path.starts_with('/') {
+        normalize_uri_path(rel_path)
+    } else {
+        let base_dir = match old_path.rfind('/') {
+            Some(slash) => &old_path[..=slash],
+            None => "/",
+        };
+        normalize_uri_path(&alloc::format!("{base_dir}{rel_path}"))
+    };
+    let mut resolved = alloc::format!("{scheme}://{authority}{merged_path}");
+    if let Some(q) = rel_query {
+        resolved.push('?');
+        resolved.push_str(q);
+    }
+    Some(resolved)
+}
+
+fn rebase_definition_ref(target: &str, old_id: &str, new_id: &str) -> Option<String> {
+    let (target_base, _) = target.split_once('#')?;
+    if target_base.is_empty() {
+        return None;
+    }
+    let frag = &target[target_base.len()..];
+    let segs = parse_pointer_segments(frag)?;
+    if segs.len() < 2 || !matches!(segs[0].as_str(), "$defs" | "definitions") {
+        return None;
+    }
+    let resolved = resolve_ref_base(old_id, target_base)?;
+    (resolved == old_id).then(|| alloc::format!("{new_id}{frag}"))
+}
+
+// Rewrite `$ref` targets resolving into the copied `$defs`/`definitions`
+// resource to match the scoped `$id`. Recurse only into keywords that hold
+// subschemas, so data (`const`, `examples`) and unknown annotations keep
+// `$ref`-like objects.
 fn move_definition_refs(schema: &mut Map<String, Value>, old_id: &str, new_id: &str) {
     for (key, v) in schema.iter_mut() {
         match (key.as_str(), v) {
             ("$ref", Value::String(target)) => {
-                let moved = target
-                    .strip_prefix(old_id)
-                    .filter(|f| f.starts_with("#/$defs/") || f.starts_with("#/definitions/"))
-                    .map(|f| alloc::format!("{new_id}{f}"));
-                if let Some(moved) = moved {
+                if let Some(moved) = rebase_definition_ref(target, old_id, new_id) {
                     *target = moved;
                 }
             }
@@ -652,7 +731,7 @@ fn attach_resource_scope(
         }
     }
     // Only rewrite absolute URIs; relative `$id` values can resolve differently in nested scopes.
-    if base.contains("://") {
+    if has_uri_scheme(base) {
         move_definition_refs(dst, base, &new_id);
     }
     dst.insert(String::from("$id"), Value::String(new_id));
@@ -2938,6 +3017,164 @@ mod tests {
             }
             assert_eq!(names(serde_json::json!({"$ref": "#/$defs/Any"})), None);
             assert_eq!(names(Value::Bool(true)), None);
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn rebases_percent_encoded_urn_and_relative_definition_refs() {
+            use super::super::rebase_definition_ref;
+
+            let https = "https://example.org/dir/key";
+            let https_new = "https://example.org/dir/key?verin_res=0";
+            for (target, expected) in [
+                (
+                    "https://example.org/dir/key#/%24defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/%24defs/Letters"),
+                ),
+                (
+                    "key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "./key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "../dir/key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "/dir/key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "//example.org/dir/key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                ("#/$defs/Letters", None),
+                ("other#/$defs/Letters", None),
+                ("https://example.org/dir/key", None),
+                ("https://example.org/dir/key#/$defs", None),
+                ("https://example.org/dir/key#/other/Letters", None),
+                ("https://other.org/dir/key#/$defs/Letters", None),
+                ("1bad:scheme#/$defs/Letters", None),
+            ] {
+                assert_eq!(
+                    rebase_definition_ref(target, https, https_new).as_deref(),
+                    expected,
+                    "{target}"
+                );
+            }
+
+            // Query-bearing base, root authority without path, trailing slash, and URN base.
+            assert_eq!(
+                rebase_definition_ref(
+                    "?v=1#/$defs/Letters",
+                    "https://example.org/key?v=1",
+                    "https://example.org/key?v=1&verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/key?v=1&verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "key?v=1#/$defs/Letters",
+                    "https://example.org/key?v=1",
+                    "https://example.org/key?v=1&verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/key?v=1&verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "dir/#/$defs/Letters",
+                    "https://example.org/dir/",
+                    "https://example.org/dir/?verin_res=0"
+                )
+                .as_deref(),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "/dir/#/$defs/Letters",
+                    "https://example.org/dir/",
+                    "https://example.org/dir/?verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/dir/?verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "key#/$defs/Letters",
+                    "https://example.org",
+                    "https://example.org?verin_res=0"
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "urn:example:key#/$defs/Letters",
+                    "urn:example:key",
+                    "urn:example:key?verin_res=0"
+                )
+                .as_deref(),
+                Some("urn:example:key?verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "rel#/$defs/Letters",
+                    "urn:example:key",
+                    "urn:example:key?verin_res=0"
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref("urn+v1-a.b:other#/$defs/Letters", https, https_new),
+                None
+            );
+            assert_eq!(rebase_definition_ref("+bad:x#/$defs/Letters", https, https_new), None);
+            assert_eq!(
+                rebase_definition_ref("http!://other#/$defs/Letters", https, https_new),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref("https://example.org/dir/key#/$defs", https, https_new),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "https://example.org/dir/key#/properties/x",
+                    https,
+                    https_new
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "/#/$defs/Letters",
+                    "https://example.org/",
+                    "https://example.org/?verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/?verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "https://example.org/dir/key#not_a_pointer",
+                    https,
+                    https_new
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "https://example.org/dir/key#/definitions/Letters",
+                    https,
+                    https_new
+                )
+                .as_deref(),
+                Some("https://example.org/dir/key?verin_res=0#/definitions/Letters")
+            );
         }
 
         #[test]
