@@ -9651,6 +9651,18 @@ mod tests {
             assert!(plain.contains("Item : Copy"), "{plain}");
             assert!(!plain.contains("y : u8"), "{plain}");
         }
+
+        #[test]
+        fn rewrite_spec_fn_type_preserves_path_qualified_spec_fn_calls() {
+            let out = expand(&quote! {
+                type P = Box<dyn m::spec_fn(u8) -> bool>;
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("dyn m :: spec_fn (u8) -> bool"), "{plain}");
+            assert!(!plain.contains("FnSpec"), "{plain}");
+        }
     }
 }
 
