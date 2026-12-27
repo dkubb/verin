@@ -48,6 +48,43 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`, `ExPathError`, `ExEither`, `ExAnd`, `ExStrRule`, `ExLenGate`, `ExLenEitherGate`, `ExNonEmptyGate`, `ExLenBytes`, `ExLenBytesEither`, `ExLenChars`, `ExNonEmpty`, `ExNormalRelativePath`, `ExEachChar`, `ExCharOr`, `ExAsciiByte`, `ExAscii*`, `ExPrintableLineChar`, `ExByteLenError`, `ExCharLenError`, `ExEmptyError`, `ExInvalidCharError`, `ExLenItems`, `ExLenEntries`, `ExDistinct`, `ExLenError`, `ExDuplicateError`, `ExTotalMapError`) | 47 | Zero-sized predicate/gate marker and atomic error type bridges |
 | `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`emit_ex_type_spec`) | 1 | Isolated macro-emitted bridge for each domain/model type's generated plain-Rust `*Error` enum |
 
+## Non-Attribute Trust Boundaries
+
+Beyond the 65 audited Verus bridge attributes above, two code-generation and
+compilation boundaries are part of the end-to-end trust model because plain
+Cargo builds (including `--features verus` without `cargo-verus`) compile
+different tokens from the tokens Verus verifies:
+
+1. **`verin::verus!` plain-Rust eraser
+    (`crates/verin-macros-impl/src/verus_attr.rs`):** Under `cargo-verus`
+    (`cfg(verus_keep_ghost)`), `verin::verus!` forwards the original tokens
+    unchanged to `vstd::prelude::verus!`. Under plain Cargo, the proc-macro
+    strips specification clauses, loop clauses, ghost items, `proof { ... }`
+    blocks, and ghost directives (`assert`, `assume`, `reveal`, `hide`,
+    `broadcast use`, `let ghost`/`let tracked`, `Ghost`/`Tracked` wrappers),
+    and lowers `spec_fn(...)` types. Any mismatch where the eraser drops an
+    executable effect that Verus keeps—or keeps a ghost effect that Verus
+    erases—would break proof-to-runtime correspondence. Parity against native
+    `vstd::prelude::verus!` (including runtime behavior and compiler
+    diagnostics) is tested continuously by `tests/verus_parity.rs` and
+    `crates/verin-macros-impl/src/verus_attr.rs`.
+1. **Cfg-split plain/Verus twin bodies (`verin-core` and
+    `verin-macros-impl`):** Many core types and helpers exist as twin
+    implementations: a Verus body under `cfg(all(feature = "verus",
+    verus_keep_ghost))` and a plain-Rust twin under `cfg(not(all(feature =
+    "verus", verus_keep_ghost)))` (for example `algebra::schema`,
+    `boundary::date`, `boundary::uuid`, `primitive::path`,
+    `primitive::normalize`, `primitive::report`, `primitive::total_map`, and
+    `kernel/const_ctor.rs`). Likewise, `#[verin::domain]`,
+    `#[verin::closed_set]`, and `#[verin::model]` emit a
+    `__verin_if_not_verus!` plain implementation alongside a
+    `__verin_if_verus!` verified implementation. Verus proves postconditions on
+    the `verus_keep_ghost` side, while deployed binaries run the plain twin, so
+    each twin pair relies on manual audit, differential/property testing, and
+    type-level guards (`VerusCloneEq`, `VerusDistinctEq`, and the
+    `ClosedSet`/`VerusClosedSet` lockstep contract emitted by
+    `#[verin::closed_set]`) for semantic equivalence.
+
 ## Verified Proof Inventory
 
 1. **Kernel, Constructors & Helpers (`verin-core`):** `Refined::from_proven`,
@@ -71,8 +108,8 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
     - `algebra::schema`: `mask_range`, `CharSet` methods (`literal`, `union`,
       `intersect`, `is_empty`, `contains`, `ascii_chars`) proved
       `by(bit_vector)`, plus `min_opt`, `intersect_int_interval`, and
-      `intersect_usize_bounds` proved sound and well-formedness-preserving
-      directly on the real `exec` code.
+      `intersect_usize_bounds` proved sound and well-formedness-preserving on
+      the verified `exec` bodies (paired with their plain-Rust cfg twins).
     - `boundary::date::ymd_to_ce_days`: overflow-freedom across all `i32`/`u32`
       inputs, exact bidirectional calendar validity, epoch anchors, strict
       monotonicity (`lemma_ce_days_monotone`), and full two-way inverse
