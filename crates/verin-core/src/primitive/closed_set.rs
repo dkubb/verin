@@ -65,6 +65,25 @@ impl<K> Display for ClosedSetError<K> {
 impl<K: Debug> Error for ClosedSetError<K> {}
 
 /// Finite, bijective set of unit enum variants backed by canonical wire strings.
+///
+/// # Contract & Verus Soundness
+///
+/// Prefer `#[verin::closed_set]`, which emits both `ClosedSet` and
+/// `VerusClosedSet` from the same variant declaration order so the plain and
+/// Verus implementations agree by construction.
+///
+/// A hand-written implementation must uphold:
+/// - `Self::COUNT >= 1`,
+/// - `Self::members().len() == Self::COUNT`,
+/// - for every `k: Self`, `k.index() < Self::COUNT` and
+///   `Self::members()[k.index()] == k`,
+/// - when `verin/verus` is used with [`crate::TotalMap`], `COUNT`, `index`,
+///   `members`, and `as_str` must agree identically with `VerusClosedSet`
+///   (`spec_count`, `spec_index`, `spec_member`, and `spec_wire_bytes`).
+///
+/// Violating these invariants breaks [`crate::TotalMap`]'s panic-freedom and
+/// causes plain runtime lookups to disagree with verified Verus `ensures`
+/// postconditions.
 pub trait ClosedSet: Sized + Copy + Eq + Debug + Value + 'static {
     /// Total number of variants in the closed set (`>= 1`).
     const COUNT: usize;

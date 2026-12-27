@@ -41,6 +41,13 @@ impl<K: Debug> Error for TotalMapError<K> {}
 ///
 /// Guarantees every variant of `K` is present exactly once, enabling O(1)
 /// panic-free lookups via [`TotalMap::get`] and `map[key]`.
+///
+/// # Contract
+///
+/// Plain builds rely on [`ClosedSet`] (`COUNT`, `index`, `members`), while
+/// Verus verification relies on `VerusClosedSet`. Always derive both via
+/// `#[verin::closed_set]` (or ensure a manual implementation satisfies the full
+/// [`ClosedSet`] bijection and plain/Verus agreement contract).
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 pub struct TotalMap<K: ClosedSet, V> {
     values: Vec<V>,
@@ -181,6 +188,16 @@ impl<K: ClosedSet, V> Index<K> for TotalMap<K, V> {
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 vstd::prelude::verus! {
     /// Verified finite closed-set trait automatically implemented by `#[verin::closed_set]`.
+    ///
+    /// # Contract
+    ///
+    /// Prefer `#[verin::closed_set]`, which generates both `ClosedSet` (used in
+    /// plain builds) and `VerusClosedSet` (used during Verus verification) from
+    /// the same variant declaration order. Any hand-written implementation must
+    /// keep `spec_count`/`verus_count`, `spec_index`/`verus_index`,
+    /// `spec_member`/`verus_member`, and `spec_wire_bytes` identical to the
+    /// corresponding `ClosedSet` methods so plain `TotalMap` execution matches
+    /// verified Verus specifications.
     pub trait VerusClosedSet: Sized + Copy + Eq {
         /// Total variant count (`>= 1`).
         spec fn spec_count() -> nat;
@@ -298,6 +315,10 @@ vstd::prelude::verus! {
     }
 
     /// Verified total mapping from every member of `K: VerusClosedSet` to `V`.
+    ///
+    /// Plain builds execute against `ClosedSet`, so `K` should be derived with
+    /// `#[verin::closed_set]` (or uphold identical `ClosedSet` and
+    /// `VerusClosedSet` mappings).
     #[verifier::reject_recursive_types(K)]
     pub struct TotalMap<K: VerusClosedSet, V> {
         pub(crate) values: Vec<V>,
