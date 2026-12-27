@@ -79,18 +79,6 @@ fn is_cfg_attr_path(path: &syn::Path) -> bool {
     crate::parse_util::classify_builtin_attr(path) == crate::parse_util::BuiltinAttr::CfgAttr
 }
 
-fn unwrap_none_group_stream(mut stream: TokenStream) -> TokenStream {
-    loop {
-        let mut iter = stream.clone().into_iter();
-        match (iter.next(), iter.next()) {
-            (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::None => {
-                stream = g.stream();
-            }
-            _ => return stream,
-        }
-    }
-}
-
 fn split_top_level_commas(tokens: TokenStream) -> Vec<TokenStream> {
     let mut parts = Vec::new();
     let mut cur = TokenStream::new();
@@ -141,8 +129,7 @@ fn filter_cfg_attr_list(list: &syn::MetaList) -> FilteredMeta {
 }
 
 fn filter_plain_meta_tokens(raw: TokenStream) -> FilteredMeta {
-    let peeled = unwrap_none_group_stream(raw);
-    let Ok(meta) = syn::parse2::<syn::Meta>(peeled) else {
+    let Ok(meta) = syn::parse2::<syn::Meta>(raw) else {
         return FilteredMeta::Unchanged;
     };
     if is_verifier_path(meta.path()) {
