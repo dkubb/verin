@@ -9461,6 +9461,20 @@ mod tests {
                 "brace group with erased nested ghost fn should use mixed_site"
             );
         }
+
+        #[test]
+        fn rewrite_ghost_wrapper_call_preserves_qualified_and_struct_decl_ghost_calls() {
+            let out = expand(&quote! {
+                fn f() {
+                    struct Ghost(pub u8);
+                    let _ = m::Ghost(1 + 2);
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assume_new"), "{plain}");
+        }
     }
 }
 
