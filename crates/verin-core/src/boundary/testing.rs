@@ -3422,6 +3422,9 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
             schema.denotes_str(""),
             "schema empty string must be accepted"
         );
+        for bad in ["\0", "a"] {
+            assert!(!try_ok(String::from(bad)), "excluded char must be rejected");
+        }
         return true;
     }
     let alphabet = charset.ascii_chars();
@@ -5894,6 +5897,34 @@ mod test_support {
         assert!(!super::assert_str_boundaries_impl(&impossible, &mut probe));
         assert_eq!(probes[0], "é".repeat(min));
         assert_eq!(probes.last().unwrap().as_bytes().last(), Some(&0));
+    }
+
+    pub fn empty_alphabet_probes() {
+        let only_empty = Schema::Str {
+            min_chars: 0,
+            max_chars: Some(4),
+            min_bytes: 0,
+            max_bytes: Some(4),
+            charset: CharSet { ascii_mask: 0, allow_non_ascii: false },
+            opaque: false,
+        };
+        let mut seen = Vec::new();
+        assert!(super::assert_str_boundaries_impl(&only_empty, &mut |s| {
+            let ok = s.is_empty();
+            seen.push(s);
+            ok
+        }));
+        assert_eq!(seen, alloc::vec![String::new(), String::from("\0"), String::from("a")]);
+
+        let unsatisfiable = Schema::Str {
+            min_chars: 1,
+            max_chars: Some(4),
+            min_bytes: 1,
+            max_bytes: Some(4),
+            charset: CharSet { ascii_mask: 0, allow_non_ascii: false },
+            opaque: false,
+        };
+        assert!(super::assert_str_boundaries_impl(&unsatisfiable, &mut |_| false));
     }
 
     pub fn uneven_bounds(min: usize) {
@@ -8588,6 +8619,8 @@ mod tests {
                 NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
             };
 
+            super::super::test_support::empty_alphabet_probes();
+
             assert_boundaries::<DomI8>();
             assert_boundaries::<DomI16>();
             assert_boundaries::<DomI32>();
@@ -8685,6 +8718,38 @@ mod tests {
             probe_nonzero_dom!(DomNzU32, NonZeroU32, 1, 10);
             probe_nonzero_dom!(DomNzU64, NonZeroU64, 1, 10);
             probe_nonzero_dom!(DomNzUsize, NonZeroUsize, 1, 10);
+        }
+
+        #[test]
+        #[should_panic(expected = "excluded char must be rejected")]
+        fn rejects_loose_predicate_with_empty_alphabet_on_nul() {
+            let schema = crate::algebra::Schema::Str {
+                min_chars: 0,
+                max_chars: Some(4),
+                min_bytes: 0,
+                max_bytes: Some(4),
+                charset: crate::algebra::CharSet { ascii_mask: 0, allow_non_ascii: false },
+                opaque: false,
+            };
+            let _ = super::super::assert_str_boundaries_impl(&schema, &mut |s| {
+                s.is_empty() || s == "\0"
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "excluded char must be rejected")]
+        fn rejects_loose_predicate_with_empty_alphabet_on_ascii() {
+            let schema = crate::algebra::Schema::Str {
+                min_chars: 0,
+                max_chars: Some(4),
+                min_bytes: 0,
+                max_bytes: Some(4),
+                charset: crate::algebra::CharSet { ascii_mask: 0, allow_non_ascii: false },
+                opaque: false,
+            };
+            let _ = super::super::assert_str_boundaries_impl(&schema, &mut |s| {
+                s.is_empty() || s == "a"
+            });
         }
     }
 

@@ -6432,7 +6432,7 @@ mod boundary_matrix {
                 assert!(!try_assert_boundaries::<FlightCode>());
                 assert!(!try_assert_boundaries::<OpaqueInt>());
                 assert_eq!(strings(Schema::Opaque), Vec::<String>::new());
-                assert_eq!(strings(text(0, 5, 0, None, CharSet::EMPTY)), [""]);
+                assert_eq!(strings(text(0, 5, 0, None, CharSet::EMPTY)), ["", "\0", "a"]);
                 assert!(strings(text(1, 5, 0, None, CharSet::literal('é'))).contains(&"é".into()));
                 for (raw, canonical) in [(" ab1 ", "AB1"), ("ab123456", "AB123456")] {
                     assert_eq!(FlightCode::try_new(raw.to_owned()).unwrap().as_inner(), canonical);
@@ -6577,7 +6577,7 @@ mod boundary_matrix {
             fn skipped_or_empty() {
                 runner()
                     .run(&(0usize..=8, "[a-z0-9]{3,8}"), |(max, code)| {
-                        assert_eq!(strings(text(0, max, 0, None, CharSet::EMPTY)), [""]);
+                        assert_eq!(strings(text(0, max, 0, None, CharSet::EMPTY)), ["", "\0", "a"]);
                         assert!(
                             strings(text(1, max + 1, 0, None, CharSet::literal('é')))
                                 .contains(&"é".into())
