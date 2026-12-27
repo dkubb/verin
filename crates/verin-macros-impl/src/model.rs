@@ -299,52 +299,26 @@ fn is_canonical_deserialize_derive(path: &syn::Path) -> bool {
     }
 }
 
-fn reject_forbidden_derive_tokens(
-    tokens: TokenStream,
-    default_policy: DefaultDerivePolicy,
-    target_macro: &str,
-) -> syn::Result<()> {
-    let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
-    if let Ok(paths) = syn::parse::Parser::parse2(parser, tokens) {
-        for path in paths {
-            if default_policy == DefaultDerivePolicy::Forbid
-                && crate::verus_emit::is_canonical_std_derive(&path, "default", "Default")
-            {
-                return Err(syn::Error::new(
-                    path.span(),
-                    format!(
-                        "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
-                    ),
-                ));
-            }
-            if is_canonical_deserialize_derive(&path) {
-                return Err(syn::Error::new(
-                    path.span(),
-                    format!(
-                        "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn reject_forbidden_meta(
+fn visit_derive_paths(
     meta: &syn::Meta,
-    default_policy: DefaultDerivePolicy,
-    target_macro: &str,
+    visit: &mut impl FnMut(&syn::Path) -> syn::Result<()>,
 ) -> syn::Result<()> {
     let syn::Meta::List(list) = meta else {
         return Ok(());
     };
     match crate::parse_util::classify_builtin_attr(&list.path) {
         crate::parse_util::BuiltinAttr::Derive => {
-            reject_forbidden_derive_tokens(list.tokens.clone(), default_policy, target_macro)
+            let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
+            if let Ok(paths) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
+                for path in &paths {
+                    visit(path)?;
+                }
+            }
+            Ok(())
         }
         crate::parse_util::BuiltinAttr::CfgAttr => {
             for nested in crate::parse_cfg_attr_metas(list.tokens.clone()) {
-                reject_forbidden_meta(&nested, default_policy, target_macro)?;
+                visit_derive_paths(&nested, visit)?;
             }
             Ok(())
         }
@@ -357,7 +331,48 @@ pub(crate) fn reject_forbidden_derive(
     default_policy: DefaultDerivePolicy,
     target_macro: &str,
 ) -> syn::Result<()> {
-    reject_forbidden_meta(&attr.meta, default_policy, target_macro)
+    visit_derive_paths(&attr.meta, &mut |path| {
+        if default_policy == DefaultDerivePolicy::Forbid
+            && crate::verus_emit::is_canonical_std_derive(path, "default", "Default")
+        {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        if is_canonical_deserialize_derive(path) {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        Ok(())
+    })
+}
+
+fn reject_self_ref_clone_copy_derive(attr: &Attribute) -> syn::Result<()> {
+    visit_derive_paths(&attr.meta, &mut |path| {
+        let derive_name = if crate::verus_emit::is_canonical_std_derive(path, "clone", "Clone") {
+            Some("Clone")
+        } else if crate::verus_emit::is_canonical_std_derive(path, "marker", "Copy") {
+            Some("Copy")
+        } else {
+            None
+        };
+        if let Some(name) = derive_name {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive({name})]` is not allowed on `#[verin::model]` with a `&Self` `#[verin::check]` predicate because a rejected candidate could escape via `Clone` or `Copy`; remove `Clone` and `Copy` from `#[derive(...)]`, or switch to `#[verin::check(..., exec = Self::check_fn)]` when every field is `Copy`"
+                ),
+            ));
+        }
+        Ok(())
+    })
 }
 
 fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
@@ -926,6 +941,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             struct_attrs.push(attr.clone());
         }
     }
+    let any_self_ref = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
+    if any_self_ref {
+        for attr in &struct_attrs {
+            reject_self_ref_clone_copy_derive(attr)?;
+        }
+    }
 
     let vis = &item_struct.vis;
     let name = &item_struct.ident;
@@ -1225,7 +1246,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let clean_fields: Vec<TokenStream> = fields.iter().map(|f| f.clean.clone()).collect();
 
     let any_verus_spec = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsWithSpec { .. }));
-    let any_self_ref = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
     let any_exec_only = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsExecOnly(_)));
     let any_plain_check = any_self_ref || any_exec_only;
     if any_verus_spec && (any_plain_check || !all_fields_verus_eligible) {
@@ -2760,6 +2780,7 @@ mod tests {
                 &quote!(no_proptest),
                 quote!(
                     #[verin::check(Ok, "must hold", Self::ok)]
+                    #[derive(Debug, PartialEq, Eq)]
                     pub struct CheckOnly {
                         x: u8,
                     }
@@ -2769,6 +2790,36 @@ mod tests {
             .to_string();
             assert!(check_only.contains("validate_candidate"));
             assert!(check_only.contains("SelfRefModelSeal"));
+
+            let self_ref_clone_err = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[verin::check(Ok, "must hold", Self::ok)]
+                    #[derive(Debug, Clone)]
+                    pub struct SelfRefClone {
+                        x: u8,
+                    }
+                ),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(self_ref_clone_err.contains("`#[derive(Clone)]`"));
+            assert!(self_ref_clone_err.contains("exec = Self::check_fn"));
+
+            let self_ref_copy_err = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[verin::check(Ok, "must hold", Self::ok)]
+                    #[cfg_attr(all(), derive(core::marker::Copy))]
+                    pub struct SelfRefCopy {
+                        x: u8,
+                    }
+                ),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(self_ref_copy_err.contains("`#[derive(Copy)]`"));
+            assert!(self_ref_copy_err.contains("exec = Self::check_fn"));
 
             let exec_only = expand(
                 &quote!(no_proptest),

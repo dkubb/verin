@@ -1,0 +1,5 @@
+error: `#[derive(Clone)]` is not allowed on `#[verin::model]` with a `&Self` `#[verin::check]` predicate because a rejected candidate could escape via `Clone` or `Copy`; remove `Clone` and `Copy` from `#[derive(...)]`, or switch to `#[verin::check(..., exec = Self::check_fn)]` when every field is `Copy`
+ --> tests/ui/reject_model_self_ref_clone.rs:3:17
+  |
+3 | #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  |                 ^^^^^

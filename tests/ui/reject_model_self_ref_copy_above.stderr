@@ -1,0 +1,10 @@
+error[E0204]: the trait `Copy` cannot be implemented for this type
+ --> tests/ui/reject_model_self_ref_copy_above.rs:4:8
+  |
+1 | #[derive(Debug, Copy, PartialEq, Eq)]
+  |                 ---- in this derive macro expansion
+2 | #[verin::model]
+  | --------------- this field does not implement `Copy`
+3 | #[verin::check(Sum, "a + b <= 50", Self::sum_ok)]
+4 | struct PairAbove {
+  |        ^^^^^^^^^

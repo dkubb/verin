@@ -1,10 +1,5 @@
-error[E0204]: the trait `Copy` cannot be implemented for this type
-  --> tests/ui/reject_model_self_ref_copy.rs:13:8
+error: `#[derive(Copy)]` is not allowed on `#[verin::model]` with a `&Self` `#[verin::check]` predicate because a rejected candidate could escape via `Clone` or `Copy`; remove `Clone` and `Copy` from `#[derive(...)]`, or switch to `#[verin::check(..., exec = Self::check_fn)]` when every field is `Copy`
+  --> tests/ui/reject_model_self_ref_copy.rs:12:17
    |
- 7 | #[verin::model]
-   | --------------- this field does not implement `Copy`
-...
 12 | #[derive(Debug, Copy, PartialEq, Eq)]
-   |                 ---- in this derive macro expansion
-13 | struct LeakySpan {
-   |        ^^^^^^^^^
+   |                 ^^^^
