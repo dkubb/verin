@@ -9595,6 +9595,19 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("(assert (true) , 1)"), "{plain}");
         }
+
+        #[test]
+        fn for_header_preserves_for_range_ending_in_invariant_before_adjacent_block() {
+            let out = expand(&quote! {
+                fn f(invariant: usize) {
+                    for _ in 0usize..invariant { () } { () }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("for _ in 0usize .. invariant { () } { () }"), "{plain}");
+        }
     }
 }
 
