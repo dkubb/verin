@@ -71,7 +71,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         beside a literal; use one-sided syntax to omit a target-dependent
         limit or the floor beside a named bound (`..=CAP`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
-        numeric and index `Implies` edges; invalid widenings fail to compile.
+        numeric and index `Implies` edges; invalid widenings fail `cargo check`
+        and `cargo build`. Out-of-range `const_new::<N>()` (and duration
+        `const_from_*::<N>()`) checks are post-monomorphization errors reported
+        by `cargo build` and `cargo test` when instantiated, whereas
+        `cargo check`, Clippy, rust-analyzer, and unreachable dead private code
+        do not evaluate them.
         For `Duration` domains (e.g. `RetryBackoff` -> `RequestTimeout` in
         example 03), convert with
         `RequestTimeout::try_new(delay.into_inner())`, or import
@@ -336,5 +341,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 - Built-in normalizers placed inside `And` / `Or`, which require `Predicate`
     (a user type implementing both traits still runs only its `Predicate` check
     there).
-- Invalid `const_new::<N>()` constants or unsound `widens_to(Target)` edges.
+- Unsound `widens_to(Target)` edges (caught by `cargo check` and `cargo build`),
+    and out-of-range `const_new::<N>()` / `const_from_*::<N>()` constants
+    (post-monomorphization errors reported by `cargo build` / `cargo test` when
+    the call is instantiated, not by `cargo check`, Clippy, rust-analyzer, or
+    dead private code).
 - Duplicate `#[verin(wire = "...")]` strings on `#[verin::closed_set]`.

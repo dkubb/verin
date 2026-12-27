@@ -806,6 +806,11 @@ pub fn emit_numeric_verus(
     let const_gate_stmt = const_value_gate_stmt(name, &ctor, constraint, &const_param, prim_ident);
     let const_new_method = quote! {
         /// Compile-time checked constant representable by the carrier and in bounds.
+        ///
+        /// Out-of-range constants fail with a post-monomorphization error
+        /// during `cargo build` or `cargo test` when the call is instantiated;
+        /// `cargo check`, Clippy, rust-analyzer, and unreachable dead private
+        /// code do not evaluate the const check.
         #[inline]
         #[must_use]
         #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> (#out_var: Self)

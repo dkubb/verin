@@ -83,6 +83,11 @@ Reach for the smallest tool that expresses your invariant:
     and it is dropped only when the other endpoint is a literal; for a named
     bound, write `..=CAP` rather than `0..=CAP`, and on 64-bit `usize` write
     `1..` rather than `1..=18446744073709551615` to omit the upper error.
+    Out-of-range `const_new::<N>()` (and duration `const_from_*::<N>()`) checks
+    are post-monomorphization errors reported by `cargo build` and `cargo test`
+    when the call is instantiated; `cargo check`, Clippy, rust-analyzer, and
+    unreachable dead private code do not evaluate them (unlike
+    `widens_to(Target)` soundness checks, which `cargo check` catches).
 1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
     total, panic-free lookup tables over every enum variant.
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
