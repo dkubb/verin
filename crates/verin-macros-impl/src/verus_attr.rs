@@ -9608,6 +9608,20 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("for _ in 0usize .. invariant { () } { () }"), "{plain}");
         }
+
+        #[test]
+        fn assert_requires_end_erases_assert_by_requires_with_trailing_comma_before_semicolon() {
+            let out = expand(&quote! {
+                fn f(x: u8) {
+                    assert(x * 1 == x) by (nonlinear_arith) requires x == 7,;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assert"), "{plain}");
+            assert!(plain.contains("fn f (x : u8) { }"), "{plain}");
+        }
     }
 }
 
