@@ -26,6 +26,7 @@ syn         = { version = "3.0", features = ["full", "extra-traits", "visit-mut"
 verin-core  = { version = "0.0.0", path = "../verin-core", default-features = false }
 
 [dev-dependencies]
+proc-macro2 = { version = "1.0", features = ["span-locations"] }
 proptest    = { version = "1.6", default-features = false, features = ["std"] }
 verin-core  = { version = "0.0.0", path = "../verin-core", default-features = false, features = ["proptest"] }
 
