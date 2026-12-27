@@ -94,15 +94,24 @@ Reach for the smallest tool that expresses your invariant:
     `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
     views omit `NotNormalized` whenever the macro proves the checks imply
     normalization (some cases keep it even when unreachable, such as Unicode
-    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero).
+    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero). In
+    generated JSON Schemas, `each_char(...)` is exact for ASCII characters, but
+    any non-ASCII literal widens the schema pattern to accept every non-ASCII
+    Unicode scalar while Rust `try_new` and `Deserialize` still enforce the
+    exact literal set.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
-    `#[verin::domain(len_entries(1..=16))]`, including generic collection
+    `#[verin::domain(len_entries(1..=16))]` (or exact `len(N)` /
+    `len_entries(N)`), including generic collection
     domains (`Vec<T>`, `BTreeMap<K, V>`), named `const` bounds, and public
-    `verin::serde_caps` helpers. Duration bounds that exclude no values (`0ms..`
-    or an inclusive ceiling at `Duration::MAX`) keep their error variants, and
-    map domains and model fields keep their length error even when the key type
-    makes failure impossible (e.g., `len_entries(0..=2)` on `bool` keys).
+    `verin::serde_caps` helpers. Unlike string domains (which run checks in
+    declared order), collection domains always check `len(...)` before
+    `distinct` or `distinct_by` regardless of attribute order so length caps
+    bound work and match streaming `serde` caps. Duration bounds that exclude no
+    values (`0ms..` or an inclusive ceiling at `Duration::MAX`) keep their error
+    variants, and map domains and model fields keep their length error even when
+    the key type makes failure impossible (e.g., `len_entries(0..=2)` on `bool`
+    keys).
     In-memory `distinct_by` checks need no opt-in
     even with `serde` enabled; generated codecs require `wire_key_preserving`,
     asserting that equal keys stay equal and distinct keys stay distinct across
@@ -122,7 +131,13 @@ Reach for the smallest tool that expresses your invariant:
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
     `struct`, `enum`, `const`, `type`, `ghost struct`, and loop specification
     clauses) with carried `#[verifier::type_invariant]` bounds and zero `vstd`
-    dependencies without the `verus` feature.
+    dependencies without the `verus` feature. Non-eligible domain shapes
+    (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
+    `predicate(Custom)`) emit plain Rust outside `verus!`, so referencing them
+    inside `verin::verus!` causes Verus to report them as
+    `"declared outside the verus! macro"` / ignored; for a custom rule that
+    Verus should reason about, use a single-field `#[verin::model]` with
+    `#[verin::check(Variant, "msg", exec = Self::check_fn, spec = Self::spec_fn)]`.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
 > borrowed byte length before copying into a `String`, while bounded collection

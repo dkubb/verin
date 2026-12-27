@@ -101,13 +101,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
     their errors, including `BelowMin` for `0ms..` and `AboveMax` for an
     inclusive ceiling at `Duration::MAX`.
-1. **Collections:** Use `len(min..=max)` + optional `distinct` /
-    `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(min..=max)` on
-    `BTreeMap<K, V>`, including generic collection domains such as
-    `pub struct BoundedItems<T>(Vec<T>);` and
-    `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. Map domains and model
-    fields keep the length error even when the range covers every possible size
-    (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). A positive
+1. **Collections:** Use `len(N)` / `len(min..=max)` + optional `distinct` /
+    `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(N)` /
+    `len_entries(min..=max)` on `BTreeMap<K, V>`, including generic collection
+    domains such as `pub struct BoundedItems<T>(Vec<T>);` and
+    `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. Unlike string domains
+    (which run checks in declared order), collection domains always check
+    `len(...)` before `distinct` / `distinct_by` regardless of attribute order
+    so length caps bound work and match streaming `serde` caps. Map domains and
+    model fields keep the length error even when the range covers every possible
+    size (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). A positive
     literal vector minimum gives `.first()` and `.last()` returning `&T`; for
     a positive named minimum, import `verin::DomainType` and call them on
     `.as_refined()`. Only a literal cap of zero or one removes the `Duplicate`
@@ -217,10 +220,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
     `propertyNames` for constrained map keys, `format: "uuid"` for RFC 9562
     UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
-    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). Note that wire
-    equality (e.g. `"1.0"` vs `"1.00"` for `Decimal`) and opaque predicates
-    (trim, NFC, relative path, non-singleton dates, `distinct_by`) remain
-    enforced by `try_new` / `Deserialize`. Raw collection elements, keys, and
+    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). For
+    `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
+    characters, while any non-ASCII literal widens the schema pattern to accept
+    every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still
+    enforce the exact literal set). Note that wire equality (e.g. `"1.0"` vs
+    `"1.00"` for `Decimal`) and opaque predicates (trim, NFC, relative path,
+    non-singleton dates, `distinct_by`) remain enforced by `try_new` /
+    `Deserialize`. Raw collection elements, keys, and
     values inherit their `schemars` formats; with `chrono04` or `url2`, strict
     format checks can reject a valid `NaiveDate` in year `+10000` or a `Url`
     ending in a bare `%`, so treat `format` as an annotation in that case.
@@ -273,11 +280,13 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `as_inner()`; for `Vec` this needs an element type whose `==` has such a
     specification. Verus states nothing about `==` on `BTreeMap`. Non-eligible
     shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
-    `predicate(..)`) fall back cleanly to plain Rust, so Verus reports them as
-    ignored. For a custom rule that Verus needs to reason about, use a
-    single-field `#[verin::model]` with `#[verin::check(Variant, "message",
-    exec = f, spec = g)]` instead of `predicate(..)` (serialized as a
-    single-field object). Write canonical `derive` and
+    `predicate(..)`) fall back cleanly to plain Rust outside `verus!`, so
+    referencing them inside `verin::verus!` causes Verus to report them as
+    ignored (`"declared outside the verus! macro"`). For a custom rule that
+    Verus needs to reason about, use a single-field `#[verin::model]` with
+    `#[verin::check(Variant, "message", exec = f, spec = g)]` instead of
+    `predicate(..)` (serialized as a single-field object). Write canonical
+    `derive` and
     `Clone`/`Copy`/`PartialEq` paths (`#[derive(Clone)]`,
     `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
     so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.
