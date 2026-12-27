@@ -362,6 +362,14 @@ pub fn test(
     )?;
     runner.run_status(
         &cargo,
+        &["test", "-p", "verin-core", "--release", "--all-features", "--lib", "boundary::url"],
+        &[],
+        &[],
+        StdinMode::Inherit,
+        Some(repo_root),
+    )?;
+    runner.run_status(
+        &cargo,
         &["test", "--manifest-path", SubManifest::Xtask.as_str()],
         &[],
         &[],
@@ -937,12 +945,24 @@ mod tests {
         fn runs_full_and_skip_ui_scopes_and_propagates_errors() {
             let mut full = FakeRunner::default();
             test(Path::new("/repo"), TestScope::Full, &mut full).unwrap();
-            assert_eq!(full.status_calls.len(), 3);
+            assert_eq!(full.status_calls.len(), 4);
             assert_eq!(full.status_calls[0].args, vec!["test", "--all-features", "--workspace"]);
+            assert_eq!(
+                full.status_calls[2].args,
+                vec![
+                    "test",
+                    "-p",
+                    "verin-core",
+                    "--release",
+                    "--all-features",
+                    "--lib",
+                    "boundary::url",
+                ]
+            );
 
             let mut skip = FakeRunner::default();
             test(Path::new("/repo"), TestScope::SkipUi, &mut skip).unwrap();
-            assert_eq!(skip.status_calls.len(), 3);
+            assert_eq!(skip.status_calls.len(), 4);
             assert!(skip.status_calls[0].args.contains(&"--skip".to_owned()));
 
             for (scope, step) in [
@@ -950,6 +970,7 @@ mod tests {
                 (TestScope::SkipUi, 0),
                 (TestScope::Full, 1),
                 (TestScope::Full, 2),
+                (TestScope::Full, 3),
             ] {
                 let mut fail = FakeRunner::default();
                 for _ in 0..step {
@@ -1738,15 +1759,15 @@ mod tests {
                 stderr: String::new(),
             }));
             ci(root, &mut r).unwrap();
-            assert_eq!(r.status_calls.len(), 20);
+            assert_eq!(r.status_calls.len(), 21);
 
             // The fixture has one example. The last check is mado.
             let commands = [
                 "fmt", "fmt", "clippy", "clippy", "clippy", "check", "check", "check", "check",
-                "check", "check", "check", "test", "test", "test", "run", "run", "doc", "doc",
-                "check",
+                "check", "check", "check", "test", "test", "test", "test", "run", "run", "doc",
+                "doc", "check",
             ];
-            for fail_status in 0..20 {
+            for fail_status in 0..21 {
                 let mut f = FakeRunner::default();
                 f.push_output(Ok(CommandOutput {
                     success: false,
@@ -1959,13 +1980,13 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_three_test_steps_for_both_scopes(seg in super::path_segment()) {
+            fn runs_four_test_steps_for_both_scopes(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 for scope in [TestScope::Full, TestScope::SkipUi] {
                     let mut r = FakeRunner::default();
                     test(&root, scope, &mut r).unwrap();
-                    prop_assert_eq!(r.status_calls.len(), 3);
-                    for step in 0..3 {
+                    prop_assert_eq!(r.status_calls.len(), 4);
+                    for step in 0..4 {
                         let mut fail = FakeRunner::default();
                         for _ in 0..step {
                             fail.push_status(Ok(()));
@@ -2722,7 +2743,7 @@ mod proptests {
                 failure_persistence: None,
                 ..Config::default()
             })
-            .run(&(0usize..20, 0u16..=u16::MAX), |(index, id)| {
+            .run(&(0usize..21, 0u16..=u16::MAX), |(index, id)| {
                 let mut runner = FakeRunner::default();
                 runner.push_output(Ok(CommandOutput {
                     success: false,

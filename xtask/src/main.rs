@@ -869,8 +869,8 @@ mod tests {
                 (&["fmt-check"], "fmt", 2),
                 (&["lint"], "clippy", 3),
                 (&["feature-matrix"], "schema_and_proptest", 7),
-                (&["test"], "test", 3),
-                (&["test", "--skip-ui"], "--skip", 3),
+                (&["test"], "test", 4),
+                (&["test", "--skip-ui"], "--skip", 4),
                 (&["ui-tests"], "compile_fail", 1),
                 (&["examples"], "--example", 2),
                 (&["doc-build"], "doc", 2),
@@ -969,7 +969,7 @@ mod tests {
                 stderr: String::new(),
             }));
             assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
-            assert_eq!(cir.status_calls.len(), 20);
+            assert_eq!(cir.status_calls.len(), 21);
         }
 
         #[derive(Default)]
@@ -1256,8 +1256,8 @@ mod proptests {
                     (&["fmt-check"], "fmt", 2),
                     (&["lint"], "clippy", 3),
                     (&["feature-matrix"], "schema_and_proptest", 7),
-                    (&["test"], "test", 3),
-                    (&["test", "--skip-ui"], "--skip", 3),
+                    (&["test"], "test", 4),
+                    (&["test", "--skip-ui"], "--skip", 4),
                     (&["ui-tests"], "compile_fail", 1),
                     (&["examples"], "--example", 2),
                     (&["doc-build"], "doc", 2),
@@ -1349,7 +1349,7 @@ mod proptests {
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);
-                prop_assert_eq!(cir.status_calls.len(), 20);
+                prop_assert_eq!(cir.status_calls.len(), 21);
             }
         }
     }
