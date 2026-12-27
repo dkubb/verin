@@ -9372,6 +9372,30 @@ mod tests {
                 .is_ok()
             );
         }
+
+        #[test]
+        fn find_loop_body_brace_accepts_value_returning_loop_bodies_at_eof_in_tuples_and_before_blocks()
+         {
+            use super::super::{assert_loop_expansion, expand};
+            let out = expand(&quote! {
+                fn at_eof() -> u8 {
+                    loop invariant true { break 7 }
+                }
+                fn in_tuple() -> (u8, u8) {
+                    (loop invariant { break 7 }, { 1 })
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("invariant"), "{plain}");
+            assert!(!plain.contains("cannot determine loop body"), "{plain}");
+            assert!(plain.contains("(loop { break 7 } , { 1 })"), "{plain}");
+            assert_loop_expansion(
+                &quote!(while c invariant {} { let _ = 1; }),
+                &quote!(while c {} { let _ = 1; }),
+            );
+        }
     }
 }
 
