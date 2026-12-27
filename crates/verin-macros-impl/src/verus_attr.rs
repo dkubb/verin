@@ -9493,6 +9493,17 @@ mod tests {
             assert!(plain.contains("fn with_plain_while () { }"), "{plain}");
             assert!(plain.contains("fn with_hrtb () { }"), "{plain}");
         }
+
+        #[test]
+        fn flat_none_len_counts_empty_parenthesized_group_as_single_token_inside_none_group() {
+            use super::super::prefix_end;
+            let fwd = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(() x),
+            ));
+            let tokens: Vec<proc_macro2::TokenTree> = quote!(&#fwd).into_iter().collect();
+            assert!(prefix_end(&tokens, 0, syn::Pat::parse_single).is_none());
+        }
     }
 }
 
