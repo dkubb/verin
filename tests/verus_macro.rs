@@ -2504,3 +2504,190 @@ fn lowers_spec_fn_types_without_verus_feature() {
     assert!(h.unit.is_none());
     assert!(h.named.is_none());
 }
+
+#[deny(unfulfilled_lint_expectations)]
+mod expect_dead_code_plain {
+    verin::verus! {
+        #[expect(dead_code)]
+        fn unused_free_fn() -> u64 {
+            1
+        }
+
+        pub struct Host(pub u64);
+
+        impl Host {
+            #[expect(dead_code)]
+            fn unused_method(&self) -> u64 {
+                self.0
+            }
+        }
+    }
+
+    #[test]
+    fn fulfills_expect_dead_code_on_free_fn_and_method() {
+        let host = Host(7);
+        assert_eq!(host.0, 7);
+    }
+}
+
+#[allow(
+    dead_code,
+    clippy::type_complexity,
+    clippy::unused_self,
+    clippy::needless_pass_by_value,
+    clippy::no_effect_underscore_binding
+)]
+mod spec_fn_positions_plain {
+    use core::marker::PhantomData;
+
+    pub struct GhostBox<T>(PhantomData<fn() -> T>);
+    pub trait OutsideAssoc {
+        type A;
+    }
+    pub struct AssocTarget;
+
+    verin::verus! {
+        // Primary exec positions with single-arg, multi-arg, zero-arg, and nested spec_fn.
+        pub struct FieldS {
+            pub single: GhostBox<spec_fn(u8) -> u8>,
+            pub multi: GhostBox<spec_fn(u8, u16) -> bool>,
+            pub zero: GhostBox<spec_fn() -> u8>,
+            pub nested: GhostBox<Option<spec_fn(u8) -> u8>>,
+        }
+        pub struct TupleS(pub GhostBox<spec_fn(u8) -> u8>);
+        pub enum TupleEnum {
+            A(GhostBox<spec_fn(u8) -> u8>),
+            B,
+        }
+        pub enum StructEnum {
+            A { x: GhostBox<spec_fn(u8) -> u8> },
+            B,
+        }
+        pub type Alias = GhostBox<spec_fn(u8) -> u8>;
+        pub struct Wrap<X>(pub Option<X>);
+        pub struct GenericField {
+            pub w: Wrap<GhostBox<spec_fn(u8) -> u8>>,
+        }
+        impl Wrap<GhostBox<spec_fn(u8) -> u8>> {
+            pub fn tag(&self) -> u64 {
+                1
+            }
+        }
+        fn take_param(_x: GhostBox<spec_fn(u8) -> u8>) -> u64 {
+            1
+        }
+        fn id_ret(x: GhostBox<spec_fn(u8) -> u8>) -> GhostBox<spec_fn(u8) -> u8> {
+            x
+        }
+        fn local_let(y: GhostBox<spec_fn(u8) -> u8>) -> u64 {
+            let _x: GhostBox<spec_fn(u8) -> u8> = y;
+            1
+        }
+        fn local_let_opt() -> u64 {
+            let _x: Option<GhostBox<spec_fn(u8) -> u8>> = None;
+            1
+        }
+        fn turbofish_none() -> u64 {
+            let _x = None::<GhostBox<spec_fn(u8) -> u8>>;
+            1
+        }
+        fn closure_param() -> u64 {
+            let _c = |_x: GhostBox<spec_fn(u8) -> u8>| 1u64;
+            1
+        }
+
+        // Extended exec positions.
+        impl OutsideAssoc for AssocTarget {
+            type A = GhostBox<(spec_fn(u8) -> u8, u8)>;
+        }
+        fn take_ref(_x: &GhostBox<[spec_fn(u8) -> u8; 2]>) -> u64 {
+            1
+        }
+        fn take_mutref(_x: &mut GhostBox<[spec_fn(u8) -> u8; 2]>) -> u64 {
+            1
+        }
+        fn take_tuple(_x: (GhostBox<spec_fn(u8) -> u8>, u8)) -> u64 {
+            1
+        }
+        fn opt_ret() -> Option<GhostBox<spec_fn(u8) -> u8>> {
+            None
+        }
+        fn where_bound<X>(_x: X) -> u64
+        where
+            Option<GhostBox<spec_fn(u8) -> u8>>: Sized,
+        {
+            1
+        }
+        fn impl_fn(_c: impl Fn(GhostBox<spec_fn(u8) -> u8>) -> u64) -> u64 {
+            1
+        }
+        fn dyn_fn(_c: &dyn Fn(GhostBox<spec_fn(u8) -> u8>) -> u64) -> u64 {
+            1
+        }
+        fn fnptr_arg(_c: fn(GhostBox<spec_fn(u8) -> u8>) -> u64) -> u64 {
+            1
+        }
+        pub struct GenericDefault<X = GhostBox<spec_fn(u8) -> u8>>(pub Option<X>);
+        pub enum GenericEnum<X> {
+            A(X),
+            B,
+        }
+        fn take_generic_enum(_e: GenericEnum<GhostBox<spec_fn(u8) -> u8>>) -> u64 {
+            1
+        }
+        pub const CONST_OPT: Option<GhostBox<spec_fn(u8) -> u8>> = None;
+
+        // Spec/proof positions erased cleanly in plain Rust.
+        pub open spec fn s_param(_x: spec_fn(int) -> int) -> bool {
+            true
+        }
+        pub uninterp spec fn s_ret() -> spec_fn(int) -> spec_fn(int) -> int;
+        proof fn p_param(_x: (int, spec_fn(nat) -> bool)) {}
+        proof fn p_tracked(tracked x: Option<spec_fn(int) -> int>) -> (tracked r: Option<spec_fn(int) -> int>) {
+            x
+        }
+        pub ghost struct GhostS {
+            pub x: spec_fn(int) -> int,
+        }
+        pub ghost enum GhostE {
+            A(spec_fn(int) -> int),
+            B,
+        }
+        pub open spec fn s_let() -> bool {
+            let _x: spec_fn(int) -> spec_fn(int) -> int = s_ret();
+            true
+        }
+        pub open spec fn s_closure() -> bool {
+            let _c = |_x: spec_fn(int) -> int| true;
+            true
+        }
+        pub open spec fn s_gen_id<X>(_x: X) -> bool {
+            true
+        }
+        pub open spec fn s_gen() -> bool {
+            s_gen_id::<spec_fn(int) -> spec_fn(int) -> int>(s_ret())
+        }
+        fn f_ghost_and_proof_let() -> u64 {
+            let ghost _x: spec_fn(int) -> spec_fn(int) -> int = s_ret();
+            proof {
+                let _y: spec_fn(int) -> spec_fn(int) -> int = s_ret();
+            }
+            1
+        }
+    }
+
+    #[test]
+    fn lowers_all_spec_fn_positions_without_verus_feature() {
+        let gf = GenericField { w: Wrap(None) };
+        let _ = GenericDefault::<Alias>(None);
+        assert_eq!(gf.w.tag(), 1);
+        assert_eq!(local_let_opt(), 1);
+        assert_eq!(turbofish_none(), 1);
+        assert_eq!(closure_param(), 1);
+        assert!(opt_ret().is_none());
+        assert_eq!(where_bound(0u8), 1);
+        assert_eq!(take_generic_enum(GenericEnum::B), 1);
+        assert!(CONST_OPT.is_none());
+        assert_eq!(f_ghost_and_proof_let(), 1);
+    }
+}

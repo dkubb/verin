@@ -146,8 +146,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         `try_new_all_capped(max_errors, ...)` (effective minimum 1) to collect
         a non-empty, bounded `ValidationReport<ModelError>` in two phases:
         field errors first, then cross-field checks only when all fields pass.
-1. **Foreign boundary carriers:** Use `finite`, `0.0..=1.0` (`f32`/`f64`),
-    `0.00..=1000000.00, max_scale = 2` (`Decimal`; note validation runs on the
+1. **Foreign boundary carriers:** Use `finite`, closed two-sided float
+    (`f32`/`f64`, e.g. `0.0..=1.0`) and `Decimal` ranges (`lo..=hi`, e.g.
+    `0.00..=1000000.00, max_scale = 2`; half-open ranges such as `0.5..` or
+    `..=10.0` are rejected, unlike integer and `Duration` domains — note
+    validation runs on the
     parsed `Decimal` carrier — `serde_json` passes unquoted `i64`/`u64`
     integers exactly, while unquoted fractions, exponents, and out-of-range
     integers pass through `f64`, and quoted JSON strings bypass `f64`;
@@ -218,7 +221,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
     for canonical outputs (strict closed objects for models, exact `"const"` for
     singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
-    `propertyNames` for constrained map keys, `format: "uuid"` for RFC 9562
+    `propertyNames` for constrained map keys (exact-or-drop: emitted only when
+    every constraint on the key schema translates faithfully — string schemas,
+    self-contained string unions, plain `bool`, and integer schemas using
+    `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`const`/`enum`/
+    exact `not` exclusions — and omitted whenever untranslatable keywords such
+    as `multipleOf`, integer combinators, or untyped string constraints appear,
+    never emitting partial constraints), `{"type": ["string", "number"]}`
+    without numeric bounds for `Decimal` domains (because `rust_decimal`
+    accepts both wire forms depending on `serde` features and JSON numbers are
+    IEEE-754 binary floats), `format: "uuid"` for RFC 9562
     UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
     `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). For
     `each_char(...)`, the generated JSON Schema pattern is exact for ASCII

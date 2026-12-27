@@ -1,12 +1,12 @@
-error[E0277]: the trait bound `Vec<u8>: Copy` is not satisfied in `(Vec<u8>,)`
+error[E0277]: infallible `Clone` on a `#[verin::model]` with `#[verin::check]` requires every field to be `Copy`
  --> tests/ui/reject_model_spec_noncopy_clone.rs:1:1
   |
 1 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ within `(Vec<u8>,)`, the trait `Copy` is not implemented for `Vec<u8>`
+  | ^^^^^^^^^^^^^^^ non-`Copy` field types can change capacity or representation during `Clone`
 ...
 8 | #[derive(Debug, Clone, PartialEq, Eq)]
   |                 ----- in this derive macro expansion
   |
-  = note: required because it appears within the type `(Vec<u8>,)`
-  = note: required for `(Vec<u8>,)` to implement `verin_core::kernel::value::CopyFields`
+  = help: the trait `verin_core::kernel::value::CopyFields` is not implemented for `(Vec<u8>,)`
+  = note: remove `#[derive(Clone)]` and re-validate via `Self::try_new(...)`, or use only `Copy` fields
   = note: required for `verin::__private::CheckedModelSeal<(Vec<u8>,)>` to implement `Clone`

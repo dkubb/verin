@@ -277,9 +277,9 @@ mod wide_keys {
             assert!(validator.is_valid(&json!({(name): 1})));
         }
 
-        for (bound, wide, valid, opposite) in [
-            ("minimum", 1.844_674_407_370_955_2e19, positive, "-1"),
-            ("maximum", -9.223_372_036_854_776e18, negative, "1"),
+        for (bound, wide, valid, too_small_same_sign, opposite) in [
+            ("minimum", 1.844_674_407_370_955e19, positive, "1", "-1"),
+            ("maximum", -9.223_372_036_854_774e18, negative, "-1", "1"),
         ] {
             for (target, sibling) in [
                 (json!({"type": "integer"}), json!(wide)),
@@ -298,7 +298,7 @@ mod wide_keys {
                     schemars::Schema::from(true),
                 );
                 let validator = jsonschema::validator_for(map.as_value()).unwrap();
-                for name in [valid, "0", opposite] {
+                for name in [valid, too_small_same_sign, "0", opposite] {
                     assert_eq!(validator.is_valid(&json!({(name): 1})), name == valid, "{map:?}");
                 }
             }
@@ -7396,4 +7396,74 @@ fn distinct_negative_keys_shrink_all_the_way_toward_zero() {
     assert_shrinks_neg_pair::<PairNeg>(|v| v.as_inner().iter().map(|n| *n.as_inner()).collect());
     assert_shrinks_neg_pair::<NegMap>(|m| m.as_inner().keys().map(|n| *n.as_inner()).collect());
     assert_shrinks_neg_pair::<Projected>(|v| v.as_inner().iter().map(|n| *n.as_inner()).collect());
+}
+
+#[test]
+fn map_key_property_names_enforce_exact_or_drop_contract() {
+    use serde_json::{Map, Value, json};
+
+    let empty_defs = Map::new();
+    let project = |key: &Value| {
+        Value::from(verin::__private::model_map_schemars(
+            0,
+            4,
+            &schemars::Schema::try_from(key.clone()).unwrap(),
+            &empty_defs,
+            schemars::Schema::from(true),
+        ))
+    };
+
+    // Integer key schemas that translate completely must match the key schema on every probe.
+    let exact_int_schemas = [
+        json!({"type": "integer", "minimum": 2}),
+        json!({"type": "integer", "minimum": 2.0}),
+        json!({"type": "integer", "minimum": 1.5}),
+        json!({"type": "integer", "minimum": -5}),
+        json!({"type": "integer", "maximum": 3}),
+        json!({"type": "integer", "maximum": 3.5}),
+        json!({"type": "integer", "maximum": -5}),
+        json!({"type": "integer", "exclusiveMinimum": 0.0}),
+        json!({"type": "integer", "exclusiveMinimum": 1}),
+        json!({"type": "integer", "exclusiveMaximum": 3}),
+        json!({"type": "integer", "const": 4}),
+        json!({"type": "integer", "enum": [1, 3, -1]}),
+        json!({"type": "integer", "enum": [1, 3, -1], "minimum": 1, "not": {"const": 3}}),
+        json!({"type": "integer", "minimum": -5, "maximum": 5, "not": {"enum": [-1, 0, 2]}}),
+        json!({"type": "integer", "not": {}}),
+        json!({"type": "integer", "not": false}),
+    ];
+    let int_probes = [-10_i64, -6, -5, -4, -1, 0, 1, 2, 3, 4, 5, 10, 100];
+    for ks in &exact_int_schemas {
+        let kv = jsonschema::validator_for(ks).unwrap();
+        let ms = project(ks);
+        assert!(ms.get("propertyNames").is_some(), "expected exact propertyNames for {ks}");
+        let mv = jsonschema::validator_for(&ms).unwrap();
+        for p in int_probes {
+            assert_eq!(
+                mv.is_valid(&json!({ p.to_string(): 1 })),
+                kv.is_valid(&json!(p)),
+                "key schema {ks} disagreed with map schema {ms} at {p}"
+            );
+        }
+    }
+
+    // Untranslatable constraints must drop `propertyNames` rather than emit partial constraints.
+    for ks in [
+        json!({"type": "integer", "minimum": 2, "multipleOf": 2}),
+        json!({"type": "integer", "not": {"minimum": 2}}),
+        json!({"type": "integer", "anyOf": [{"minimum": 2}, {"maximum": -2}]}),
+        json!({"type": "integer", "oneOf": [{"const": 1}, {"const": 2}]}),
+        json!({"type": "integer", "allOf": [{"minimum": 1}, {"maximum": 5}]}),
+        json!({"type": "boolean", "const": true}),
+        json!({"type": "boolean", "enum": [false]}),
+        json!({"not": {"type": "string", "pattern": "x"}}),
+        json!({"pattern": "^a"}),
+    ] {
+        let ms = project(&ks);
+        assert!(
+            ms.get("propertyNames").is_none(),
+            "expected dropped propertyNames for {ks}, got {}",
+            ms["propertyNames"]
+        );
+    }
 }

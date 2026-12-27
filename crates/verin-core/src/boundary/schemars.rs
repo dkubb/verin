@@ -85,25 +85,102 @@ pub fn type_schema_id<T: 'static>() -> Cow<'static, str> {
     Cow::Owned(alloc::format!("{}#{:?}", core::any::type_name::<T>(), core::any::TypeId::of::<T>()))
 }
 
-const MAX_SAFE_F64_INT: f64 = 9_007_199_254_740_992.0;
+#[derive(Debug, PartialEq, Eq)]
+enum JsonDecimal {
+    NotNumber,
+    OutOfRange,
+    Int(i128),
+    Between { floor: i128, ceil: i128 },
+}
 
-fn json_int_i128(v: &Value) -> Option<i128> {
+fn parse_unsigned_digits(digits: &[u8]) -> Option<u128> {
+    let mut acc = 0_u128;
+    for &b in digits {
+        acc = acc.checked_mul(10)?.checked_add(u128::from(b - b'0'))?;
+    }
+    Some(acc)
+}
+
+fn signed_i128(neg: bool, mag: u128) -> Option<i128> {
+    if neg {
+        if mag == 1_u128 << 127 { Some(i128::MIN) } else { i128::try_from(mag).ok().map(|v| -v) }
+    } else {
+        i128::try_from(mag).ok()
+    }
+}
+
+fn parse_decimal_str(token: &str) -> JsonDecimal {
+    let neg = token.starts_with('-');
+    let body = token.strip_prefix('-').unwrap_or(token);
+    let (mantissa, exp_str) = body.split_once('e').unwrap_or((body, "0"));
+    let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mut digits: Vec<u8> = whole.bytes().chain(frac.bytes()).collect();
+    let mut exp = exp_str.parse::<i32>().unwrap_or(0) - i32::try_from(frac.len()).unwrap_or(0);
+    while digits.last() == Some(&b'0') {
+        let _ = digits.pop();
+        exp += 1;
+    }
+    let lead = digits.iter().take_while(|&&b| b == b'0').count();
+    let digits = &digits[lead..];
+    if digits.is_empty() {
+        return JsonDecimal::Int(0);
+    }
+    if exp >= 0 {
+        let Some(mut mag) = parse_unsigned_digits(digits) else {
+            return JsonDecimal::OutOfRange;
+        };
+        for _ in 0..exp {
+            let Some(next) = mag.checked_mul(10) else {
+                return JsonDecimal::OutOfRange;
+            };
+            mag = next;
+        }
+        return match signed_i128(neg, mag) {
+            Some(n) => JsonDecimal::Int(n),
+            None => JsonDecimal::OutOfRange,
+        };
+    }
+    let frac_digits = exp.unsigned_abs() as usize;
+    let int_slice =
+        if frac_digits >= digits.len() { &[][..] } else { &digits[..digits.len() - frac_digits] };
+    let Some(mag) = parse_unsigned_digits(int_slice) else {
+        return JsonDecimal::OutOfRange;
+    };
+    let Some(trunc) = signed_i128(neg, mag) else {
+        return JsonDecimal::OutOfRange;
+    };
+    let (floor, ceil) = if neg {
+        let Some(f) = trunc.checked_sub(1) else {
+            return JsonDecimal::OutOfRange;
+        };
+        (f, trunc)
+    } else {
+        let Some(c) = trunc.checked_add(1) else {
+            return JsonDecimal::OutOfRange;
+        };
+        (trunc, c)
+    };
+    JsonDecimal::Between { floor, ceil }
+}
+
+fn parse_json_decimal(v: &Value) -> JsonDecimal {
     if let Some(n) = v.as_i64() {
-        return Some(i128::from(n));
+        return JsonDecimal::Int(i128::from(n));
     }
     if let Some(n) = v.as_u64() {
-        return Some(i128::from(n));
+        return JsonDecimal::Int(i128::from(n));
     }
-    let f = v.as_f64()?;
-    if (-MAX_SAFE_F64_INT..=MAX_SAFE_F64_INT).contains(&f) {
-        #[allow(clippy::cast_possible_truncation)]
-        let truncated = f as i64;
-        #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
-        if (truncated as f64) == f {
-            return Some(i128::from(truncated));
-        }
+    if !v.is_number() {
+        return JsonDecimal::NotNumber;
     }
-    None
+    parse_decimal_str(&v.to_string())
+}
+
+fn json_u64_len(v: &Value) -> Option<u64> {
+    match parse_json_decimal(v) {
+        JsonDecimal::Int(n) => u64::try_from(n).ok(),
+        _ => None,
+    }
 }
 
 fn digit_char(d: u128) -> char {
@@ -154,6 +231,41 @@ fn push_unsigned_range_regex(mut cur: u128, hi: u128, out: &mut Vec<String>) {
     }
 }
 
+fn push_unsigned_ge_regex(lo: u128, out: &mut Vec<String>) {
+    let s = lo.to_string();
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    for (i, &b) in bytes.iter().enumerate() {
+        let d = b - b'0';
+        let start = if i + 1 == len { d } else { d + 1 };
+        if start > 9 {
+            continue;
+        }
+        let mut part = String::from(&s[..i]);
+        if start == 9 {
+            part.push('9');
+        } else {
+            part.push('[');
+            part.push((b'0' + start) as char);
+            part.push_str("-9]");
+        }
+        let rem = len - 1 - i;
+        if rem == 1 {
+            part.push_str("[0-9]");
+        } else if rem > 1 {
+            part.push_str("[0-9]{");
+            part.push_str(&rem.to_string());
+            part.push('}');
+        }
+        out.push(part);
+    }
+    if len == 1 {
+        out.push(String::from("[1-9][0-9]+"));
+    } else {
+        out.push(alloc::format!("[1-9][0-9]{{{len},}}"));
+    }
+}
+
 fn int_range_regex(lo: i128, hi: i128) -> String {
     if hi < 0 {
         let mut neg_parts = Vec::new();
@@ -169,6 +281,40 @@ fn int_range_regex(lo: i128, hi: i128) -> String {
     } else {
         push_unsigned_range_regex(lo.unsigned_abs(), hi.unsigned_abs(), &mut parts);
     }
+    alloc::format!("^(?:{})$", parts.join("|"))
+}
+
+fn int_ge_regex(lo: i128) -> String {
+    if lo == 0 {
+        return String::from("^(0|[1-9][0-9]*)$");
+    }
+    if lo == 1 {
+        return String::from("^[1-9][0-9]*$");
+    }
+    if lo > 1 {
+        let mut parts = Vec::new();
+        push_unsigned_ge_regex(lo.unsigned_abs(), &mut parts);
+        return alloc::format!("^(?:{})$", parts.join("|"));
+    }
+    let mut neg_parts = Vec::new();
+    push_unsigned_range_regex(1, lo.unsigned_abs(), &mut neg_parts);
+    alloc::format!("^(?:-(?:{})|0|[1-9][0-9]*)$", neg_parts.join("|"))
+}
+
+fn int_le_regex(hi: i128) -> String {
+    if hi == 0 {
+        return String::from("^(0|-[1-9][0-9]*)$");
+    }
+    if hi == -1 {
+        return String::from("^-[1-9][0-9]*$");
+    }
+    if hi < -1 {
+        let mut neg_parts = Vec::new();
+        push_unsigned_ge_regex(hi.unsigned_abs(), &mut neg_parts);
+        return alloc::format!("^-(?:{})$", neg_parts.join("|"));
+    }
+    let mut parts = alloc::vec![String::from("-[1-9][0-9]*")];
+    push_unsigned_range_regex(0, hi.unsigned_abs(), &mut parts);
     alloc::format!("^(?:{})$", parts.join("|"))
 }
 
@@ -444,58 +590,248 @@ fn is_non_string_keyable_value(
     false
 }
 
-fn integer_not_property_names(obj: &Map<String, Value>) -> Option<Value> {
-    let not_obj = obj.get("not").and_then(Value::as_object)?;
+#[derive(Default)]
+struct IntKeySpec {
+    uninhabited: bool,
+    min: Option<i128>,
+    max: Option<i128>,
+    allowed: Option<Vec<i128>>,
+    excluded: Vec<i128>,
+}
+
+fn is_annotation_key(k: &str) -> bool {
+    matches!(
+        k,
+        "$schema"
+            | "$comment"
+            | "title"
+            | "description"
+            | "default"
+            | "examples"
+            | "readOnly"
+            | "writeOnly"
+            | "deprecated"
+            | "$defs"
+            | "definitions"
+            | "$id"
+            | "$anchor"
+            | "$dynamicAnchor"
+    )
+}
+
+fn is_plain_layer_only_meta(obj: &Map<String, Value>) -> bool {
+    obj.keys().all(|k| matches!(k.as_str(), "$ref" | "type") || is_annotation_key(k))
+}
+
+fn apply_int_lower_decimal(
+    spec: &mut IntKeySpec,
+    dec: &JsonDecimal,
+    exclusive: bool,
+) -> Option<()> {
+    let bound = match *dec {
+        JsonDecimal::Int(n) => {
+            if exclusive {
+                n.checked_add(1)?
+            } else {
+                n
+            }
+        }
+        JsonDecimal::Between { ceil, .. } => ceil,
+        JsonDecimal::NotNumber | JsonDecimal::OutOfRange => return None,
+    };
+    spec.min = Some(spec.min.map_or(bound, |prev| prev.max(bound)));
+    Some(())
+}
+
+fn apply_int_upper_decimal(
+    spec: &mut IntKeySpec,
+    dec: &JsonDecimal,
+    exclusive: bool,
+) -> Option<()> {
+    let bound = match *dec {
+        JsonDecimal::Int(n) => {
+            if exclusive {
+                n.checked_sub(1)?
+            } else {
+                n
+            }
+        }
+        JsonDecimal::Between { floor, .. } => floor,
+        JsonDecimal::NotNumber | JsonDecimal::OutOfRange => return None,
+    };
+    spec.max = Some(spec.max.map_or(bound, |prev| prev.min(bound)));
+    Some(())
+}
+
+fn intersect_allowed(spec: &mut IntKeySpec, incoming: Vec<i128>) {
+    match &mut spec.allowed {
+        Some(existing) => existing.retain(|n| incoming.contains(n)),
+        None => spec.allowed = Some(incoming),
+    }
+}
+
+fn apply_int_not(spec: &mut IntKeySpec, val: &Value) -> Option<()> {
+    if let Some(b) = val.as_bool() {
+        if b {
+            spec.uninhabited = true;
+        }
+        return Some(());
+    }
+    let not_obj = val.as_object()?;
+    if not_obj.is_empty() {
+        spec.uninhabited = true;
+        return Some(());
+    }
     if not_obj.len() != 1 {
         return None;
     }
-    if let Some(n) = not_obj.get("const").and_then(json_int_i128) {
-        let mut out = Map::new();
-        out.insert(String::from("const"), Value::String(n.to_string()));
-        return Some(Value::Object(out));
+    if let Some(c) = not_obj.get("const") {
+        return match parse_json_decimal(c) {
+            JsonDecimal::Int(n) => {
+                if !spec.excluded.contains(&n) {
+                    spec.excluded.push(n);
+                }
+                Some(())
+            }
+            JsonDecimal::NotNumber | JsonDecimal::Between { .. } => Some(()),
+            JsonDecimal::OutOfRange => None,
+        };
     }
     if let Some(arr) = not_obj.get("enum").and_then(Value::as_array) {
-        let vals: Vec<Value> =
-            arr.iter().filter_map(json_int_i128).map(|n| Value::String(n.to_string())).collect();
-        if !vals.is_empty() {
-            let mut out = Map::new();
-            out.insert(String::from("enum"), Value::Array(vals));
-            return Some(Value::Object(out));
+        for item in arr {
+            match parse_json_decimal(item) {
+                JsonDecimal::Int(n) => {
+                    if !spec.excluded.contains(&n) {
+                        spec.excluded.push(n);
+                    }
+                }
+                JsonDecimal::NotNumber | JsonDecimal::Between { .. } => {}
+                JsonDecimal::OutOfRange => return None,
+            }
         }
+        return Some(());
     }
     None
 }
 
+fn apply_int_layer(spec: &mut IntKeySpec, obj: &Map<String, Value>) -> Option<()> {
+    for (k, v) in obj {
+        match k.as_str() {
+            "$ref" | "type" | "format" | "minLength" | "maxLength" => {}
+            key if is_annotation_key(key) => {}
+            "minimum" => apply_int_lower_decimal(spec, &parse_json_decimal(v), false)?,
+            "exclusiveMinimum" => apply_int_lower_decimal(spec, &parse_json_decimal(v), true)?,
+            "maximum" => apply_int_upper_decimal(spec, &parse_json_decimal(v), false)?,
+            "exclusiveMaximum" => apply_int_upper_decimal(spec, &parse_json_decimal(v), true)?,
+            "const" => match parse_json_decimal(v) {
+                JsonDecimal::Int(n) => intersect_allowed(spec, alloc::vec![n]),
+                JsonDecimal::NotNumber | JsonDecimal::Between { .. } => spec.uninhabited = true,
+                JsonDecimal::OutOfRange => return None,
+            },
+            "enum" => {
+                let arr = v.as_array()?;
+                let mut ints = Vec::new();
+                for item in arr {
+                    match parse_json_decimal(item) {
+                        JsonDecimal::Int(n) => {
+                            if !ints.contains(&n) {
+                                ints.push(n);
+                            }
+                        }
+                        JsonDecimal::NotNumber | JsonDecimal::Between { .. } => {}
+                        JsonDecimal::OutOfRange => return None,
+                    }
+                }
+                intersect_allowed(spec, ints);
+            }
+            "not" => apply_int_not(spec, v)?,
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+fn int_spec_to_property_names(spec: &IntKeySpec) -> Value {
+    if spec.uninhabited {
+        return Value::Bool(false);
+    }
+    if let (Some(lo), Some(hi)) = (spec.min, spec.max)
+        && lo > hi
+    {
+        return Value::Bool(false);
+    }
+    if let Some(allowed) = &spec.allowed {
+        let vals: Vec<Value> = allowed
+            .iter()
+            .copied()
+            .filter(|n| {
+                spec.min.is_none_or(|lo| *n >= lo)
+                    && spec.max.is_none_or(|hi| *n <= hi)
+                    && !spec.excluded.contains(n)
+            })
+            .map(|n| Value::String(n.to_string()))
+            .collect();
+        if vals.is_empty() {
+            return Value::Bool(false);
+        }
+        let mut pn = Map::new();
+        pn.insert(String::from("type"), Value::from("string"));
+        pn.insert(String::from("enum"), Value::Array(vals));
+        return Value::Object(pn);
+    }
+    let mut pn = Map::new();
+    pn.insert(String::from("type"), Value::from("string"));
+    if spec.excluded.len() == 1 {
+        let mut not_obj = Map::new();
+        not_obj.insert(String::from("const"), Value::String(spec.excluded[0].to_string()));
+        pn.insert(String::from("not"), Value::Object(not_obj));
+    } else if spec.excluded.len() > 1 {
+        let mut not_obj = Map::new();
+        not_obj.insert(
+            String::from("enum"),
+            Value::Array(spec.excluded.iter().map(|n| Value::String(n.to_string())).collect()),
+        );
+        pn.insert(String::from("not"), Value::Object(not_obj));
+    }
+    match (spec.min, spec.max) {
+        (Some(lo), Some(hi)) if hi.abs_diff(lo) <= 64 => {
+            let mut vals = Vec::new();
+            for step in 0..=hi.abs_diff(lo) {
+                vals.push(Value::String(lo.wrapping_add_unsigned(step).to_string()));
+            }
+            pn.insert(String::from("enum"), Value::Array(vals));
+        }
+        (Some(lo), Some(hi)) => {
+            pn.insert(String::from("pattern"), Value::String(int_range_regex(lo, hi)));
+        }
+        (Some(lo), None) => {
+            pn.insert(String::from("pattern"), Value::String(int_ge_regex(lo)));
+        }
+        (None, Some(hi)) => {
+            pn.insert(String::from("pattern"), Value::String(int_le_regex(hi)));
+        }
+        (None, None) => {
+            pn.insert(String::from("pattern"), Value::from("^(0|-?[1-9][0-9]*)$"));
+        }
+    }
+    Value::Object(pn)
+}
+
 enum ResolvedKey {
     Uninhabited,
-    Object(Map<String, Value>),
+    String(Map<String, Value>),
+    Boolean,
+    Integer(IntKeySpec),
+    Untyped(Map<String, Value>),
 }
 
 fn merge_u64_bound(base: &mut Map<String, Value>, key: &str, incoming: u64, take_max: bool) {
-    let merged = match base.get(key).and_then(Value::as_u64) {
+    let merged = match base.get(key).and_then(json_u64_len) {
         Some(existing) if take_max => existing.max(incoming),
         Some(existing) => existing.min(incoming),
         None => incoming,
     };
     base.insert(String::from(key), Value::from(merged));
-}
-
-// For an inexact endpoint keep only what its sign proves about integer keys.
-// Apply the same rule to the target and every sibling before intersecting.
-fn integer_bound(value: &Value, lower: bool) -> Option<i128> {
-    json_int_i128(value).or_else(|| {
-        let n = value.as_f64()?;
-        if lower { (n > 0.0).then_some(1) } else { (n < 0.0).then_some(-1) }
-    })
-}
-
-fn merge_i128_bound(base: &mut Map<String, Value>, key: &str, incoming: i128, take_max: bool) {
-    let merged = match base.get(key).and_then(|v| integer_bound(v, take_max)) {
-        Some(existing) if take_max => existing.max(incoming),
-        Some(existing) => existing.min(incoming),
-        None => incoming,
-    };
-    base.insert(String::from(key), i128_to_json_bound(merged, !take_max));
 }
 
 const JSON_TY_NULL: u8 = 1 << 0;
@@ -773,72 +1109,54 @@ fn drop_null_type(schema: &mut Map<String, Value>) {
 
 type ResourceOwner<'a> = (&'a Map<String, Value>, &'a str);
 
-fn merge_sibling_layer(
+fn merge_string_sibling_layer(
     base: &mut Map<String, Value>,
     layer: &Map<String, Value>,
     layer_res: Option<ResourceOwner<'_>>,
-    is_string: bool,
-    is_integer: bool,
     res_counter: &mut usize,
 ) {
-    if is_string {
-        if let Some(n) = layer.get("minLength").and_then(Value::as_u64) {
-            merge_u64_bound(base, "minLength", n, true);
-        }
-        if let Some(n) = layer.get("maxLength").and_then(Value::as_u64) {
-            merge_u64_bound(base, "maxLength", n, false);
-        }
-        let mut isolated = Map::new();
-        for (k, v) in layer {
-            if matches!(
-                k.as_str(),
-                "$ref"
-                    | "$id"
-                    | "$defs"
-                    | "definitions"
-                    | "$schema"
-                    | "title"
-                    | "description"
-                    | "type"
-                    | "minLength"
-                    | "maxLength"
-                    | "minimum"
-                    | "maximum"
-            ) {
-                continue;
-            }
-            let must_isolate = matches!(k.as_str(), "if" | "then" | "else")
-                || base.contains_key(k)
-                || (layer_res.is_some() && value_contains_ref(v));
-            if must_isolate {
-                isolated.insert(k.clone(), v.clone());
-            } else {
-                base.insert(k.clone(), v.clone());
-            }
-        }
-        if !isolated.is_empty() {
-            if let Some((res_obj, res_id)) = layer_res
-                && isolated.values().any(value_contains_ref)
-            {
-                attach_resource_scope(&mut isolated, res_obj, res_id, *res_counter);
-                *res_counter += 1;
-            }
-            push_all_of_object(base, isolated);
-        }
-        return;
+    if let Some(n) = layer.get("minLength").and_then(json_u64_len) {
+        merge_u64_bound(base, "minLength", n, true);
     }
-    if is_integer {
-        if let Some(n) = layer.get("minimum").and_then(|v| integer_bound(v, true)) {
-            merge_i128_bound(base, "minimum", n, true);
+    if let Some(n) = layer.get("maxLength").and_then(json_u64_len) {
+        merge_u64_bound(base, "maxLength", n, false);
+    }
+    let mut isolated = Map::new();
+    for (k, v) in layer {
+        if matches!(
+            k.as_str(),
+            "$ref"
+                | "$id"
+                | "$defs"
+                | "definitions"
+                | "$schema"
+                | "title"
+                | "description"
+                | "type"
+                | "minLength"
+                | "maxLength"
+                | "minimum"
+                | "maximum"
+        ) {
+            continue;
         }
-        if let Some(n) = layer.get("maximum").and_then(|v| integer_bound(v, false)) {
-            merge_i128_bound(base, "maximum", n, false);
+        let must_isolate = matches!(k.as_str(), "if" | "then" | "else")
+            || base.contains_key(k)
+            || (layer_res.is_some() && value_contains_ref(v));
+        if must_isolate {
+            isolated.insert(k.clone(), v.clone());
+        } else {
+            base.insert(k.clone(), v.clone());
         }
-        if !base.contains_key("not")
-            && let Some(not_val) = layer.get("not")
+    }
+    if !isolated.is_empty() {
+        if let Some((res_obj, res_id)) = layer_res
+            && isolated.values().any(value_contains_ref)
         {
-            base.insert(String::from("not"), not_val.clone());
+            attach_resource_scope(&mut isolated, res_obj, res_id, *res_counter);
+            *res_counter += 1;
         }
+        push_all_of_object(base, isolated);
     }
 }
 
@@ -867,51 +1185,65 @@ fn resolve_key_object(
                 }
             }
             drop_null_type(&mut merged);
-            let final_ty = merged.get("type").and_then(Value::as_str);
-            let is_string = final_ty == Some("string");
-            let is_integer = final_ty == Some("integer");
-            let mut res_counter = 0_usize;
-            if is_string && let Some((res_obj, res_id)) = cur_resource {
-                merged.remove("$id");
-                merged.remove("$defs");
-                merged.remove("definitions");
-                let mut target_iso = Map::new();
-                merged.retain(|k, v| {
-                    if matches!(k.as_str(), "if" | "then" | "else") || value_contains_ref(v) {
-                        target_iso.insert(k.clone(), core::mem::replace(v, Value::Null));
-                        false
-                    } else {
-                        true
+            match merged.get("type").and_then(Value::as_str) {
+                Some("string") => {
+                    let mut res_counter = 0_usize;
+                    if let Some((res_obj, res_id)) = cur_resource {
+                        merged.remove("$id");
+                        merged.remove("$defs");
+                        merged.remove("definitions");
+                        let mut target_iso = Map::new();
+                        merged.retain(|k, v| {
+                            if matches!(k.as_str(), "if" | "then" | "else") || value_contains_ref(v)
+                            {
+                                target_iso.insert(k.clone(), core::mem::replace(v, Value::Null));
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        if !target_iso.is_empty() {
+                            attach_resource_scope(&mut target_iso, res_obj, res_id, res_counter);
+                            res_counter += 1;
+                            push_all_of_object(&mut merged, target_iso);
+                        }
                     }
-                });
-                if !target_iso.is_empty() {
-                    attach_resource_scope(&mut target_iso, res_obj, res_id, res_counter);
-                    res_counter += 1;
-                    push_all_of_object(&mut merged, target_iso);
+                    for (layer, layer_res) in layers.into_iter().rev() {
+                        merge_string_sibling_layer(&mut merged, layer, layer_res, &mut res_counter);
+                    }
+                    let str_empty = match (
+                        merged.get("minLength").and_then(json_u64_len),
+                        merged.get("maxLength").and_then(json_u64_len),
+                    ) {
+                        (Some(lo), Some(hi)) => lo > hi,
+                        _ => false,
+                    };
+                    if str_empty {
+                        return Some(ResolvedKey::Uninhabited);
+                    }
+                    return Some(ResolvedKey::String(merged));
+                }
+                Some("boolean") => {
+                    let exact = is_plain_layer_only_meta(&merged)
+                        && layers.iter().all(|&(layer, _)| is_plain_layer_only_meta(layer));
+                    return exact.then_some(ResolvedKey::Boolean);
+                }
+                Some("integer") => {
+                    let mut spec = IntKeySpec::default();
+                    apply_int_layer(&mut spec, &merged)?;
+                    for (layer, _) in layers.into_iter().rev() {
+                        apply_int_layer(&mut spec, layer)?;
+                    }
+                    return Some(ResolvedKey::Integer(spec));
+                }
+                Some(_) => return None,
+                None => {
+                    if !layers.iter().all(|&(layer, _)| is_plain_layer_only_meta(layer)) {
+                        return None;
+                    }
+                    return Some(ResolvedKey::Untyped(merged));
                 }
             }
-            for (layer, layer_res) in layers.into_iter().rev() {
-                merge_sibling_layer(
-                    &mut merged,
-                    layer,
-                    layer_res,
-                    is_string,
-                    is_integer,
-                    &mut res_counter,
-                );
-            }
-            let str_empty = is_string
-                && match (
-                    merged.get("minLength").and_then(Value::as_u64),
-                    merged.get("maxLength").and_then(Value::as_u64),
-                ) {
-                    (Some(lo), Some(hi)) => lo > hi,
-                    _ => false,
-                };
-            if str_empty {
-                return Some(ResolvedKey::Uninhabited);
-            }
-            return Some(ResolvedKey::Object(merged));
         };
         let (next_defs, next_prefix) = scope_defs_for_obj(obj, cur_scope)?;
         let visit_key = (core::ptr::from_ref(next_defs).addr(), String::from(ref_str));
@@ -990,63 +1322,21 @@ fn key_schema_to_property_names(
     ) {
         return Some(Value::Bool(false));
     }
-    let obj = match resolve_key_object(key_schema, defs, ref_prefix)? {
-        ResolvedKey::Uninhabited => return Some(Value::Bool(false)),
-        ResolvedKey::Object(map) => map,
-    };
-    if let Some(ty) = obj.get("type").and_then(Value::as_str) {
-        return match ty {
-            "string" => Some(Value::Object(obj)),
-            "boolean" => {
-                let mut pn = Map::new();
-                pn.insert(String::from("type"), Value::from("string"));
-                pn.insert(
-                    String::from("enum"),
-                    Value::Array(alloc::vec![Value::from("true"), Value::from("false")]),
-                );
-                Some(Value::Object(pn))
-            }
-            "integer" => {
-                let min = obj.get("minimum").and_then(|v| integer_bound(v, true));
-                let max = obj.get("maximum").and_then(|v| integer_bound(v, false));
-                let mut pn = Map::new();
-                pn.insert(String::from("type"), Value::from("string"));
-                if let Some(not_pn) = integer_not_property_names(&obj) {
-                    pn.insert(String::from("not"), not_pn);
-                }
-                if let (Some(lo), Some(hi)) = (min, max) {
-                    if lo > hi {
-                        return Some(Value::Bool(false));
-                    }
-                    if hi - lo <= 64 {
-                        let mut vals = Vec::new();
-                        for step in 0..=(hi - lo) {
-                            vals.push(Value::String((lo + step).to_string()));
-                        }
-                        pn.insert(String::from("enum"), Value::Array(vals));
-                        return Some(Value::Object(pn));
-                    }
-                    pn.insert(String::from("pattern"), Value::String(int_range_regex(lo, hi)));
-                    return Some(Value::Object(pn));
-                }
-                let pattern = if min.is_some_and(|lo| lo >= 1) {
-                    "^[1-9][0-9]*$"
-                } else if min.is_some_and(|lo| lo == 0) {
-                    "^(0|[1-9][0-9]*)$"
-                } else if max.is_some_and(|hi| hi < 0) {
-                    "^-[1-9][0-9]*$"
-                } else if max.is_some_and(|hi| hi == 0) {
-                    "^(0|-[1-9][0-9]*)$"
-                } else {
-                    "^(0|-?[1-9][0-9]*)$"
-                };
-                pn.insert(String::from("pattern"), Value::from(pattern));
-                Some(Value::Object(pn))
-            }
-            _ => None,
-        };
+    match resolve_key_object(key_schema, defs, ref_prefix)? {
+        ResolvedKey::Uninhabited => Some(Value::Bool(false)),
+        ResolvedKey::String(obj) => Some(Value::Object(obj)),
+        ResolvedKey::Boolean => {
+            let mut pn = Map::new();
+            pn.insert(String::from("type"), Value::from("string"));
+            pn.insert(
+                String::from("enum"),
+                Value::Array(alloc::vec![Value::from("true"), Value::from("false")]),
+            );
+            Some(Value::Object(pn))
+        }
+        ResolvedKey::Integer(spec) => Some(int_spec_to_property_names(&spec)),
+        ResolvedKey::Untyped(obj) => string_union_names(&obj),
     }
-    string_union_names(&obj)
 }
 
 fn is_proved_injective_json_type_id(target: TypeId) -> bool {
@@ -1307,8 +1597,12 @@ pub fn duration_domain_schemars() -> JsonSchemaVal {
 }
 
 /// Build a conservative JSON Schema for `rust_decimal::Decimal` domains
-/// admitting JSON strings and numbers while rejecting booleans, `null`,
-/// arrays, and objects.
+/// (`{"type": ["string", "number"]}`) with no numeric bounds, admitting JSON
+/// strings and numbers while rejecting booleans, `null`, arrays, and objects.
+///
+/// Numeric bounds are omitted because `rust_decimal` accepts both string and
+/// number wire representations depending on its `serde` features and JSON
+/// numbers are IEEE-754 binary floats.
 #[must_use]
 pub fn decimal_domain_schemars() -> JsonSchemaVal {
     let mut obj = Map::new();
@@ -1643,6 +1937,10 @@ fn model_map_schemars_for_impl(
 
 /// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
 /// directly from `generator`, avoiding temporary local bindings in macro output.
+///
+/// `propertyNames` follows an exact-or-drop contract: it is emitted only when
+/// every validation constraint on the key schema translates faithfully, and
+/// omitted otherwise so partial constraints are never emitted.
 #[must_use]
 pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
     min_entries: usize,
@@ -1734,6 +2032,12 @@ where
 /// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
 /// carrying `minProperties`, `maxProperties`, `additionalProperties` for the
 /// value schema, and `propertyNames` derived from the recursion-safe key schema.
+///
+/// `propertyNames` follows an exact-or-drop contract: it is emitted only when
+/// every validation constraint on the key schema translates faithfully
+/// (string schemas, self-contained string unions, plain `bool`, and integer
+/// schemas with exact bounds, `const`/`enum`, or exact `not` exclusions), and
+/// omitted otherwise rather than emitting partial constraints.
 #[must_use]
 pub fn model_map_schemars(
     min_entries: usize,
@@ -3231,17 +3535,342 @@ mod tests {
         }
 
         #[test]
-        fn json_int_i128_accepts_exact_integral_floats_within_safe_range() {
-            use super::super::json_int_i128;
+        fn parse_json_decimal_handles_exact_and_fractional_values() {
+            use super::super::{JsonDecimal, parse_decimal_str, parse_json_decimal};
 
-            assert_eq!(json_int_i128(&serde_json::json!(-5)), Some(-5));
-            assert_eq!(json_int_i128(&serde_json::json!(u64::MAX)), Some(i128::from(u64::MAX)));
-            assert_eq!(json_int_i128(&serde_json::json!(2.0)), Some(2));
-            assert_eq!(json_int_i128(&serde_json::json!(0.0)), Some(0));
-            assert_eq!(json_int_i128(&serde_json::json!(-0.0)), Some(0));
-            assert_eq!(json_int_i128(&serde_json::json!(2.5)), None);
-            assert_eq!(json_int_i128(&serde_json::json!(1e20)), None);
-            assert_eq!(json_int_i128(&serde_json::json!("2")), None);
+            assert_eq!(parse_json_decimal(&serde_json::json!(-5)), JsonDecimal::Int(-5));
+            assert_eq!(
+                parse_json_decimal(&serde_json::json!(u64::MAX)),
+                JsonDecimal::Int(i128::from(u64::MAX))
+            );
+            assert_eq!(parse_json_decimal(&serde_json::json!(2.0)), JsonDecimal::Int(2));
+            assert_eq!(parse_json_decimal(&serde_json::json!(0.0)), JsonDecimal::Int(0));
+            assert_eq!(parse_json_decimal(&serde_json::json!(-0.0)), JsonDecimal::Int(0));
+            assert_eq!(
+                parse_json_decimal(&serde_json::json!(2.5)),
+                JsonDecimal::Between { floor: 2, ceil: 3 }
+            );
+            assert_eq!(
+                parse_json_decimal(&serde_json::json!(-2.5)),
+                JsonDecimal::Between { floor: -3, ceil: -2 }
+            );
+            assert_eq!(
+                parse_json_decimal(&serde_json::json!(0.5)),
+                JsonDecimal::Between { floor: 0, ceil: 1 }
+            );
+            assert_eq!(
+                parse_json_decimal(&serde_json::json!(-0.5)),
+                JsonDecimal::Between { floor: -1, ceil: 0 }
+            );
+            assert_eq!(
+                parse_json_decimal(&serde_json::json!(1e20)),
+                JsonDecimal::Int(100_000_000_000_000_000_000)
+            );
+            assert_eq!(parse_json_decimal(&serde_json::json!(1e50)), JsonDecimal::OutOfRange);
+            assert_eq!(parse_json_decimal(&serde_json::json!("2")), JsonDecimal::NotNumber);
+
+            assert_eq!(
+                parse_decimal_str("-170141183460469231731687303715884105728"),
+                JsonDecimal::Int(i128::MIN)
+            );
+            assert_eq!(
+                parse_decimal_str("-170141183460469231731687303715884105729"),
+                JsonDecimal::OutOfRange
+            );
+            assert_eq!(
+                parse_decimal_str("170141183460469231731687303715884105728"),
+                JsonDecimal::OutOfRange
+            );
+            assert_eq!(
+                parse_decimal_str("9999999999999999999999999999999999999999"),
+                JsonDecimal::OutOfRange
+            );
+            assert_eq!(
+                parse_decimal_str("340282366920938463463374607431768211456"),
+                JsonDecimal::OutOfRange
+            );
+            let mut extreme = super::super::IntKeySpec::default();
+            assert_eq!(
+                super::super::apply_int_lower_decimal(
+                    &mut extreme,
+                    &JsonDecimal::Int(i128::MAX),
+                    true,
+                ),
+                None
+            );
+            assert_eq!(
+                super::super::apply_int_upper_decimal(
+                    &mut extreme,
+                    &JsonDecimal::Int(i128::MIN),
+                    true,
+                ),
+                None
+            );
+            assert_eq!(
+                parse_decimal_str("9999999999999999999999999999999999999999.5"),
+                JsonDecimal::OutOfRange
+            );
+            assert_eq!(
+                parse_decimal_str("170141183460469231731687303715884105728.5"),
+                JsonDecimal::OutOfRange
+            );
+            assert_eq!(
+                parse_decimal_str("170141183460469231731687303715884105727.5"),
+                JsonDecimal::OutOfRange
+            );
+            assert_eq!(
+                parse_decimal_str("-170141183460469231731687303715884105728.5"),
+                JsonDecimal::OutOfRange
+            );
+        }
+
+        #[test]
+        fn exact_single_sided_integer_property_names() {
+            let empty_defs = Map::new();
+            let project = |key: Value| {
+                Value::from(model_map_schemars(
+                    0,
+                    3,
+                    &JsonSchemaVal::try_from(key).unwrap(),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames")
+                .cloned()
+            };
+
+            // Single-sided integer bounds produce exact regexes.
+            for (schema, expected_pattern) in [
+                (serde_json::json!({"type": "integer", "minimum": 2}), "^(?:[2-9]|[1-9][0-9]+)$"),
+                (serde_json::json!({"type": "integer", "minimum": 9}), "^(?:9|[1-9][0-9]+)$"),
+                (
+                    serde_json::json!({"type": "integer", "minimum": 19}),
+                    "^(?:[2-9][0-9]|19|[1-9][0-9]{2,})$",
+                ),
+                (serde_json::json!({"type": "integer", "minimum": 99}), "^(?:99|[1-9][0-9]{2,})$"),
+                (
+                    serde_json::json!({"type": "integer", "minimum": 100}),
+                    "^(?:[2-9][0-9]{2}|1[1-9][0-9]|10[0-9]|[1-9][0-9]{3,})$",
+                ),
+                (
+                    serde_json::json!({"type": "integer", "minimum": -5}),
+                    "^(?:-(?:[1-5])|0|[1-9][0-9]*)$",
+                ),
+                (serde_json::json!({"type": "integer", "maximum": 3}), "^(?:-[1-9][0-9]*|[0-3])$"),
+                (serde_json::json!({"type": "integer", "maximum": -5}), "^-(?:[5-9]|[1-9][0-9]+)$"),
+                (serde_json::json!({"type": "integer", "exclusiveMinimum": 0.0}), "^[1-9][0-9]*$"),
+                (
+                    serde_json::json!({"type": "integer", "exclusiveMinimum": 1.5}),
+                    "^(?:[2-9]|[1-9][0-9]+)$",
+                ),
+                (
+                    serde_json::json!({"type": "integer", "exclusiveMaximum": 3.0}),
+                    "^(?:-[1-9][0-9]*|[0-2])$",
+                ),
+                (
+                    serde_json::json!({"type": "integer", "maximum": 3.5}),
+                    "^(?:-[1-9][0-9]*|[0-3])$",
+                ),
+            ] {
+                let pn = project(schema.clone()).unwrap();
+                assert_eq!(pn["pattern"], expected_pattern, "mismatch for {schema}");
+            }
+            // Boundary `10^38..=i128::MAX` exercises checked_mul(10) saturation in int_range_regex.
+            let huge = super::super::int_range_regex(
+                100_000_000_000_000_000_000_000_000_000_000_000_000_i128,
+                i128::MAX,
+            );
+            assert!(huge.starts_with("^(?:1[0-6][0-9]{37}|"));
+            assert!(huge.ends_with(")$"));
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn exact_or_drop_integer_boolean_and_ref_property_names() {
+            let empty_defs = Map::new();
+            let project = |key: Value, defs: &Map<String, Value>| {
+                Value::from(model_map_schemars(
+                    0,
+                    3,
+                    &JsonSchemaVal::try_from(key).unwrap(),
+                    defs,
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames")
+                .cloned()
+            };
+
+            // Integer `const`, `enum`, and `not` combinations translate exactly or drop.
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "const": 4}), &empty_defs),
+                Some(serde_json::json!({"type": "string", "enum": ["4"]}))
+            );
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "const": "a"}), &empty_defs),
+                Some(Value::Bool(false))
+            );
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "const": 1e50}), &empty_defs),
+                None
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "enum": [1, 1, 2.5, "x", 3.0], "minimum": 2}),
+                    &empty_defs
+                ),
+                Some(serde_json::json!({"type": "string", "enum": ["3"]}))
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "enum": [1, 3], "maximum": 2}),
+                    &empty_defs
+                ),
+                Some(serde_json::json!({"type": "string", "enum": ["1"]}))
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "enum": [1, 3], "const": 4}),
+                    &empty_defs
+                ),
+                Some(Value::Bool(false))
+            );
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "enum": [1, 1e50]}), &empty_defs),
+                None
+            );
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "enum": "bad"}), &empty_defs),
+                None
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "not": false, "format": "int32"}),
+                    &empty_defs
+                ),
+                Some(serde_json::json!({"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}))
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "not": {"const": "abc"}}),
+                    &empty_defs
+                ),
+                Some(serde_json::json!({"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}))
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "not": {"const": 1e50}}),
+                    &empty_defs
+                ),
+                None
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "not": {"enum": [1, 1, 1e50]}}),
+                    &empty_defs
+                ),
+                None
+            );
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "not": 123}), &empty_defs),
+                None
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "minimum": 2, "multipleOf": 2}),
+                    &empty_defs
+                ),
+                None
+            );
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "minimum": "bad"}), &empty_defs),
+                None
+            );
+            assert_eq!(
+                project(serde_json::json!({"type": "integer", "maximum": "bad"}), &empty_defs),
+                None
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "exclusiveMinimum": 1e50}),
+                    &empty_defs
+                ),
+                None
+            );
+            assert_eq!(
+                project(
+                    serde_json::json!({"type": "integer", "exclusiveMaximum": -1e50}),
+                    &empty_defs
+                ),
+                None
+            );
+            // Boolean key with extra validation keyword drops `propertyNames` (direct and via `$ref`).
+            assert_eq!(
+                project(serde_json::json!({"type": "boolean", "const": true}), &empty_defs),
+                None
+            );
+            let mut defs = Map::new();
+            defs.insert(String::from("BoolDef"), serde_json::json!({"type": "boolean"}));
+            assert_eq!(
+                project(serde_json::json!({"$ref": "#/$defs/BoolDef", "title": "Flag"}), &defs),
+                Some(serde_json::json!({"type": "string", "enum": ["true", "false"]}))
+            );
+            assert_eq!(
+                project(serde_json::json!({"$ref": "#/$defs/BoolDef", "const": true}), &defs),
+                None
+            );
+            defs.insert(
+                String::from("StrUnion"),
+                serde_json::json!({"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]}),
+            );
+            defs.insert(
+                String::from("IntWithNotDup"),
+                serde_json::json!({"type": "integer", "not": {"const": 2}}),
+            );
+            // Untyped `$ref` with validation sibling drops `propertyNames`; annotation-only keeps it.
+            assert_eq!(
+                project(serde_json::json!({"$ref": "#/$defs/StrUnion", "maxLength": 2}), &defs),
+                None
+            );
+            assert!(
+                project(
+                    serde_json::json!({"$ref": "#/$defs/StrUnion", "title": "MetaOnly"}),
+                    &defs
+                )
+                .is_some()
+            );
+            // Duplicate `not` across `$ref` deduplicates cleanly.
+            assert_eq!(
+                project(
+                    serde_json::json!({"$ref": "#/$defs/IntWithNotDup", "not": {"const": 2}}),
+                    &defs
+                ),
+                Some(serde_json::json!({
+                    "type": "string",
+                    "not": {"const": "2"},
+                    "pattern": "^(0|-?[1-9][0-9]*)$"
+                }))
+            );
+            // Integer `$ref` sibling with `exclusiveMinimum` / `exclusiveMaximum` / unsupported keyword.
+            defs.insert(String::from("PlainInt"), serde_json::json!({"type": "integer"}));
+            assert_eq!(
+                project(serde_json::json!({"$ref": "#/$defs/PlainInt", "multipleOf": 2}), &defs),
+                None
+            );
+            // String `$ref` with float-written `minLength`/`maxLength` merges accurately.
+            defs.insert(
+                String::from("StrBase"),
+                serde_json::json!({"type": "string", "minLength": 1.0, "maxLength": 5.0}),
+            );
+            let str_f = project(
+                serde_json::json!({"$ref": "#/$defs/StrBase", "minLength": 2.0, "maxLength": 4.0}),
+                &defs,
+            )
+            .unwrap();
+            assert_eq!(str_f["minLength"], 2);
+            assert_eq!(str_f["maxLength"], 4);
+            // `json_u64_len` rejects non-integer / negative values gracefully.
+            assert_eq!(super::super::json_u64_len(&serde_json::json!(-1)), None);
+            assert_eq!(super::super::json_u64_len(&serde_json::json!(1.5)), None);
         }
 
         /// Returns the scoped constraint copy placed under `propertyNames.allOf[0]`.
@@ -3680,7 +4309,7 @@ mod tests {
                 &empty_defs,
                 JsonSchemaVal::from(true),
             ));
-            assert_eq!(not_other_map["propertyNames"].get("not"), None);
+            assert_eq!(not_other_map["propertyNames"], Value::Bool(false));
             let mut not_bool = Map::new();
             not_bool.insert(String::from("type"), Value::from("integer"));
             not_bool.insert(String::from("not"), Value::Bool(true));
@@ -3691,7 +4320,7 @@ mod tests {
                 &empty_defs,
                 JsonSchemaVal::from(true),
             ));
-            assert_eq!(not_bool_map["propertyNames"].get("not"), None);
+            assert_eq!(not_bool_map["propertyNames"], Value::Bool(false));
             let wide_i128 =
                 schema_to_schemars(&Schema::IntInterval { min: i128::MIN, max: i128::MAX });
             let wide_map = Value::from(model_map_schemars(
@@ -3701,7 +4330,7 @@ mod tests {
                 &empty_defs,
                 JsonSchemaVal::from(true),
             ));
-            assert_eq!(wide_map["propertyNames"]["pattern"], Value::from("^(0|-?[1-9][0-9]*)$"));
+            assert_eq!(wide_map.get("propertyNames"), None);
 
             // Non-string-keyable types (object, array, null, Duration anyOf) emit `propertyNames: false`.
             for ty in ["object", "array", "null"] {
@@ -3967,13 +4596,11 @@ mod tests {
             small_int.insert(String::from("type"), Value::from("integer"));
             small_int.insert(String::from("minimum"), Value::from(1));
             small_int.insert(String::from("maximum"), Value::from(3));
-            small_int.insert(String::from("multipleOf"), Value::from(1));
             chain_defs.insert(String::from("SmallInt"), Value::Object(small_int));
             let mut sib_int = Map::new();
             sib_int.insert(String::from("$ref"), Value::from("#/$defs/SmallInt"));
             sib_int.insert(String::from("maximum"), Value::from(1));
             sib_int.insert(String::from("minimum"), Value::from(1));
-            sib_int.insert(String::from("multipleOf"), Value::from(1));
             let sib_int_map = Value::from(model_map_schemars(
                 0,
                 2,
@@ -4396,7 +5023,7 @@ mod tests {
                 &int_sib_defs,
                 JsonSchemaVal::from(true),
             ));
-            assert_eq!(int_both_map["propertyNames"]["not"]["const"], "1");
+            assert_eq!(int_both_map["propertyNames"]["not"]["enum"], serde_json::json!(["1", "2"]));
 
             let any_plus_one = JsonSchemaVal::try_from(serde_json::json!({
                 "anyOf": [{"type": "string"}],
@@ -6118,7 +6745,7 @@ mod proptests {
                     &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(not_other_v["propertyNames"].get("not"), None);
+                prop_assert_eq!(&not_other_v["propertyNames"], &Value::Bool(false));
                 let wide_v = Value::from(model_map_schemars(
                     min,
                     max,
@@ -6126,10 +6753,7 @@ mod proptests {
                     &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(
-                    &wide_v["propertyNames"]["pattern"],
-                    &Value::from("^(0|-?[1-9][0-9]*)$")
-                );
+                prop_assert_eq!(wide_v.get("propertyNames"), None);
 
                 for ty in ["object", "array", "null"] {
                     let mut k = Map::new();
@@ -6291,7 +6915,7 @@ mod proptests {
                     &empty_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(sibling_pn["propertyNames"].get("not"), None);
+                prop_assert_eq!(sibling_pn.get("propertyNames"), None);
                 let mut int_not_non_int = Map::new();
                 int_not_non_int.insert(String::from("type"), Value::from("integer"));
                 int_not_non_int.insert(String::from("minimum"), Value::from(1));
@@ -6310,21 +6934,21 @@ mod proptests {
                 prop_assert_eq!(non_int_pn["propertyNames"].get("not"), None);
 
                 let mut not_min = Map::new();
-            not_min.insert(String::from("minimum"), Value::from(5));
-            let mut int_not_min = Map::new();
-            int_not_min.insert(String::from("type"), Value::from("integer"));
-            int_not_min.insert(String::from("not"), Value::Object(not_min));
-            assert_eq!(
-                Value::from(model_map_schemars(
-                    0,
-                    2,
-                    &JsonSchemaVal::from(int_not_min),
-                    &empty_defs,
-                    JsonSchemaVal::from(true),
-                ))["propertyNames"]
-                    .get("not"),
-                None
-            );
+                not_min.insert(String::from("minimum"), Value::from(5));
+                let mut int_not_min = Map::new();
+                int_not_min.insert(String::from("type"), Value::from("integer"));
+                int_not_min.insert(String::from("not"), Value::Object(not_min));
+                assert_eq!(
+                    Value::from(model_map_schemars(
+                        0,
+                        2,
+                        &JsonSchemaVal::from(int_not_min),
+                        &empty_defs,
+                        JsonSchemaVal::from(true),
+                    ))
+                    .get("propertyNames"),
+                    None
+                );
 
             let mut user_any_ref = Map::new();
                 user_any_ref.insert(String::from("$ref"), Value::from("#/$defs/UserAnyKey"));
@@ -6562,7 +7186,10 @@ mod proptests {
                     &int_sib_defs,
                     JsonSchemaVal::from(flag),
                 ));
-                prop_assert_eq!(&int_both_v["propertyNames"]["not"]["const"], &Value::from("1"));
+                prop_assert_eq!(
+                    &int_both_v["propertyNames"]["not"]["enum"],
+                    &serde_json::json!(["1", "2"])
+                );
 
                 let mut cond_defs = Map::new();
                 cond_defs.insert(

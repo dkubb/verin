@@ -188,10 +188,11 @@ impl Debug for ModelSeal {
 #[diagnostic::on_unimplemented(
     message = "infallible `Clone` on a `#[verin::model]` with `#[verin::check]` requires every field to be `Copy`",
     label = "non-`Copy` field types can change capacity or representation during `Clone`",
-    note = "remove `#[derive(Clone)]` and re-validate via `Self::try_new(...)`"
+    note = "remove `#[derive(Clone)]` and re-validate via `Self::try_new(...)`, or use only `Copy` fields"
 )]
 pub trait CopyFields {}
 
+#[diagnostic::do_not_recommend]
 impl<F: Copy> CopyFields for F {}
 
 /// Zero-sized un-derivable seal for `#[verin::model]` structs carrying `&Self`
