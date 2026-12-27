@@ -9638,6 +9638,19 @@ mod tests {
             assert!(plain.contains("y = 1 ;"), "{plain}");
             assert!(plain.contains("implies = by { }"), "{plain}");
         }
+
+        #[test]
+        fn rewrite_spec_fn_params_tracks_angle_depth_and_arrows_across_param_commas() {
+            let out = expand(&quote! {
+                type Bounded = spec_fn(x: impl Trait<fn(u8) -> u8, Item: Copy>, y: u8) -> bool;
+                type Generic = spec_fn(x: Option<u8>, y: u8) -> bool;
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("Item : Copy"), "{plain}");
+            assert!(!plain.contains("y : u8"), "{plain}");
+        }
     }
 }
 
