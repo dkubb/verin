@@ -5282,6 +5282,7 @@ mod tests {
                 (quote!(a as fn() -> Id<bool>), true),
                 (quote!(v: <T as m::Trait<Item = u8>>::Assoc<u8>), true),
                 (quote!(a: foo::Bar<u8>), true),
+                (quote!(foo::Bar<u8>), false),
                 (quote!(S::<u8>), true),
             ] {
                 let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
