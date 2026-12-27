@@ -167,7 +167,11 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::check(Variant, "msg", exec = Self::check_fn, spec = Self::spec_fn)]`.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
-> borrowed byte length before copying into a `String`, while bounded collection
+> borrowed byte length before copying into a `String`; when a string domain
+> uses `normalize(...)`, deserialization enforces a deliberate pre-normalization
+> ingress cap of at most 64 bytes or characters of slack beyond the configured
+> length bound (blocking whitespace bombs), whereas in-memory `try_new` /
+> `try_from` has no pre-normalization slack cap. Bounded collection
 > and model deserializers materialize at most the permitted prefix (`<= MAX`
 > items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
 > field before the enclosing domain `try_new` or cross-field model check runs.

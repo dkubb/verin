@@ -192,8 +192,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `chrono-serde`, `decimal-serde`, `url-serde`, or `uuid-serde` when using
     those foreign carriers with `serde`; enable `rust_decimal/std` or
     `chrono/core-error` if propagating parse errors as `Box<dyn Error>`).
-    Bounded string deserializers reject oversized inputs before copying;
-    bounded collection and `#[verin::model]` deserializers materialize at most
+    Bounded string deserializers reject oversized inputs before copying; when a
+    string domain uses `normalize(...)`, deserialization allows at most 64
+    bytes or characters of pre-normalization slack beyond the configured length
+    cap (a deliberate DoS guard against padding bombs), whereas in-memory
+    `try_new` and `try_from` have no pre-normalization slack limit. Bounded
+    collection and `#[verin::model]` deserializers materialize at most
     `MAX` items/keys and reject the `MAX + 1`-th item, key, or
     unknown/duplicate field before domain `try_new` runs. For maps with
     normalized or scale-sensitive (`Decimal`) keys, use a bounded map domain or
