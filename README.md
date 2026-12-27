@@ -271,6 +271,13 @@ yields `0.00`. Treat both zeros identically in model checks and `distinct_by`
 keys, or store the sign separately, so models never reject their own output and
 sign keys never violate `wire_key_preserving`.
 
+**Required `Option` fields and TOML:** `#[verin::model]` requires every field
+key to appear on the wire, including `Option<T>` fields, so an omitted key
+fails with `missing field` instead of silently becoming `None`. Formats with
+explicit `null` values (such as JSON and YAML) round-trip `None` fields as
+`null`. TOML has no `null` and omits `None` fields during serialization, so
+models with `Option` fields set to `None` cannot round-trip through TOML.
+
 ## Runnable Examples
 
 These examples cover selected features. The `regex` and `unicode` adapters are

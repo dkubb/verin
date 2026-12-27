@@ -187,6 +187,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     a model as a row (use a plain Serde row struct instead). `csv` can read a
     model from a file with a header row, but not from headerless rows, and
     `quick-xml` requires `to_string_with_root` for a root-level model.
+    Models require every field key on the wire, including `Option<T>` fields
+    (written explicitly as `null` in JSON/YAML so omissions never silently
+    become `None`). Because TOML has no `null` and omits `None` fields during
+    serialization, models with `Option` fields set to `None` cannot round-trip
+    through TOML.
     Collection `serde` codecs for `distinct` require `WireInjective`
     (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
     as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an `http_url`
