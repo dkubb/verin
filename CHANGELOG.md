@@ -50,10 +50,10 @@ All notable changes to `verin` are documented in this file.
 - Self-hosted `Schema` algebra, 128-bit ASCII `CharSet`, `schemars 1.2`
     OpenAPI export, and constructive `proptest` / `verin::testing`.
 - Optional Verus formal verification (`verin-core` proofs, `verin::verus!`,
-    automatic `#[verifier::type_invariant]` / `View` emission, 69-site audited
-    TCB manifest in `docs/verification.md`) with zero `vstd` in plain and
-    `no_std` builds, plus 16 Kani CBMC harnesses, `verus-mutants`, and
-    `cargo-fuzz` differential harnesses.
+    automatic `#[verifier::type_invariant]` / `View` emission, audited TCB
+    manifest in [`docs/verification.md`](docs/verification.md)) with zero `vstd`
+    in plain and `no_std` builds, plus 16 Kani CBMC harnesses, `verus-mutants`,
+    and `cargo-fuzz` differential harnesses.
 - `Schema::Float32Interval` and the `opaque` field of `Schema::ClosedSet`
     (breaking for exhaustive `Schema` matches and `ClosedSet` patterns or
     constructors: add a `Float32Interval` arm or `_`, add `..` to patterns, and
