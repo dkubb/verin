@@ -9396,6 +9396,30 @@ mod tests {
                 &quote!(while c {} { let _ = 1; }),
             );
         }
+
+        #[test]
+        fn rewrite_closure_preserves_malformed_return_arrows_and_plain_braced_closures_before_casts()
+         {
+            let malformed = expand(&quote! {
+                fn f() {
+                    let _ = |x: u8| x > u8 requires true { x };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (malformed_plain, _) =
+                malformed.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(malformed_plain.contains("requires"), "{malformed_plain}");
+            let plain_cast = expand(&quote! {
+                fn f() {
+                    let _ = |x: u8| { x } as fn(u8) -> u8;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (cast_plain, _) = plain_cast.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!cast_plain.contains("-> _"), "{cast_plain}");
+        }
     }
 }
 
