@@ -9050,6 +9050,13 @@ mod tests {
             );
             assert!(expand(&quote! { spec const OK: bool = x.broadcast group g { a }; }).is_ok());
         }
+
+        #[test]
+        fn is_union_item_after_union_rejects_generic_union_item_after_missing_semicolon() {
+            assert!(
+                expand(&quote! { spec const BAD: bool = true union Foo<T> { a: T }; }).is_err()
+            );
+        }
     }
 }
 
