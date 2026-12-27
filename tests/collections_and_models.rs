@@ -5814,7 +5814,7 @@ fn model_with_total_map_serde_round_trips_and_enforces_strict_keys() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Price(u32);
 
-    #[verin::model(no_proptest, no_schemars)]
+    #[verin::model(no_proptest)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Fares {
         raw: verin::TotalMap<Tier, u32>,

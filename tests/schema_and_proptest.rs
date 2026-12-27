@@ -7467,3 +7467,66 @@ fn map_key_property_names_enforce_exact_or_drop_contract() {
         );
     }
 }
+
+#[cfg(all(feature = "serde", feature = "schemars"))]
+#[test]
+fn total_map_json_schema_and_model_field_match_wire_contract() {
+    use serde_json::{Value, json};
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Tier {
+        #[verin(wire = "economy")]
+        Economy,
+        #[verin(wire = "business")]
+        Business,
+    }
+
+    #[verin::domain(1..=10_000)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Price(u32);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FareSheet {
+        raw: verin::TotalMap<Tier, u32>,
+        prices: verin::TotalMap<Tier, Price>,
+    }
+
+    let root = schemars::schema_for!(FareSheet);
+    let schema_val = Value::from(root);
+    let validator = jsonschema::validator_for(&schema_val).unwrap();
+
+    // Canonical order and strict closed-object constraints on each TotalMap field.
+    assert_eq!(schema_val["properties"]["raw"]["type"], json!("object"));
+    assert_eq!(schema_val["properties"]["raw"]["required"], json!(["economy", "business"]));
+    assert_eq!(schema_val["properties"]["raw"]["additionalProperties"], json!(false));
+
+    let sheet = FareSheet::new(
+        verin::TotalMap::try_new([(Tier::Economy, 100), (Tier::Business, 400)]).unwrap(),
+        verin::TotalMap::try_new([
+            (Tier::Economy, Price::try_new(100).unwrap()),
+            (Tier::Business, Price::try_new(400).unwrap()),
+        ])
+        .unwrap(),
+    );
+    let wire = serde_json::to_value(&sheet).unwrap();
+    assert!(validator.is_valid(&wire), "valid FareSheet must satisfy schema: {wire}");
+
+    for invalid in [
+        // Missing key in TotalMap.
+        json!({"raw": {"economy": 100}, "prices": {"economy": 100, "business": 400}}),
+        // Extra unknown key in TotalMap.
+        json!({"raw": {"economy": 100, "business": 400, "first": 900}, "prices": {"economy": 100, "business": 400}}),
+        // Out-of-range domain value inside TotalMap.
+        json!({"raw": {"economy": 100, "business": 400}, "prices": {"economy": 0, "business": 400}}),
+        // Non-object value for TotalMap.
+        json!({"raw": [100, 400], "prices": {"economy": 100, "business": 400}}),
+    ] {
+        assert!(!validator.is_valid(&invalid), "schema must reject invalid payload: {invalid}");
+        assert!(
+            serde_json::from_value::<FareSheet>(invalid.clone()).is_err(),
+            "serde must reject invalid payload: {invalid}"
+        );
+    }
+}
