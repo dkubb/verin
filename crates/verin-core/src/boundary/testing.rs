@@ -206,7 +206,7 @@ struct Utf8Pools {
     allow_slash: bool,
     is_path: bool,
     #[cfg(feature = "unicode")]
-    runs: Option<(char, char)>,
+    runs: Option<(Vec<char>, Vec<char>)>,
 }
 
 fn pools_mask(pools: &[Vec<char>; 4]) -> u8 {
@@ -967,12 +967,14 @@ fn select_with_edges<T: Clone + core::fmt::Debug + 'static>(items: Vec<T>) -> Bo
 
 fn dp_fixed_len_strategy(nc: usize, nb: usize, plan: Arc<Utf8Pools>) -> BoxedStrategy<String> {
     #[cfg(feature = "unicode")]
-    if let Some((first, last)) = plan.runs {
+    if let Some((first, last)) = plan.runs.clone() {
         return (0..=nc)
-            .prop_map(move |split| {
-                core::iter::repeat_n(first, split)
-                    .chain(core::iter::repeat_n(last, nc - split))
-                    .collect()
+            .prop_flat_map(move |split| {
+                (
+                    proptest::collection::vec(proptest::sample::select(first.clone()), split),
+                    proptest::collection::vec(proptest::sample::select(last.clone()), nc - split),
+                )
+                    .prop_map(|(head, tail)| head.into_iter().chain(tail).collect())
             })
             .boxed();
     }
@@ -1039,6 +1041,29 @@ fn filter_non_ascii_literals(hint: &StrSampleHint) -> Option<Vec<char>> {
             .map(|lits| lits.iter().copied().filter(|&ch| is_nfc_single_scalar(ch)).collect());
     }
     hint.non_ascii_literals.clone()
+}
+
+#[cfg(feature = "unicode")]
+fn nfc_starter_runs_with(
+    letters: &[char],
+    composes: fn(char, char) -> bool,
+) -> Option<(Vec<char>, Vec<char>)> {
+    let mut head = Vec::new();
+    let mut tail = Vec::new();
+    for &ch in letters {
+        if letters.iter().any(|&next| composes(ch, next)) {
+            tail.push(ch);
+        } else {
+            head.push(ch);
+        }
+    }
+    if head.is_empty()
+        || tail.is_empty()
+        || tail.iter().any(|&a| tail.iter().any(|&b| composes(a, b)))
+    {
+        return None;
+    }
+    Some((head, tail))
 }
 
 fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStrategy<String> {
@@ -1116,21 +1141,17 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
     if hint.require_nfc {
         use unicode_normalization::char::{canonical_combining_class, compose};
 
-        // For two starters with exactly one forbidden adjacency, every
-        // normalized word is two runs. Both letters must fit every slot.
+        // Partition equal-width starters into non-composing prefix letters and
+        // mutually non-composing suffix letters so every `head* tail*` word is NFC.
         let letters: Vec<_> = plan.mid_pools.iter().flatten().copied().collect();
-        if let [a, b] = letters[..]
+        if letters.len() >= 2
             && !plan.allow_slash
             && plan.mid_pools == plan.edge_pools
-            && a.len_utf8() == b.len_utf8()
-            && canonical_combining_class(a) == 0
-            && canonical_combining_class(b) == 0
+            && letters.iter().all(|&ch| {
+                ch.len_utf8() == letters[0].len_utf8() && canonical_combining_class(ch) == 0
+            })
         {
-            plan.runs = match (compose(a, b), compose(b, a)) {
-                (Some(_), None) => Some((b, a)),
-                (None, Some(_)) => Some((a, b)),
-                _ => None,
-            };
+            plan.runs = nfc_starter_runs_with(&letters, |a, b| compose(a, b).is_some());
         }
     }
     dp_str_strategy(min_c, max_c, min_b, max_b, hint.discrete_byte_lens.as_deref(), plan)
@@ -4690,6 +4711,10 @@ mod test_support {
             type Reversed = EachChar<CharOr<CharLiteral<'ᅡ'>, CharLiteral<'ᄀ'>>>;
             type Reverse =
                 Refined<String, StrRule<And<LenChars<8, 8>, And<Reversed, crate::IsNfc>>>>;
+            type ThreeLetters =
+                EachChar<CharOr<CharLiteral<'ᄀ'>, CharOr<CharLiteral<'ᅡ'>, CharLiteral<'ᄂ'>>>>;
+            type ThreeWord =
+                Refined<String, StrRule<And<LenChars<128, 128>, And<ThreeLetters, crate::IsNfc>>>>;
             let words: BTreeSet<_> = (0..256)
                 .map(|bits| {
                     (0..8).map(|i| if bits & (1 << i) == 0 { 'ᄀ' } else { 'ᅡ' }).collect::<String>()
@@ -4723,6 +4748,24 @@ mod test_support {
                 assert_eq!(s.chars().count(), 32);
                 assert!(!s.contains("\u{1100}\u{1161}"));
             }
+            // Three equal-width Hangul starters (two leading consonants + one vowel).
+            let three_strat = any::<ThreeWord>();
+            let mut saw_n = false;
+            for _ in 0..16 {
+                let s = three_strat.new_tree(&mut r).unwrap().current().into_inner();
+                assert_eq!(s.chars().count(), 128);
+                assert!(!s.contains("\u{1100}\u{1161}"));
+                assert!(!s.contains("\u{1102}\u{1161}"));
+                saw_n |= s.contains('ᄂ');
+            }
+            assert!(saw_n);
+            assert_eq!(super::super::nfc_starter_runs_with(&['a', 'b'], |a, b| a != b), None);
+            assert_eq!(
+                super::super::nfc_starter_runs_with(&['a', 'b', 'c'], |a, b| {
+                    matches!((a, b), ('a', 'b') | ('b', 'c'))
+                }),
+                None
+            );
         }
     }
 
