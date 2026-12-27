@@ -3551,6 +3551,27 @@ tasks:
   depends_on:
   - NH-417
   evidence: 'commits 6bfb923e, 2954f441, f256401a: verified with verus_emit, verus_parity, verus-consumer (3426 verified, 0 errors), doc-build, lint, verify (65 pinned TCB sites, 0 violations), and dual-seed 100.00% 4-axis coverage (seeds 818491 and 42)'
+- id: NH-419
+  title: Kill or simplify surviving mutants in angle, match-head, and bar helpers
+  description: Address surviving cargo-mutants in verus_attr.rs (sanitize_type_brace_prefix, consume_balanced_angles, find_match_head, matching_angle_open, ends_angle_operand, is_impl_for, ends_block_arm, BarState, next_bar_closure_state, is_non_bar_operand).
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-410
+- id: NH-420
+  title: Kill or simplify surviving mutants in nested-fn, opaque-item, and strip helpers
+  description: Address surviving cargo-mutants in verus_attr.rs (is_verus_item_starter_after_modifier, is_unexpected_item_boundary, is_union_item_after_union, nested_fn_body_index, opaque_attr_len, opaque_macro_len, pop_trailing_outer_attrs, next_continues_nested_fn_clause, nested_item_slice_end, rewrite_nested_fn, rebuild_stripped_group, unwrap_none_group_stream, consume_ghost_const, is_const_fn_modifier_token).
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-419
+- id: NH-421
+  title: Kill or simplify surviving mutants in clause-expression, loop, closure, and wrapper helpers
+  description: Address remaining surviving cargo-mutants in verus_attr.rs (continues_expr_tail, advance_clause_operator, turbofish_call_end, reject_unsupported_exec_ops, find_loop_body_brace, rewrite_closure, matches_or_fragment_end, is_verus_proof_expr, and single-mutant helpers) and rerun full cargo-mutants sweep on verus_attr.rs.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-420
 - id: NH-422
   title: Add expect(dead_code) warning parity tests for verin::verus!
   description: 'Add explicit #[expect(dead_code)] free-function and inherent-method regression cases to the verin::verus! warning parity test suite.'

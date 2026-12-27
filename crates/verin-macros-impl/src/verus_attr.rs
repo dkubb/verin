@@ -79,18 +79,6 @@ fn is_cfg_attr_path(path: &syn::Path) -> bool {
     crate::parse_util::classify_builtin_attr(path) == crate::parse_util::BuiltinAttr::CfgAttr
 }
 
-fn unwrap_none_group_stream(mut stream: TokenStream) -> TokenStream {
-    loop {
-        let mut iter = stream.clone().into_iter();
-        match (iter.next(), iter.next()) {
-            (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::None => {
-                stream = g.stream();
-            }
-            _ => return stream,
-        }
-    }
-}
-
 fn split_top_level_commas(tokens: TokenStream) -> Vec<TokenStream> {
     let mut parts = Vec::new();
     let mut cur = TokenStream::new();
@@ -141,8 +129,7 @@ fn filter_cfg_attr_list(list: &syn::MetaList) -> FilteredMeta {
 }
 
 fn filter_plain_meta_tokens(raw: TokenStream) -> FilteredMeta {
-    let peeled = unwrap_none_group_stream(raw);
-    let Ok(meta) = syn::parse2::<syn::Meta>(peeled) else {
+    let Ok(meta) = syn::parse2::<syn::Meta>(raw) else {
         return FilteredMeta::Unchanged;
     };
     if is_verifier_path(meta.path()) {
@@ -887,7 +874,6 @@ fn nested_fn_body_index(
                 loop {
                     if tokens.get(i).is_none_or(|t| {
                         is_comma(Some(t))
-                            || is_semi(Some(t))
                             || (is_fn_clause_token(t)
                                 && !is_word(Some(t), "requires")
                                 && !is_word(Some(t), "recommends"))
@@ -1128,12 +1114,10 @@ fn brace_skeleton(tokens: &[TokenTree], start: usize, end: usize) -> TokenStream
     tokens[start..=end].iter().map(skeletonize_token).collect()
 }
 
-fn find_match_head(
-    tokens: &[TokenTree],
-    brace_idx: usize,
-    open_matches: &mut Vec<usize>,
-) -> Option<usize> {
-    let &oldest = open_matches.first()?;
+fn has_match_head(tokens: &[TokenTree], brace_idx: usize, open_matches: &mut Vec<usize>) -> bool {
+    let Some(&oldest) = open_matches.first() else {
+        return false;
+    };
     let mut floor = 0usize;
     let mut k = brace_idx;
     let mut angle_depth: usize = 0;
@@ -1173,10 +1157,10 @@ fn find_match_head(
         record_work(brace_idx - m + 1);
         if syn::parse2::<syn::ExprMatch>(brace_skeleton(tokens, m, brace_idx)).is_ok() {
             open_matches.truncate(pos);
-            return Some(m);
+            return true;
         }
     }
-    None
+    false
 }
 
 /// Whether a statement can start after `prev` in a block (brackets can end an attribute).
@@ -1854,26 +1838,13 @@ fn continues_expr_tail(tokens: &[TokenTree], i: usize, allow_brace: bool) -> boo
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClosureState {
     None,
-    ZeroArgBar,
     Params,
     AfterHeader,
     AfterRet,
 }
 
-fn next_bar_closure_state(
-    state: ClosureState,
-    tokens: &[TokenTree],
-    i: usize,
-    p: &Punct,
-) -> ClosureState {
-    let next_bar = matches!(tokens.get(i + 1), Some(TokenTree::Punct(q)) if q.as_char() == '|');
-    if matches!(state, ClosureState::Params | ClosureState::ZeroArgBar) {
-        ClosureState::AfterHeader
-    } else if p.spacing() == Spacing::Joint && next_bar {
-        ClosureState::ZeroArgBar
-    } else {
-        ClosureState::Params
-    }
+fn next_bar_closure_state(state: ClosureState) -> ClosureState {
+    if state == ClosureState::Params { ClosureState::AfterHeader } else { ClosureState::Params }
 }
 
 fn is_closure_contract_start(state: ClosureState, token: &TokenTree) -> bool {
@@ -1975,7 +1946,7 @@ fn push_spec_expr_token(
         }
         // Track unparenthesized closure headers `|...|` and `||`.
         TokenTree::Punct(p) if p.as_char() == '|' => {
-            *closure = next_bar_closure_state(*closure, tokens, i, p);
+            *closure = next_bar_closure_state(*closure);
             operand.extend([skeletonize_token(token)]);
         }
         // Substitute reserved keyword `final` (`final(x)`) with a plain identifier for `syn`.
@@ -2134,7 +2105,7 @@ fn find_loop_body_brace(
     clause_start: usize,
     ctx: BraceContext,
 ) -> Option<(usize, Group)> {
-    let mut start = clause_start + 1;
+    let mut start = clause_start;
     let mut fallback = None;
     loop {
         // Clauses may be empty before the next clause keyword.
@@ -2179,9 +2150,6 @@ fn find_loop_body_brace(
                     continue;
                 }
                 return Some((start, body));
-            }
-            if is_loop_clause_token(next) {
-                start += 1;
             }
         }
     }
@@ -3199,7 +3167,7 @@ fn rebuild_stripped_group(
         let inner_ctx = if g.delimiter() == Delimiter::Brace {
             if in_pattern && !is_word(i.checked_sub(1).and_then(|k| tokens.get(k)), "const") {
                 BraceContext::Pattern
-            } else if find_match_head(tokens, i, open_matches).is_some() {
+            } else if has_match_head(tokens, i, open_matches) {
                 BraceContext::Match
             } else {
                 BraceContext::Block
@@ -4701,24 +4669,6 @@ fn assert_invalid_loop_clauses(value: &TokenStream) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    mod consume_balanced_angles {
-        use quote::quote;
-        use syn::parse::Parser as _;
-
-        use super::super::consume_balanced_angles;
-
-        #[test]
-        fn stops_at_following_item() {
-            for (angles, ok) in [
-                (quote!(<impl Copy + use<>>), true),
-                (quote!(<u8 use m::Item>), false),
-                (quote!(<u8; 2>), false),
-            ] {
-                assert_eq!(consume_balanced_angles.parse2(angles).is_ok(), ok);
-            }
-        }
-    }
-
     mod expand {
         use proc_macro2::{TokenStream, TokenTree};
         use quote::{format_ident, quote};
@@ -5332,6 +5282,7 @@ mod tests {
                 (quote!(a as fn() -> Id<bool>), true),
                 (quote!(v: <T as m::Trait<Item = u8>>::Assoc<u8>), true),
                 (quote!(a: foo::Bar<u8>), true),
+                (quote!(foo::Bar<u8>), false),
                 (quote!(S::<u8>), true),
             ] {
                 let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
@@ -8866,6 +8817,851 @@ mod tests {
                 super::super::BraceContext::Block,
             );
             assert!(!stripped_edge.is_empty());
+        }
+
+        #[test]
+        fn consume_balanced_angles_stops_at_following_item() {
+            use syn::parse::Parser as _;
+
+            for (angles, ok) in [
+                (quote!(<impl Copy + use<>>), true),
+                (quote!(<u8,>), true),
+                (quote!(<u8 use m::Item>), false),
+                (quote!(<u8; 2>), false),
+            ] {
+                assert_eq!(super::super::consume_balanced_angles.parse2(angles).is_ok(), ok);
+            }
+        }
+
+        #[test]
+        fn sanitize_type_brace_prefix_stops_at_top_level_brace_and_sanitizes_type_groups() {
+            use syn::parse::Parser as _;
+
+            let run = |tokens: proc_macro2::TokenStream| {
+                (|input: syn::parse::ParseStream<'_>| {
+                    let (stream, orig_offsets) =
+                        super::super::sanitize_type_brace_prefix(input, true);
+                    drop(input.parse::<proc_macro2::TokenStream>());
+                    Ok((stream.to_string(), *orig_offsets.last().unwrap()))
+                })
+                .parse2(tokens)
+                .unwrap()
+            };
+
+            assert_eq!(run(quote!(Foo<u8> { body })), ("Foo < u8 >".to_owned(), 4));
+            assert_eq!(run(quote!(Foo<u8,> { body })), ("Foo < u8 , >".to_owned(), 5));
+            let (arrow_const, total) = run(quote!(Foo<fn() -> u8, { proof {} 1 }> { body }));
+            assert_eq!(total, 10);
+            assert!(arrow_const.contains("{ 1 }"), "{arrow_const}");
+            assert!(!arrow_const.contains("body"), "{arrow_const}");
+
+            let out = expand(&quote! {
+                type MacroTy = m! { proof {} };
+                type ArrClos = [u8; (|x: usize| requires x > 0 { x })(1)];
+                fn ret_const() -> Foo<fn() -> u8, { proof {} 1 }> { 0 }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("type MacroTy = m ! { proof { } } ;"), "{plain}");
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn ret_const () -> Foo < fn () -> u8 , { 1 } >"), "{plain}");
+        }
+
+        #[test]
+        fn has_match_head_classifies_match_bodies_with_leading_bar_patterns() {
+            let out = expand(&quote! {
+                fn f(x: u8) -> u8 {
+                    match x {
+                        | A | requires => { 7u8 }
+                        _ => 0u8,
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("| A | requires => { 7u8 }"), "{plain}");
+        }
+
+        #[test]
+        fn matching_angle_open_skips_inner_arrows_and_rejects_statement_or_bar_delimiters() {
+            use super::super::{ends_angle_operand, matching_angle_open};
+            for (toks, open, operand) in [
+                (quote!(a as Id<fn() -> bool>), Some(3), true),
+                (quote!(S::<&u8>), Some(3), true),
+                (quote!(S::<a; b>), None, false),
+                (quote!(S::<a | b>), None, false),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(matching_angle_open(&v), open, "{toks}");
+                assert_eq!(ends_angle_operand(&v), operand, "{toks}");
+            }
+        }
+
+        #[test]
+        fn is_impl_for_distinguishes_impl_headers_from_for_loops_across_generics_and_boundaries() {
+            use super::super::{expand, is_impl_for};
+            for (toks, expected) in [
+                (quote!(impl ::core::marker::Copy for S), true),
+                (quote!(impl Trait<{ 1 }, u8> for S), true),
+                (quote!(impl Trait<fn() -> u8> for S), true),
+                (quote!(let _ = for), false),
+                (quote! { type A = impl Copy; for }, false),
+                (quote!(impl => for), false),
+                (quote!(impl T for S {} for), false),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                let for_idx = v.iter().rposition(|t| t.to_string() == "for").unwrap();
+                assert_eq!(is_impl_for(&v, for_idx), expected, "{toks}");
+            }
+            let out = expand(&quote! {
+                fn f(xs: &[u8]) {
+                    {
+                        impl Trait<{ 1 }, u8> for S {}
+                        let _ = move |v: u8| requires v > 0 { v };
+                    }
+                    let _ = for | A | requires in xs {};
+                    {
+                        type A = impl Copy;
+                        for | A | requires in xs {}
+                    }
+                    {
+                        impl T for S {}
+                        for | A | requires in xs {}
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(plain.matches("| A | requires").count(), 3, "{plain}");
+            assert!(!plain.contains("requires v > 0"), "{plain}");
+        }
+
+        #[test]
+        fn ends_block_arm_recognizes_range_pattern_following_block_arm() {
+            use super::super::{ends_block_arm, expand};
+            for (toks, expected) in
+                [(quote!(0 => { 1 } ..=2), true), (quote!(0 => { 1 }.foo()), false)]
+            {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(ends_block_arm(&v, 3, 3), expected, "{toks}");
+            }
+            let out = expand(&quote! {
+                fn f(x: u8) -> u8 {
+                    match x {
+                        0 => { 1u8 }
+                        .. | A | requires => { 7u8 }
+                        _ => 0u8,
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("| A | requires => { 7u8 }"), "{plain}");
+        }
+
+        #[test]
+        fn bar_state_resets_pattern_and_open_closure_phases_at_guard_if_and_arm_arrow() {
+            use super::super::{BarState, BraceContext, expand};
+            let arrow_after_bar: Vec<proc_macro2::TokenTree> = quote!(| =>).into_iter().collect();
+            let mut state = BarState::new(BraceContext::NonBlock);
+            assert!(!state.blocks_closure(&arrow_after_bar, BraceContext::NonBlock));
+            let out = expand(&quote! {
+                fn f(x: u8) -> fn(u8) -> u8 {
+                    match x {
+                        0 if |v: u8| requires v > 0 { v }(1) == 1 => |v: u8| requires v > 0 { v },
+                        _ => |v: u8| requires v > 0 { v },
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+        }
+
+        #[test]
+        fn is_non_bar_operand_ignores_break_labels_and_attributes_before_closures() {
+            use super::super::{BraceContext, expand, is_non_bar_operand};
+            for (toks, expected) in [
+                (quote!(#(a)), true),
+                (quote!(#[a]), false),
+                (quote!(x[0]), true),
+                (quote!(#![a]), false),
+                (quote!(#![a] #![b]), false),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(is_non_bar_operand(&v, BraceContext::NonBlock, 0), expected, "{toks}");
+            }
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = 'a: loop {
+                        let x = 0;
+                        break 'a |v: u8| requires v > 0 { v };
+                    };
+                    let _ = {
+                        #![allow(unused)]
+                        |v: u8| requires v > 0 { v }
+                    };
+                    let _ = {
+                        #![allow(unused)]
+                        #![allow(clippy::all)]
+                        |v: u8| requires v > 0 { v }
+                    };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+        }
+
+        #[test]
+        fn is_verus_item_starter_after_modifier_accepts_modifier_specific_clauses_and_rejects_mismatched_followers()
+         {
+            use super::super::is_verus_item_starter_after_modifier;
+            use syn::parse::Parser as _;
+            for (modifier, tokens, expected) in [
+                ("open", quote!((crate) spec fn), true),
+                ("proof", quote!((x) fn), false),
+                ("spec", quote!((checked) fn), true),
+                ("broadcast", quote!(group G {}), true),
+                ("broadcast", quote! { use f; }, true),
+                ("proof", quote! { use f; }, false),
+            ] {
+                let got = (|input: syn::parse::ParseStream<'_>| {
+                    let ok = is_verus_item_starter_after_modifier(modifier, input);
+                    drop(input.parse::<proc_macro2::TokenStream>());
+                    Ok(ok)
+                })
+                .parse2(tokens.clone())
+                .unwrap();
+                assert_eq!(got, expected, "{modifier} {tokens}");
+            }
+        }
+
+        #[test]
+        fn is_unexpected_item_boundary_rejects_verus_modifier_item_after_missing_semicolon() {
+            assert!(
+                expand(&quote! { spec const BAD: bool = true broadcast group g { a }; }).is_err()
+            );
+            assert!(expand(&quote! { spec const OK: bool = x.broadcast group g { a }; }).is_ok());
+        }
+
+        #[test]
+        fn is_union_item_after_union_rejects_generic_union_item_after_missing_semicolon() {
+            assert!(
+                expand(&quote! { spec const BAD: bool = true union Foo<T> { a: T }; }).is_err()
+            );
+        }
+
+        #[test]
+        fn nested_fn_body_index_locates_body_after_no_unwind_when_opens_invariants_and_via() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn inner(x: u8) -> u8
+                        requires x > 0
+                        no_unwind when x > 0
+                    {
+                        x
+                    }
+                    fn inv(x: u8) -> u8
+                        opens_invariants any / [1]
+                    {
+                        x
+                    }
+                    fn dec(x: u8) -> u8
+                        decreases x when x > 0 via dec_fn
+                    {
+                        x
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("no_unwind"), "{plain}");
+            assert!(!plain.contains("opens_invariants"), "{plain}");
+            assert!(!plain.contains("dec_fn"), "{plain}");
+            assert!(plain.contains("fn inner (x : u8) -> u8 { x }"), "{plain}");
+            assert!(plain.contains("fn inv (x : u8) -> u8 { x }"), "{plain}");
+            assert!(plain.contains("fn dec (x : u8) -> u8 { x }"), "{plain}");
+        }
+
+        #[test]
+        fn opaque_attr_len_strips_inner_verifier_attrs_and_rejects_non_bracket_forms() {
+            use super::super::{expand, opaque_attr_len};
+            let out = expand(&quote! {
+                fn f() -> u8 {
+                    #![allow(unused)]
+                    #![verifier::opaque]
+                    1
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("# ! [allow (unused)]"), "{plain}");
+            assert!(!plain.contains("verifier"), "{plain}");
+            for malformed in [
+                quote!(#(verifier::opaque)),
+                quote!(#!(verifier::opaque)),
+                quote!(#?[verifier::opaque]),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = malformed.clone().into_iter().collect();
+                assert!(opaque_attr_len(&v, 0).is_none(), "{malformed}");
+            }
+        }
+
+        #[test]
+        fn opaque_macro_len_does_not_treat_negated_block_after_keyword_as_macro() {
+            let out = expand(&quote! {
+                fn f() -> bool {
+                    if !{
+                        proof {
+                            assert(true);
+                        }
+                        false
+                    } {
+                        true
+                    } else {
+                        false
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assert"), "{plain}");
+        }
+
+        #[test]
+        fn pop_trailing_outer_attrs_preserves_inner_attribute_before_erased_proof_block() {
+            let out = expand(&quote! {
+                fn f() {
+                    #![allow(unused)]
+                    proof {
+                        assert(true);
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("# ! [allow (unused)]"), "{plain}");
+            assert!(!plain.contains("assert"), "{plain}");
+        }
+
+        #[test]
+        fn next_continues_nested_fn_clause_rejects_semicolons_attributes_and_non_clause_idents() {
+            use super::super::next_continues_nested_fn_clause;
+            assert!(!next_continues_nested_fn_clause(None));
+            for (toks, expected) in [
+                (quote!(;), false),
+                (quote!(#), false),
+                (quote!(+), true),
+                (quote!(let), false),
+                (quote!(requires), true),
+                (quote!({}), true),
+            ] {
+                let first = toks.clone().into_iter().next();
+                assert_eq!(next_continues_nested_fn_clause(first.as_ref()), expected, "{toks}");
+            }
+        }
+
+        #[test]
+        fn nested_item_slice_end_bounds_nested_items_across_modifiers_and_stops_at_fn_body() {
+            use super::super::{expand, nested_item_slice_end};
+            let fn_followed: Vec<proc_macro2::TokenTree> =
+                quote! { fn inner() {} if true { 2 } }.into_iter().collect();
+            assert_eq!(nested_item_slice_end(&fn_followed, 0), Some(4));
+            let bare_group: Vec<proc_macro2::TokenTree> =
+                quote!(group { a: 1 }).into_iter().collect();
+            assert_eq!(nested_item_slice_end(&bare_group, 0), None);
+            let uninterp_decl: proc_macro2::TokenStream =
+                "uninterp spec fn helper() -> int;".parse().unwrap();
+            let uninterp_tokens: Vec<proc_macro2::TokenTree> =
+                uninterp_decl.clone().into_iter().collect();
+            assert_eq!(nested_item_slice_end(&uninterp_tokens, 0), Some(uninterp_tokens.len()));
+            let out = expand(&quote! {
+                fn outer_u() {
+                    #uninterp_decl
+                }
+                fn outer() {
+                    pub fn first() requires true {}
+                    let _ = 0u8;
+                    pub fn second() requires true {}
+                    pub(crate) fn third() requires true {}
+                    extern "C" fn fourth() requires true {}
+                    fn braced_clause() requires match x { _ => true } ensures true {}
+                    open(crate) spec fn fifth() -> int { 1 }
+                    spec const C: int = 1;
+                    broadcast group G { helper }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn outer_u () { }"), "{plain}");
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(!plain.contains("ensures"), "{plain}");
+            assert!(!plain.contains("fifth"), "{plain}");
+            assert!(!plain.contains("spec const"), "{plain}");
+            assert!(!plain.contains("broadcast"), "{plain}");
+            assert!(plain.contains("pub fn first () { }"), "{plain}");
+            assert!(plain.contains("pub fn second () { }"), "{plain}");
+            assert!(plain.contains("pub (crate) fn third () { }"), "{plain}");
+            assert!(plain.contains("extern \"C\" fn fourth () { }"), "{plain}");
+            assert!(plain.contains("fn braced_clause () { }"), "{plain}");
+        }
+
+        #[test]
+        fn rewrite_nested_fn_ignores_item_shaped_tokens_outside_block_context() {
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = (proof fn g() {});
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("proof fn g"), "{plain}");
+        }
+
+        #[test]
+        fn rebuild_stripped_group_strips_closure_contract_in_nested_type_array_length() {
+            let out = expand(&quote! {
+                type NestedArr = ([u8; (|x: usize| requires x > 0 { x })(1)],);
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+        }
+
+        #[test]
+        fn rebuild_stripped_group_sets_mixed_site_span_only_on_brace_groups_with_erased_proofs() {
+            use super::super::{BraceContext, strip_proof_blocks};
+            let input: proc_macro2::TokenStream =
+                "  (proof { assert(true); } 1) { proof { assert(true); } 1 } { 1 }"
+                    .parse()
+                    .unwrap();
+            let stripped: Vec<proc_macro2::TokenTree> =
+                strip_proof_blocks(input, BraceContext::Block).into_iter().collect();
+            let cols: Vec<usize> = stripped.iter().map(|tt| tt.span().start().column).collect();
+            assert_eq!(cols.len(), 3, "{stripped:?}");
+            assert!(cols[0] > 0, "parenthesized group should keep its span: {cols:?}");
+            assert_eq!(cols[1], 0, "brace group with erased proof should use mixed_site: {cols:?}");
+            assert!(cols[2] > 0, "plain brace group should keep its span: {cols:?}");
+        }
+
+        #[test]
+        fn consume_ghost_const_handles_qualified_paths_negated_ops_and_missing_semicolon_after_unary_not()
+         {
+            assert!(
+                expand(&quote! {
+                    spec const C: bool = <Foo<u8, u16> as Bar>::VAL;
+                    spec const D: bool = x !is <Foo<u8, u16> as Bar>::A;
+                    spec const E: bool = x !has <Foo<u8, u16> as Bar>::A;
+                })
+                .is_ok()
+            );
+            assert!(
+                expand(&quote! {
+                    spec const BAD: bool = x < y, z > w;
+                })
+                .is_err()
+            );
+            assert!(
+                expand(&quote! {
+                    impl S {
+                        spec const BAD: bool = !is emit!();
+                    }
+                })
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn is_const_fn_modifier_token_does_not_misread_nested_ghost_const_named_after_modifier() {
+            let out = expand(&quote! {
+                fn outer() {
+                    spec const open: int = 1;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn outer () { }"), "{plain}");
+            assert!(!plain.contains("spec const"), "{plain}");
+        }
+
+        #[test]
+        fn continues_expr_tail_continues_return_tail_across_prefix_punct_tokens() {
+            let out = expand(&quote! {
+                fn f() {
+                    let _a = || ensures return -S { a: 1 } { 7u8 };
+                    let _b = || ensures return <<T as A>::B as C>::D + S { a: 1 } { 7u8 };
+                    let _c = || ensures return 'a: loop { break 'a; } + S { a: 1 } { 7u8 };
+                    let _d = || ensures return ::core::option::Option::None + S { a: 1 } { 7u8 };
+                    let _e = || ensures return !S { a: 1 } { 7u8 };
+                    let _f = || ensures return ..S { a: 1 } { 7u8 };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("ensures"), "{plain}");
+            assert!(!plain.contains("a : 1"), "{plain}");
+            assert_eq!(plain.matches("{ 7u8 }").count(), 6, "{plain}");
+        }
+
+        #[test]
+        fn advance_clause_operator_distinguishes_arrow_projection_from_shift_operators() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn proj() requires return e->f {}
+                    fn shift() requires a >> (1) {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn proj () { }"), "{plain}");
+            assert!(plain.contains("fn shift () { }"), "{plain}");
+        }
+
+        #[test]
+        fn turbofish_call_end_requires_colon_colon_lt_and_rejects_semicolons() {
+            use super::super::{expand, turbofish_call_end};
+            let valid: Vec<proc_macro2::TokenTree> = quote!(::<T>(x)).into_iter().collect();
+            assert_eq!(turbofish_call_end(&valid, 0), Some((5, 6)));
+            for invalid in [quote!(::>>(x)), quote!(:=<T>(x)), quote! { ::<a; b>(x) }] {
+                let v: Vec<proc_macro2::TokenTree> = invalid.clone().into_iter().collect();
+                assert_eq!(turbofish_call_end(&v, 0), None, "{invalid}");
+            }
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = Ghost::<u8;
+                    let y = 1 > (2);
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assume_new"), "{plain}");
+        }
+
+        #[test]
+        fn reject_unsupported_exec_ops_tracks_macro_operands_and_unstripped_tracked_lets() {
+            assert!(expand(&quote! { fn f() -> bool { foo!() matches &1 } }).is_err());
+            assert!(expand(&quote! { fn f() { foo! { 1 } matches 1; } }).is_ok());
+            assert!(
+                expand(&quote! { fn f(x: Option<u8>) { let b = x matches Some(_); } }).is_err()
+            );
+            assert!(
+                expand(&quote! {
+                    fn f(x: Option<u8>) {
+                        let tracked true = x matches Some(_) else { return; };
+                    }
+                })
+                .is_ok()
+            );
+        }
+
+        #[test]
+        fn find_loop_body_brace_accepts_value_returning_loop_bodies_at_eof_in_tuples_and_before_blocks()
+         {
+            use super::super::{assert_loop_expansion, expand};
+            let out = expand(&quote! {
+                fn at_eof() -> u8 {
+                    loop invariant true { break 7 }
+                }
+                fn in_tuple() -> (u8, u8) {
+                    (loop invariant { break 7 }, { 1 })
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("invariant"), "{plain}");
+            assert!(!plain.contains("cannot determine loop body"), "{plain}");
+            assert!(plain.contains("(loop { break 7 } , { 1 })"), "{plain}");
+            assert_loop_expansion(
+                &quote!(while c invariant {} { let _ = 1; }),
+                &quote!(while c {} { let _ = 1; }),
+            );
+        }
+
+        #[test]
+        fn rewrite_closure_preserves_malformed_return_arrows_and_plain_braced_closures_before_casts()
+         {
+            let malformed = expand(&quote! {
+                fn f() {
+                    let _ = |x: u8| x > u8 requires true { x };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (malformed_plain, _) =
+                malformed.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(malformed_plain.contains("requires"), "{malformed_plain}");
+            let plain_cast = expand(&quote! {
+                fn f() {
+                    let _ = |x: u8| { x } as fn(u8) -> u8;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (cast_plain, _) = plain_cast.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!cast_plain.contains("-> _"), "{cast_plain}");
+        }
+
+        #[test]
+        fn matches_or_fragment_end_rejects_braced_or_pattern_in_matches_clause() {
+            let out = expand(&quote! {
+                fn f() {
+                    loop invariant x matches { true | false } {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            assert!(out.contains("cannot determine loop body"), "{out}");
+        }
+
+        #[test]
+        fn is_verus_proof_expr_preserves_non_empty_proof_blocks_after_path_sep_or_plus() {
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = m::proof { let y = 1; };
+                    let _ = x + proof { let y = 1; };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(plain.matches("proof { let y = 1 ; }").count(), 2, "{plain}");
+        }
+
+        #[test]
+        fn strip_proof_blocks_inner_propagates_nested_ghost_fn_erasure_to_outer_brace_span() {
+            use super::super::{BraceContext, strip_proof_blocks};
+            let input: proc_macro2::TokenStream =
+                "  { spec fn h() -> int { 1 } 9u8 }".parse().unwrap();
+            let stripped: Vec<proc_macro2::TokenTree> =
+                strip_proof_blocks(input, BraceContext::Block).into_iter().collect();
+            assert_eq!(stripped.len(), 1, "{stripped:?}");
+            assert_eq!(
+                stripped[0].span().start().column,
+                0,
+                "brace group with erased nested ghost fn should use mixed_site"
+            );
+        }
+
+        #[test]
+        fn rewrite_ghost_wrapper_call_preserves_qualified_and_struct_decl_ghost_calls() {
+            let out = expand(&quote! {
+                fn f() {
+                    struct Ghost(pub u8);
+                    let _ = m::Ghost(1 + 2);
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assume_new"), "{plain}");
+        }
+
+        #[test]
+        fn push_spec_expr_token_scans_nested_loop_clauses_and_hrtb_closures_in_spec_exprs() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn with_loop() requires true || loop invariant true { break; } {}
+                    fn with_plain_while() requires while c { 1 } == () {}
+                    fn with_hrtb() requires for<'a> |x: &'a u8| *x == 0 == f {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn with_loop () { }"), "{plain}");
+            assert!(plain.contains("fn with_plain_while () { }"), "{plain}");
+            assert!(plain.contains("fn with_hrtb () { }"), "{plain}");
+        }
+
+        #[test]
+        fn flat_none_len_counts_empty_parenthesized_group_as_single_token_inside_none_group() {
+            use super::super::prefix_end;
+            let fwd = proc_macro2::TokenTree::Group(proc_macro2::Group::new(
+                proc_macro2::Delimiter::None,
+                quote!(() x),
+            ));
+            let tokens: Vec<proc_macro2::TokenTree> = quote!(&#fwd).into_iter().collect();
+            assert!(prefix_end(&tokens, 0, syn::Pat::parse_single).is_none());
+        }
+
+        #[test]
+        fn prefix_end_rejects_zero_token_parse_progress() {
+            use super::super::prefix_end;
+            let tokens: Vec<proc_macro2::TokenTree> = quote!(x).into_iter().collect();
+            assert!(prefix_end(&tokens, 0, <syn::Generics as syn::parse::Parse>::parse).is_none());
+        }
+
+        #[test]
+        fn operand_prefix_advances_past_bracketed_proof_fn_and_trailing_comma_quantifier() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn inner()
+                        requires
+                            true && proof_fn[Send] |x: int| x == x,
+                            forall|x: int,| x == x,
+                    {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn inner () { }"), "{plain}");
+        }
+
+        #[test]
+        fn is_ident_token_rejects_parenthesized_variant_after_is() {
+            let out = expand(&quote! {
+                fn f() {
+                    loop invariant x is (A) {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            assert!(out.contains("cannot determine loop body"), "{out}");
+        }
+
+        #[test]
+        fn is_closure_contract_start_does_not_treat_opens_invariants_without_return_type_as_closure_contract()
+         {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn inner() requires |x: u8| opens_invariants == 0 {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn inner () { }"), "{plain}");
+        }
+
+        #[test]
+        fn has_assignment_detects_assignment_with_joint_unary_prefix() {
+            use super::super::{expand, has_assignment};
+            let expr: Vec<proc_macro2::TokenTree> =
+                "x =-1".parse::<proc_macro2::TokenStream>().unwrap().into_iter().collect();
+            assert!(has_assignment(&expr));
+            let input: proc_macro2::TokenStream =
+                "fn f(mut x: i32) { let ghost g = 1 x =-1; }".parse().unwrap();
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("let ghost g"), "{plain}");
+        }
+
+        #[test]
+        fn ghost_statement_len_preserves_pub_use_item_inside_exec_body() {
+            let out = expand(&quote! {
+                fn f() {
+                    pub use core::option::Option;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("pub use core :: option :: Option ;"), "{plain}");
+        }
+
+        #[test]
+        fn ghost_match_arm_len_preserves_assert_call_in_tuple_without_fat_arrow() {
+            let out = expand(&quote! {
+                fn f() -> ((), u8) {
+                    (assert(true), 1)
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("(assert (true) , 1)"), "{plain}");
+        }
+
+        #[test]
+        fn for_header_preserves_for_range_ending_in_invariant_before_adjacent_block() {
+            let out = expand(&quote! {
+                fn f(invariant: usize) {
+                    for _ in 0usize..invariant { () } { () }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("for _ in 0usize .. invariant { () } { () }"), "{plain}");
+        }
+
+        #[test]
+        fn assert_requires_end_erases_assert_by_requires_with_trailing_comma_before_semicolon() {
+            let out = expand(&quote! {
+                fn f(x: u8) {
+                    assert(x * 1 == x) by (nonlinear_arith) requires x == 7,;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assert"), "{plain}");
+            assert!(plain.contains("fn f (x : u8) { }"), "{plain}");
+        }
+
+        #[test]
+        fn assert_forall_len_does_not_erase_assignment_after_malformed_assert_forall_implies() {
+            let out = expand(&quote! {
+                fn f(mut y: u8) {
+                    assert forall|x: int| x > 0 implies y = 1;
+                    assert(true) by {}
+                    assert forall|x: int| x > 0 implies = by {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("y = 1 ;"), "{plain}");
+            assert!(plain.contains("implies = by { }"), "{plain}");
+        }
+
+        #[test]
+        fn rewrite_spec_fn_params_tracks_angle_depth_and_arrows_across_param_commas() {
+            let out = expand(&quote! {
+                type Bounded = spec_fn(x: impl Trait<fn(u8) -> u8, Item: Copy>, y: u8) -> bool;
+                type Generic = spec_fn(x: Option<u8>, y: u8) -> bool;
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("Item : Copy"), "{plain}");
+            assert!(!plain.contains("y : u8"), "{plain}");
+        }
+
+        #[test]
+        fn rewrite_spec_fn_type_preserves_path_qualified_spec_fn_calls() {
+            let out = expand(&quote! {
+                type P = Box<dyn m::spec_fn(u8) -> bool>;
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("dyn m :: spec_fn (u8) -> bool"), "{plain}");
+            assert!(!plain.contains("FnSpec"), "{plain}");
         }
     }
 }
