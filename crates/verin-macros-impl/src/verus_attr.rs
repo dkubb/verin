@@ -9257,6 +9257,33 @@ mod tests {
             assert_eq!(cols[1], 0, "brace group with erased proof should use mixed_site: {cols:?}");
             assert!(cols[2] > 0, "plain brace group should keep its span: {cols:?}");
         }
+
+        #[test]
+        fn consume_ghost_const_handles_qualified_paths_negated_ops_and_missing_semicolon_after_unary_not()
+         {
+            assert!(
+                expand(&quote! {
+                    spec const C: bool = <Foo<u8, u16> as Bar>::VAL;
+                    spec const D: bool = x !is <Foo<u8, u16> as Bar>::A;
+                    spec const E: bool = x !has <Foo<u8, u16> as Bar>::A;
+                })
+                .is_ok()
+            );
+            assert!(
+                expand(&quote! {
+                    spec const BAD: bool = x < y, z > w;
+                })
+                .is_err()
+            );
+            assert!(
+                expand(&quote! {
+                    impl S {
+                        spec const BAD: bool = !is emit!();
+                    }
+                })
+                .is_err()
+            );
+        }
     }
 }
 
