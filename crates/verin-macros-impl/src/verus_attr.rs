@@ -9230,6 +9230,33 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("proof fn g"), "{plain}");
         }
+
+        #[test]
+        fn rebuild_stripped_group_strips_closure_contract_in_nested_type_array_length() {
+            let out = expand(&quote! {
+                type NestedArr = ([u8; (|x: usize| requires x > 0 { x })(1)],);
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+        }
+
+        #[test]
+        fn rebuild_stripped_group_sets_mixed_site_span_only_on_brace_groups_with_erased_proofs() {
+            use super::super::{BraceContext, strip_proof_blocks};
+            let input: proc_macro2::TokenStream =
+                "  (proof { assert(true); } 1) { proof { assert(true); } 1 } { 1 }"
+                    .parse()
+                    .unwrap();
+            let stripped: Vec<proc_macro2::TokenTree> =
+                strip_proof_blocks(input, BraceContext::Block).into_iter().collect();
+            let cols: Vec<usize> = stripped.iter().map(|tt| tt.span().start().column).collect();
+            assert_eq!(cols.len(), 3, "{stripped:?}");
+            assert!(cols[0] > 0, "parenthesized group should keep its span: {cols:?}");
+            assert_eq!(cols[1], 0, "brace group with erased proof should use mixed_site: {cols:?}");
+            assert!(cols[2] > 0, "plain brace group should keep its span: {cols:?}");
+        }
     }
 }
 
