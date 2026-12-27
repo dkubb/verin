@@ -9137,6 +9137,23 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(!plain.contains("assert"), "{plain}");
         }
+
+        #[test]
+        fn pop_trailing_outer_attrs_preserves_inner_attribute_before_erased_proof_block() {
+            let out = expand(&quote! {
+                fn f() {
+                    #![allow(unused)]
+                    proof {
+                        assert(true);
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("# ! [allow (unused)]"), "{plain}");
+            assert!(!plain.contains("assert"), "{plain}");
+        }
     }
 }
 
