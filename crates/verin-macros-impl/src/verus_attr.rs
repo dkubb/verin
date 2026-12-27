@@ -9622,6 +9622,22 @@ mod tests {
             assert!(!plain.contains("assert"), "{plain}");
             assert!(plain.contains("fn f (x : u8) { }"), "{plain}");
         }
+
+        #[test]
+        fn assert_forall_len_does_not_erase_assignment_after_malformed_assert_forall_implies() {
+            let out = expand(&quote! {
+                fn f(mut y: u8) {
+                    assert forall|x: int| x > 0 implies y = 1;
+                    assert(true) by {}
+                    assert forall|x: int| x > 0 implies = by {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("y = 1 ;"), "{plain}");
+            assert!(plain.contains("implies = by { }"), "{plain}");
+        }
     }
 }
 
