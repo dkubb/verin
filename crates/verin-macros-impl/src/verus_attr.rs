@@ -8938,6 +8938,30 @@ mod tests {
             assert_eq!(plain.matches("| A | requires").count(), 3, "{plain}");
             assert!(!plain.contains("requires v > 0"), "{plain}");
         }
+
+        #[test]
+        fn ends_block_arm_recognizes_range_pattern_following_block_arm() {
+            use super::super::{ends_block_arm, expand};
+            for (toks, expected) in
+                [(quote!(0 => { 1 } ..=2), true), (quote!(0 => { 1 }.foo()), false)]
+            {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(ends_block_arm(&v, 3, 3), expected, "{toks}");
+            }
+            let out = expand(&quote! {
+                fn f(x: u8) -> u8 {
+                    match x {
+                        0 => { 1u8 }
+                        .. | A | requires => { 7u8 }
+                        _ => 0u8,
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("| A | requires => { 7u8 }"), "{plain}");
+        }
     }
 }
 
