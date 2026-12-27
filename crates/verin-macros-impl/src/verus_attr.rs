@@ -9284,6 +9284,20 @@ mod tests {
                 .is_err()
             );
         }
+
+        #[test]
+        fn is_const_fn_modifier_token_does_not_misread_nested_ghost_const_named_after_modifier() {
+            let out = expand(&quote! {
+                fn outer() {
+                    spec const open: int = 1;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn outer () { }"), "{plain}");
+            assert!(!plain.contains("spec const"), "{plain}");
+        }
     }
 }
 
