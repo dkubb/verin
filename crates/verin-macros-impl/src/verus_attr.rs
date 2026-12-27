@@ -108,29 +108,63 @@ fn split_top_level_commas(tokens: TokenStream) -> Vec<TokenStream> {
     parts
 }
 
-fn filter_plain_meta_tokens(raw: TokenStream) -> Option<TokenStream> {
+enum FilteredMeta {
+    Drop,
+    Unchanged,
+    Rewritten(TokenStream),
+}
+
+fn filter_cfg_attr_list(list: &syn::MetaList) -> FilteredMeta {
+    let parts = split_top_level_commas(list.tokens.clone());
+    let Some((cond, rest)) = parts.split_first() else {
+        return FilteredMeta::Unchanged;
+    };
+    let mut changed = false;
+    let mut kept = Vec::new();
+    for part in rest {
+        match filter_plain_meta_tokens(part.clone()) {
+            FilteredMeta::Drop => changed = true,
+            FilteredMeta::Unchanged => kept.push(part.clone()),
+            FilteredMeta::Rewritten(rewritten) => {
+                changed = true;
+                kept.push(rewritten);
+            }
+        }
+    }
+    if !changed {
+        return FilteredMeta::Unchanged;
+    }
+    if kept.is_empty() {
+        return FilteredMeta::Drop;
+    }
+    FilteredMeta::Rewritten(quote!(#cond, #(#kept),*))
+}
+
+fn filter_plain_meta_tokens(raw: TokenStream) -> FilteredMeta {
     let peeled = unwrap_none_group_stream(raw);
-    let Ok(meta) = syn::parse2::<syn::Meta>(peeled.clone()) else {
-        return Some(peeled);
+    let Ok(meta) = syn::parse2::<syn::Meta>(peeled) else {
+        return FilteredMeta::Unchanged;
     };
     if is_verifier_path(meta.path()) {
-        return None;
+        return FilteredMeta::Drop;
     }
     if is_cfg_attr_path(meta.path())
         && let syn::Meta::List(list) = &meta
     {
-        let parts = split_top_level_commas(list.tokens.clone());
-        if let Some((cond, rest)) = parts.split_first() {
-            let kept: Vec<TokenStream> =
-                rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
-            if kept.is_empty() {
-                return None;
+        return match filter_cfg_attr_list(list) {
+            FilteredMeta::Drop => FilteredMeta::Drop,
+            FilteredMeta::Unchanged => FilteredMeta::Unchanged,
+            FilteredMeta::Rewritten(tokens) => {
+                let rebuilt = syn::MetaList {
+                    path: list.path.clone(),
+                    delimiter: list.delimiter.clone(),
+                    tokens,
+                };
+                FilteredMeta::Rewritten(quote!(#rebuilt))
             }
-            let path = &list.path;
-            return Some(quote!(#path(#cond, #(#kept),*)));
-        }
+        };
     }
-    Some(peeled)
+    FilteredMeta::Unchanged
 }
 
 fn filter_plain_attr(attr: &syn::Attribute) -> Option<syn::Attribute> {
@@ -141,21 +175,19 @@ fn filter_plain_attr(attr: &syn::Attribute) -> Option<syn::Attribute> {
     if is_cfg_attr_path(path)
         && let syn::Meta::List(list) = &attr.meta
     {
-        let parts = split_top_level_commas(list.tokens.clone());
-        if let Some((cond, rest)) = parts.split_first() {
-            let kept: Vec<TokenStream> =
-                rest.iter().cloned().filter_map(filter_plain_meta_tokens).collect();
-            if kept.is_empty() {
-                return None;
+        return match filter_cfg_attr_list(list) {
+            FilteredMeta::Drop => None,
+            FilteredMeta::Unchanged => Some(attr.clone()),
+            FilteredMeta::Rewritten(tokens) => {
+                let mut rebuilt = attr.clone();
+                rebuilt.meta = syn::Meta::List(syn::MetaList {
+                    path: list.path.clone(),
+                    delimiter: list.delimiter.clone(),
+                    tokens,
+                });
+                Some(rebuilt)
             }
-            let mut rebuilt = attr.clone();
-            rebuilt.meta = syn::Meta::List(syn::MetaList {
-                path: list.path.clone(),
-                delimiter: list.delimiter.clone(),
-                tokens: quote!(#cond, #(#kept),*),
-            });
-            return Some(rebuilt);
-        }
+        };
     }
     Some(attr.clone())
 }
@@ -1013,8 +1045,20 @@ fn opaque_attr_len(tokens: &[TokenTree], i: usize) -> Option<(usize, Option<Toke
         }
         _ => return None,
     };
-    let filtered = filter_plain_meta_tokens(group.stream())
-        .map(|kept| if is_inner { quote!(#![#kept]) } else { quote!(#[#kept]) });
+    let filtered = match filter_plain_meta_tokens(group.stream()) {
+        FilteredMeta::Drop => None,
+        FilteredMeta::Unchanged => Some(tokens[i..i + len].iter().cloned().collect()),
+        FilteredMeta::Rewritten(kept) => {
+            let bracket = spanned_group(Delimiter::Bracket, kept, group.span());
+            let mut ts = TokenStream::new();
+            ts.extend(core::iter::once(tokens[i].clone()));
+            if is_inner {
+                ts.extend(core::iter::once(tokens[i + 1].clone()));
+            }
+            ts.extend(core::iter::once(TokenTree::Group(bracket)));
+            Some(ts)
+        }
+    };
     Some((len, filtered))
 }
 
@@ -7795,6 +7839,7 @@ mod tests {
                 // S16-13: conditional, nested, raw, absolute, and forwarded verifier attrs.
                 #[cfg_attr(all(), verifier::ext_equal)]
                 #[cfg_attr(all(), cfg_attr(all(), r#verifier::inline))]
+                #[cfg_attr(all(), cfg_attr(all(), verifier::inline, allow(dead_code)))]
                 #[r#cfg_attr(all(), ::verifier::inline, allow(dead_code))]
                 #[r#verifier::inline]
                 #[::verifier::inline]
@@ -7833,8 +7878,13 @@ mod tests {
                 #unsafe_fn_sig #fwd_fn_body
                 pub fn fwd_loop_body(mut n: u8) -> u8 {
                     #![cfg_attr(all(), verifier::inline)]
+                    #![cfg_attr(all(), allow(unused), verifier::inline)]
+                    #![allow(unused)]
                     #[::verifier::inline]
                     #[cfg_attr(all(), allow(unused), verifier::inline)]
+                    #[cfg_attr(all(), cfg_attr(all(), verifier::inline, allow(unused)))]
+                    #[cfg_attr(all(), allow(unused))]
+                    #[cold]
                     #[cfg_attr]
                     #[cfg_attr()]
                     #! ()
