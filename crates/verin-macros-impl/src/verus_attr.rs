@@ -9475,6 +9475,24 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(!plain.contains("assume_new"), "{plain}");
         }
+
+        #[test]
+        fn push_spec_expr_token_scans_nested_loop_clauses_and_hrtb_closures_in_spec_exprs() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn with_loop() requires true || loop invariant true { break; } {}
+                    fn with_plain_while() requires while c { 1 } == () {}
+                    fn with_hrtb() requires for<'a> |x: &'a u8| *x == 0 == f {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn with_loop () { }"), "{plain}");
+            assert!(plain.contains("fn with_plain_while () { }"), "{plain}");
+            assert!(plain.contains("fn with_hrtb () { }"), "{plain}");
+        }
     }
 }
 
