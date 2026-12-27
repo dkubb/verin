@@ -2209,6 +2209,319 @@ mod spec_fn_type_aliases_and_exec_types {
     }
 }
 
+#[allow(clippy::type_complexity, clippy::unused_self, clippy::redundant_closure)]
+mod spec_fn_positions_matrix {
+    /// Emits all 13 primary exec type positions for a given type form in both
+    /// `::verin::verus!` and native `::verin::__private::verus!`, and verifies
+    /// runtime parity.
+    macro_rules! primary_exec_positions {
+        ($verus_mac:path, $tag:expr, [ $($ty:tt)+ ]) => {
+            #[allow(unused_imports)]
+            use ::verin::__private::vstd;
+            #[allow(unused_imports)]
+            use ::verin::__private::vstd::prelude::*;
+            $verus_mac! {
+                pub struct FieldS { pub x: $($ty)+ }
+                pub struct TupleS(pub $($ty)+);
+                pub enum TupleEnum { A($($ty)+), B }
+                pub enum StructEnum { A { x: $($ty)+ }, B }
+                fn take_param(_x: $($ty)+) -> u64 { 1 }
+                fn id_ret(x: $($ty)+) -> $($ty)+ { x }
+                fn local_let(y: $($ty)+) -> u64 { let _x: $($ty)+ = y; 1 }
+                fn local_let_opt() -> u64 { let _x: Option<$($ty)+> = None; 1 }
+                pub type Alias = $($ty)+;
+                fn turbofish_none() -> u64 { let _x = None::<$($ty)+>; 1 }
+                fn closure_param() -> u64 { let _c = |_x: $($ty)+| 1u64; 1 }
+                pub struct Wrap<X>(pub Option<X>);
+                pub struct GenericField { pub w: Wrap<$($ty)+> }
+                impl Wrap<$($ty)+> {
+                    pub fn g(&self) -> u64 { 1 }
+                }
+                pub fn run() -> u64 {
+                    let w: Wrap<$($ty)+> = Wrap(None);
+                    let gf = GenericField { w };
+                    let a = local_let_opt();
+                    let b = turbofish_none();
+                    let c = closure_param();
+                    let d = gf.w.g();
+                    let _ = (a, b, c, d);
+                    $tag
+                }
+            }
+        };
+    }
+
+    macro_rules! primary_exec_matrix {
+        ($( $name:ident => $tag:expr, [ $($ty:tt)+ ] );* $(;)?) => {
+            $(
+                mod $name {
+                    pub mod verin_side {
+                        primary_exec_positions!(::verin::verus, $tag, [ $($ty)+ ]);
+                    }
+                    #[allow(clippy::panic, clippy::unreachable)]
+                    pub mod native_side {
+                        primary_exec_positions!(::verin::__private::verus, $tag, [ $($ty)+ ]);
+                    }
+                }
+            )*
+
+            #[test]
+            fn primary_exec_positions_match_native_verus() {
+                $(
+                    assert_eq!($name::verin_side::run(), $name::native_side::run());
+                    assert_eq!($name::verin_side::run(), $tag);
+                )*
+            }
+        };
+    }
+
+    macro_rules! primary_exec_verin_only_matrix {
+        ($( $name:ident => $tag:expr, [ $($ty:tt)+ ] );* $(;)?) => {
+            $(
+                mod $name {
+                    pub mod verin_side {
+                        primary_exec_positions!(::verin::verus, $tag, [ $($ty)+ ]);
+                    }
+                }
+            )*
+
+            #[test]
+            fn primary_exec_spec_fn_positions_compile_and_run() {
+                $(
+                    assert_eq!($name::verin_side::run(), $tag);
+                )*
+            }
+        };
+    }
+
+    primary_exec_matrix!(
+        prim_u8 => 1u64, [ u8 ];
+        prim_tuple => 2u64, [ (u8, u16) ];
+        prim_array => 3u64, [ [u8; 3] ];
+        prim_str_ref => 4u64, [ &'static str ];
+        prim_option => 5u64, [ Option<u8> ];
+        prim_fn_ptr => 6u64, [ fn(u8) -> u8 ];
+        prim_box_dyn_fn => 7u64, [ Box<dyn Fn(u8) -> u8> ];
+        ghost_int => 8u64, [ Ghost<int> ];
+        ghost_nat => 9u64, [ Ghost<nat> ];
+        ghost_seq_u8 => 10u64, [ Ghost<Seq<u8>> ];
+        ghost_set_int => 11u64, [ Ghost<Set<int>> ];
+        ghost_map_int_nat => 12u64, [ Ghost<Map<int, nat>> ];
+        ghost_tuple => 13u64, [ Ghost<(int, nat)> ];
+        ghost_option => 14u64, [ Ghost<Option<int>> ];
+        option_ghost => 15u64, [ Option<Ghost<int>> ];
+        vec_ghost => 16u64, [ Vec<Ghost<nat>> ];
+        tracked_u8 => 17u64, [ Tracked<u8> ];
+        tracked_option => 18u64, [ Tracked<Option<u8>> ];
+        ghost_array => 23u64, [ Ghost<[int; 2]> ];
+        ghost_ref => 24u64, [ Ghost<&'static int> ];
+        ghost_box => 25u64, [ Ghost<Box<int>> ];
+        ghost_nested => 26u64, [ Ghost<Ghost<int>> ];
+        ghost_view_assoc => 27u64, [ Ghost<<u8 as View>::V> ];
+        ghost_seq_seq => 28u64, [ Ghost<Seq<Seq<int>>> ];
+        ghost_vec_int => 29u64, [ Ghost<Vec<int>> ];
+    );
+
+    primary_exec_verin_only_matrix!(
+        ghost_spec_fn_single => 19u64, [ Ghost<spec_fn(int) -> int> ];
+        ghost_spec_fn_multi => 20u64, [ Ghost<spec_fn(int, nat) -> bool> ];
+        ghost_spec_fn_zero => 21u64, [ Ghost<spec_fn() -> int> ];
+        ghost_seq_spec_fn => 22u64, [ Ghost<Seq<spec_fn(int) -> int>> ];
+    );
+
+    /// Emits all 12 extended exec type positions (including outside-trait
+    /// associated type impls, `where` bounds, `impl Fn` / `&dyn Fn` / `fn(...)`,
+    /// generic defaults, generic enums, and `const` items) in both macros.
+    macro_rules! extended_exec_positions {
+        ($verus_mac:path, $tag:expr, [ $($ty:tt)+ ]) => {
+            #[allow(unused_imports)]
+            use ::verin::__private::vstd;
+            #[allow(unused_imports)]
+            use ::verin::__private::vstd::prelude::*;
+            pub trait OutsideAssoc {
+                type A;
+            }
+            pub struct AssocTarget;
+            $verus_mac! {
+                impl OutsideAssoc for AssocTarget {
+                    type A = $($ty)+;
+                }
+                fn take_ref(_x: &$($ty)+) -> u64 { 1 }
+                fn take_mutref(_x: &mut $($ty)+) -> u64 { 1 }
+                fn take_tuple(_x: ($($ty)+, u8)) -> u64 { 1 }
+                fn opt_ret() -> Option<$($ty)+> { None }
+                fn where_bound<X>(_x: X) -> u64 where Option<$($ty)+>: Sized { 1 }
+                fn impl_fn(_c: impl Fn($($ty)+) -> u64) -> u64 { 1 }
+                fn dyn_fn(_c: &dyn Fn($($ty)+) -> u64) -> u64 { 1 }
+                fn fnptr_arg(_c: fn($($ty)+) -> u64) -> u64 { 1 }
+                pub struct GenericDefault<X = $($ty)+>(pub Option<X>);
+                pub enum GenericEnum<X> { A(X), B }
+                fn take_generic_enum(_e: GenericEnum<$($ty)+>) -> u64 { 1 }
+                pub const CONST_OPT: Option<$($ty)+> = None;
+                pub fn run() -> u64 {
+                    let _ = opt_ret();
+                    let _ = where_bound(0u8);
+                    let _ = GenericDefault::<$($ty)+>(None);
+                    let _ = take_generic_enum(GenericEnum::<$($ty)+>::B);
+                    if CONST_OPT.is_none() { $tag } else { 0 }
+                }
+            }
+        };
+    }
+
+    macro_rules! extended_exec_matrix {
+        ($( $name:ident => $tag:expr, [ $($ty:tt)+ ] );* $(;)?) => {
+            $(
+                mod $name {
+                    pub mod verin_side {
+                        extended_exec_positions!(::verin::verus, $tag, [ $($ty)+ ]);
+                    }
+                    #[allow(clippy::panic, clippy::unreachable)]
+                    pub mod native_side {
+                        extended_exec_positions!(::verin::__private::verus, $tag, [ $($ty)+ ]);
+                    }
+                }
+            )*
+
+            #[test]
+            fn extended_exec_positions_match_native_verus() {
+                $(
+                    assert_eq!($name::verin_side::run(), $name::native_side::run());
+                    assert_eq!($name::verin_side::run(), $tag);
+                )*
+            }
+        };
+    }
+
+    macro_rules! extended_exec_verin_only_matrix {
+        ($( $name:ident => $tag:expr, [ $($ty:tt)+ ] );* $(;)?) => {
+            $(
+                mod $name {
+                    pub mod verin_side {
+                        extended_exec_positions!(::verin::verus, $tag, [ $($ty)+ ]);
+                    }
+                }
+            )*
+
+            #[test]
+            fn extended_exec_spec_fn_positions_compile_and_run() {
+                $(
+                    assert_eq!($name::verin_side::run(), $tag);
+                )*
+            }
+        };
+    }
+
+    extended_exec_matrix!(
+        ext_ghost_int => 101u64, [ Ghost<int> ];
+        ext_qual_vstd_ghost => 102u64, [ vstd::prelude::Ghost<int> ];
+        ext_abs_vstd_ghost => 103u64, [ ::verin::__private::vstd::prelude::Ghost<nat> ];
+        ext_ghost_qual_seq => 104u64, [ Ghost<vstd::seq::Seq<int>> ];
+        ext_tracked_ghost => 105u64, [ Tracked<Ghost<int>> ];
+        ext_ghost_seq_tuple => 109u64, [ Ghost<Seq<(int, nat)>> ];
+        ext_ghost_int_space_right => 111u64, [ Ghost<int > ];
+        ext_ghost_int_space_left => 112u64, [ Ghost< int> ];
+    );
+
+    extended_exec_verin_only_matrix!(
+        ext_ghost_map_spec_fn => 106u64, [ Ghost<Map<int, spec_fn(int) -> int>> ];
+        ext_ghost_spec_fn_seq => 107u64, [ Ghost<spec_fn(Seq<int>) -> Seq<int>> ];
+        ext_ghost_option_spec_fn => 110u64, [ Ghost<Option<spec_fn(int) -> int>> ];
+        ext_ghost_tuple_spec_fn => 113u64, [ Ghost<(spec_fn(int) -> int, int)> ];
+        ext_ghost_array_spec_fn => 114u64, [ Ghost<[spec_fn(int) -> int; 2]> ];
+    );
+
+    /// Emits all 11 spec/proof type positions for a given spec type form in
+    /// both `::verin::verus!` and native `::verin::__private::verus!`.
+    macro_rules! spec_proof_positions {
+        ($verus_mac:path, $tag:expr, [ $($ty:tt)+ ]) => {
+            #[allow(unused_imports)]
+            use ::verin::__private::vstd;
+            #[allow(unused_imports)]
+            use ::verin::__private::vstd::prelude::*;
+            $verus_mac! {
+                pub open spec fn s_param(_x: $($ty)+) -> bool { true }
+                pub uninterp spec fn s_ret() -> $($ty)+;
+                proof fn p_param(_x: $($ty)+) {}
+                proof fn p_tracked(tracked x: $($ty)+) -> (tracked r: $($ty)+) { x }
+                pub ghost struct GhostS { pub x: $($ty)+ }
+                pub ghost enum GhostE { A($($ty)+), B }
+                pub open spec fn s_let() -> bool { let _x: $($ty)+ = s_ret(); true }
+                fn f_ghost_let() -> u64 { let ghost _x: $($ty)+ = s_ret(); 1 }
+                fn f_assert_let() -> u64 { proof { let _x: $($ty)+ = s_ret(); } 1 }
+                pub open spec fn s_closure() -> bool { let _c = |_x: $($ty)+| true; true }
+                pub open spec fn s_gen_id<X>(_x: X) -> bool { true }
+                pub open spec fn s_gen() -> bool { s_gen_id::<$($ty)+>(s_ret()) }
+                pub fn run() -> u64 {
+                    if f_ghost_let() == 1 && f_assert_let() == 1 { $tag } else { 0 }
+                }
+            }
+        };
+    }
+
+    macro_rules! spec_proof_matrix {
+        ($( $name:ident => $tag:expr, [ $($ty:tt)+ ] );* $(;)?) => {
+            $(
+                mod $name {
+                    pub mod verin_side {
+                        spec_proof_positions!(::verin::verus, $tag, [ $($ty)+ ]);
+                    }
+                    #[allow(clippy::panic, clippy::unreachable)]
+                    pub mod native_side {
+                        spec_proof_positions!(::verin::__private::verus, $tag, [ $($ty)+ ]);
+                    }
+                }
+            )*
+
+            #[test]
+            fn spec_and_proof_positions_match_native_verus() {
+                $(
+                    assert_eq!($name::verin_side::run(), $name::native_side::run());
+                    assert_eq!($name::verin_side::run(), $tag);
+                )*
+            }
+        };
+    }
+
+    macro_rules! spec_proof_verin_only_matrix {
+        ($( $name:ident => $tag:expr, [ $($ty:tt)+ ] );* $(;)?) => {
+            $(
+                mod $name {
+                    pub mod verin_side {
+                        spec_proof_positions!(::verin::verus, $tag, [ $($ty)+ ]);
+                    }
+                }
+            )*
+
+            #[test]
+            fn spec_and_proof_spec_fn_positions_compile_and_run() {
+                $(
+                    assert_eq!($name::verin_side::run(), $tag);
+                )*
+            }
+        };
+    }
+
+    spec_proof_matrix!(
+        sp_int => 201u64, [ int ];
+        sp_nat => 202u64, [ nat ];
+        sp_seq_int => 203u64, [ Seq<int> ];
+        sp_set_nat => 204u64, [ Set<nat> ];
+        sp_map_int_int => 205u64, [ Map<int, int> ];
+        sp_ghost_int => 212u64, [ Ghost<int> ];
+        sp_array_int => 213u64, [ [int; 2] ];
+        sp_u8 => 214u64, [ u8 ];
+    );
+
+    spec_proof_verin_only_matrix!(
+        sp_spec_fn => 206u64, [ spec_fn(int) -> int ];
+        sp_spec_fn_curried => 207u64, [ spec_fn(int) -> spec_fn(int) -> int ];
+        sp_tuple_spec_fn => 208u64, [ (int, spec_fn(nat) -> bool) ];
+        sp_seq_spec_fn => 209u64, [ Seq<spec_fn(int) -> int> ];
+        sp_option_spec_fn => 210u64, [ Option<spec_fn(int) -> int> ];
+    );
+}
+
 mod diagnostic_parity {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
