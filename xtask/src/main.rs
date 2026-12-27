@@ -265,9 +265,12 @@ fn parse_justfile_recipe_docs(src: &str) -> Result<Vec<(String, String)>, String
             continue;
         }
 
-        let Some((head, _)) = trimmed.split_once(':') else {
+        let Some((head, tail)) = trimmed.split_once(':') else {
             return Err(format!("justfile: malformed recipe header `{trimmed}`"));
         };
+        if tail.starts_with('=') {
+            return Err(format!("justfile: unsupported variable assignment `{trimmed}`"));
+        }
         let Some(name) = head.split_whitespace().next() else {
             return Err(format!("justfile: empty recipe name in `{trimmed}`"));
         };
@@ -704,6 +707,19 @@ mod tests {
             fs::write(repo.path().join("justfile"), grouped).unwrap();
             verify_justfile_parity(repo.path()).unwrap();
 
+            // Reject variable or alias assignments (`:=`) impersonating a recipe.
+            let assigned = valid_justfile_text().replacen(
+                "check:\n    cargo xtask check\n",
+                "check := \"gone\"\n",
+                1,
+            );
+            fs::write(repo.path().join("justfile"), assigned).unwrap();
+            assert!(
+                verify_justfile_parity(repo.path())
+                    .unwrap_err()
+                    .contains("unsupported variable assignment")
+            );
+
             // Drifted summary at index 1 while index 0 matches.
             let drifted = valid_justfile_text().replacen(
                 "Check rustfmt formatting across workspace and xtask",
@@ -1095,6 +1111,18 @@ mod proptests {
                     fs::write(repo.path().join("justfile"), source).unwrap();
                     prop_assert!(verify_justfile_parity(repo.path()).unwrap_err().contains(needle));
                 }
+
+                let assigned = valid_justfile_text().replacen(
+                    "check:\n    cargo xtask check\n",
+                    &format!("check := \"{bad_summary}\"\n"),
+                    1,
+                );
+                fs::write(repo.path().join("justfile"), assigned).unwrap();
+                prop_assert!(
+                    verify_justfile_parity(repo.path())
+                        .unwrap_err()
+                        .contains("unsupported variable assignment")
+                );
 
                 let drifted = valid_justfile_text().replacen(
                     "Check rustfmt formatting across workspace and xtask",
