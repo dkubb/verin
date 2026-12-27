@@ -887,7 +887,6 @@ fn nested_fn_body_index(
                 loop {
                     if tokens.get(i).is_none_or(|t| {
                         is_comma(Some(t))
-                            || is_semi(Some(t))
                             || (is_fn_clause_token(t)
                                 && !is_word(Some(t), "requires")
                                 && !is_word(Some(t), "recommends"))
