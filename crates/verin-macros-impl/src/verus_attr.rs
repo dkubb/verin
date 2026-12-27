@@ -1840,26 +1840,13 @@ fn continues_expr_tail(tokens: &[TokenTree], i: usize, allow_brace: bool) -> boo
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClosureState {
     None,
-    ZeroArgBar,
     Params,
     AfterHeader,
     AfterRet,
 }
 
-fn next_bar_closure_state(
-    state: ClosureState,
-    tokens: &[TokenTree],
-    i: usize,
-    p: &Punct,
-) -> ClosureState {
-    let next_bar = matches!(tokens.get(i + 1), Some(TokenTree::Punct(q)) if q.as_char() == '|');
-    if matches!(state, ClosureState::Params | ClosureState::ZeroArgBar) {
-        ClosureState::AfterHeader
-    } else if p.spacing() == Spacing::Joint && next_bar {
-        ClosureState::ZeroArgBar
-    } else {
-        ClosureState::Params
-    }
+fn next_bar_closure_state(state: ClosureState) -> ClosureState {
+    if state == ClosureState::Params { ClosureState::AfterHeader } else { ClosureState::Params }
 }
 
 fn is_closure_contract_start(state: ClosureState, token: &TokenTree) -> bool {
@@ -1961,7 +1948,7 @@ fn push_spec_expr_token(
         }
         // Track unparenthesized closure headers `|...|` and `||`.
         TokenTree::Punct(p) if p.as_char() == '|' => {
-            *closure = next_bar_closure_state(*closure, tokens, i, p);
+            *closure = next_bar_closure_state(*closure);
             operand.extend([skeletonize_token(token)]);
         }
         // Substitute reserved keyword `final` (`final(x)`) with a plain identifier for `syn`.
