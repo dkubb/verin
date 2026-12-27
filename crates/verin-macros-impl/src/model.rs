@@ -379,6 +379,34 @@ fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
     reject_forbidden_derive(attr, DefaultDerivePolicy::Forbid, "#[verin::model]")
 }
 
+fn is_option_type(ty: &Type) -> bool {
+    let Type::Path(tp) = crate::peel_type_group(ty) else {
+        return false;
+    };
+    if tp.qself.is_some() {
+        return false;
+    }
+    let mut iter = tp.path.segments.iter();
+    let last =
+        match (tp.path.leading_colon.is_some(), iter.next(), iter.next(), iter.next(), iter.next())
+        {
+            (false, Some(only), None, None, None)
+                if crate::unraw_ident(&only.ident) == "Option" =>
+            {
+                only
+            }
+            (_, Some(root), Some(mid), Some(leaf), None)
+                if matches!(crate::unraw_ident(&root.ident).as_str(), "core" | "std")
+                    && crate::unraw_ident(&mid.ident) == "option"
+                    && crate::unraw_ident(&leaf.ident) == "Option" =>
+            {
+                leaf
+            }
+            _ => return false,
+        };
+    matches!(last.arguments, syn::PathArguments::AngleBracketed(_))
+}
+
 fn is_verin_check_attr(attr: &Attribute) -> bool {
     let segs: Vec<String> =
         attr.path().segments.iter().map(|s| crate::unraw_ident(&s.ident)).collect();
@@ -1092,6 +1120,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     return Err(syn::Error::new(
                         attr.span(),
                         "duplicate `#[verin(...)]` constraint on field",
+                    ));
+                }
+                if is_option_type(ty) {
+                    return Err(syn::Error::new(
+                        attr.span(),
+                        "inline `#[verin(...)]` constraints are not supported on `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type and use `Option<Domain>`",
                     ));
                 }
                 let parsed_constraint: FieldConstraint = attr.parse_args()?;
@@ -2820,6 +2854,43 @@ mod tests {
             .to_string();
             assert!(self_ref_copy_err.contains("`#[derive(Copy)]`"));
             assert!(self_ref_copy_err.contains("exec = Self::check_fn"));
+
+            for opt_ty in [
+                quote!(Option<u8>),
+                quote!(core::option::Option<u8>),
+                quote!(std::option::Option<String>),
+                quote!(::core::option::Option<u8>),
+                quote!(::std::option::Option<String>),
+            ] {
+                let err = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct OptField {
+                            #[verin(0..=5)]
+                            val: #opt_ty,
+                        }
+                    ),
+                )
+                .unwrap_err()
+                .to_string();
+                assert!(err.contains(
+                    "inline `#[verin(...)]` constraints are not supported on `Option<T>` fields"
+                ));
+            }
+            for non_opt_ty in [
+                quote!([u8; 2]),
+                quote!(<u8 as Copy>::Item),
+                quote!(Option),
+                quote!(::Option<u8>),
+                quote!(other::option::Option<u8>),
+                quote!(core::other::Option<u8>),
+                quote!(core::option::Other<u8>),
+                quote!(core::option::Option::Extra),
+                quote!(u8),
+            ] {
+                let ty: syn::Type = syn::parse2(non_opt_ty).unwrap();
+                assert!(!super::super::is_option_type(&ty));
+            }
 
             let exec_only = expand(
                 &quote!(no_proptest),

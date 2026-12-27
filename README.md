@@ -118,7 +118,9 @@ Reach for the smallest tool that expresses your invariant:
     encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
     `verin` types (infallible `new`) or checked models with inline
-    `#[verin(...)]` constraints, `#[verin::check(Variant, "msg", Self::method)]`
+    `#[verin(...)]` constraints (inline constraints do not apply to `Option<T>`
+    fields — define a `#[verin::domain(...)]` type and use `Option<Domain>`),
+    `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
     models), fail-fast `try_new`, and bounded `try_new_all`. Per-type
     `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
