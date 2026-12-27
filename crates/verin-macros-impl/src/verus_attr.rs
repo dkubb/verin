@@ -9057,6 +9057,39 @@ mod tests {
                 expand(&quote! { spec const BAD: bool = true union Foo<T> { a: T }; }).is_err()
             );
         }
+
+        #[test]
+        fn nested_fn_body_index_locates_body_after_no_unwind_when_opens_invariants_and_via() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn inner(x: u8) -> u8
+                        requires x > 0
+                        no_unwind when x > 0
+                    {
+                        x
+                    }
+                    fn inv(x: u8) -> u8
+                        opens_invariants any / [1]
+                    {
+                        x
+                    }
+                    fn dec(x: u8) -> u8
+                        decreases x when x > 0 via dec_fn
+                    {
+                        x
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("no_unwind"), "{plain}");
+            assert!(!plain.contains("opens_invariants"), "{plain}");
+            assert!(!plain.contains("dec_fn"), "{plain}");
+            assert!(plain.contains("fn inner (x : u8) -> u8 { x }"), "{plain}");
+            assert!(plain.contains("fn inv (x : u8) -> u8 { x }"), "{plain}");
+            assert!(plain.contains("fn dec (x : u8) -> u8 { x }"), "{plain}");
+        }
     }
 }
 
