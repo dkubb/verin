@@ -1,0 +1,12 @@
+error[E0277]: infallible `Clone` on a `#[verin::model]` with `#[verin::check]` requires every field to be `Copy`
+ --> tests/ui/reject_model_exec_noncopy_clone.rs:1:1
+  |
+1 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ non-`Copy` field types can change capacity or representation during `Clone`
+2 | #[verin::check(NonZeroLo, "lo > 0", exec = Self::valid)]
+3 | #[derive(Debug, Clone, PartialEq, Eq)]
+  |                 ----- in this derive macro expansion
+  |
+  = help: the trait `verin_core::kernel::value::CopyFields` is not implemented for `(u16, String)`
+  = note: remove `#[derive(Clone)]` and re-validate via `Self::try_new(...)`, or use only `Copy` fields
+  = note: required for `verin::__private::CheckedModelSeal<(u16, String)>` to implement `Clone`
