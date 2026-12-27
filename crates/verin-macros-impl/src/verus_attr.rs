@@ -8962,6 +8962,26 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("| A | requires => { 7u8 }"), "{plain}");
         }
+
+        #[test]
+        fn bar_state_resets_pattern_and_open_closure_phases_at_guard_if_and_arm_arrow() {
+            use super::super::{BarState, BraceContext, expand};
+            let arrow_after_bar: Vec<proc_macro2::TokenTree> = quote!(| =>).into_iter().collect();
+            let mut state = BarState::new(BraceContext::NonBlock);
+            assert!(!state.blocks_closure(&arrow_after_bar, BraceContext::NonBlock));
+            let out = expand(&quote! {
+                fn f(x: u8) -> fn(u8) -> u8 {
+                    match x {
+                        0 if |v: u8| requires v > 0 { v }(1) == 1 => |v: u8| requires v > 0 { v },
+                        _ => |v: u8| requires v > 0 { v },
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+        }
     }
 }
 
