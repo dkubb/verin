@@ -9217,6 +9217,19 @@ mod tests {
             assert!(plain.contains("extern \"C\" fn fourth () { }"), "{plain}");
             assert!(plain.contains("fn braced_clause () { }"), "{plain}");
         }
+
+        #[test]
+        fn rewrite_nested_fn_ignores_item_shaped_tokens_outside_block_context() {
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = (proof fn g() {});
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("proof fn g"), "{plain}");
+        }
     }
 }
 
