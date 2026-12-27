@@ -1230,6 +1230,32 @@ where
         .boxed()
 }
 
+fn text_field_string_strategy(
+    min_c: usize,
+    max_c: Option<usize>,
+    min_b: usize,
+    max_b: Option<usize>,
+) -> BoxedStrategy<String> {
+    let ceiling = max_c.or(max_b).or(Some(1 + MAX_STR_SAMPLE_SPAN));
+    let charset = CharSet { allow_non_ascii: true, ..CharSet::ASCII_LOWERCASE };
+    let pools = Arc::new(utf8_pools(charset, None, false, StrTrimMode::None));
+    let Some(plan) = str_count_plan(min_c, ceiling, min_b, max_b, &pools) else {
+        return bounded_str_strategy(min_c, max_c, min_b, max_b);
+    };
+    if crate::algebra::schema::min_opt(max_c, max_b).is_some_and(|hi| min_c.max(min_b) > hi) {
+        return plan.strategy();
+    }
+
+    // Use the lowercase ASCII sampler for at least half the starts, including
+    // its non_empty upper edge, and shrink only the selected tree.
+    let ascii = bounded_str_strategy(min_c, max_c, min_b, max_b);
+    let mut starts = alloc::vec![ascii.clone(), ascii, plan.strategy()];
+    if max_c.is_none() && max_b.is_none() {
+        starts.push(bounded_str_strategy(min_c, ceiling, min_b, max_b));
+    }
+    proptest::sample::select(starts).prop_ind_flat_map(|strategy| strategy).boxed()
+}
+
 /// Sample lowercase ASCII and representative UTF-8 for a model field stored as a
 /// `String`, `Box<str>`, or `Cow<str>`.
 pub fn text_field_strategy<T: From<String> + core::fmt::Debug + 'static>(
@@ -1238,24 +1264,7 @@ pub fn text_field_strategy<T: From<String> + core::fmt::Debug + 'static>(
     min_b: usize,
     max_b: Option<usize>,
 ) -> BoxedStrategy<T> {
-    let ascii = bounded_str_strategy(min_c, max_c, min_b, max_b);
-    let ceiling = max_c.or(max_b).or(Some(1 + MAX_STR_SAMPLE_SPAN));
-    let charset = CharSet { allow_non_ascii: true, ..CharSet::ASCII_LOWERCASE };
-    let pools = Arc::new(utf8_pools(charset, None, false, StrTrimMode::None));
-    let Some(plan) = str_count_plan(min_c, ceiling, min_b, max_b, &pools) else {
-        return ascii.prop_map(T::from).boxed();
-    };
-
-    // Use the lowercase ASCII sampler for at least half the starts, including
-    // its non_empty upper edge, and shrink only the selected tree.
-    let mut starts = alloc::vec![ascii.clone(), ascii, plan.strategy()];
-    if max_c.is_none() && max_b.is_none() {
-        starts.push(bounded_str_strategy(min_c, ceiling, min_b, max_b));
-    }
-    proptest::sample::select(starts)
-        .prop_ind_flat_map(|strategy| strategy)
-        .prop_map(T::from)
-        .boxed()
+    text_field_string_strategy(min_c, max_c, min_b, max_b).prop_map(T::from).boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for ASCII strings
@@ -8785,6 +8794,44 @@ mod tests {
                 count.set(count.get() + 1);
             });
             assert_eq!(count.get(), 64);
+        }
+    }
+
+    mod text_field_strategy {
+        use alloc::string::String;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::text_field_strategy;
+
+        #[test]
+        fn skips_infeasible_ascii_branch_when_only_multibyte_utf8_fits() {
+            for (min_c, max_c, min_b, max_b) in
+                [(1, Some(1), 1, Some(1)), (1, Some(1), 2, Some(2)), (1, Some(1), 2, None)]
+            {
+                let strategy = text_field_strategy::<String>(min_c, max_c, min_b, max_b);
+                let mut runner = TestRunner::deterministic();
+                for _ in 0..100 {
+                    let s = strategy.new_tree(&mut runner).unwrap().current();
+                    assert_eq!(s.chars().count(), 1);
+                    assert!(s.len() >= min_b);
+                    if let Some(hi) = max_b {
+                        assert!(s.len() <= hi);
+                    }
+                }
+            }
+
+            let mut runner = TestRunner::deterministic();
+            let unbounded = text_field_strategy::<String>(0, None, 0, None);
+            assert!(unbounded.new_tree(&mut runner).is_ok());
+            let byte_capped = text_field_strategy::<String>(0, None, 0, Some(4));
+            assert!(byte_capped.new_tree(&mut runner).is_ok());
+            assert!(
+                text_field_strategy::<String>(2, Some(2), 1, Some(1))
+                    .new_tree(&mut runner)
+                    .is_err()
+            );
         }
     }
 
