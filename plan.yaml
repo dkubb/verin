@@ -3579,3 +3579,38 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-418
+- id: NH-426
+  title: Preserve attribute and doc-comment lints inside verin::verus! bodies
+  description: Preserve spans for attributes and doc comments on expressions, statements, let bindings, and match arms inside verin::verus! exec bodies so rustc misplaced-attribute and unused-doc-comment lints match native verus!.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-422
+- id: NH-427
+  title: Clarify borrowed &str validation allocation docs
+  description: Replace remaining zero-heap-allocation claims on borrowed &str validation in verus_emit.rs and examples/02_flight_code.rs to clarify that input text is not copied before validation while the rule itself may allocate.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-425
+- id: NH-428
+  title: Document strict required-field Option contract and TOML limitation
+  description: 'Document in README.md and skills/verin/SKILL.md that #[verin::model] requires every field key (including Option<T>) on the wire, so TOML (which omits None and has no null) cannot round-trip models with Option fields set to None.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-425
+- id: NH-429
+  title: Add serde and schemars support for TotalMap
+  description: Implement strict closed-object Serialize, Deserialize, DeserializeLabeled, and JsonSchema support for TotalMap<K, V> (requiring every ClosedSet wire key exactly once with standard caps) so models containing TotalMap fields compile and round-trip cleanly across all feature sets.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-424
+- id: NH-430
+  title: Improve self-ref model Clone/Copy and inline Option field diagnostics
+  description: 'Emit actionable compile-time diagnostics when a self-referential checked model derives Clone/Copy or when an inline #[verin(...)] constraint is placed on an Option<T> model field, and document the Option<Domain> pattern.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-425
