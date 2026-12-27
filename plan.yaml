@@ -3551,3 +3551,31 @@ tasks:
   depends_on:
   - NH-417
   evidence: 'commits 6bfb923e, 2954f441, f256401a: verified with verus_emit, verus_parity, verus-consumer (3426 verified, 0 errors), doc-build, lint, verify (65 pinned TCB sites, 0 violations), and dual-seed 100.00% 4-axis coverage (seeds 818491 and 42)'
+- id: NH-422
+  title: Add expect(dead_code) warning parity tests for verin::verus!
+  description: 'Add explicit #[expect(dead_code)] free-function and inherent-method regression cases to the verin::verus! warning parity test suite.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-411
+- id: NH-423
+  title: Add spec_fn position x type-form matrix tests to verus_parity
+  description: Add a comprehensive test table covering spec_fn and Verus type forms across exec, generic, trait-impl, and spec/proof positions in tests/verus_parity.rs.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-411
+- id: NH-424
+  title: Enforce exact-or-drop propertyNames translation for custom map key schemas
+  description: Update key_schema_to_property_names in verin-core schemars so custom integer, string, and boolean map key schemas either translate constraints exactly or drop propertyNames cleanly without keeping partial constraints, and document the contract.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-412
+- id: NH-425
+  title: Improve checked-model Clone error guidance and document float/Decimal range and schema bounds
+  description: Clarify the error message when a checked model with a non-Copy field derives Clone, and document that float and Decimal domains require closed two-sided ranges and that Decimal schemas omit numeric bounds.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-418
