@@ -8982,6 +8982,42 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(!plain.contains("requires"), "{plain}");
         }
+
+        #[test]
+        fn is_non_bar_operand_ignores_break_labels_and_attributes_before_closures() {
+            use super::super::{BraceContext, expand, is_non_bar_operand};
+            for (toks, expected) in [
+                (quote!(#(a)), true),
+                (quote!(#[a]), false),
+                (quote!(x[0]), true),
+                (quote!(#![a]), false),
+                (quote!(#![a] #![b]), false),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(is_non_bar_operand(&v, BraceContext::NonBlock, 0), expected, "{toks}");
+            }
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = 'a: loop {
+                        let x = 0;
+                        break 'a |v: u8| requires v > 0 { v };
+                    };
+                    let _ = {
+                        #![allow(unused)]
+                        |v: u8| requires v > 0 { v }
+                    };
+                    let _ = {
+                        #![allow(unused)]
+                        #![allow(clippy::all)]
+                        |v: u8| requires v > 0 { v }
+                    };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+        }
     }
 }
 
