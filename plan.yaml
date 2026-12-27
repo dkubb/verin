@@ -3614,3 +3614,17 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-425
+- id: NH-431
+  title: Enforce feature-additive model and collection field acceptance
+  description: Ensure unconstrained model fields and collection elements accept the same verin-supported types across base, proptest, serde, and schemars feature sets by rejecting raw foreign carriers and borrowed references consistently with actionable diagnostics across all feature configurations.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-429
+- id: NH-432
+  title: Document normalize ingress slack cap and const_new codegen errors
+  description: Document the 64-byte/char pre-normalization ingress slack cap for normalize(..) string domains and clarify that out-of-range const_new::<N>() failures are post-monomorphization errors reported by cargo build rather than cargo check.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-428
