@@ -8882,6 +8882,21 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("| A | requires => { 7u8 }"), "{plain}");
         }
+
+        #[test]
+        fn matching_angle_open_skips_inner_arrows_and_rejects_statement_or_bar_delimiters() {
+            use super::super::{ends_angle_operand, matching_angle_open};
+            for (toks, open, operand) in [
+                (quote!(a as Id<fn() -> bool>), Some(3), true),
+                (quote!(S::<&u8>), Some(3), true),
+                (quote!(S::<a; b>), None, false),
+                (quote!(S::<a | b>), None, false),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                assert_eq!(matching_angle_open(&v), open, "{toks}");
+                assert_eq!(ends_angle_operand(&v), operand, "{toks}");
+            }
+        }
     }
 }
 
