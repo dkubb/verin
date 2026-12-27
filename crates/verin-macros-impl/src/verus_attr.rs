@@ -9334,6 +9334,27 @@ mod tests {
             assert!(plain.contains("fn proj () { }"), "{plain}");
             assert!(plain.contains("fn shift () { }"), "{plain}");
         }
+
+        #[test]
+        fn turbofish_call_end_requires_colon_colon_lt_and_rejects_semicolons() {
+            use super::super::{expand, turbofish_call_end};
+            let valid: Vec<proc_macro2::TokenTree> = quote!(::<T>(x)).into_iter().collect();
+            assert_eq!(turbofish_call_end(&valid, 0), Some((5, 6)));
+            for invalid in [quote!(::>>(x)), quote!(:=<T>(x)), quote! { ::<a; b>(x) }] {
+                let v: Vec<proc_macro2::TokenTree> = invalid.clone().into_iter().collect();
+                assert_eq!(turbofish_call_end(&v, 0), None, "{invalid}");
+            }
+            let out = expand(&quote! {
+                fn f() {
+                    let _ = Ghost::<u8;
+                    let y = 1 > (2);
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assume_new"), "{plain}");
+        }
     }
 }
 
