@@ -145,6 +145,11 @@ fn distinct_len_plan(min_len: usize, max_len: usize, boolean: bool) -> DistinctL
     if boolean && min_len > 2 && min_len <= max_len {
         return DistinctLenPlan::Len(rejecting_strategy(CARRIER_EXHAUSTED));
     }
+    if min_len <= max_len
+        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = ()>>>(min_len).is_err()
+    {
+        return DistinctLenPlan::Len(rejecting_strategy("vec length too great to draw"));
+    }
     let max_len = if boolean { max_len.min(2) } else { max_len };
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => DistinctLenPlan::Reject,
@@ -1308,9 +1313,9 @@ pub fn bounded_str_strategy(
     if raw_hi == 0 {
         return proptest::strategy::Just(String::new()).boxed();
     }
-    // `proptest::collection::SizeRange` stores an exclusive end (`len + 1`),
-    // so `usize::MAX..=usize::MAX` overflows and panics.
-    if lo == usize::MAX {
+    // Reject lower bounds whose shrink-tree buffer cannot fit in a Rust allocation
+    // (including `usize::MAX`, where `proptest::collection::SizeRange` also overflows).
+    if core::alloc::Layout::array::<proptest::sample::SelectValueTree<char>>(lo).is_err() {
         return rejecting_strategy("string length too great to draw");
     }
     let pool: Vec<char> = ('a'..='z').collect();
@@ -2139,6 +2144,10 @@ struct PrefixVecStrategy<S> {
     min_len: usize,
 }
 
+fn vec_length_too_great(_: alloc::collections::TryReserveError) -> Reason {
+    Reason::from("vec length too great to draw")
+}
+
 impl<S: Strategy> Strategy for PrefixVecStrategy<S> {
     type Tree = PrefixVecTree<S::Tree>;
     type Value = Vec<S::Value>;
@@ -2149,7 +2158,8 @@ impl<S: Strategy> Strategy for PrefixVecStrategy<S> {
             // Match the RNG advancement of `prop_flat_map` into `collection::vec`
             // (a singleton size draw plus a child RNG fork) so seeds stay stable.
             let _size = proptest::num::sample_uniform_incl(runner, count, count);
-            let mut items = Vec::with_capacity(count);
+            let mut items = Vec::new();
+            items.try_reserve_exact(count).map_err(vec_length_too_great)?;
             for _ in 0..count {
                 items.push(self.items.new_tree(runner)?);
             }
@@ -2221,12 +2231,14 @@ pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<
 where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
+    if min_len <= max_len
+        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = T>>>(min_len).is_err()
+    {
+        return rejecting_strategy("vec length too great to draw");
+    }
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
         CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        // `proptest::collection::SizeRange` stores an exclusive upper bound
-        // (`len + 1`), so `usize::MAX..=usize::MAX` would panic.
-        CollectionLenPlan::Fixed(usize::MAX) => rejecting_strategy("vec length too great to draw"),
         CollectionLenPlan::Fixed(len) => proptest::collection::vec(child::<T>(), len..=len).boxed(),
         CollectionLenPlan::Bounded(lens) => {
             let items = child::<T>();
@@ -2656,8 +2668,9 @@ where
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
             let budget = distinct_attempt_budget(target_len);
-            let mut kept: Vec<(T, Box<dyn ValueTree<Value = T>>)> = Vec::with_capacity(target_len);
-            let mut order: Vec<usize> = Vec::with_capacity(target_len);
+            let mut kept: Vec<(T, Box<dyn ValueTree<Value = T>>)> = Vec::new();
+            kept.try_reserve_exact(target_len).map_err(vec_length_too_great)?;
+            let mut order: Vec<usize> = Vec::new();
             let mut attempts = 0_usize;
             while kept.len() < target_len && attempts < budget {
                 let tree = self.elem_strat.new_tree(runner)?;
@@ -9221,7 +9234,13 @@ mod tests {
         #[test]
         fn rejects_draws_of_the_greatest_length() {
             let mut runner = TestRunner::deterministic();
-            for (chars, bytes) in [((usize::MAX, Some(usize::MAX)), 0), ((0, None), usize::MAX)] {
+            for (chars, bytes) in [
+                ((usize::MAX, Some(usize::MAX)), 0),
+                ((usize::MAX - 1, Some(usize::MAX - 1)), 0),
+                ((usize::MAX - 1, Some(usize::MAX)), 0),
+                ((0, None), usize::MAX),
+                ((0, None), usize::MAX - 1),
+            ] {
                 let strategy = bounded_str_strategy(chars.0, chars.1, bytes, None);
 
                 let reason = strategy.new_tree(&mut runner).err().unwrap();
@@ -10702,11 +10721,102 @@ mod tests {
 
         #[test]
         fn rejects_draws_of_the_greatest_length() {
-            let strategy = bounded_vec_strategy::<()>(usize::MAX, usize::MAX);
+            let mut runner = TestRunner::deterministic();
+            for (min, max) in [
+                (usize::MAX, usize::MAX),
+                (usize::MAX - 1, usize::MAX - 1),
+                (usize::MAX - 1, usize::MAX),
+            ] {
+                let unit_reason =
+                    bounded_vec_strategy::<()>(min, max).new_tree(&mut runner).err().unwrap();
+                assert_eq!(unit_reason.message(), "vec length too great to draw");
 
-            let reason = strategy.new_tree(&mut TestRunner::deterministic()).err().unwrap();
+                let byte_reason =
+                    bounded_vec_strategy::<u8>(min, max).new_tree(&mut runner).err().unwrap();
+                assert_eq!(byte_reason.message(), "vec length too great to draw");
 
-            assert_eq!(reason.message(), "vec length too great to draw");
+                let map_reason = super::super::bounded_map_strategy::<u8, u8>(min, max)
+                    .new_tree(&mut runner)
+                    .err()
+                    .unwrap();
+                assert_eq!(map_reason.message(), "vec length too great to draw");
+            }
+
+            let prefix_reason = super::super::PrefixVecStrategy {
+                lens: proptest::strategy::Just(usize::MAX - 1).boxed(),
+                items: proptest::strategy::Just(()).boxed(),
+                min_len: usize::MAX - 1,
+            }
+            .new_tree(&mut runner)
+            .err()
+            .unwrap();
+            assert_eq!(prefix_reason.message(), "vec length too great to draw");
+            assert_eq!(
+                super::super::PrefixVecStrategy {
+                    lens: proptest::strategy::Just(1).boxed(),
+                    items: proptest::strategy::Just(()).boxed(),
+                    min_len: 1,
+                }
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .len(),
+                1
+            );
+            assert!(
+                super::super::PrefixVecStrategy {
+                    lens: proptest::strategy::Just(1).boxed(),
+                    items: super::super::rejecting_strategy::<()>("child failed"),
+                    min_len: 1,
+                }
+                .new_tree(&mut runner)
+                .is_err()
+            );
+
+            let distinct_by_reason = super::super::DistinctByVecStrategy {
+                len_strat: proptest::strategy::Just(usize::MAX - 1).boxed(),
+                elem_strat: proptest::strategy::Just(0_u8).boxed(),
+                min_len: usize::MAX - 1,
+                key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+            }
+            .new_tree(&mut runner)
+            .err()
+            .unwrap();
+            assert_eq!(distinct_by_reason.message(), "vec length too great to draw");
+            let mut distinct_ok = super::super::DistinctByVecStrategy {
+                len_strat: proptest::strategy::Just(2).boxed(),
+                elem_strat: proptest::sample::select(alloc::vec![0_u8, 1_u8]).boxed(),
+                min_len: 2,
+                key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+            }
+            .new_tree(&mut runner)
+            .unwrap();
+            assert_eq!(distinct_ok.current().len(), 2);
+            let _ = distinct_ok.simplify();
+            assert!(
+                super::super::DistinctByVecStrategy {
+                    len_strat: proptest::strategy::Just(1).boxed(),
+                    elem_strat: super::super::rejecting_strategy::<u8>("child failed"),
+                    min_len: 1,
+                    key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                    _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+                }
+                .new_tree(&mut runner)
+                .is_err()
+            );
+            assert!(
+                super::super::DistinctByVecStrategy {
+                    len_strat: proptest::strategy::Just(2).boxed(),
+                    elem_strat: proptest::strategy::Just(0_u8).boxed(),
+                    min_len: 2,
+                    key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                    _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+                }
+                .new_tree(&mut runner)
+                .is_err()
+            );
         }
 
         #[test]
