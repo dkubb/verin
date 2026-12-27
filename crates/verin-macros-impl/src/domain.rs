@@ -1238,9 +1238,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     };
 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
-    let wire_impls = emit_wire_injective(name);
-    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let serde_impls = args.emit.apply_serde(quote! { #wire_impls #serde_impls });
+    let wire_impls = args.emit.apply_wire_injective(emit_wire_injective(name));
+    let serde_impls = args.emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty));
+    let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
@@ -1265,7 +1265,10 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let const_new_method = quote! {
         /// Compile-time checked constant constructor.
         ///
-        /// Invalid constants fail to compile with zero runtime overhead.
+        /// Out-of-range constants fail with a post-monomorphization error
+        /// during `cargo build` or `cargo test` when the call is instantiated
+        /// (with zero runtime overhead). `cargo check`, Clippy, rust-analyzer,
+        /// and unreachable dead private code do not evaluate the const check.
         #[inline]
         #[must_use]
         #vis const fn const_new<const #const_param: ::core::primitive::#prim_ident>() -> Self {
@@ -2505,6 +2508,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(nz_dom.contains("const_new < const N : :: core :: primitive :: u8 >"));
+            assert!(nz_dom.contains("post-monomorphization error"));
             assert!(nz_dom.contains("ConstCtor"));
             assert!(nz_dom.contains("MIN_I128 >= 0"));
 

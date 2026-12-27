@@ -89,7 +89,9 @@ impl<K: ClosedSet, V: Hash> Hash for TotalMap<K, V> {
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {}
+impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = V::__VERIN_BOUNDARY_FLAGS;
+}
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V> TotalMap<K, V> {
@@ -324,8 +326,6 @@ vstd::prelude::verus! {
         pub(crate) values: Vec<V>,
         _key: PredMarker<K>,
     }
-
-    impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {}
 
     impl<K: VerusClosedSet, V: Clone> Clone for TotalMap<K, V> {
         #[inline]
@@ -726,6 +726,11 @@ vstd::prelude::verus! {
             TotalMap { values: out_vals, _key: PredMarker::new() }
         }
     }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = V::__VERIN_BOUNDARY_FLAGS;
 }
 
 #[cfg(test)]

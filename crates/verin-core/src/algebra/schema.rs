@@ -2086,7 +2086,7 @@ impl StrSchemaOf for IsNfc {
     }
 }
 
-impl<K, V, const MIN: usize, const MAX: usize> PredicateSchema<BTreeMap<K, V>>
+impl<K: Ord, V, const MIN: usize, const MAX: usize> PredicateSchema<BTreeMap<K, V>>
     for LenEntries<MIN, MAX>
 {
     fn schema() -> Schema {

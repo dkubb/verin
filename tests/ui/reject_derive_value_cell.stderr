@@ -21,6 +21,6 @@ note: required by a bound in `verin::__private::AssertValue::CHECK`
   |
   | pub trait AssertValue: Value {
   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
-  |     /// Zero-cost compile-time assertion anchor.
+  |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
   |     const CHECK: () = ();
   |

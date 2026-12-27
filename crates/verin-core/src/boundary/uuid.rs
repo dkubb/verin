@@ -10,7 +10,9 @@ use uuid::Uuid;
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, Value, force_gate};
 
-impl Value for Uuid {}
+impl Value for Uuid {
+    const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
+}
 
 /// Exact byte length of a canonical hyphenated RFC 9562 UUID string
 /// (`xxxxxxxx-xxxx-Vxxx-[89ab]xxx-xxxxxxxxxxxx`).

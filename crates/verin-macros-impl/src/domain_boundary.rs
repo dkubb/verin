@@ -18,7 +18,7 @@ use crate::schema_emit::{
 };
 use crate::serde_emit::{
     emit_decimal_serde, emit_delegated_wire_injective, emit_refined_serde, emit_url_serde,
-    emit_uuid_serde,
+    emit_uuid_serde, emit_wire_injective,
 };
 
 /// Valid RFC 9562 UUID version numbers supported by `#[verin::domain(uuid_v*)]`.
@@ -1106,10 +1106,15 @@ fn expand_int_or_decimal_range(
     let raw_ty = raw_projection(name);
     let pred_proj = quote!(<#name as ::verin::DomainType>::Predicate);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let wire_impls = emit_delegated_wire_injective(name, &syn::Generics::default(), &[]);
+    let wire_impls = emit.apply_wire_injective(emit_delegated_wire_injective(
+        name,
+        &syn::Generics::default(),
+        &[],
+    ));
     let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
-    let range_serde = quote! { ::verin::__verin_if_range_serde! { #wire_impls #refined_serde } };
-    let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(range_serde));
+    let emit_range_serde =
+        emit.apply_serde(quote! { ::verin::__verin_if_range_serde! { #refined_serde } });
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #emit_range_serde });
     let schema_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_schemars(emit_int_or_decimal_json_schema(name, min, max)),
@@ -1354,7 +1359,9 @@ fn expand_http_url(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(emit_url_serde(name)));
+    let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
+    let url_serde = emit.apply_serde(emit_url_serde(name));
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #url_serde });
     let schema_impls =
         crate::wrap_with_attrs(&allow_dep, emit.apply_schemars(emit_http_url_json_schema(name)));
     quote! {
@@ -1538,10 +1545,9 @@ fn expand_uuid_version(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
-    let serde_impls = crate::wrap_with_attrs(
-        &allow_dep,
-        emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty)),
-    );
+    let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
+    let uuid_serde = emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty));
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #uuid_serde });
     let schema_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_schemars(emit_uuid_json_schema(name, version)),

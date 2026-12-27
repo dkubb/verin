@@ -83,6 +83,11 @@ Reach for the smallest tool that expresses your invariant:
     and it is dropped only when the other endpoint is a literal; for a named
     bound, write `..=CAP` rather than `0..=CAP`, and on 64-bit `usize` write
     `1..` rather than `1..=18446744073709551615` to omit the upper error.
+    Out-of-range `const_new::<N>()` (and duration `const_from_*::<N>()`) checks
+    are post-monomorphization errors reported by `cargo build` and `cargo test`
+    when the call is instantiated; `cargo check`, Clippy, rust-analyzer, and
+    unreachable dead private code do not evaluate them (unlike
+    `widens_to(Target)` soundness checks, which `cargo check` catches).
 1. **Closed finite sets:** `#[verin::closed_set]` + `TotalMap<K, V>` for
     total, panic-free lookup tables over every enum variant.
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
@@ -122,7 +127,16 @@ Reach for the smallest tool that expresses your invariant:
     fields — define a `#[verin::domain(...)]` type and use `Option<Domain>`),
     `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
-    models), fail-fast `try_new`, and bounded `try_new_all`. Per-type
+    models), fail-fast `try_new`, and bounded `try_new_all`. Field and
+    collection-element acceptance is feature-additive across Cargo feature sets:
+    raw foreign boundary carriers (`chrono::NaiveDate`, `rust_decimal::Decimal`,
+    `uuid::Uuid`, `url::Url`) require an inline `#[verin(...)]` constraint or a
+    `#[verin::domain(...)]` newtype (unless opting out with `no_proptest,
+    no_schemars`), borrowed references (`&T` and borrowed views) require an
+    owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
+    opting out with `no_proptest, no_serde`), `len_entries` map keys require
+    `Ord`, and `distinct` vector elements require `WireInjective` even without
+    `serde` (unless `no_serde` is set). Per-type
     `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
     controls isolate workspace feature unification across `domain`,
     `closed_set`, and `model`.
@@ -153,7 +167,11 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::check(Variant, "msg", exec = Self::check_fn, spec = Self::spec_fn)]`.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
-> borrowed byte length before copying into a `String`, while bounded collection
+> borrowed byte length before copying into a `String`; when a string domain
+> uses `normalize(...)`, deserialization enforces a deliberate pre-normalization
+> ingress cap of at most 64 bytes or characters of slack beyond the configured
+> length bound (blocking whitespace bombs), whereas in-memory `try_new` /
+> `try_from` has no pre-normalization slack cap. Bounded collection
 > and model deserializers materialize at most the permitted prefix (`<= MAX`
 > items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
 > field before the enclosing domain `try_new` or cross-field model check runs.

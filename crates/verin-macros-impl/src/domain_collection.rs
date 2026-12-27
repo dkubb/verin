@@ -10,8 +10,8 @@ use crate::schema_emit::{
     emit_vec_json_schema,
 };
 use crate::serde_emit::{
-    RefinedReader, emit_delegated_wire_injective, emit_refined_serde_with_generics,
-    emit_wire_key_preserving,
+    RefinedReader, emit_delegated_wire_injective, emit_distinct_wire_guard,
+    emit_refined_serde_with_generics, emit_wire_key_preserving,
 };
 use crate::verus_emit::{
     VecVerusKind, emit_map_verus, emit_vec_verus, error_clone, is_verus_builtin_type,
@@ -261,6 +261,7 @@ pub fn expand_collection_domain_with_emit(
             let struct_extra = if is_generic {
                 vec![
                     quote! { #key_ty: ::verin::Value },
+                    quote! { #key_ty: ::core::cmp::Ord },
                     quote! { #val_ty: ::verin::Value },
                     quote! { #inner_ty: ::verin::Value },
                 ]
@@ -268,7 +269,11 @@ pub fn expand_collection_domain_with_emit(
                 Vec::new()
             };
             let struct_where = crate::extend_where_clause(base_where, &struct_extra);
-            let wire_impls = emit_delegated_wire_injective(name, generics, &struct_extra);
+            let wire_impls = emit.apply_wire_injective(emit_delegated_wire_injective(
+                name,
+                generics,
+                &struct_extra,
+            ));
             let refined_serde = emit_refined_serde_with_generics(
                 name,
                 generics,
@@ -277,7 +282,8 @@ pub fn expand_collection_domain_with_emit(
                 &struct_extra,
                 None,
             );
-            let serde_impls = emit.apply_serde(quote! { #wire_impls #refined_serde });
+            let map_serde = emit.apply_serde(refined_serde);
+            let serde_impls = quote! { #wire_impls #map_serde };
             let schema_impls = emit.apply_schemars(emit_map_json_schema(
                 name,
                 generics,
@@ -391,9 +397,25 @@ pub fn expand_collection_domain_with_emit(
             let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
             let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
             let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
+            let field_check = if is_generic {
+                TokenStream::new()
+            } else {
+                let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
+                let check = emit.emit_field_check(args.no_proptest, false, &raw_ty);
+                crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
+            };
+            let value_impl_body = if is_generic {
+                quote! {
+                    const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
+                        <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS;
+                }
+            } else {
+                TokenStream::new()
+            };
             quote! {
                 #allow_dep
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
+                #field_check
 
                 /// Domain validation error returned when constructing this map.
                 #[::core::derive(::core::fmt::Debug, #derive_clone ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -417,7 +439,9 @@ pub fn expand_collection_domain_with_emit(
                     #self_alias_def
                     #error_def
 
-                    impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {}
+                    impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
+                        #value_impl_body
+                    }
 
                     impl #impl_generics ::core::convert::AsRef<#inner_ty> for #self_ref #ty_generics #struct_where {
                         #[inline]
@@ -840,9 +864,16 @@ fn expand_vec_domain(
     let emit_serde =
         !matches!(raw_distinct, Some(VecDistinct::By { wire_key_preserving: false, .. }));
     let require_elem_wire_injective =
-        (collapsed_distinct && matches!(raw_distinct, Some(VecDistinct::Ord))).then_some(elem_ty);
+        (is_generic && collapsed_distinct && matches!(raw_distinct, Some(VecDistinct::Ord)))
+            .then_some(elem_ty);
+    let distinct_wire_guard = if !is_generic && matches!(raw_distinct, Some(VecDistinct::Ord)) {
+        emit.apply_wire_injective(emit_distinct_wire_guard(name, &reserved))
+    } else {
+        TokenStream::new()
+    };
     let serde_impls = if emit_serde {
-        let wire_impls = emit_delegated_wire_injective(name, generics, &struct_extra);
+        let wire_impls =
+            emit.apply_wire_injective(emit_delegated_wire_injective(name, generics, &struct_extra));
         let refined_serde = emit_refined_serde_with_generics(
             name,
             generics,
@@ -851,7 +882,8 @@ fn expand_vec_domain(
             &struct_extra,
             require_elem_wire_injective,
         );
-        emit.apply_serde(quote! { #wire_impls #refined_serde })
+        let vec_serde = emit.apply_serde(refined_serde);
+        quote! { #distinct_wire_guard #wire_impls #vec_serde }
     } else {
         TokenStream::new()
     };
@@ -1018,7 +1050,22 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
-    let vec_gates = crate::wrap_with_attrs(&allow_dep, quote! { #(#gates)* });
+    let vec_field_check = if is_generic {
+        TokenStream::new()
+    } else {
+        let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
+        let check = emit.emit_field_check(no_proptest, false, &raw_ty);
+        crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
+    };
+    let vec_value_impl_body = if is_generic {
+        quote! {
+            const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
+                <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS;
+        }
+    } else {
+        TokenStream::new()
+    };
+    let vec_gates = crate::wrap_with_attrs(&allow_dep, quote! { #(#gates)* #vec_field_check });
     let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
     let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
     let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
@@ -1028,7 +1075,9 @@ fn expand_vec_domain(
             #self_alias_def
             #error_def
 
-            impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {}
+            impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
+                #vec_value_impl_body
+            }
 
             impl #impl_generics ::core::convert::AsRef<[#elem_ty]> for #self_ref #ty_generics #struct_where {
                 #[inline]
@@ -1387,6 +1436,25 @@ mod tests {
             assert!(len_distinct_ord.contains("Distinct"));
             assert!(len_distinct_ord.contains("pub fn first"));
             assert!(len_distinct_ord.contains("pub fn last"));
+            assert!(len_distinct_ord.contains("__verin_assert_wire_elem"));
+
+            let (_, no_serde_emit) =
+                crate::EmitControls::parse_attr_options(&quote::quote!(no_serde), "#[m]").unwrap();
+            let no_serde_distinct = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 5), distinct: Some(VecDistinct::Ord) },
+                    no_proptest: true,
+                },
+                &no_serde_emit,
+            )
+            .to_string();
+            assert!(!no_serde_distinct.contains("__verin_assert_wire_elem"));
+            assert!(!no_serde_distinct.contains("WireInjective"));
 
             for cap in [0_usize, 1_usize] {
                 let trivial_distinct = expand_collection_domain(
@@ -2135,6 +2203,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(gen_kv_map.contains("LenEntries"));
+                prop_assert!(gen_kv_map.contains("MapCarrier > :: Key : :: core :: cmp :: Ord"));
                 prop_assert!(!gen_kv_map.contains("__verin_if_not_verus"));
             }
         }

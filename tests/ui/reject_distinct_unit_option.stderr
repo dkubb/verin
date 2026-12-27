@@ -7,6 +7,22 @@ error[E0277]: the trait bound `(): NonNullWire` is not satisfied
   = help: the following other types implement trait `NonNullWire<Marker>`:
             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
   = note: required for `Option<()>` to implement `WireInjective`
+note: required by a bound in `__verin_assert_wire_elem`
+ --> tests/ui/reject_distinct_unit_option.rs:1:1
+  |
+1 | #[verin::domain(len(2..=2), distinct, no_proptest)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__verin_assert_wire_elem`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `(): NonNullWire` is not satisfied
+ --> tests/ui/reject_distinct_unit_option.rs:1:1
+  |
+1 | #[verin::domain(len(2..=2), distinct, no_proptest)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `()`
+  |
+  = help: the following other types implement trait `NonNullWire<Marker>`:
+            (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
+  = note: required for `Option<()>` to implement `WireInjective`
   = note: required for `Distinct` to implement `SerializeRule<Vec<Option<()>>>`
   = note: 1 redundant requirement hidden
   = note: required for `And<LenItems<2, 2>, Distinct>` to implement `SerializeRule<Vec<Option<()>>>`

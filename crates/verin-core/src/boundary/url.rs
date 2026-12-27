@@ -11,7 +11,9 @@ pub use url::Url;
 use crate::kernel::{Predicate, Refined, Value};
 use crate::primitive::bytes_eq;
 
-impl Value for Url {}
+impl Value for Url {
+    const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
+}
 
 /// Maximum allowed byte length for both raw input and canonical serialized
 /// HTTP/HTTPS URLs.

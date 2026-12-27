@@ -342,9 +342,9 @@ pub fn expand_duration_domain_with_emit(
     };
 
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
-    let wire_impls = emit_wire_injective(name);
-    let serde_impls = emit_refined_serde(name, &dur_ty, &pred_ty);
-    let serde_impls = emit.apply_serde(quote! { #wire_impls #serde_impls });
+    let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
+    let serde_impls = emit.apply_serde(emit_refined_serde(name, &dur_ty, &pred_ty));
+    let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = emit.apply_schemars(emit_duration_json_schema(name));
     let (arb_min, arb_max) = match constraint {
         DurationConstraint::InRange(range) => (range.min().as_nanos(), range.max().as_nanos()),
@@ -405,7 +405,10 @@ pub fn expand_duration_domain_with_emit(
 
                 /// Compile-time checked constructor from whole seconds.
                 ///
-                /// Invalid constants fail to compile with zero runtime overhead.
+                /// Out-of-range constants fail with a post-monomorphization error
+                /// during `cargo build` or `cargo test` when instantiated (with
+                /// zero runtime overhead); `cargo check`, Clippy, rust-analyzer,
+                /// and unreachable dead private code do not evaluate it.
                 #[inline]
                 #[must_use]
                 #vis const fn const_from_secs<const SECS: ::core::primitive::u64>() -> Self {
@@ -421,7 +424,10 @@ pub fn expand_duration_domain_with_emit(
 
                 /// Compile-time checked constructor from milliseconds.
                 ///
-                /// Invalid constants fail to compile with zero runtime overhead.
+                /// Out-of-range constants fail with a post-monomorphization error
+                /// during `cargo build` or `cargo test` when instantiated (with
+                /// zero runtime overhead); `cargo check`, Clippy, rust-analyzer,
+                /// and unreachable dead private code do not evaluate it.
                 #[inline]
                 #[must_use]
                 #vis const fn const_from_millis<const MS: ::core::primitive::u64>() -> Self {
@@ -437,7 +443,10 @@ pub fn expand_duration_domain_with_emit(
 
                 /// Compile-time checked constructor from nanoseconds.
                 ///
-                /// Invalid constants fail to compile with zero runtime overhead.
+                /// Out-of-range constants fail with a post-monomorphization error
+                /// during `cargo build` or `cargo test` when instantiated (with
+                /// zero runtime overhead); `cargo check`, Clippy, rust-analyzer,
+                /// and unreachable dead private code do not evaluate it.
                 #[inline]
                 #[must_use]
                 #vis const fn const_from_nanos<const NANOS: ::core::primitive::u64>() -> Self {
@@ -735,6 +744,7 @@ mod tests {
             assert!(in_range.contains("const_from_secs"));
             assert!(in_range.contains("const_from_millis"));
             assert!(in_range.contains("const_from_nanos"));
+            assert_eq!(in_range.matches("post-monomorphization error").count(), 3);
             assert!(!in_range.contains("const_new"));
 
             let at_least = expand_duration_domain(

@@ -12,7 +12,9 @@ use crate::primitive::numeric::{AtMost, RangeError};
 /// Verified decimal fractional scale in `0..=28`.
 pub(crate) type DecimalScale = Refined<u32, AtMost<28>>;
 
-impl Value for Decimal {}
+impl Value for Decimal {
+    const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
+}
 
 /// Maximum unsigned 96-bit mantissa supported by `rust_decimal::Decimal`.
 pub use crate::DECIMAL_MAX_MANTISSA;

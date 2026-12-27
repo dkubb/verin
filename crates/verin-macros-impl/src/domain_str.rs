@@ -12,7 +12,7 @@ use crate::bounds::{DistinctPair, OrderedRange, UsizeBound, UsizeRange};
 use crate::schema_emit::{
     emit_domain_json_schema, emit_str_arbitrary_from_pred, emit_str_discrete_json_schema,
 };
-use crate::serde_emit::emit_string_serde;
+use crate::serde_emit::{emit_string_serde, emit_wire_injective};
 use crate::verus_emit::emit_str_verus;
 
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
@@ -1545,8 +1545,10 @@ pub fn expand_string_domain_with_emit(
     };
     #[cfg(not(feature = "serde"))]
     let cap_expr = TokenStream::new();
+    let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls =
         emit.apply_serde(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
+    let serde_impls = quote! { #wire_impls #serde_impls };
     let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
         StrPredSpec::BytesEither(pair) => {
             let pair_lens = [pair.first(), pair.second()];
@@ -1889,7 +1891,10 @@ pub fn expand_string_domain_with_emit(
 
                 #ref_err_trait_impls
 
-                impl ::verin::Value for #ref_name<'_> {}
+                impl ::verin::Value for #ref_name<'_> {
+                    const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
+                        ::verin::__private::VALUE_FLAG_BORROWED;
+                }
 
                 impl ::core::convert::AsRef<::core::primitive::str> for #ref_name<'_> {
                     #[inline]

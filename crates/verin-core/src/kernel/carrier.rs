@@ -177,7 +177,10 @@ vstd::prelude::verus! {
     }
 }
 
-impl<T: Value, P> Value for Refined<T, P> {}
+impl<T: Value, P> Value for Refined<T, P> {
+    const __VERIN_BOUNDARY_FLAGS: u8 =
+        T::__VERIN_BOUNDARY_FLAGS & crate::kernel::VALUE_FLAG_BORROWED;
+}
 
 impl<T: Value, P> Refined<T, P> {
     /// Sole internal raw constructor, strictly confined to `crate::kernel`.
