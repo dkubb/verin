@@ -9556,6 +9556,19 @@ mod tests {
             assert!(!plain.contains("requires"), "{plain}");
             assert!(plain.contains("fn inner () { }"), "{plain}");
         }
+
+        #[test]
+        fn has_assignment_detects_assignment_with_joint_unary_prefix() {
+            use super::super::{expand, has_assignment};
+            let expr: Vec<proc_macro2::TokenTree> =
+                "x =-1".parse::<proc_macro2::TokenStream>().unwrap().into_iter().collect();
+            assert!(has_assignment(&expr));
+            let input: proc_macro2::TokenStream =
+                "fn f(mut x: i32) { let ghost g = 1 x =-1; }".parse().unwrap();
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("let ghost g"), "{plain}");
+        }
     }
 }
 
