@@ -9355,6 +9355,23 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(!plain.contains("assume_new"), "{plain}");
         }
+
+        #[test]
+        fn reject_unsupported_exec_ops_tracks_macro_operands_and_unstripped_tracked_lets() {
+            assert!(expand(&quote! { fn f() -> bool { foo!() matches &1 } }).is_err());
+            assert!(expand(&quote! { fn f() { foo! { 1 } matches 1; } }).is_ok());
+            assert!(
+                expand(&quote! { fn f(x: Option<u8>) { let b = x matches Some(_); } }).is_err()
+            );
+            assert!(
+                expand(&quote! {
+                    fn f(x: Option<u8>) {
+                        let tracked true = x matches Some(_) else { return; };
+                    }
+                })
+                .is_ok()
+            );
+        }
     }
 }
 
