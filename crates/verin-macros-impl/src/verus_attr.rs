@@ -1114,12 +1114,10 @@ fn brace_skeleton(tokens: &[TokenTree], start: usize, end: usize) -> TokenStream
     tokens[start..=end].iter().map(skeletonize_token).collect()
 }
 
-fn find_match_head(
-    tokens: &[TokenTree],
-    brace_idx: usize,
-    open_matches: &mut Vec<usize>,
-) -> Option<usize> {
-    let &oldest = open_matches.first()?;
+fn has_match_head(tokens: &[TokenTree], brace_idx: usize, open_matches: &mut Vec<usize>) -> bool {
+    let Some(&oldest) = open_matches.first() else {
+        return false;
+    };
     let mut floor = 0usize;
     let mut k = brace_idx;
     let mut angle_depth: usize = 0;
@@ -1159,10 +1157,10 @@ fn find_match_head(
         record_work(brace_idx - m + 1);
         if syn::parse2::<syn::ExprMatch>(brace_skeleton(tokens, m, brace_idx)).is_ok() {
             open_matches.truncate(pos);
-            return Some(m);
+            return true;
         }
     }
-    None
+    false
 }
 
 /// Whether a statement can start after `prev` in a block (brackets can end an attribute).
@@ -3169,7 +3167,7 @@ fn rebuild_stripped_group(
         let inner_ctx = if g.delimiter() == Delimiter::Brace {
             if in_pattern && !is_word(i.checked_sub(1).and_then(|k| tokens.get(k)), "const") {
                 BraceContext::Pattern
-            } else if find_match_head(tokens, i, open_matches).is_some() {
+            } else if has_match_head(tokens, i, open_matches) {
                 BraceContext::Match
             } else {
                 BraceContext::Block
