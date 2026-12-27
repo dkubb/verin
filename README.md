@@ -124,10 +124,21 @@ Reach for the smallest tool that expresses your invariant:
     `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
     controls isolate workspace feature unification across `domain`,
     `closed_set`, and `model`.
-1. **Quarantined boundary carriers:** `finite`, float/decimal ranges,
+1. **Quarantined boundary carriers:** `finite`, closed two-sided float
+    (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
+    `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),
     `max_scale = N`, `http_url`, RFC 9562 `uuid_v1`, `uuid_v3`, `uuid_v4`,
     `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`, `chrono` date ranges, `regex`,
-    `unicode` NFC.
+    `unicode` NFC. `Decimal` domain JSON Schemas emit
+    `{"type": ["string", "number"]}` with no numeric bounds because
+    `rust_decimal` accepts both string and number wire forms depending on
+    `serde` features and JSON numbers are IEEE-754 binary floats. Map key JSON
+    Schemas follow an exact-or-drop `propertyNames` contract: `propertyNames`
+    is emitted only when every constraint on the key schema translates
+    faithfully (string schemas, self-contained string unions, plain `bool`,
+    and integer schemas using `minimum`/`maximum`/`exclusiveMinimum`/
+    `exclusiveMaximum`/`const`/`enum`/exact `not` exclusions) and omitted
+    otherwise rather than emitting partial constraints.
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
     `struct`, `enum`, `const`, `type`, `ghost struct`, and loop specification
     clauses) with carried `#[verifier::type_invariant]` bounds and zero `vstd`

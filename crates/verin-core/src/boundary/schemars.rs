@@ -1597,8 +1597,12 @@ pub fn duration_domain_schemars() -> JsonSchemaVal {
 }
 
 /// Build a conservative JSON Schema for `rust_decimal::Decimal` domains
-/// admitting JSON strings and numbers while rejecting booleans, `null`,
-/// arrays, and objects.
+/// (`{"type": ["string", "number"]}`) with no numeric bounds, admitting JSON
+/// strings and numbers while rejecting booleans, `null`, arrays, and objects.
+///
+/// Numeric bounds are omitted because `rust_decimal` accepts both string and
+/// number wire representations depending on its `serde` features and JSON
+/// numbers are IEEE-754 binary floats.
 #[must_use]
 pub fn decimal_domain_schemars() -> JsonSchemaVal {
     let mut obj = Map::new();
@@ -1933,6 +1937,10 @@ fn model_map_schemars_for_impl(
 
 /// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
 /// directly from `generator`, avoiding temporary local bindings in macro output.
+///
+/// `propertyNames` follows an exact-or-drop contract: it is emitted only when
+/// every validation constraint on the key schema translates faithfully, and
+/// omitted otherwise so partial constraints are never emitted.
 #[must_use]
 pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
     min_entries: usize,
@@ -2024,6 +2032,12 @@ where
 /// Build a bounded JSON Schema object for a map carrier (`BTreeMap<K, V>`)
 /// carrying `minProperties`, `maxProperties`, `additionalProperties` for the
 /// value schema, and `propertyNames` derived from the recursion-safe key schema.
+///
+/// `propertyNames` follows an exact-or-drop contract: it is emitted only when
+/// every validation constraint on the key schema translates faithfully
+/// (string schemas, self-contained string unions, plain `bool`, and integer
+/// schemas with exact bounds, `const`/`enum`, or exact `not` exclusions), and
+/// omitted otherwise rather than emitting partial constraints.
 #[must_use]
 pub fn model_map_schemars(
     min_entries: usize,
