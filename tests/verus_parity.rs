@@ -2385,6 +2385,18 @@ enum DeadEnum { A, B }
 const DEAD_CONST: u64 = 3;
 type DeadAlias = u64;
 
+#[expect(dead_code)]
+fn expected_dead_fn() -> u64 { 1 }
+
+/// Documented host with both an unexpected dead method and an expected dead method.
+pub struct MethodHost;
+impl MethodHost {
+    fn dead_method(&self) -> u64 { 1 }
+
+    #[expect(dead_code)]
+    fn expected_dead_method(&self) -> u64 { 1 }
+}
+
 pub fn undoc_fn() -> u64 {
     let mut unused_var = (1u64);
     return 1;
@@ -2408,6 +2420,7 @@ pub type UndocAlias = u64;
         // Guard against both sides silently dropping diagnostics.
         for expected_dead in [
             "function `dead_fn` is never used",
+            "method `dead_method` is never used",
             "struct `DeadStruct` is never constructed",
             "struct `DeadTuple` is never constructed",
             "struct `DeadUnit` is never constructed",
@@ -2420,6 +2433,10 @@ pub type UndocAlias = u64;
                 "missing expected dead_code diagnostic `{expected_dead}` in {verin:#?}"
             );
         }
+        assert!(
+            !verin.iter().any(|d| d.code == "unfulfilled_lint_expectations"),
+            "unexpected unfulfilled lint expectation in {verin:#?}"
+        );
 
         // Verify missing_docs diagnostics exist and point at the items (line > 6),
         // never at the macro invocation line (line 5).
@@ -2439,6 +2456,112 @@ pub type UndocAlias = u64;
                 verin.iter().any(|d| d.code == expected_lint),
                 "missing expected body lint `{expected_lint}` in {verin:#?}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn expect_dead_code_builds_clean_under_deny_warnings() -> Result<(), String> {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let unique = format!(
+            "verin_expect_dead_code_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let root = std::env::temp_dir().join(unique);
+        let _guard = TempDirGuard(root.clone());
+
+        let verin_path = manifest_dir.to_string_lossy().replace('\\', "/");
+        write_file(
+            &root.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"verin_expect_verus\", \"verin_expect_plain\", \"native_expect_verus\"]\n",
+        )?;
+        std::fs::copy(manifest_dir.join("Cargo.lock"), root.join("Cargo.lock"))
+            .map_err(|e| format!("copy Cargo.lock: {e}"))?;
+
+        let body = r"
+#[expect(dead_code)]
+fn helper() -> u64 { 1 }
+
+/// Documented host struct so only its unused method triggers `dead_code`.
+pub struct Holder;
+impl Holder {
+    #[expect(dead_code)]
+    fn method(&self) -> u64 { 1 }
+}
+
+#[expect(dead_code)]
+struct UnusedStruct { a: u64 }
+
+#[expect(dead_code)]
+enum UnusedEnum { A }
+
+#[expect(dead_code)]
+const UNUSED_CONST: u64 = 1;
+";
+
+        for (pkg, dep_spec, preamble, macro_path) in [
+            (
+                "verin_expect_verus",
+                format!("verin = {{ path = \"{verin_path}\", features = [\"verus\"] }}"),
+                "#[allow(unused_imports)]\nuse ::verin::__private::vstd::prelude::*;\n",
+                "::verin::verus!",
+            ),
+            (
+                "verin_expect_plain",
+                format!("verin = {{ path = \"{verin_path}\", default-features = false }}"),
+                "",
+                "::verin::verus!",
+            ),
+            (
+                "native_expect_verus",
+                format!("verin = {{ path = \"{verin_path}\", features = [\"verus\"] }}"),
+                "#[allow(unused_imports)]\nuse ::verin::__private::vstd::prelude::*;\n",
+                "::verin::__private::verus!",
+            ),
+        ] {
+            write_file(
+                &root.join(pkg).join("Cargo.toml"),
+                &format!(
+                    "[package]\nname = \"{pkg}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                     [dependencies]\n{dep_spec}\n"
+                ),
+            )?;
+            let src = format!(
+                "//! Probe crate for `#[expect(dead_code)]` under `#![deny(warnings)]`.\n\
+                 #![deny(warnings)]\n\
+                 {preamble}{macro_path} {{\n{body}\n}}\n"
+            );
+            write_file(&root.join(pkg).join("src").join("lib.rs"), &src)?;
+        }
+
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| manifest_dir.join("target"), PathBuf::from)
+            .join("verus-parity-diag");
+
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo)
+            .args(["check", "--workspace", "--offline"])
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("CARGO_INCREMENTAL")
+            .env_remove("LLVM_PROFILE_FILE")
+            .env_remove("RUSTC_WRAPPER")
+            .output()
+            .map_err(|e| format!("spawn cargo check: {e}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(format!(
+                "expect(dead_code) probe failed under deny(warnings):\nstderr:\n{stderr}\nstdout:\n{stdout}"
+            ));
         }
         Ok(())
     }

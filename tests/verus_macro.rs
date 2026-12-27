@@ -2504,3 +2504,28 @@ fn lowers_spec_fn_types_without_verus_feature() {
     assert!(h.unit.is_none());
     assert!(h.named.is_none());
 }
+
+#[deny(unfulfilled_lint_expectations)]
+mod expect_dead_code_plain {
+    verin::verus! {
+        #[expect(dead_code)]
+        fn unused_free_fn() -> u64 {
+            1
+        }
+
+        pub struct Host(pub u64);
+
+        impl Host {
+            #[expect(dead_code)]
+            fn unused_method(&self) -> u64 {
+                self.0
+            }
+        }
+    }
+
+    #[test]
+    fn fulfills_expect_dead_code_on_free_fn_and_method() {
+        let host = Host(7);
+        assert_eq!(host.0, 7);
+    }
+}
