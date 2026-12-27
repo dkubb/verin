@@ -9504,6 +9504,13 @@ mod tests {
             let tokens: Vec<proc_macro2::TokenTree> = quote!(&#fwd).into_iter().collect();
             assert!(prefix_end(&tokens, 0, syn::Pat::parse_single).is_none());
         }
+
+        #[test]
+        fn prefix_end_rejects_zero_token_parse_progress() {
+            use super::super::prefix_end;
+            let tokens: Vec<proc_macro2::TokenTree> = quote!(x).into_iter().collect();
+            assert!(prefix_end(&tokens, 0, <syn::Generics as syn::parse::Parse>::parse).is_none());
+        }
     }
 }
 
