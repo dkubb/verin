@@ -190,8 +190,11 @@ pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
     let fork = content.fork();
-    if fork.parse::<ExprRange>().is_ok() && fork.is_empty() {
-        let (min, max) = parse_inclusive_bound_range(&content)?;
+    if let Ok(range) = fork.parse::<ExprRange>()
+        && fork.is_empty()
+    {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork);
+        let (min, max) = validate_inclusive_bound_range(&range, &content)?;
         return Ok(StrPredSpec::Chars(min, max));
     }
     let exact_expr: Expr = content.parse()?;
@@ -231,8 +234,11 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
         return Ok(StrPredSpec::BytesEither(pair));
     }
     let fork_range = content.fork();
-    if fork_range.parse::<ExprRange>().is_ok() && fork_range.is_empty() {
-        let (min, max) = parse_inclusive_bound_range(&content)?;
+    if let Ok(range) = fork_range.parse::<ExprRange>()
+        && fork_range.is_empty()
+    {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork_range);
+        let (min, max) = validate_inclusive_bound_range(&range, &content)?;
         return Ok(StrPredSpec::Bytes(min, max));
     }
     let exact_expr: Expr = content.parse()?;
@@ -246,8 +252,10 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     Ok(StrPredSpec::Bytes(exact.clone(), exact))
 }
 
-fn parse_inclusive_bound_range(content: ParseStream<'_>) -> syn::Result<(UsizeBound, UsizeBound)> {
-    let range: ExprRange = content.parse()?;
+fn validate_inclusive_bound_range(
+    range: &ExprRange,
+    content: ParseStream<'_>,
+) -> syn::Result<(UsizeBound, UsizeBound)> {
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside length range"));
     }
@@ -263,8 +271,10 @@ fn parse_inclusive_bound_range(content: ParseStream<'_>) -> syn::Result<(UsizeBo
     }
 }
 
-fn parse_inclusive_range(content: ParseStream<'_>) -> syn::Result<(usize, usize)> {
-    let range: ExprRange = content.parse()?;
+fn validate_inclusive_range(
+    range: &ExprRange,
+    content: ParseStream<'_>,
+) -> syn::Result<(usize, usize)> {
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside length range"));
     }
@@ -283,7 +293,18 @@ pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<OrderedRange<usi
     let content;
     parenthesized!(content in input);
     let span = content.span();
-    let (min, max) = parse_inclusive_range(&content)?;
+    let fork = content.fork();
+    let (min, max) = if let Ok(range) = fork.parse::<ExprRange>() {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork);
+        validate_inclusive_range(&range, &content)?
+    } else {
+        let exact_expr: Expr = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected extra tokens inside length constraint"));
+        }
+        let exact = parse_usize_expr(&exact_expr)?;
+        (exact, exact)
+    };
     OrderedRange::try_new(min, max)
         .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
 }
@@ -292,7 +313,18 @@ pub(crate) fn parse_usize_bound_range(input: ParseStream<'_>) -> syn::Result<Usi
     let content;
     parenthesized!(content in input);
     let span = content.span();
-    let (min, max) = parse_inclusive_bound_range(&content)?;
+    let fork = content.fork();
+    let (min, max) = if let Ok(range) = fork.parse::<ExprRange>() {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork);
+        validate_inclusive_bound_range(&range, &content)?
+    } else {
+        let exact_expr: Expr = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected extra tokens inside length constraint"));
+        }
+        let exact = parse_usize_bound_expr(&exact_expr, "length bound")?;
+        (exact.clone(), exact)
+    };
     UsizeRange::try_new(min, max)
         .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
 }
@@ -2624,9 +2656,22 @@ mod tests {
                 parse_usize_range.parse2(quote!((1..=64))).unwrap(),
                 OrderedRange::try_new(1, 64).unwrap()
             );
+            assert_eq!(
+                parse_usize_range.parse2(quote!((3))).unwrap(),
+                OrderedRange::try_new(3, 3).unwrap()
+            );
+            let exact_lit = super::super::parse_usize_bound_range.parse2(quote!((3))).unwrap();
+            assert!(matches!(exact_lit.min(), crate::bounds::UsizeBound::Lit(3)));
+            assert!(matches!(exact_lit.max(), crate::bounds::UsizeBound::Lit(3)));
+            let exact_const =
+                super::super::parse_usize_bound_range.parse2(quote!((EXACT))).unwrap();
+            assert!(matches!(exact_const.min(), crate::bounds::UsizeBound::Const(_)));
+            assert!(matches!(exact_const.max(), crate::bounds::UsizeBound::Const(_)));
 
             for bad in [
                 quote!(1..=10),
+                quote!(()),
+                quote!((3 extra)),
                 quote!((10..=1)),
                 quote!((1..10)),
                 quote!((..)),
@@ -2641,6 +2686,9 @@ mod tests {
             }
 
             for bad in [
+                quote!(()),
+                quote!((3 extra)),
+                quote!(("bad")),
                 quote!((10..=1)),
                 quote!((1..=10 extra)),
                 quote!((<u8 as Trait>::MAX..=10)),

@@ -54,6 +54,68 @@ fn vec_and_map_domain_types() {
 }
 
 #[test]
+fn exact_length_shorthand_for_collections_and_models() {
+    const EXACT_THREE: usize = 3;
+
+    #[verin::domain(len(3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Triple(Vec<u8>);
+
+    #[verin::domain(len(EXACT_THREE), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueTriple(Vec<u8>);
+
+    #[verin::domain(len_entries(2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PairMap(BTreeMap<u8, u8>);
+
+    #[verin::model]
+    #[derive(Debug, PartialEq, Eq)]
+    struct ExactFields {
+        #[verin(len(3))]
+        items: Vec<u8>,
+        #[verin(len_entries(2))]
+        pairs: BTreeMap<u8, u8>,
+        #[verin(chars(3))]
+        code: String,
+        #[verin(bytes(2))]
+        tag: String,
+    }
+
+    assert_eq!(Triple::try_new(vec![1, 2]), Err(TripleError::Len { actual: 2 }));
+    assert_eq!(Triple::try_new(vec![1, 2, 3, 4]), Err(TripleError::Len { actual: 4 }));
+    assert_eq!(Triple::try_new(vec![1, 2, 3]).unwrap().as_inner(), &[1, 2, 3]);
+
+    assert_eq!(UniqueTriple::try_new(vec![1, 2]), Err(UniqueTripleError::Len { actual: 2 }));
+    assert_eq!(
+        UniqueTriple::try_new(vec![1, 2, 1]),
+        Err(UniqueTripleError::Duplicate { index: 2 })
+    );
+    assert_eq!(UniqueTriple::try_new(vec![1, 2, 3]).unwrap().as_inner(), &[1, 2, 3]);
+
+    let one = BTreeMap::from([(1, 10)]);
+    let two = BTreeMap::from([(1, 10), (2, 20)]);
+    let three = BTreeMap::from([(1, 10), (2, 20), (3, 30)]);
+    assert_eq!(PairMap::try_new(one.clone()), Err(PairMapError::Len { actual: 1 }));
+    assert_eq!(PairMap::try_new(three), Err(PairMapError::Len { actual: 3 }));
+    assert_eq!(PairMap::try_new(two.clone()).unwrap().len(), 2);
+
+    let ok =
+        ExactFields::try_new(vec![1, 2, 3], two.clone(), String::from("abc"), String::from("xy"))
+            .unwrap();
+    assert_eq!(ok.items(), &[1, 2, 3]);
+    assert_eq!(ok.pairs(), &two);
+    assert_eq!(ok.code(), "abc");
+    assert_eq!(ok.tag(), "xy");
+    assert!(
+        ExactFields::try_new(vec![1, 2], two, String::from("abc"), String::from("xy")).is_err()
+    );
+    assert!(
+        ExactFields::try_new(vec![1, 2, 3], one, String::from("abc"), String::from("xy")).is_err()
+    );
+}
+
+#[test]
 fn model_try_new_try_new_all_and_cap_truncation() {
     let w = BoundedWindow::try_new(5, 10, vec![1]).unwrap();
     assert_eq!(*w.start(), 5);
