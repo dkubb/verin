@@ -1051,4 +1051,29 @@ mod text_as_bytes {
             assert_eq!(error, "invalid value: byte array, expected a bounded UTF-8 string");
         }
     }
+
+    #[test]
+    fn total_map_rejects_oversized_key_and_excess_entries_at_ingress() {
+        #[verin::closed_set(no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Mode {
+            #[verin(wire = "fast")]
+            Fast,
+            #[verin(wire = "safe")]
+            Safe,
+        }
+
+        let ok = read_row::<verin::TotalMap<Mode, u8>>(&[("safe", 2), ("fast", 1)]).unwrap();
+        assert_eq!(ok[Mode::Fast], 1);
+        assert_eq!(ok[Mode::Safe], 2);
+
+        let long_key = "x".repeat(65);
+        let long_err = read_row::<verin::TotalMap<Mode, u8>>(&[(&long_key, 1)]).unwrap_err();
+        assert_eq!(long_err, "string byte length exceeds ingress cap");
+
+        let excess_err =
+            read_row::<verin::TotalMap<Mode, u8>>(&[("fast", 1), ("safe", 2), ("fast", 3)])
+                .unwrap_err();
+        assert_eq!(excess_err, "map entry count exceeds ingress cap");
+    }
 }

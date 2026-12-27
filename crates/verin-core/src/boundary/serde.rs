@@ -34,11 +34,14 @@ use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::boundary::labeled_de::deserialize_with_label;
 use crate::composition::{And, Or};
 use crate::kernel::{Normalize, Predicate, Refined, Value};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use crate::primitive::total_map::VerusClosedSet;
 use crate::primitive::{
-    AtLeast, AtMost, CharPredicate, Distinct, DistinctBy, DistinctChecker, DurationAtLeast,
-    DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed,
-    IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries, LenItems,
-    MapCarrier, NonEmpty, NormalRelativePath, Numeric, SeqCarrier, StrCarrier, StrRule, Within,
+    AtLeast, AtMost, CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker,
+    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase,
+    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries,
+    LenItems, MapCarrier, NonEmpty, NormalRelativePath, Numeric, SeqCarrier, StrCarrier, StrRule,
+    TotalMap, Within,
 };
 
 #[cfg(feature = "chrono-serde")]
@@ -1954,6 +1957,16 @@ impl<T: WireInjective> NonNullWire for BTreeSet<T> {}
 impl<K: WireInjective, V: WireInjective> WireInjective for BTreeMap<K, V> {}
 impl<K: WireInjective, V: WireInjective> NonNullWire for BTreeMap<K, V> {}
 
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: WireInjective> WireInjective for TotalMap<K, V> {}
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: WireInjective> NonNullWire for TotalMap<K, V> {}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<K: ClosedSet + VerusClosedSet, V: WireInjective> WireInjective for TotalMap<K, V> {}
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<K: ClosedSet + VerusClosedSet, V: WireInjective> NonNullWire for TotalMap<K, V> {}
+
 macro_rules! impl_non_null_wire_tuples {
     ($(($($t:ident),+)),* $(,)?) => {
         $(
@@ -2499,6 +2512,235 @@ impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet
         }
 
         deserializer.deserialize_seq(SetVisitor(label, PhantomData))
+    }
+}
+
+struct ClosedSetKeySeed<'a, K> {
+    max_bytes: usize,
+    label: FieldLabel<'a>,
+    _key: PhantomData<fn() -> K>,
+}
+
+impl<'a, K> ClosedSetKeySeed<'a, K> {
+    const fn new(max_bytes: usize, label: FieldLabel<'a>) -> Self {
+        Self { max_bytes, label, _key: PhantomData }
+    }
+}
+
+impl<'de, K: ClosedSet> DeserializeSeed<'de> for ClosedSetKeySeed<'_, K> {
+    type Value = K;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_capped_string_with_label(
+            deserializer,
+            StrCap::Bytes(self.max_bytes),
+            self.label,
+        )?;
+        K::parse(&raw).map_err(|err| self.label.format_err(err))
+    }
+}
+
+fn max_closed_set_key_bytes<K: ClosedSet>() -> usize {
+    K::members().iter().map(|m| m.as_str().len()).fold(64, usize::max)
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: Serialize> Serialize for TotalMap<K, V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(Some(K::COUNT))?;
+        for &member in K::members() {
+            map.serialize_entry(member.as_str(), self.get(member))?;
+        }
+        map.end()
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+fn deserialize_total_map_with_seed<'de, K, VS, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    val_seed: VS,
+) -> Result<TotalMap<K, VS::Value>, D::Error>
+where
+    K: ClosedSet,
+    VS: Copy + DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    struct TotalMapVisitor<'a, K, VS> {
+        label: FieldLabel<'a>,
+        val_seed: VS,
+        _key: PhantomData<fn() -> K>,
+    }
+
+    impl<'de, K: ClosedSet, VS: Copy + DeserializeSeed<'de>> Visitor<'de>
+        for TotalMapVisitor<'_, K, VS>
+    {
+        type Value = TotalMap<K, VS::Value>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a map containing every closed-set key exactly once")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let max_key_bytes = max_closed_set_key_bytes::<K>();
+            let mut slots: Vec<Option<VS::Value>> = (0..K::COUNT).map(|_| None).collect();
+            let mut filled = 0usize;
+            while filled < K::COUNT {
+                match map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))? {
+                    Some(key) => {
+                        let idx = key.index();
+                        if slots[idx].is_some() {
+                            return Err(self.label.duplicate_field(key.as_str()));
+                        }
+                        let value = map.next_value_seed(self.val_seed)?;
+                        slots[idx] = Some(value);
+                        filled += 1;
+                    }
+                    None => break,
+                }
+            }
+            if filled == K::COUNT {
+                map.next_key_seed(PastCap {
+                    label: self.label,
+                    error: "map entry count exceeds ingress cap",
+                })?;
+            }
+            let mut values = Vec::with_capacity(K::COUNT);
+            for (&member, slot) in K::members().iter().zip(slots) {
+                match slot {
+                    Some(value) => values.push(value),
+                    None => return Err(self.label.missing_field(member.as_str())),
+                }
+            }
+            Ok(TotalMap::from_ordered_values(values))
+        }
+    }
+
+    deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData })
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, V: DeserializeLabeled<'de>> DeserializeLabeled<'de> for TotalMap<K, V> {
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        deserialize_total_map_with_seed(deserializer, label, LabeledItemSeed::<V>::new(label))
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, V: Deserialize<'de>> Deserialize<'de> for TotalMap<K, V> {
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_total_map_with_seed(
+            deserializer,
+            FieldLabel::None,
+            LabeledItemSeed::<V, Plain>::new(FieldLabel::None),
+        )
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<K: ClosedSet + VerusClosedSet, V: Serialize> Serialize for TotalMap<K, V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(Some(K::COUNT))?;
+        for &member in K::members() {
+            map.serialize_entry(member.as_str(), self.get(member))?;
+        }
+        map.end()
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+fn deserialize_total_map_with_seed<'de, K, VS, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    val_seed: VS,
+) -> Result<TotalMap<K, VS::Value>, D::Error>
+where
+    K: ClosedSet + VerusClosedSet,
+    VS: Copy + DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    struct TotalMapVisitor<'a, K, VS> {
+        label: FieldLabel<'a>,
+        val_seed: VS,
+        _key: PhantomData<fn() -> K>,
+    }
+
+    impl<'de, K: ClosedSet + VerusClosedSet, VS: Copy + DeserializeSeed<'de>> Visitor<'de>
+        for TotalMapVisitor<'_, K, VS>
+    {
+        type Value = TotalMap<K, VS::Value>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a map containing every closed-set key exactly once")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let max_key_bytes = max_closed_set_key_bytes::<K>();
+            let mut seen = alloc::vec![false; K::COUNT];
+            let mut pairs = Vec::with_capacity(K::COUNT);
+            while pairs.len() < K::COUNT {
+                match map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))? {
+                    Some(key) => {
+                        let idx = key.index();
+                        if seen[idx] {
+                            return Err(self.label.duplicate_field(key.as_str()));
+                        }
+                        let value = map.next_value_seed(self.val_seed)?;
+                        seen[idx] = true;
+                        pairs.push((key, value));
+                    }
+                    None => break,
+                }
+            }
+            if pairs.len() == K::COUNT {
+                map.next_key_seed(PastCap {
+                    label: self.label,
+                    error: "map entry count exceeds ingress cap",
+                })?;
+            }
+            for &member in K::members() {
+                if !seen[member.index()] {
+                    return Err(self.label.missing_field(member.as_str()));
+                }
+            }
+            TotalMap::verus_try_from_pairs(pairs).map_err(|err| self.label.format_err(err))
+        }
+    }
+
+    deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData })
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<'de, K: ClosedSet + VerusClosedSet, V: DeserializeLabeled<'de>> DeserializeLabeled<'de>
+    for TotalMap<K, V>
+{
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        deserialize_total_map_with_seed(deserializer, label, LabeledItemSeed::<V>::new(label))
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<'de, K: ClosedSet + VerusClosedSet, V: Deserialize<'de>> Deserialize<'de> for TotalMap<K, V> {
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_total_map_with_seed(
+            deserializer,
+            FieldLabel::None,
+            LabeledItemSeed::<V, Plain>::new(FieldLabel::None),
+        )
     }
 }
 
@@ -10666,6 +10908,137 @@ mod proptests {
                         Ok(())
                     })
                     .unwrap();
+            }
+        }
+    }
+
+    mod total_map {
+        use alloc::format;
+        use alloc::string::{String, ToString};
+
+        use proptest::prelude::*;
+
+        use super::super::{DeserializeLabeled, FieldLabel, NonNullWire, WireInjective};
+        use crate::kernel::{Refined, Value};
+        use crate::primitive::{AtLeast, ClosedSet, TotalMap};
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Tier {
+            Economy,
+            Business,
+        }
+
+        impl Value for Tier {}
+
+        impl ClosedSet for Tier {
+            const COUNT: usize = 2;
+
+            fn index(self) -> usize {
+                match self {
+                    Self::Economy => 0,
+                    Self::Business => 1,
+                }
+            }
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    Self::Economy => "economy",
+                    Self::Business => "business",
+                }
+            }
+
+            fn members() -> &'static [Self] {
+                &[Self::Economy, Self::Business]
+            }
+        }
+
+        #[test]
+        fn serializes_deserializes_and_enforces_strict_total_map_contract() {
+            fn assert_wire<T: WireInjective + NonNullWire>() {}
+            assert_wire::<TotalMap<Tier, u32>>();
+
+            let map = TotalMap::try_new([(Tier::Business, 400_u32), (Tier::Economy, 100)]).unwrap();
+            let json = serde_json::to_string(&map).unwrap();
+            assert_eq!(json, r#"{"economy":100,"business":400}"#);
+            let round: TotalMap<Tier, u32> = serde_json::from_str(&json).unwrap();
+            assert_eq!(round, map);
+
+            // Reverse key order also decodes cleanly.
+            let rev: TotalMap<Tier, u32> =
+                serde_json::from_str(r#"{"business":400,"economy":100}"#).unwrap();
+            assert_eq!(rev, map);
+
+            // Non-map wire type triggers `expecting`.
+            let non_map = serde_json::from_str::<TotalMap<Tier, u32>>("42").unwrap_err();
+            assert!(
+                non_map.to_string().contains("a map containing every closed-set key exactly once")
+            );
+
+            // Missing, duplicate, excess, unknown, oversized key, and bad value errors.
+            let missing =
+                serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"economy":1}"#).unwrap_err();
+            assert!(missing.to_string().contains("missing field `business`"));
+
+            let dup = serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"economy":1,"economy":2}"#)
+                .unwrap_err();
+            assert!(dup.to_string().contains("duplicate field `economy`"));
+
+            let excess = serde_json::from_str::<TotalMap<Tier, u32>>(
+                r#"{"economy":1,"business":2,"extra":3}"#,
+            )
+            .unwrap_err();
+            assert!(excess.to_string().contains("map entry count exceeds ingress cap"));
+
+            let unknown =
+                serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"first":1,"business":2}"#)
+                    .unwrap_err();
+            assert!(unknown.to_string().contains("unrecognized closed-set wire value"));
+
+            let long_key = format!(r#"{{"{}":1}}"#, "k".repeat(80));
+            let oversized = serde_json::from_str::<TotalMap<Tier, u32>>(&long_key).unwrap_err();
+            assert!(oversized.to_string().contains("string byte length exceeds ingress cap"));
+
+            let bad_val =
+                serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"economy":"bad","business":2}"#)
+                    .unwrap_err();
+            assert!(bad_val.to_string().contains("invalid type"));
+
+            // Labeled deserialization preserves FieldLabel across domain value and map errors.
+            let mut de = serde_json::Deserializer::from_str(r#"{"economy":0,"business":5}"#);
+            let err = TotalMap::<Tier, Refined<u32, AtLeast<1>>>::deserialize_labeled(
+                &mut de,
+                FieldLabel::Single("fares"),
+            )
+            .unwrap_err();
+            assert!(err.to_string().starts_with("field `fares`: "));
+
+            let mut de_ok = serde_json::Deserializer::from_str(r#"{"economy":1,"business":5}"#);
+            let ok = TotalMap::<Tier, Refined<u32, AtLeast<1>>>::deserialize_labeled(
+                &mut de_ok,
+                FieldLabel::Single("fares"),
+            )
+            .unwrap();
+            assert_eq!(*ok[Tier::Economy].as_inner(), 1);
+            assert_eq!(*ok[Tier::Business].as_inner(), 5);
+        }
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_total_map_for_arbitrary_values(e in any::<u32>(), b in any::<u32>()) {
+                let map = TotalMap::try_new([(Tier::Economy, e), (Tier::Business, b)]).unwrap();
+                let json = serde_json::to_string(&map).unwrap();
+                let decoded: TotalMap<Tier, u32> = serde_json::from_str(&json).unwrap();
+                prop_assert_eq!(&decoded, &map);
+
+                let swapped: String = format!(r#"{{"business":{b},"economy":{e}}}"#);
+                let decoded_swapped: TotalMap<Tier, u32> = serde_json::from_str(&swapped).unwrap();
+                prop_assert_eq!(&decoded_swapped, &map);
             }
         }
     }
