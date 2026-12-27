@@ -20,9 +20,10 @@
 //! to `core::matches!(...)`, `&&`, and `||`.
 //!
 //! Under `cargo verus verify` (`#[cfg(verus_keep_ghost)]`), forwards the token
-//! stream to `::verin::__private::verus! { ... }`, attaching targeted
-//! `#[allow(missing_docs)]` when `enum` items are present so Verus-synthesized
-//! `is_*`/`arrow_*` helpers stay clean under `#![deny(missing_docs)]`.
+//! stream to `::verin::__private::verus! { ... }`, attaching `#[doc(hidden)]`
+//! to top-level `pub enum` items on the Verus branch so Verus-synthesized
+//! `is_*`/`arrow_*` helpers stay clean under `#![deny(missing_docs)]` and
+//! `#![forbid(missing_docs)]` while plain builds still check and document them.
 
 use proc_macro2::{Delimiter, Group, Punct, Spacing, Span, TokenStream, TokenTree};
 use quote::quote;
@@ -30,6 +31,7 @@ use syn::Token;
 use syn::ext::IdentExt;
 use syn::parse::ParseStream;
 use syn::parse::discouraged::Speculative;
+use syn::spanned::Spanned;
 
 fn is_verus_clause(ident: &str) -> bool {
     matches!(
@@ -3228,7 +3230,8 @@ fn parse_plain_named_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
         let ty: syn::Type = parse_with_stripped_type_braces(content, true)?;
         let plain_ty = sanitize_plain_type(&ty);
         let comma = content.parse::<Token![,]>().ok();
-        fields.push(quote!(#(#field_attrs)* #field_vis #name #colon #plain_ty,));
+        let comma_tok = comma.map_or_else(|| quote::quote_spanned!(ty.span() => ,), |c| quote!(#c));
+        fields.push(quote!(#(#field_attrs)* #field_vis #name #colon #plain_ty #comma_tok));
         if comma.is_none() {
             break;
         }
@@ -3248,7 +3251,8 @@ fn parse_plain_tuple_fields(content: ParseStream<'_>) -> syn::Result<TokenStream
         let ty: syn::Type = parse_with_stripped_type_braces(content, true)?;
         let plain_ty = sanitize_plain_type(&ty);
         let comma = content.parse::<Token![,]>().ok();
-        fields.push(quote!(#(#field_attrs)* #field_vis #plain_ty,));
+        let comma_tok = comma.map_or_else(|| quote::quote_spanned!(ty.span() => ,), |c| quote!(#c));
+        fields.push(quote!(#(#field_attrs)* #field_vis #plain_ty #comma_tok));
         if comma.is_none() {
             break;
         }
@@ -3277,6 +3281,12 @@ fn consume_ghost_type_item(input: ParseStream<'_>) -> syn::Result<()> {
     Ok(())
 }
 
+fn spanned_group(delim: Delimiter, stream: TokenStream, span: Span) -> Group {
+    let mut group = Group::new(delim, stream);
+    group.set_span(span);
+    group
+}
+
 fn parse_plain_struct(
     attrs: &[syn::Attribute],
     vis: &syn::Visibility,
@@ -3288,27 +3298,30 @@ fn parse_plain_struct(
     let plain_generics = sanitize_plain_generics(&generics);
     if input.peek(syn::token::Paren) {
         let content;
-        let _paren = syn::parenthesized!(content in input);
-        let fields = parse_plain_tuple_fields(&content)?;
+        let paren = syn::parenthesized!(content in input);
+        let fields = spanned_group(
+            Delimiter::Parenthesis,
+            parse_plain_tuple_fields(&content)?,
+            paren.span.join(),
+        );
         generics.where_clause = parse_with_stripped_type_braces(input, true)?;
         let semi: Token![;] = input.parse()?;
         let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
         return Ok(quote! {
             #(#attrs)*
-            #vis #struct_tok #ident #plain_generics (#fields) #where_clause #semi
+            #vis #struct_tok #ident #plain_generics #fields #where_clause #semi
         });
     }
     generics.where_clause = parse_with_stripped_type_braces(input, true)?;
     let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
     if input.peek(syn::token::Brace) {
         let content;
-        let _brace = syn::braced!(content in input);
-        let fields = parse_plain_named_fields(&content)?;
+        let brace = syn::braced!(content in input);
+        let fields =
+            spanned_group(Delimiter::Brace, parse_plain_named_fields(&content)?, brace.span.join());
         return Ok(quote! {
             #(#attrs)*
-            #vis #struct_tok #ident #plain_generics #where_clause {
-                #fields
-            }
+            #vis #struct_tok #ident #plain_generics #where_clause #fields
         });
     }
     let semi: Token![;] = input.parse()?;
@@ -3328,21 +3341,29 @@ fn parse_plain_enum(
     let mut generics: syn::Generics = parse_with_stripped_type_braces(input, true)?;
     generics.where_clause = parse_with_stripped_type_braces(input, true)?;
     let content;
-    let _brace = syn::braced!(content in input);
+    let brace = syn::braced!(content in input);
     let mut variants = Vec::new();
     while !content.is_empty() {
         let var_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_outer)?);
         let var_ident: syn::Ident = content.parse()?;
         let fields_tokens = if content.peek(syn::token::Brace) {
             let fields_content;
-            let _fb = syn::braced!(fields_content in content);
-            let inner = parse_plain_named_fields(&fields_content)?;
-            quote!({ #inner })
+            let fb = syn::braced!(fields_content in content);
+            let inner = spanned_group(
+                Delimiter::Brace,
+                parse_plain_named_fields(&fields_content)?,
+                fb.span.join(),
+            );
+            quote!(#inner)
         } else if content.peek(syn::token::Paren) {
             let fields_content;
-            let _fp = syn::parenthesized!(fields_content in content);
-            let inner = parse_plain_tuple_fields(&fields_content)?;
-            quote!((#inner))
+            let fp = syn::parenthesized!(fields_content in content);
+            let inner = spanned_group(
+                Delimiter::Parenthesis,
+                parse_plain_tuple_fields(&fields_content)?,
+                fp.span.join(),
+            );
+            quote!(#inner)
         } else {
             TokenStream::new()
         };
@@ -3354,7 +3375,9 @@ fn parse_plain_enum(
             TokenStream::new()
         };
         let comma = content.parse::<Token![,]>().ok();
-        variants.push(quote!(#(#var_attrs)* #var_ident #fields_tokens #disc,));
+        let comma_tok =
+            comma.map_or_else(|| quote::quote_spanned!(var_ident.span() => ,), |c| quote!(#c));
+        variants.push(quote!(#(#var_attrs)* #var_ident #fields_tokens #disc #comma_tok));
         if comma.is_none() {
             break;
         }
@@ -3364,11 +3387,10 @@ fn parse_plain_enum(
     }
     let plain_generics = sanitize_plain_generics(&generics);
     let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
+    let body = spanned_group(Delimiter::Brace, quote!(#(#variants)*), brace.span.join());
     Ok(quote! {
         #(#attrs)*
-        #vis #enum_tok #ident #plain_generics #where_clause {
-            #(#variants)*
-        }
+        #vis #enum_tok #ident #plain_generics #where_clause #body
     })
 }
 
@@ -3503,9 +3525,12 @@ fn parse_plain_const(
         let body = consume_clauses_and_body(input, false)?;
         let plain_body = strip_proof_blocks(body.stream(), BraceContext::Block);
         reject_unsupported_exec_ops(plain_body.clone())?;
+        let body_span = body.span();
+        let rebuilt_body = spanned_group(Delimiter::Brace, plain_body, body_span);
+        let tail = quote::quote_spanned!(body_span => = #rebuilt_body ;);
         return Ok(quote! {
             #(#attrs)*
-            #vis #(#rust_quals)* #const_tok #name_tok #colon #plain_ty = { #plain_body };
+            #vis #(#rust_quals)* #const_tok #name_tok #colon #plain_ty #tail
         });
     }
     let eq: Token![=] = input.parse()?;
@@ -3540,7 +3565,7 @@ fn try_parse_plain_impl_only_item(
     let type_fork = input.fork();
     let vis_opt = type_fork.parse::<syn::Visibility>().ok();
     let def_opt = type_fork.parse::<Token![default]>().ok();
-    if type_fork.parse::<Token![type]>().is_ok() {
+    if let Ok(type_tok) = type_fork.parse::<Token![type]>() {
         let modern_fork = input.fork();
         let modern_err = match parse_with_stripped_type_braces::<syn::ImplItemType>(
             &modern_fork,
@@ -3579,7 +3604,7 @@ fn try_parse_plain_impl_only_item(
             let plain_ty = sanitize_plain_type(&ty);
             Ok(quote! {
                 #(#attrs)*
-                #vis_opt #def_opt type #ident #plain_generics #plain_where_before #eq #plain_ty #semi
+                #vis_opt #def_opt #type_tok #ident #plain_generics #plain_where_before #eq #plain_ty #semi
             })
         })();
         if let Ok(tokens) = legacy {
@@ -3628,7 +3653,7 @@ fn parse_impl_item(
     let plain_self_ty = sanitize_plain_type(&self_ty);
     generics.where_clause = parse_with_stripped_type_braces(input, true)?;
     let content;
-    let _brace = syn::braced!(content in input);
+    let brace = syn::braced!(content in input);
     let inner_attrs = filter_plain_attrs(&content.call(syn::Attribute::parse_inner)?);
     let inner = parse_items_in_ctx(&content, ItemContext::ImplBlock)?;
     let inner_items = inner.plain;
@@ -3642,12 +3667,14 @@ fn parse_impl_item(
     }
     let plain_generics = sanitize_plain_generics(&generics);
     let where_clause = sanitize_plain_where_clause(generics.where_clause.as_ref());
+    let body = spanned_group(
+        Delimiter::Brace,
+        quote!(#(#inner_attrs)* #(#inner_items)*),
+        brace.span.join(),
+    );
     Ok(quote! {
         #(#attrs)*
-        #(#impl_quals)* #impl_tok #plain_generics #trait_part #plain_self_ty #where_clause {
-            #(#inner_attrs)*
-            #(#inner_items)*
-        }
+        #(#impl_quals)* #impl_tok #plain_generics #trait_part #plain_self_ty #where_clause #body
     })
 }
 
@@ -3699,16 +3726,14 @@ fn parse_verus_fn_body(
     let body = consume_clauses_and_body(input, nested)?;
 
     let plain_params = strip_proof_blocks(params_group.stream(), BraceContext::Type);
-    let mut rebuilt_params = Group::new(Delimiter::Parenthesis, plain_params);
-    rebuilt_params.set_span(params_group.span());
+    let rebuilt_params = spanned_group(Delimiter::Parenthesis, plain_params, params_group.span());
     let plain_generics = sanitize_plain_generics(&generics);
     let plain_body = strip_proof_blocks(body.stream(), BraceContext::Block);
     reject_unsupported_exec_ops(plain_body.clone())?;
+    let rebuilt_body = spanned_group(Delimiter::Brace, plain_body, body.span());
     Ok(quote! {
         #(#attrs)*
-        #vis #(#rust_quals)* #fn_tok #fn_ident #plain_generics #rebuilt_params #ret_tokens #where_tokens {
-            #plain_body
-        }
+        #vis #(#rust_quals)* #fn_tok #fn_ident #plain_generics #rebuilt_params #ret_tokens #where_tokens #rebuilt_body
     })
 }
 

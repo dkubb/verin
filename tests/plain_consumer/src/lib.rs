@@ -232,6 +232,10 @@ verin::verus! {
 
         /// Exec predicate enforcing `begin < end`.
         #[inline]
+        #[expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "model check hooks receive field references"
+        )]
         const fn check_nonempty(begin: &usize, end: &usize) -> (out: bool)
             ensures
                 out == Self::spec_nonempty(*begin, *end),
@@ -257,7 +261,7 @@ verin::verus! {
     /// Executes cleanly under plain Cargo with ZERO Verus dependency.
     #[inline]
     #[must_use]
-    pub fn bucket_lookup(totals: &[u64; 4], idx: BucketIdx) -> (out: u64)
+    pub const fn bucket_lookup(totals: &[u64; 4], idx: BucketIdx) -> (out: u64)
         ensures
             out == totals[idx@],
     {

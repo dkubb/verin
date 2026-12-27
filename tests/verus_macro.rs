@@ -341,6 +341,7 @@ fn verus_macro_preserves_macro_defs_rust_types_where_bounds_and_proof_exprs() {
         forward_block!({ r#proof {} });
 
         verin::verus! {
+            #[allow(clippy::needless_pass_by_value)]
             pub fn exercise(unit: proof) -> u8 {
                 let _: [proof; 1] = [r#proof {}];
                 drop(r#proof {});
@@ -560,6 +561,7 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
                 proof {};
                 9
             }
+            #[allow(clippy::unused_unit)]
             pub fn explicit_unit_ret() -> () {
                 proof {}
             }
@@ -663,6 +665,7 @@ fn verus_macro_preserves_empty_proof_operands_and_strips_standalone_unit_proofs(
                         break;
                     }
                 }
+                #[allow(clippy::needless_pass_by_value)]
                 pub fn guarded_match_pat(p: proof, c: bool) -> u8 {
                     match p {
                         proof {} if c => 1,
@@ -1575,6 +1578,7 @@ mod verus_s16_b2_loops_and_erasure {
             };
         }
 
+        #[allow(clippy::needless_pass_by_value)]
         pub fn guarded_match_generic_and_macro(p1: proof, p2: proof, c: bool) -> (u8, u8) {
             let a = match Result::<proof, ()>::Ok(p1) {
                 Ok(proof {}) if c => 1,
@@ -1747,6 +1751,7 @@ mod verus_s16_d1_loops_and_erasure {
         }
 
         // L65 & L33: bounded iterators with clause-named compound endpoints and adjacent blocks.
+        #[allow(clippy::needless_pass_by_value)]
         pub fn bounded_clause_endpoints(invariant: Bounds, decreases: [usize; 1], ensures: usize) -> [usize; 3] {
             let mut a = 0usize;
             for i in 0usize..invariant.upper {
@@ -1836,6 +1841,7 @@ mod verus_s16_d1_loops_and_erasure {
         }
 
         // L59: bare operand named matches/is/forall/exists/choose followed by `if`.
+        #[allow(clippy::fn_params_excessive_bools, clippy::many_single_char_names)]
         pub fn bare_keyword_operands(
             matches: bool,
             is: bool,
@@ -1891,6 +1897,7 @@ mod verus_s16_d1_loops_and_erasure {
         }
 
         // L61: guarded `proof {}` pattern after compound scrutinees.
+        #[allow(clippy::many_single_char_names)]
         pub fn guarded_compound_scrutinees(p1: proof, p2: proof, p3: proof, p4: proof, c: bool) -> [u8; 4] {
             let a = match if c { p1 } else { p1 } {
                 proof {} if c => 1,
@@ -2398,7 +2405,7 @@ mod empty_proof_positions {
     }
 
     verin::verus! {
-        #[allow(unused_parens)]
+        #[allow(unused_parens, clippy::unused_unit)]
         fn grouped() -> () { ({ proof {} }) }
 
         #[allow(clippy::let_unit_value)]

@@ -2520,6 +2520,7 @@ pub mod s14_scope {
 
             /// Proves `SpecGetterPermutationA` and `SpecGetterPermutationB` allocate
             /// identical spec getter names for each field regardless of field order.
+            #[allow(dead_code)]
             pub(crate) fn prove_permutation_invariant_getters(
                 a: SpecGetterPermutationA,
                 b: SpecGetterPermutationB,
@@ -3278,6 +3279,7 @@ pub mod s14_scope {
                 verin::verus! {
                     /// Proves private closed-set inherent `spec_wire_bytes` matches `verus_as_bytes`
                     /// and `verus_parse_bytes` inside its defining module.
+                    #[allow(dead_code)]
                     pub(crate) fn prove_priv_wire_eq(raw: &[u8]) -> (out: Option<&'static [u8]>)
                         ensures
                             out matches Some(bs) ==> bs@ =~= raw@,
@@ -3634,6 +3636,7 @@ pub mod s14_scope {
                 pub struct Receipt<T>(pub T);
 
                 impl Receipt<RefBatchVec<NoCloneTag>> {
+                    #[allow(dead_code)]
                     fn owned(self) -> (yes: bool)
                         ensures
                             yes,
@@ -3661,6 +3664,7 @@ pub mod s14_scope {
                 }
 
                 impl Receipt<RefBatchMap<NoCloneTag>> {
+                    #[allow(dead_code)]
                     fn owned(self) -> (yes: bool)
                         ensures
                             yes,
@@ -3693,6 +3697,7 @@ pub mod s14_scope {
                 }
 
                 impl Receipt<FakeCloneIsDebug> {
+                    #[allow(dead_code)]
                     fn owned(self) -> (yes: bool)
                         ensures
                             yes,

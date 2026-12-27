@@ -1834,7 +1834,7 @@ mod plain_rust_names_in_verus {
     }
 
     #[derive(Clone, Copy)]
-    enum Kind {
+    pub enum Kind {
         Ghost(u8),
         Tracked(u8),
         Other,
@@ -2152,6 +2152,7 @@ mod spec_fn_type_aliases_and_exec_types {
 
         pub struct Wrapper<T>(pub Ghost<T>);
         impl Wrapper<spec_fn(int) -> int> {
+            #[allow(clippy::unused_self)]
             pub fn tag(&self) -> u8 { 1 }
         }
 
@@ -2205,5 +2206,240 @@ mod spec_fn_type_aliases_and_exec_types {
     #[test]
     fn lowers_spec_fn_types_in_aliases_and_exec_items() {
         assert_eq!(run(), 7u8);
+    }
+}
+
+mod diagnostic_parity {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct DiagEntry {
+        level: String,
+        code: String,
+        line_start: u64,
+        col_start: u64,
+        line_end: u64,
+        col_end: u64,
+        message: String,
+    }
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+
+    fn write_file(path: &Path, content: &str) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
+        }
+        std::fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
+    }
+
+    fn collect_diagnostics(body: &str) -> Result<(Vec<DiagEntry>, Vec<DiagEntry>), String> {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let unique = format!(
+            "verin_diag_parity_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let root = std::env::temp_dir().join(unique);
+        let _guard = TempDirGuard(root.clone());
+
+        let verin_path = manifest_dir.to_string_lossy().replace('\\', "/");
+        write_file(
+            &root.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"verin_probe\", \"native_probe\"]\n",
+        )?;
+        std::fs::copy(manifest_dir.join("Cargo.lock"), root.join("Cargo.lock"))
+            .map_err(|e| format!("copy Cargo.lock: {e}"))?;
+
+        for (pkg, macro_path) in
+            [("verin_probe", "::verin::verus!"), ("native_probe", "::verin::__private::verus!")]
+        {
+            write_file(
+                &root.join(pkg).join("Cargo.toml"),
+                &format!(
+                    "[package]\nname = \"{pkg}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                     [dependencies]\nverin = {{ path = \"{verin_path}\", features = [\"verus\"] }}\n"
+                ),
+            )?;
+            // Place the macro invocation on the exact same line in both crates
+            // so every item span line/column compares 1-to-1.
+            let src = format!(
+                "//! Diagnostic parity probe crate.\n\
+                 #![warn(missing_docs, dead_code, unused_variables, unused_mut, unused_parens, unreachable_code)]\n\
+                 #[allow(unused_imports)]\n\
+                 use ::verin::__private::vstd::prelude::*;\n\
+                 {macro_path} {{\n{body}\n}}\n"
+            );
+            write_file(&root.join(pkg).join("src").join("lib.rs"), &src)?;
+        }
+
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| manifest_dir.join("target"), PathBuf::from)
+            .join("verus-parity-diag");
+
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo)
+            .args(["check", "--workspace", "--message-format=json", "--offline"])
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("CARGO_INCREMENTAL")
+            .env_remove("LLVM_PROFILE_FILE")
+            .env_remove("RUSTC_WRAPPER")
+            .output()
+            .map_err(|e| format!("spawn cargo check: {e}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(format!("probe cargo check failed:\nstderr:\n{stderr}\nstdout:\n{stdout}"));
+        }
+
+        Ok(parse_probe_diagnostics(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    fn parse_probe_diagnostics(stdout: &str) -> (Vec<DiagEntry>, Vec<DiagEntry>) {
+        let mut by_pkg: BTreeMap<String, Vec<DiagEntry>> = BTreeMap::new();
+        for line in stdout.lines() {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if val.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-message") {
+                continue;
+            }
+            let Some(pkg) = val
+                .pointer("/target/name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| *name == "verin_probe" || *name == "native_probe")
+            else {
+                continue;
+            };
+            let Some(msg) = val.get("message") else {
+                continue;
+            };
+            let Some(code) = msg.pointer("/code/code").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let level =
+                msg.get("level").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+            let message = msg
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let primary =
+                msg.get("spans").and_then(serde_json::Value::as_array).and_then(|spans| {
+                    spans
+                        .iter()
+                        .find(|s| {
+                            s.get("is_primary").and_then(serde_json::Value::as_bool) == Some(true)
+                        })
+                        .or_else(|| spans.first())
+                });
+            let (line_start, col_start, line_end, col_end) = primary.map_or((0, 0, 0, 0), |s| {
+                (
+                    s.get("line_start").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    s.get("column_start").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    s.get("line_end").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    s.get("column_end").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                )
+            });
+            by_pkg.entry(pkg.to_owned()).or_default().push(DiagEntry {
+                level,
+                code: code.to_owned(),
+                line_start,
+                col_start,
+                line_end,
+                col_end,
+                message,
+            });
+        }
+
+        let mut verin = by_pkg.remove("verin_probe").unwrap_or_default();
+        let mut native = by_pkg.remove("native_probe").unwrap_or_default();
+        verin.sort();
+        native.sort();
+        (verin, native)
+    }
+
+    #[test]
+    fn item_and_body_warnings_match_native_verus() -> Result<(), String> {
+        let body = r"
+fn dead_fn() -> u64 { 1 }
+struct DeadStruct { a: u64 }
+struct DeadTuple(u64);
+struct DeadUnit;
+enum DeadEnum { A, B }
+const DEAD_CONST: u64 = 3;
+type DeadAlias = u64;
+
+pub fn undoc_fn() -> u64 {
+    let mut unused_var = (1u64);
+    return 1;
+    let _after = 2u64;
+}
+pub struct UndocStruct {
+    pub a: u64,
+}
+pub struct UndocTuple(pub u64);
+pub enum UndocEnum {
+    Unit,
+    Tuple(u64),
+    Braced { x: u64 },
+}
+pub const UNDOC_CONST: u64 = 7;
+pub type UndocAlias = u64;
+";
+        let (verin, native) = collect_diagnostics(body)?;
+        assert_eq!(verin, native, "diagnostics diverged between verin::verus! and native verus!");
+
+        // Guard against both sides silently dropping diagnostics.
+        for expected_dead in [
+            "function `dead_fn` is never used",
+            "struct `DeadStruct` is never constructed",
+            "struct `DeadTuple` is never constructed",
+            "struct `DeadUnit` is never constructed",
+            "enum `DeadEnum` is never used",
+            "constant `DEAD_CONST` is never used",
+            "type alias `DeadAlias` is never used",
+        ] {
+            assert!(
+                verin.iter().any(|d| d.code == "dead_code" && d.message == expected_dead),
+                "missing expected dead_code diagnostic `{expected_dead}` in {verin:#?}"
+            );
+        }
+
+        // Verify missing_docs diagnostics exist and point at the items (line > 6),
+        // never at the macro invocation line (line 5).
+        let missing_docs: Vec<&DiagEntry> =
+            verin.iter().filter(|d| d.code == "missing_docs").collect();
+        assert!(
+            missing_docs.len() >= 10,
+            "expected missing_docs for all undocumented public items/fields/variants, got {missing_docs:#?}"
+        );
+        for d in &missing_docs {
+            assert!(d.line_start > 6, "missing_docs pointed at macro call instead of item: {d:?}");
+        }
+
+        for expected_lint in ["unused_variables", "unused_mut", "unused_parens", "unreachable_code"]
+        {
+            assert!(
+                verin.iter().any(|d| d.code == expected_lint),
+                "missing expected body lint `{expected_lint}` in {verin:#?}"
+            );
+        }
+        Ok(())
     }
 }
