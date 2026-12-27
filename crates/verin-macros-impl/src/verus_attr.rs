@@ -9511,6 +9511,24 @@ mod tests {
             let tokens: Vec<proc_macro2::TokenTree> = quote!(x).into_iter().collect();
             assert!(prefix_end(&tokens, 0, <syn::Generics as syn::parse::Parse>::parse).is_none());
         }
+
+        #[test]
+        fn operand_prefix_advances_past_bracketed_proof_fn_and_trailing_comma_quantifier() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn inner()
+                        requires
+                            true && proof_fn[Send] |x: int| x == x,
+                            forall|x: int,| x == x,
+                    {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn inner () { }"), "{plain}");
+        }
     }
 }
 
