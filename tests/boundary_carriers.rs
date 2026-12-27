@@ -162,10 +162,57 @@ fn decimal_domain_macros() {
     assert_eq!(Rate::try_new(Decimal::new(1234, 4)), Err(RateError::ScaleExceedsMax { actual: 4 }));
 }
 
+#[test]
+fn float_alias_domain_macros() {
+    type Real = f64;
+    type Real32 = f32;
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Fraction(Real);
+
+    #[verin::domain(-1.5..=2.5)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Fraction32(Real32);
+
+    assert_eq!(*Fraction::try_new(1.0).unwrap().as_inner(), 1.0);
+    assert_eq!("0.5".parse::<Fraction>().unwrap().into_inner(), 0.5);
+    assert_eq!(Fraction::try_new(f64::NAN), Err(FractionError::IsNan));
+    assert_eq!(Fraction::try_new(-0.1), Err(FractionError::BelowMin { value: -0.1 }));
+    assert_eq!(*Fraction32::try_new(-1.5).unwrap().as_inner(), -1.5);
+    assert_eq!(Fraction32::try_new(3.0), Err(Fraction32Error::AboveMax { value: 3.0 }));
+
+    #[cfg(feature = "schemars")]
+    {
+        let schema = schemars::schema_for!(Fraction);
+        assert_eq!(schema.as_value()["type"], "number");
+        assert_eq!(schema.as_value()["minimum"], 0.0);
+        assert_eq!(schema.as_value()["maximum"], 1.0);
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        for _ in 0..16 {
+            let f = any::<Fraction>().new_tree(&mut runner).unwrap().current();
+            assert!(*f.as_inner() >= 0.0 && *f.as_inner() <= 1.0);
+        }
+    }
+
+    #[cfg(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal"))))]
+    {
+        let f: Fraction = serde_json::from_str("0.75").unwrap();
+        assert_eq!(f.into_inner(), 0.75);
+        assert!(serde_json::from_str::<Fraction>("1.5").is_err());
+    }
+}
+
 #[cfg(feature = "decimal")]
 #[test]
 fn decimal_ranges_with_integer_endpoints() {
     use rust_decimal::Decimal;
+    type Money = rust_decimal::Decimal;
 
     #[verin::domain(1..=100)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +221,10 @@ fn decimal_ranges_with_integer_endpoints() {
     #[verin::domain(-5..=-1)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Debt(rust_decimal::Decimal);
+
+    #[verin::domain(0.0..=100.0)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MoneyAlias(Money);
 
     for (mantissa, scale) in [(1, 0), (150, 2), (100, 0)] {
         let raw = Decimal::new(mantissa, scale);
@@ -205,6 +256,26 @@ fn decimal_ranges_with_integer_endpoints() {
         let amt: Amount = serde_json::from_str("\"42.25\"").unwrap();
         assert_eq!(amt.into_inner(), Decimal::new(4225, 2));
         assert!(serde_json::from_str::<Amount>("\"0.50\"").is_err());
+    }
+
+    assert_eq!(
+        *MoneyAlias::try_new(Decimal::new(5050, 2)).unwrap().as_inner(),
+        Decimal::new(5050, 2)
+    );
+    assert!(MoneyAlias::try_new(Decimal::new(-1, 2)).is_err());
+    #[cfg(feature = "schemars")]
+    {
+        let schema = schemars::schema_for!(MoneyAlias);
+        assert_eq!(schema.as_value()["type"], serde_json::json!(["string", "number"]));
+    }
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        for _ in 0..16 {
+            let m = any::<MoneyAlias>().new_tree(&mut runner).unwrap().current();
+            assert!(*m.as_inner() >= Decimal::ZERO && *m.as_inner() <= Decimal::from(100));
+        }
     }
 
     for (mantissa, scale) in [(-5, 0), (-15, 1), (-1, 0)] {

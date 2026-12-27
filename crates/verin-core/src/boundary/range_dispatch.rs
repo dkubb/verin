@@ -13,6 +13,7 @@ use rust_decimal::Decimal;
 use crate::algebra::PredicateSchema;
 #[cfg(feature = "decimal")]
 use crate::boundary::decimal::{DecimalInRange, DecimalRangeGate};
+use crate::boundary::float::{FloatCarrier, FloatCarrierRangeGate, FloatInRange};
 #[cfg(feature = "proptest")]
 use crate::kernel::DomainType;
 use crate::kernel::sealed::Sealed;
@@ -147,5 +148,179 @@ impl Sealed for Decimal {}
 impl<const MIN: i128, const MAX: i128> IntOrDecimalRange<MIN, MAX> for Decimal {
     type Predicate = DecimalInRange<MIN, 0, MAX, 0>;
     type Gate = DecimalRangeGate<MIN, 0, MAX, 0>;
+    type Kind = DecimalRangeKind;
+}
+
+/// Marker selecting binary-float (`f32`/`f64`) range dispatch.
+pub struct FloatRangeKind;
+
+#[cfg(feature = "proptest")]
+#[doc(hidden)]
+pub trait FloatDispatchCarrier:
+    FloatCarrier + crate::boundary::testing::FloatSample + core::fmt::Debug
+{
+}
+
+#[cfg(not(feature = "proptest"))]
+#[doc(hidden)]
+pub trait FloatDispatchCarrier: FloatCarrier + core::fmt::Debug {}
+
+impl FloatDispatchCarrier for f32 {}
+impl FloatDispatchCarrier for f64 {}
+
+/// Dispatches schema and strategy construction by resolved carrier for closed
+/// decimal-point ranges (`MIN..=MAX`) on opaque type aliases (`type Real = f64;`
+/// or `type Money = Decimal;`).
+pub trait FloatOrDecimalRangeKind<
+    T,
+    const MIN_M: i128,
+    const MIN_S: u32,
+    const MAX_M: i128,
+    const MAX_S: u32,
+    const MIN_N: i64,
+    const MIN_D: u64,
+    const MAX_N: i64,
+    const MAX_D: u64,
+>: Sealed
+{
+    /// Build the JSON Schema for a domain whose raw carrier is `T`.
+    #[cfg(feature = "schemars")]
+    fn json_schema(schema: &crate::Schema) -> schemars::Schema;
+
+    /// Build a constructive `proptest` strategy for a domain whose raw carrier is `T`.
+    #[cfg(feature = "proptest")]
+    fn strategy<D>() -> proptest::strategy::BoxedStrategy<D>
+    where
+        D: DomainType<Raw = T> + core::fmt::Debug + 'static;
+}
+
+impl Sealed for FloatRangeKind {}
+
+impl<
+    T,
+    const MIN_M: i128,
+    const MIN_S: u32,
+    const MAX_M: i128,
+    const MAX_S: u32,
+    const MIN_N: i64,
+    const MIN_D: u64,
+    const MAX_N: i64,
+    const MAX_D: u64,
+> FloatOrDecimalRangeKind<T, MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D>
+    for FloatRangeKind
+where
+    T: FloatDispatchCarrier,
+{
+    #[cfg(feature = "schemars")]
+    #[inline]
+    fn json_schema(schema: &crate::Schema) -> schemars::Schema {
+        crate::boundary::schemars::float_domain_schemars::<T>(schema)
+    }
+
+    #[cfg(feature = "proptest")]
+    #[inline]
+    fn strategy<D>() -> proptest::strategy::BoxedStrategy<D>
+    where
+        D: DomainType<Raw = T> + core::fmt::Debug + 'static,
+    {
+        crate::boundary::testing::float_range_strategy::<D>(MIN_N, MIN_D, MAX_N, MAX_D)
+    }
+}
+
+#[cfg(feature = "decimal")]
+impl<
+    const MIN_M: i128,
+    const MIN_S: u32,
+    const MAX_M: i128,
+    const MAX_S: u32,
+    const MIN_N: i64,
+    const MIN_D: u64,
+    const MAX_N: i64,
+    const MAX_D: u64,
+> FloatOrDecimalRangeKind<Decimal, MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D>
+    for DecimalRangeKind
+{
+    #[cfg(feature = "schemars")]
+    #[inline]
+    fn json_schema(_schema: &crate::Schema) -> schemars::Schema {
+        crate::boundary::schemars::decimal_domain_schemars()
+    }
+
+    #[cfg(feature = "proptest")]
+    #[inline]
+    fn strategy<D>() -> proptest::strategy::BoxedStrategy<D>
+    where
+        D: DomainType<Raw = Decimal> + core::fmt::Debug + 'static,
+    {
+        crate::boundary::testing::decimal_domain_strategy::<D>(
+            MIN_M,
+            MIN_S,
+            MAX_M,
+            MAX_S,
+            crate::DECIMAL_MAX_SCALE,
+        )
+    }
+}
+
+/// Carrier-based dispatch for closed decimal-point ranges (`MIN..=MAX`) when
+/// the field type spelling is an alias that may resolve to `f32`, `f64`, or
+/// `rust_decimal::Decimal`.
+pub trait FloatOrDecimalRange<
+    const MIN_M: i128,
+    const MIN_S: u32,
+    const MAX_M: i128,
+    const MAX_S: u32,
+    const MIN_N: i64,
+    const MIN_D: u64,
+    const MAX_N: i64,
+    const MAX_D: u64,
+>: Sized + Sealed
+{
+    /// Resolved range predicate (`FloatInRange` or `DecimalInRange`).
+    type Predicate: Predicate<Self> + PredicateSchema<Self>;
+    /// Compile-time range validity gate.
+    type Gate: Gate;
+    /// Carrier-specific schema and generator dispatcher.
+    type Kind: FloatOrDecimalRangeKind<Self, MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D>;
+}
+
+macro_rules! impl_float_or_decimal_range_for_floats {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl<
+                const MIN_M: i128,
+                const MIN_S: u32,
+                const MAX_M: i128,
+                const MAX_S: u32,
+                const MIN_N: i64,
+                const MIN_D: u64,
+                const MAX_N: i64,
+                const MAX_D: u64,
+            > FloatOrDecimalRange<MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D> for $ty
+            {
+                type Predicate = FloatInRange<MIN_N, MIN_D, MAX_N, MAX_D>;
+                type Gate = FloatCarrierRangeGate<$ty, MIN_N, MIN_D, MAX_N, MAX_D>;
+                type Kind = FloatRangeKind;
+            }
+        )+
+    };
+}
+
+impl_float_or_decimal_range_for_floats!(f32, f64);
+
+#[cfg(feature = "decimal")]
+impl<
+    const MIN_M: i128,
+    const MIN_S: u32,
+    const MAX_M: i128,
+    const MAX_S: u32,
+    const MIN_N: i64,
+    const MIN_D: u64,
+    const MAX_N: i64,
+    const MAX_D: u64,
+> FloatOrDecimalRange<MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D> for Decimal
+{
+    type Predicate = DecimalInRange<MIN_M, MIN_S, MAX_M, MAX_S>;
+    type Gate = DecimalRangeGate<MIN_M, MIN_S, MAX_M, MAX_S>;
     type Kind = DecimalRangeKind;
 }

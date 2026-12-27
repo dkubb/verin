@@ -348,8 +348,8 @@ pub mod __private {
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleGate};
     pub use verin_core::{
-        FloatCarrierRangeGate, FloatRangeGate, IntOrDecimalRange, IntOrDecimalRangeKind,
-        MapCarrier, SeqCarrier,
+        FloatCarrierRangeGate, FloatOrDecimalRange, FloatOrDecimalRangeKind, FloatRangeGate,
+        IntOrDecimalRange, IntOrDecimalRangeKind, MapCarrier, SeqCarrier,
     };
     #[cfg(feature = "proptest")]
     pub use verin_core::{
