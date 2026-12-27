@@ -1352,15 +1352,21 @@ mod tests {
         struct ProbeDe {
             human: bool,
             fail: ProbeFail,
+            u8_tag: u8,
         }
 
         impl ProbeDe {
-            const OK: Self = Self { human: true, fail: ProbeFail::None };
+            const OK: Self = Self { human: true, fail: ProbeFail::None, u8_tag: 1 };
+
+            const fn with_u8(u8_tag: u8) -> Self {
+                Self { u8_tag, ..Self::OK }
+            }
         }
 
         struct ProbeSeq {
             has_next: bool,
             fail: bool,
+            tag: u8,
         }
 
         impl<'de> SeqAccess<'de> for ProbeSeq {
@@ -1375,7 +1381,7 @@ mod tests {
                 }
                 if self.has_next {
                     self.has_next = false;
-                    seed.deserialize(ProbeDe::OK).map(Some)
+                    seed.deserialize(ProbeDe::with_u8(self.tag)).map(Some)
                 } else {
                     Ok(None)
                 }
@@ -1390,6 +1396,7 @@ mod tests {
             state: u8,
             fail: bool,
             fail_value: bool,
+            tag: u8,
         }
 
         impl<'de> MapAccess<'de> for ProbeMap {
@@ -1404,7 +1411,7 @@ mod tests {
                 }
                 if self.state == 0 {
                     self.state = 1;
-                    seed.deserialize(ProbeDe::OK).map(Some)
+                    seed.deserialize(ProbeDe::with_u8(self.tag)).map(Some)
                 } else {
                     Ok(None)
                 }
@@ -1431,7 +1438,7 @@ mod tests {
                 if self.state == 0 {
                     self.state = 1;
                     Ok(Some((
-                        kseed.deserialize(ProbeDe::OK).unwrap(),
+                        kseed.deserialize(ProbeDe::with_u8(self.tag)).unwrap(),
                         vseed.deserialize(ProbeDe::OK).unwrap(),
                     )))
                 } else {
@@ -1486,24 +1493,26 @@ mod tests {
 
             fn tuple_variant<V: Visitor<'de>>(
                 self,
-                _len: usize,
+                len: usize,
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
+                assert_eq!(len, 1);
                 if self.0 {
                     return Err(TestErr(String::from("var-fail")));
                 }
-                visitor.visit_seq(ProbeSeq { has_next: true, fail: false })
+                visitor.visit_seq(ProbeSeq { has_next: true, fail: false, tag: 2 })
             }
 
             fn struct_variant<V: Visitor<'de>>(
                 self,
-                _fields: &'static [&'static str],
+                fields: &'static [&'static str],
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
+                assert_eq!(fields, &["a"]);
                 if self.0 {
                     return Err(TestErr(String::from("var-fail")));
                 }
-                visitor.visit_map(ProbeMap { state: 0, fail: false, fail_value: false })
+                visitor.visit_map(ProbeMap { state: 0, fail: false, fail_value: false, tag: 2 })
             }
         }
 
@@ -1545,7 +1554,7 @@ mod tests {
             }
 
             fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-                visitor.visit_u8(1)
+                visitor.visit_u8(self.u8_tag)
             }
 
             fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -1623,39 +1632,55 @@ mod tests {
 
             fn deserialize_unit_struct<V: Visitor<'de>>(
                 self,
-                _name: &'static str,
+                name: &'static str,
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
+                assert_eq!(name, "U");
                 visitor.visit_unit()
             }
 
             fn deserialize_newtype_struct<V: Visitor<'de>>(
                 self,
-                _name: &'static str,
+                name: &'static str,
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
+                assert_eq!(name, "N");
                 visitor.visit_newtype_struct(self)
             }
 
             fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-                visitor.visit_seq(ProbeSeq { has_next: true, fail: self.fail == ProbeFail::Seq })
+                visitor.visit_seq(ProbeSeq {
+                    has_next: true,
+                    fail: self.fail == ProbeFail::Seq,
+                    tag: 1,
+                })
             }
 
             fn deserialize_tuple<V: Visitor<'de>>(
                 self,
-                _len: usize,
+                len: usize,
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
-                visitor.visit_seq(ProbeSeq { has_next: true, fail: self.fail == ProbeFail::Seq })
+                assert_eq!(len, 1);
+                visitor.visit_seq(ProbeSeq {
+                    has_next: true,
+                    fail: self.fail == ProbeFail::Seq,
+                    tag: 2,
+                })
             }
 
             fn deserialize_tuple_struct<V: Visitor<'de>>(
                 self,
-                _name: &'static str,
-                _len: usize,
+                name: &'static str,
+                len: usize,
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
-                visitor.visit_seq(ProbeSeq { has_next: true, fail: self.fail == ProbeFail::Seq })
+                assert_eq!((name, len), ("T", 1));
+                visitor.visit_seq(ProbeSeq {
+                    has_next: true,
+                    fail: self.fail == ProbeFail::Seq,
+                    tag: 3,
+                })
             }
 
             fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -1663,28 +1688,32 @@ mod tests {
                     state: 0,
                     fail: self.fail == ProbeFail::Map,
                     fail_value: self.fail == ProbeFail::Value,
+                    tag: 1,
                 })
             }
 
             fn deserialize_struct<V: Visitor<'de>>(
                 self,
-                _name: &'static str,
-                _fields: &'static [&'static str],
+                name: &'static str,
+                fields: &'static [&'static str],
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
+                assert_eq!((name, fields), ("S", &["a"][..]));
                 visitor.visit_map(ProbeMap {
                     state: 0,
                     fail: self.fail == ProbeFail::Map,
                     fail_value: self.fail == ProbeFail::Value,
+                    tag: 2,
                 })
             }
 
             fn deserialize_enum<V: Visitor<'de>>(
                 self,
-                _name: &'static str,
-                _variants: &'static [&'static str],
+                name: &'static str,
+                variants: &'static [&'static str],
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
+                assert_eq!((name, variants), ("E", &["A"][..]));
                 visitor.visit_enum(ProbeEnum {
                     fail: self.fail == ProbeFail::Enum,
                     fail_variant: self.fail == ProbeFail::Variant,
@@ -1828,28 +1857,36 @@ mod tests {
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 assert_eq!(seq.size_hint(), Some(1));
-                assert_eq!(seq.next_element_seed(PhantomData::<u8>)?, Some(1));
+                let tag = seq.next_element_seed(PhantomData::<u8>)?.unwrap();
                 assert_eq!(seq.next_element_seed(PhantomData::<u8>).unwrap(), None);
-                Ok("seq")
+                Ok(match tag {
+                    1 => "seq",
+                    2 => "tuple",
+                    _ => "tuple_struct",
+                })
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 assert_eq!(map.size_hint(), Some(1));
-                if self.map_mode == 0 {
-                    assert_eq!(map.next_key_seed(PhantomData::<u8>)?, Some(1));
+                let tag = if self.map_mode == 0 {
+                    let key = map.next_key_seed(PhantomData::<u8>)?.unwrap();
                     assert_eq!(map.next_value_seed(PhantomData::<u8>)?, 1);
                     assert_eq!(map.next_key_seed(PhantomData::<u8>).unwrap(), None);
+                    key
                 } else {
-                    assert_eq!(
-                        map.next_entry_seed(PhantomData::<u8>, PhantomData::<u8>)?,
-                        Some((1, 1))
-                    );
+                    let (key, val) =
+                        map.next_entry_seed(PhantomData::<u8>, PhantomData::<u8>)?.unwrap();
+                    assert_eq!(val, 1);
                     assert_eq!(
                         map.next_entry_seed(PhantomData::<u8>, PhantomData::<u8>).unwrap(),
                         None
                     );
-                }
-                Ok("map")
+                    key
+                };
+                Ok(match tag {
+                    1 => "map",
+                    _ => "struct",
+                })
             }
 
             fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
@@ -1864,11 +1901,11 @@ mod tests {
                         Ok("newtype_var")
                     }
                     2 => {
-                        let _ = variant.tuple_variant(1, SinkVisitor::OK)?;
+                        assert_eq!(variant.tuple_variant(1, SinkVisitor::OK)?, "tuple");
                         Ok("tuple_var")
                     }
                     _ => {
-                        let _ = variant.struct_variant(&["a"], SinkVisitor::OK)?;
+                        assert_eq!(variant.struct_variant(&["a"], SinkVisitor::OK)?, "struct");
                         Ok("struct_var")
                     }
                 }
@@ -2016,12 +2053,12 @@ mod tests {
             );
             assert_eq!(
                 drive_de(ProbeDe::OK, |d| d.deserialize_tuple(1, SinkVisitor::OK)).unwrap(),
-                "seq"
+                "tuple"
             );
             assert_eq!(
                 drive_de(ProbeDe::OK, |d| d.deserialize_tuple_struct("T", 1, SinkVisitor::OK))
                     .unwrap(),
-                "seq"
+                "tuple_struct"
             );
             assert_eq!(
                 drive_de(ProbeDe::OK, |d| d.deserialize_map(SinkVisitor::OK)).unwrap(),
@@ -2036,7 +2073,7 @@ mod tests {
                     )
                 })
                 .unwrap(),
-                "map"
+                "struct"
             );
             assert_eq!(
                 drive_de(ProbeDe::OK, |d| d.deserialize_identifier(SinkVisitor::OK)).unwrap(),
