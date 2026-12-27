@@ -8898,6 +8898,46 @@ mod tests {
                 assert_eq!(ends_angle_operand(&v), operand, "{toks}");
             }
         }
+
+        #[test]
+        fn is_impl_for_distinguishes_impl_headers_from_for_loops_across_generics_and_boundaries() {
+            use super::super::{expand, is_impl_for};
+            for (toks, expected) in [
+                (quote!(impl ::core::marker::Copy for S), true),
+                (quote!(impl Trait<{ 1 }, u8> for S), true),
+                (quote!(impl Trait<fn() -> u8> for S), true),
+                (quote!(let _ = for), false),
+                (quote! { type A = impl Copy; for }, false),
+                (quote!(impl => for), false),
+                (quote!(impl T for S {} for), false),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = toks.clone().into_iter().collect();
+                let for_idx = v.iter().rposition(|t| t.to_string() == "for").unwrap();
+                assert_eq!(is_impl_for(&v, for_idx), expected, "{toks}");
+            }
+            let out = expand(&quote! {
+                fn f(xs: &[u8]) {
+                    {
+                        impl Trait<{ 1 }, u8> for S {}
+                        let _ = move |v: u8| requires v > 0 { v };
+                    }
+                    let _ = for | A | requires in xs {};
+                    {
+                        type A = impl Copy;
+                        for | A | requires in xs {}
+                    }
+                    {
+                        impl T for S {}
+                        for | A | requires in xs {}
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert_eq!(plain.matches("| A | requires").count(), 3, "{plain}");
+            assert!(!plain.contains("requires v > 0"), "{plain}");
+        }
     }
 }
 
