@@ -7176,6 +7176,108 @@ fn map_key_schemas_preserve_percent_encoded_urn_and_relative_resource_refs() {
     }
 }
 
+#[test]
+fn bare_distinct_collection_schema_and_proptest_stay_unbounded() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use serde_json::json;
+
+    #[verin::domain(distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Tags(Vec<u8>);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    struct Entry {
+        id: u8,
+    }
+
+    impl Entry {
+        fn id(&self) -> &u8 {
+            &self.id
+        }
+    }
+
+    impl schemars::JsonSchema for Entry {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("BareDistinctEntry")
+        }
+
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let id_schema = generator.subschema_for::<u8>();
+            schemars::json_schema!({
+                "type": "object",
+                "properties": { "id": id_schema },
+                "required": ["id"],
+                "additionalProperties": false
+            })
+        }
+    }
+
+    impl proptest::arbitrary::Arbitrary for Entry {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+        fn arbitrary_with((): ()) -> Self::Strategy {
+            proptest::strategy::Strategy::prop_map(proptest::arbitrary::any::<u8>(), |id| Self {
+                id,
+            })
+            .boxed()
+        }
+    }
+
+    #[verin::domain(distinct_by(Entry::id, wire_key_preserving))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Entries(Vec<Entry>);
+
+    let tag_schema = serde_json::to_value(schemars::schema_for!(Tags)).unwrap();
+    let tag_validator = jsonschema::validator_for(&tag_schema).unwrap();
+    for len in [0_u8, 1, 16, 17, 200] {
+        let items: Vec<u8> = (0..len).collect();
+        let tags = Tags::try_new(items.clone()).unwrap();
+        let wire = json!(items);
+        assert!(tag_validator.is_valid(&wire), "{len} items refused by {tag_schema}");
+        assert_eq!(tags.as_inner().len(), usize::from(len));
+        #[cfg(feature = "serde")]
+        assert_eq!(serde_json::from_value::<Tags>(wire).unwrap(), tags);
+    }
+    assert!(!tag_validator.is_valid(&json!([1, 1])));
+
+    let entry_schema = serde_json::to_value(schemars::schema_for!(Entries)).unwrap();
+    let entry_validator = jsonschema::validator_for(&entry_schema).unwrap();
+    for len in [0_u8, 1, 16, 17] {
+        let items: Vec<Entry> = (0..len).map(|id| Entry { id }).collect();
+        let entries = Entries::try_new(items).unwrap();
+        let wire: serde_json::Value = (0..len).map(|id| json!({ "id": id })).collect();
+        assert!(entry_validator.is_valid(&wire), "{len} entries refused by {entry_schema}");
+        assert_eq!(entries.as_inner().len(), usize::from(len));
+        #[cfg(feature = "serde")]
+        assert_eq!(serde_json::from_value::<Entries>(wire).unwrap(), entries);
+    }
+
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let tag_strategy = proptest::arbitrary::any::<Tags>();
+    let mut saw_multi_tags = false;
+    for _ in 0..64 {
+        let tags = tag_strategy.new_tree(&mut runner).unwrap().current();
+        let mut sorted = tags.as_inner().clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), tags.as_inner().len());
+        saw_multi_tags |= tags.as_inner().len() > 1;
+    }
+    assert!(saw_multi_tags, "bare distinct generator must draw multi-item vectors");
+
+    let entry_strategy = proptest::arbitrary::any::<Entries>();
+    let mut saw_multi_entries = false;
+    for _ in 0..64 {
+        let entries = entry_strategy.new_tree(&mut runner).unwrap().current();
+        let mut ids: Vec<u8> = entries.as_inner().iter().map(|e| *e.id()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), entries.as_inner().len());
+        saw_multi_entries |= entries.as_inner().len() > 1;
+    }
+    assert!(saw_multi_entries, "bare distinct_by generator must draw multi-item vectors");
 }
 
 #[test]
