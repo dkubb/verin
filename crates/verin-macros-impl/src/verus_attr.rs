@@ -9018,6 +9018,30 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(!plain.contains("requires"), "{plain}");
         }
+
+        #[test]
+        fn is_verus_item_starter_after_modifier_accepts_modifier_specific_clauses_and_rejects_mismatched_followers()
+         {
+            use super::super::is_verus_item_starter_after_modifier;
+            use syn::parse::Parser as _;
+            for (modifier, tokens, expected) in [
+                ("open", quote!((crate) spec fn), true),
+                ("proof", quote!((x) fn), false),
+                ("spec", quote!((checked) fn), true),
+                ("broadcast", quote!(group G {}), true),
+                ("broadcast", quote! { use f; }, true),
+                ("proof", quote! { use f; }, false),
+            ] {
+                let got = (|input: syn::parse::ParseStream<'_>| {
+                    let ok = is_verus_item_starter_after_modifier(modifier, input);
+                    drop(input.parse::<proc_macro2::TokenStream>());
+                    Ok(ok)
+                })
+                .parse2(tokens.clone())
+                .unwrap();
+                assert_eq!(got, expected, "{modifier} {tokens}");
+            }
+        }
     }
 }
 
