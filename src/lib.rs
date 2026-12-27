@@ -314,7 +314,8 @@ pub mod __private {
     pub use verin_core::http_url_strategy;
     pub use verin_core::kernel::{
         AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor, Gate, Implies, ModelCheck,
-        ModelSeal, SelfRefModelSeal, field_needs_drop, force_gate, validate_candidate,
+        ModelSeal, NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal,
+        VALUE_FLAG_BORROWED, field_needs_drop, force_gate, validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,

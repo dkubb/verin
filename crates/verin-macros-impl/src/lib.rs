@@ -162,6 +162,57 @@ impl EmitControls {
         self.serde.apply_cfg(tokens)
     }
 
+    /// Emit compile-time `Value` and feature-additivity checks for a model
+    /// field or non-generic collection carrier.
+    pub(crate) fn emit_field_check(
+        &self,
+        no_proptest: bool,
+        allow_raw_carrier: bool,
+        ty: &proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
+        if allow_raw_carrier {
+            return quote::quote! {
+                let () = <#ty as ::verin::__private::AssertValue>::CHECK;
+            };
+        }
+        let check_raw = quote::quote! {
+            let () = <() as ::verin::__private::NoRawBoundaryCarrier<
+                #ty,
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
+            >>::CHECK;
+        };
+        let check_owned = quote::quote! {
+            let () = <() as ::verin::__private::OwnedBoundaryCarrier<
+                #ty,
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
+            >>::CHECK;
+        };
+        let check_both = quote::quote! {
+            #check_raw
+            #check_owned
+        };
+        if !no_proptest {
+            return check_both;
+        }
+        match (&self.schemars, &self.serde) {
+            (EmitControl::Default, EmitControl::Default) => check_both,
+            (EmitControl::Default, EmitControl::Never) => check_raw,
+            (EmitControl::Never, EmitControl::Default) => check_owned,
+            (EmitControl::Never, EmitControl::Never) => quote::quote! {
+                let () = <#ty as ::verin::__private::AssertValue>::CHECK;
+            },
+            _ => {
+                let raw_check = self.schemars.apply_cfg(check_raw);
+                let owned_check = self.serde.apply_cfg(check_owned);
+                quote::quote! {
+                    let () = <#ty as ::verin::__private::AssertValue>::CHECK;
+                    #raw_check
+                    #owned_check
+                }
+            }
+        }
+    }
+
     /// Emit `schemars` impls gated by both this policy and the target `verin` crate's `schemars` feature.
     pub(crate) fn apply_schemars(
         &self,
@@ -584,6 +635,46 @@ mod tests {
             let rendered = cfg_ec.apply_wire_injective(body).to_string();
             assert!(rendered.contains("# [cfg (feature = \"wire\")]"));
             assert!(rendered.contains("const X : u8 = 0 ;"));
+
+            let ty = quote!(MyField);
+            assert!(
+                default_ec
+                    .emit_field_check(false, true, &ty)
+                    .to_string()
+                    .contains("AssertValue > :: CHECK ;")
+            );
+            let both_default = default_ec.emit_field_check(false, false, &ty).to_string();
+            assert!(both_default.contains("NoRawBoundaryCarrier < MyField"));
+            assert!(both_default.contains("OwnedBoundaryCarrier < MyField"));
+            let both_no_prop = default_ec.emit_field_check(true, false, &ty).to_string();
+            assert!(both_no_prop.contains("NoRawBoundaryCarrier < MyField"));
+            assert!(both_no_prop.contains("OwnedBoundaryCarrier < MyField"));
+            assert!(
+                never_ec
+                    .emit_field_check(true, false, &ty)
+                    .to_string()
+                    .contains("NoRawBoundaryCarrier < MyField")
+            );
+            let (_, no_schema_ec) =
+                EmitControls::parse_attr_options(&quote!(no_schemars), "#[m]").unwrap();
+            assert!(
+                no_schema_ec
+                    .emit_field_check(true, false, &ty)
+                    .to_string()
+                    .contains("OwnedBoundaryCarrier < MyField")
+            );
+            let (_, neither_ec) =
+                EmitControls::parse_attr_options(&quote!(no_serde, no_schemars), "#[m]").unwrap();
+            assert!(
+                neither_ec
+                    .emit_field_check(true, false, &ty)
+                    .to_string()
+                    .contains("AssertValue > :: CHECK ;")
+            );
+            let cfg_check = cfg_ec.emit_field_check(true, false, &ty).to_string();
+            assert!(cfg_check.contains("NoRawBoundaryCarrier < MyField"));
+            assert!(cfg_check.contains("OwnedBoundaryCarrier < MyField"));
+            assert!(cfg_check.contains("# [cfg (feature = \"wire\")]"));
         }
     }
 }

@@ -397,9 +397,25 @@ pub fn expand_collection_domain_with_emit(
             let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
             let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
             let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
+            let field_check = if is_generic {
+                TokenStream::new()
+            } else {
+                let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
+                let check = emit.emit_field_check(args.no_proptest, false, &raw_ty);
+                crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
+            };
+            let value_impl_body = if is_generic {
+                quote! {
+                    const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
+                        <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS;
+                }
+            } else {
+                TokenStream::new()
+            };
             quote! {
                 #allow_dep
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
+                #field_check
 
                 /// Domain validation error returned when constructing this map.
                 #[::core::derive(::core::fmt::Debug, #derive_clone ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -423,7 +439,9 @@ pub fn expand_collection_domain_with_emit(
                     #self_alias_def
                     #error_def
 
-                    impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {}
+                    impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
+                        #value_impl_body
+                    }
 
                     impl #impl_generics ::core::convert::AsRef<#inner_ty> for #self_ref #ty_generics #struct_where {
                         #[inline]
@@ -1032,7 +1050,22 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
-    let vec_gates = crate::wrap_with_attrs(&allow_dep, quote! { #(#gates)* });
+    let vec_field_check = if is_generic {
+        TokenStream::new()
+    } else {
+        let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
+        let check = emit.emit_field_check(no_proptest, false, &raw_ty);
+        crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
+    };
+    let vec_value_impl_body = if is_generic {
+        quote! {
+            const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
+                <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS;
+        }
+    } else {
+        TokenStream::new()
+    };
+    let vec_gates = crate::wrap_with_attrs(&allow_dep, quote! { #(#gates)* #vec_field_check });
     let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
     let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
     let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
@@ -1042,7 +1075,9 @@ fn expand_vec_domain(
             #self_alias_def
             #error_def
 
-            impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {}
+            impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
+                #vec_value_impl_body
+            }
 
             impl #impl_generics ::core::convert::AsRef<[#elem_ty]> for #self_ref #ty_generics #struct_where {
                 #[inline]

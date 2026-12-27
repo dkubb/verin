@@ -115,13 +115,24 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     a positive named minimum, import `verin::DomainType` and call them on
     `.as_refined()`. Only a literal cap of zero or one removes the `Duplicate`
     error of `distinct` and `distinct_by` (elements then need no `Ord` for
-    `distinct`, while the key of `distinct_by` still needs it).
+    `distinct`, while the key of `distinct_by` still needs it). `len_entries`
+    map keys require `Ord` across all feature sets, and `distinct` vector
+    elements require `WireInjective` across all feature sets unless `no_serde`
+    is set.
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
     cross-field checks. Inline `#[verin(...)]` constraints are not supported on
     `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type
-    and use `Option<Domain>`. Inline integer ranges and `len`, `len_entries`,
+    and use `Option<Domain>`. Unconstrained model fields and collection
+    elements/keys/values enforce feature-additive acceptance across all Cargo
+    feature sets: wrap raw foreign boundary carriers (`chrono::NaiveDate`,
+    `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) in a `#[verin::domain]`
+    newtype or inline `#[verin(...)]` constraint (or opt out with
+    `no_proptest, no_schemars`), and use owned types (`String`, `Box<str>`,
+    `Cow<'static, str>`) instead of borrowed references (`&T` or borrowed
+    domain views; or opt out with `no_proptest, no_serde`). Inline integer
+    ranges and `len`, `len_entries`,
     `chars`, and `bytes` require literal bounds; for named constants, define a
     domain with that constraint and use it as the field type. Models composed
     solely of already-validated `verin`
@@ -192,11 +203,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     become `None`). Because TOML has no `null` and omits `None` fields during
     serialization, models with `Option` fields set to `None` cannot round-trip
     through TOML.
-    Collection `serde` codecs for `distinct` require `WireInjective`
-    (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
-    as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an `http_url`
-    domain), and arbitrary skipped-field structs at compile time (single-layer
-    `Option<T>` works when `T: NonNullWire`).
+    `distinct` vectors require `WireInjective` elements across all Cargo
+    feature sets (unless `no_serde` is set), excluding lossy representations
+    such as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an
+    `http_url` domain), and arbitrary skipped-field structs at compile time
+    (single-layer `Option<T>` works when `T: NonNullWire`).
     Use `distinct_by(Item::key)` in memory even when `serde` is enabled; pass
     `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
     when equal keys remain equal and distinct keys remain distinct across

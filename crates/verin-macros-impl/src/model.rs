@@ -1512,6 +1512,21 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let arg_masks =
         if has_hidden_names { TokenStream::new() } else { crate::emit_local_masks(&arg_names) };
 
+    let field_value_checks: Vec<TokenStream> = fields
+        .iter()
+        .map(|f| {
+            let allow_raw_carrier = matches!(
+                f.constraint,
+                Some(
+                    FieldConstraint::DateRange(..)
+                        | FieldConstraint::DateAtLeast(_)
+                        | FieldConstraint::DateAtMost(_)
+                )
+            );
+            emit.emit_field_check(no_proptest, allow_raw_carrier, &f.resolved_ty)
+        })
+        .collect();
+
     if is_composite {
         let verus_impl = emit_composite_model_verus(
             vis,
@@ -1527,7 +1542,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         return Ok(quote! {
             #allow_dep
             const _: () = {
-                #( let () = <#field_tys as ::verin::__private::AssertValue>::CHECK; )*
+                #( #field_value_checks )*
 
                 impl ::verin::Value for #name {}
             };
@@ -1912,7 +1927,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
         #type_allow
         const _: () = {
-            #( let () = <#field_tys as ::verin::__private::AssertValue>::CHECK; )*
+            #( #field_value_checks )*
         };
 
         #type_allow
@@ -2542,9 +2557,10 @@ mod tests {
                 .unwrap()
                 .to_string();
                 for ty in [quote!(A), quote!(B), quote!(C)] {
-                    let assertion =
-                        quote!(let () = <#ty as ::verin::__private::AssertValue>::CHECK;);
-                    assert!(out.contains(&assertion.to_string()));
+                    let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                    let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                    assert!(out.contains(&raw.to_string()));
+                    assert!(out.contains(&owned.to_string()));
                 }
             }
         }
@@ -2597,7 +2613,9 @@ mod tests {
             .to_string();
             let item = "# [cfg_attr (item , allow (deprecated))]";
             let field = "# [cfg_attr (field , cfg_attr (inner , allow (deprecated)))]";
-            assert!(out.contains(&format!("{item} {field} const _ : () = {{ let () = < Old as")));
+            assert!(out.contains(&format!(
+                "{item} {field} const _ : () = {{ let () = < () as :: verin :: __private :: NoRawBoundaryCarrier < Old"
+            )));
             assert!(!out.contains("# [allow (deprecated)]"));
         }
 
@@ -4247,9 +4265,10 @@ mod proptests {
                         .unwrap()
                         .to_string();
                         for ty in &types {
-                            let assertion =
-                                quote!(let () = <#ty as ::verin::__private::AssertValue>::CHECK;);
-                            prop_assert!(out.contains(&assertion.to_string()));
+                            let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                            let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                            prop_assert!(out.contains(&raw.to_string()));
+                            prop_assert!(out.contains(&owned.to_string()));
                         }
                     }
                     Ok(())

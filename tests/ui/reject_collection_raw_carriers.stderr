@@ -1,0 +1,131 @@
+error[E0277]: `Vec<NaiveDate>` contains a raw foreign boundary carrier (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) that is not allowed unconstrained across all Cargo feature sets
+ --> tests/ui/reject_collection_raw_carriers.rs:3:1
+  |
+3 | #[verin::domain(len(0..=2))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
+  |
+  = help: the trait `verin::__private::NoRawBoundaryCarrier<Vec<NaiveDate>, 1>` is not implemented for `()`
+  = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
+help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
+  | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NaiveDate: verin::__private::schemars::JsonSchema` is not satisfied
+ --> tests/ui/reject_collection_raw_carriers.rs:3:1
+  |
+3 | #[verin::domain(len(0..=2))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::schemars::JsonSchema` is not implemented for `NaiveDate`
+  |
+  = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+            &'a T
+            &'a mut T
+            ()
+            (T0, T1)
+            (T0, T1, T2)
+            (T0, T1, T2, T3)
+            (T0, T1, T2, T3, T4)
+            (T0, T1, T2, T3, T4, T5)
+          and $N others
+note: required by a bound in `verin::__private::schemars::SchemaGenerator::subschema_for`
+ --> $CARGO/schemars-$VERSION/src/generate.rs
+  |
+  | impl SchemaGenerator {
+...
+  |     pub fn subschema_for<T: ?Sized + JsonSchema>(&mut self) -> Schema {
+  |                                      ^^^^^^^^^^ required by this bound in `SchemaGenerator::subschema_for`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NaiveDate: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+ --> tests/ui/reject_collection_raw_carriers.rs:3:1
+  |
+3 | #[verin::domain(len(0..=2))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `NaiveDate`
+  |
+  = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+            ()
+            (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
+            (SyncSender<A>, std::sync::mpsc::Receiver<A>)
+            (T0, T1)
+            (T0, T1, T2)
+            (T0, T1, T2, T3)
+            (T0, T1, T2, T3, T4)
+            (T0, T1, T2, T3, T4, T5)
+          and $N others
+note: required by a bound in `vec_domain_strategy`
+ --> crates/verin-core/src/boundary/testing.rs
+  |
+  | pub fn vec_domain_strategy<D, T>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
+...
+  |     T: Arbitrary + core::fmt::Debug + 'static,
+  |        ^^^^^^^^^ required by this bound in `vec_domain_strategy`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, Decimal>` contains a raw foreign boundary carrier (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) that is not allowed unconstrained across all Cargo feature sets
+ --> tests/ui/reject_collection_raw_carriers.rs:7:1
+  |
+7 | #[verin::domain(len_entries(0..=2))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
+  |
+  = help: the trait `verin::__private::NoRawBoundaryCarrier<BTreeMap<u8, Decimal>, 1>` is not implemented for `()`
+  = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
+help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
+  | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Decimal: verin::__private::schemars::JsonSchema` is not satisfied
+ --> tests/ui/reject_collection_raw_carriers.rs:7:1
+  |
+7 | #[verin::domain(len_entries(0..=2))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::schemars::JsonSchema` is not implemented for `Decimal`
+  |
+  = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+            &'a T
+            &'a mut T
+            ()
+            (T0, T1)
+            (T0, T1, T2)
+            (T0, T1, T2, T3)
+            (T0, T1, T2, T3, T4)
+            (T0, T1, T2, T3, T4, T5)
+          and $N others
+note: required by a bound in `verin::__private::model_map_schemars_for`
+ --> crates/verin-core/src/boundary/schemars.rs
+  |
+  | pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
+  |                                                           ^^^^^^^^^^^^^^^^^^^^ required by this bound in `model_map_schemars_for`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Decimal: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+ --> tests/ui/reject_collection_raw_carriers.rs:7:1
+  |
+7 | #[verin::domain(len_entries(0..=2))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `Decimal`
+  |
+  = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+            ()
+            (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
+            (SyncSender<A>, std::sync::mpsc::Receiver<A>)
+            (T0, T1)
+            (T0, T1, T2)
+            (T0, T1, T2, T3)
+            (T0, T1, T2, T3, T4)
+            (T0, T1, T2, T3, T4, T5)
+          and $N others
+note: required by a bound in `map_domain_strategy`
+ --> crates/verin-core/src/boundary/testing.rs
+  |
+  | pub fn map_domain_strategy<D, K, V>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
+...
+  |     V: Arbitrary + core::fmt::Debug + 'static,
+  |        ^^^^^^^^^ required by this bound in `map_domain_strategy`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

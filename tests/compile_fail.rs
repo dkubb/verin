@@ -42,6 +42,29 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if name == "reject_distinct_raw_url.rs" && !cfg!(feature = "url-serde") {
                 return None;
             }
+            if matches!(name, "reject_model_borrowed_str.rs" | "reject_collection_borrowed_str.rs")
+                && !(cfg!(feature = "serde") && cfg!(feature = "proptest"))
+            {
+                return None;
+            }
+            if name == "reject_model_raw_carriers.rs"
+                && !(cfg!(feature = "chrono")
+                    && cfg!(feature = "decimal")
+                    && cfg!(feature = "uuid")
+                    && cfg!(feature = "url")
+                    && cfg!(feature = "proptest")
+                    && cfg!(feature = "schemars"))
+            {
+                return None;
+            }
+            if name == "reject_collection_raw_carriers.rs"
+                && !(cfg!(feature = "chrono")
+                    && cfg!(feature = "decimal")
+                    && cfg!(feature = "proptest")
+                    && cfg!(feature = "schemars"))
+            {
+                return None;
+            }
             let requires_unicode_feature = matches!(name, "reject_non_idempotent_chain.rs");
             if requires_unicode_feature && !cfg!(feature = "unicode") {
                 return None;

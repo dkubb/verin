@@ -61,7 +61,14 @@ use vstd::prelude::*;
     label = "carriers inside `Refined` must have no interior mutability",
     note = "add `#[derive(verin::Value)]` to immutable structs; never wrap `Cell`, `RefCell`, `Mutex`, or `Atomic*`"
 )]
-pub trait Value {}
+pub trait Value {
+    /// Internal bitmask tracking whether this carrier (or any contained type)
+    /// is a raw foreign boundary carrier (`VALUE_FLAG_RAW_CARRIER`) or a
+    /// borrowed reference (`VALUE_FLAG_BORROWED`). Defaults to `0` so custom
+    /// `Value` implementations remain backwards-compatible.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS: u8 = 0;
+}
 
 /// Hidden trait implemented by `#[derive(verin::Value)]` to type-check every
 /// field against [`Value`] without declaring any local trait name in caller scope.
@@ -76,11 +83,54 @@ pub trait CheckValueFields {
 /// parameter, or bare `Sized` reference in caller scope.
 #[doc(hidden)]
 pub trait AssertValue: Value {
-    /// Zero-cost compile-time assertion anchor.
+    /// Zero-cost compile-time assertion anchor checking `Self: Value`.
     const CHECK: () = ();
 }
 
 impl<T: Value + ?Sized> AssertValue for T {}
+
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for raw foreign boundary
+/// carriers (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`,
+/// `url::Url`).
+#[doc(hidden)]
+pub const VALUE_FLAG_RAW_CARRIER: u8 = 1 << 0;
+
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for borrowed references
+/// (`&T`) and borrowed domain views.
+#[doc(hidden)]
+pub const VALUE_FLAG_BORROWED: u8 = 1 << 1;
+
+/// Compile-time guard rejecting raw foreign boundary carriers in unconstrained
+/// `#[verin::model]` fields and collection domains across all feature sets.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` contains a raw foreign boundary carrier (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) that is not allowed unconstrained across all Cargo feature sets",
+    label = "add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype",
+    note = "raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`"
+)]
+pub trait NoRawBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
+impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
+
+/// Compile-time guard rejecting borrowed references and borrowed domain views
+/// in `#[verin::model]` fields and collection domains across all feature sets.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` contains a borrowed reference (`&T` or borrowed domain view) that is not allowed across all Cargo feature sets",
+    label = "use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`",
+    note = "borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`"
+)]
+pub trait OwnedBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
+impl<T: ?Sized> OwnedBoundaryCarrier<T, VALUE_FLAG_RAW_CARRIER> for () {}
 
 macro_rules! impl_value_primitives {
     ($($ty:ty),* $(,)?) => {
@@ -124,20 +174,47 @@ impl_value_primitives!(
 );
 
 impl<T: ?Sized> Value for PhantomData<T> {}
-impl<T: Value + ?Sized> Value for &T {}
-impl<T: Value> Value for [T] {}
-impl<T: Value, const N: usize> Value for [T; N] {}
-impl<T: Value + ?Sized> Value for Box<T> {}
-impl<B: ToOwned + Value + ?Sized> Value for Cow<'_, B> where B::Owned: Value {}
-impl<T: Value> Value for Vec<T> {}
-impl<K: Value, V: Value> Value for BTreeMap<K, V> {}
-impl<T: Value> Value for BTreeSet<T> {}
-impl<T: Value> Value for Option<T> {}
-impl<T: Value, E: Value> Value for Result<T, E> {}
+impl<T: Value + ?Sized> Value for &T {
+    const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_BORROWED | T::__VERIN_BOUNDARY_FLAGS;
+}
+impl<T: Value> Value for [T] {
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+}
+impl<T: Value, const N: usize> Value for [T; N] {
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+}
+impl<T: Value + ?Sized> Value for Box<T> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+}
+impl<B: ToOwned + Value + ?Sized> Value for Cow<'_, B>
+where
+    B::Owned: Value,
+{
+    const __VERIN_BOUNDARY_FLAGS: u8 = B::__VERIN_BOUNDARY_FLAGS | B::Owned::__VERIN_BOUNDARY_FLAGS;
+}
+impl<T: Value> Value for Vec<T> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+}
+impl<K: Value, V: Value> Value for BTreeMap<K, V> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = K::__VERIN_BOUNDARY_FLAGS | V::__VERIN_BOUNDARY_FLAGS;
+}
+impl<T: Value> Value for BTreeSet<T> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+}
+impl<T: Value> Value for Option<T> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+}
+impl<T: Value, E: Value> Value for Result<T, E> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS | E::__VERIN_BOUNDARY_FLAGS;
+}
 
 macro_rules! impl_value_tuples {
     ($($($name:ident),+);+ $(;)?) => {
-        $(impl<$($name: Value),+> Value for ($($name,)+) {})+
+        $(
+            impl<$($name: Value),+> Value for ($($name,)+) {
+                const __VERIN_BOUNDARY_FLAGS: u8 = $($name::__VERIN_BOUNDARY_FLAGS)|*;
+            }
+        )+
     };
 }
 
@@ -660,6 +737,93 @@ mod tests {
                 });
             assert_eq!(rejected_false.err(), Some("bad"));
             assert_eq!(drops_err_false.get(), 0);
+        }
+    }
+
+    mod boundary_flags {
+        use alloc::borrow::Cow;
+        use alloc::boxed::Box;
+        use alloc::collections::{BTreeMap, BTreeSet};
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        use super::super::{
+            NoRawBoundaryCarrier, OwnedBoundaryCarrier, VALUE_FLAG_BORROWED,
+            VALUE_FLAG_RAW_CARRIER, Value,
+        };
+        use crate::kernel::Refined;
+        use crate::primitive::Within;
+
+        #[test]
+        fn propagates_borrowed_and_raw_carrier_flags_through_containers() {
+            assert_eq!(<u8 as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_ne!(VALUE_FLAG_RAW_CARRIER, 0);
+            assert_ne!(VALUE_FLAG_BORROWED, 0);
+            assert_eq!(VALUE_FLAG_RAW_CARRIER & VALUE_FLAG_BORROWED, 0);
+            assert_eq!(<String as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<Box<str> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<Vec<Option<u8>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<BTreeMap<String, BTreeSet<u8>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<Result<u8, String> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<(u8, String) as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<Refined<u8, Within<0, 10>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            let () = <() as NoRawBoundaryCarrier<
+                Cow<'static, str>,
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS },
+            >>::CHECK;
+            let () = <() as OwnedBoundaryCarrier<
+                Cow<'static, str>,
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS },
+            >>::CHECK;
+
+            assert_eq!(<&'static str as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
+            assert_eq!(
+                <Option<&'static str> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED
+            );
+            assert_eq!(<Vec<&'static str> as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
+            assert_eq!(<Box<[&'static str]> as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
+            assert_eq!(<[&'static str; 2] as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
+            assert_eq!(
+                <BTreeMap<u8, &'static str> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED
+            );
+            assert_eq!(
+                <Result<u8, &'static str> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED
+            );
+            assert_eq!(<(u8, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
+            assert_eq!(
+                <Refined<&'static str, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED
+            );
+
+            #[cfg(feature = "chrono")]
+            {
+                assert_eq!(
+                    <chrono::NaiveDate as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_RAW_CARRIER
+                );
+                assert_eq!(
+                    <Option<chrono::NaiveDate> as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_RAW_CARRIER
+                );
+                assert_eq!(<Refined<chrono::NaiveDate, ()> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+                assert_eq!(
+                    <(chrono::NaiveDate, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED
+                );
+            }
+            #[cfg(feature = "decimal")]
+            assert_eq!(
+                <rust_decimal::Decimal as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER
+            );
+            #[cfg(feature = "uuid")]
+            assert_eq!(<uuid::Uuid as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_RAW_CARRIER);
+            #[cfg(feature = "url")]
+            assert_eq!(<url::Url as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_RAW_CARRIER);
         }
     }
 }

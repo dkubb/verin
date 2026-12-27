@@ -122,7 +122,16 @@ Reach for the smallest tool that expresses your invariant:
     fields — define a `#[verin::domain(...)]` type and use `Option<Domain>`),
     `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
-    models), fail-fast `try_new`, and bounded `try_new_all`. Per-type
+    models), fail-fast `try_new`, and bounded `try_new_all`. Field and
+    collection-element acceptance is feature-additive across Cargo feature sets:
+    raw foreign boundary carriers (`chrono::NaiveDate`, `rust_decimal::Decimal`,
+    `uuid::Uuid`, `url::Url`) require an inline `#[verin(...)]` constraint or a
+    `#[verin::domain(...)]` newtype (unless opting out with `no_proptest,
+    no_schemars`), borrowed references (`&T` and borrowed views) require an
+    owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
+    opting out with `no_proptest, no_serde`), `len_entries` map keys require
+    `Ord`, and `distinct` vector elements require `WireInjective` even without
+    `serde` (unless `no_serde` is set). Per-type
     `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
     controls isolate workspace feature unification across `domain`,
     `closed_set`, and `model`.

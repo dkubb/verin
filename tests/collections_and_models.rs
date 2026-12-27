@@ -5939,3 +5939,41 @@ fn wire_injective_markers_and_no_serde_distinct_work_without_serde_feature() {
     assert_eq!(mem.as_inner().len(), 2);
     assert!(InMemoryNestedOption::try_new(vec![Some(None), Some(None)]).is_err());
 }
+
+#[test]
+fn borrowed_string_views_and_generic_collections_propagate_boundary_flags() {
+    #[verin::domain(chars(2..=4), borrowed = TagRef)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Tag(String);
+
+    #[verin::domain(len(0..=2), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericList<T>(Vec<T>);
+
+    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericMap<K, V>(std::collections::BTreeMap<K, V>);
+
+    assert_eq!(<Tag as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <TagRef<'static> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_BORROWED
+    );
+    assert_eq!(<GenericList<Tag> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <GenericList<&'static str> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_BORROWED
+    );
+    assert_eq!(<GenericMap<u8, Tag> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <GenericMap<u8, &'static str> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_BORROWED
+    );
+
+    #[verin::model(no_proptest, no_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BorrowedOptOut {
+        label: &'static str,
+    }
+    assert_eq!(*BorrowedOptOut::new("ok").label(), "ok");
+}

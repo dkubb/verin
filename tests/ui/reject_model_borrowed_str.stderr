@@ -1,0 +1,67 @@
+error[E0277]: `&'static str` contains a borrowed reference (`&T` or borrowed domain view) that is not allowed across all Cargo feature sets
+ --> tests/ui/reject_model_borrowed_str.rs:1:1
+  |
+1 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
+  |
+  = help: the trait `verin::__private::OwnedBoundaryCarrier<&'static str, 2>` is not implemented for `()`
+  = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`
+help: `()` implements trait `verin::__private::OwnedBoundaryCarrier<T, FLAGS>`
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::OwnedBoundaryCarrier<T, 0>`
+  | impl<T: ?Sized> OwnedBoundaryCarrier<T, VALUE_FLAG_RAW_CARRIER> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::OwnedBoundaryCarrier<T, 1>`
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<&'static str>`, but its trait bounds were not satisfied
+ --> tests/ui/reject_model_borrowed_str.rs:1:1
+  |
+1 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ method cannot be called on `verin::__private::ModelField<&'static str>` due to unsatisfied trait bounds
+  |
+  = note: the following trait bounds were not satisfied:
+          `&str: verin::__private::proptest::arbitrary::Arbitrary`
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `&'static str: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+ --> tests/ui/reject_model_borrowed_str.rs:4:12
+  |
+4 |     label: &'static str,
+  |            ^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `&'static str`
+  |
+help: the trait `verin::__private::proptest::arbitrary::Arbitrary` is implemented for `String`
+ --> $CARGO/proptest-$VERSION/src/arbitrary/_std/string.rs
+  |
+  | impl Arbitrary for String {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `verin::__private::proptest::arbitrary::any`
+ --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
+  |
+  | pub fn any<A: Arbitrary>() -> StrategyFor<A> {
+  |               ^^^^^^^^^ required by this bound in `any`
+
+error[E0277]: the trait bound `&'static str: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+ --> tests/ui/reject_model_borrowed_str.rs:1:1
+  |
+1 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `&'static str`
+  |
+help: the trait `verin::__private::proptest::arbitrary::Arbitrary` is implemented for `String`
+ --> $CARGO/proptest-$VERSION/src/arbitrary/_std/string.rs
+  |
+  | impl Arbitrary for String {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: lifetime may not live long enough
+ --> tests/ui/reject_model_borrowed_str.rs:1:1
+  |
+1 | #[verin::model]
+  | ^^^^^^^^^^^^^^^
+  | |
+  | lifetime `'de` defined here
+  | argument requires that `'de` must outlive `'static`
+  |
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)

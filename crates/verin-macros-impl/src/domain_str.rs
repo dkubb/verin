@@ -1891,7 +1891,10 @@ pub fn expand_string_domain_with_emit(
 
                 #ref_err_trait_impls
 
-                impl ::verin::Value for #ref_name<'_> {}
+                impl ::verin::Value for #ref_name<'_> {
+                    const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
+                        ::verin::__private::VALUE_FLAG_BORROWED;
+                }
 
                 impl ::core::convert::AsRef<::core::primitive::str> for #ref_name<'_> {
                     #[inline]
