@@ -9298,6 +9298,26 @@ mod tests {
             assert!(plain.contains("fn outer () { }"), "{plain}");
             assert!(!plain.contains("spec const"), "{plain}");
         }
+
+        #[test]
+        fn continues_expr_tail_continues_return_tail_across_prefix_punct_tokens() {
+            let out = expand(&quote! {
+                fn f() {
+                    let _a = || ensures return -S { a: 1 } { 7u8 };
+                    let _b = || ensures return <<T as A>::B as C>::D + S { a: 1 } { 7u8 };
+                    let _c = || ensures return 'a: loop { break 'a; } + S { a: 1 } { 7u8 };
+                    let _d = || ensures return ::core::option::Option::None + S { a: 1 } { 7u8 };
+                    let _e = || ensures return !S { a: 1 } { 7u8 };
+                    let _f = || ensures return ..S { a: 1 } { 7u8 };
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("ensures"), "{plain}");
+            assert!(!plain.contains("a : 1"), "{plain}");
+            assert_eq!(plain.matches("{ 7u8 }").count(), 6, "{plain}");
+        }
     }
 }
 
