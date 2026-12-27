@@ -9115,6 +9115,28 @@ mod tests {
                 assert!(opaque_attr_len(&v, 0).is_none(), "{malformed}");
             }
         }
+
+        #[test]
+        fn opaque_macro_len_does_not_treat_negated_block_after_keyword_as_macro() {
+            let out = expand(&quote! {
+                fn f() -> bool {
+                    if !{
+                        proof {
+                            assert(true);
+                        }
+                        false
+                    } {
+                        true
+                    } else {
+                        false
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("assert"), "{plain}");
+        }
     }
 }
 
