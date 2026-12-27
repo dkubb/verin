@@ -9541,6 +9541,21 @@ mod tests {
             .to_string();
             assert!(out.contains("cannot determine loop body"), "{out}");
         }
+
+        #[test]
+        fn is_closure_contract_start_does_not_treat_opens_invariants_without_return_type_as_closure_contract()
+         {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn inner() requires |x: u8| opens_invariants == 0 {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn inner () { }"), "{plain}");
+        }
     }
 }
 
