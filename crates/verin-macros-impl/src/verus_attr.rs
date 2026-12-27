@@ -8866,6 +8866,22 @@ mod tests {
             assert!(!plain.contains("requires"), "{plain}");
             assert!(plain.contains("fn ret_const () -> Foo < fn () -> u8 , { 1 } >"), "{plain}");
         }
+
+        #[test]
+        fn has_match_head_classifies_match_bodies_with_leading_bar_patterns() {
+            let out = expand(&quote! {
+                fn f(x: u8) -> u8 {
+                    match x {
+                        | A | requires => { 7u8 }
+                        _ => 0u8,
+                    }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("| A | requires => { 7u8 }"), "{plain}");
+        }
     }
 }
 
