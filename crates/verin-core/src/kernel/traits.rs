@@ -82,7 +82,7 @@ pub trait Predicate<T: ?Sized> {
     /// violate a leading length upper bound.
     #[doc(hidden)]
     #[inline]
-    fn __check_vec_len_before_push(_existing_len: usize) -> Result<(), Self::Error> {
+    fn __check_vec_len_before_push(_existing: &T, _existing_len: usize) -> Result<(), Self::Error> {
         Ok(())
     }
 

@@ -91,12 +91,12 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for And<A, B> {
     }
 
     #[inline]
-    fn __check_vec_len_before_push(existing_len: usize) -> Result<(), Self::Error> {
-        A::__check_vec_len_before_push(existing_len).map_err(Either::Left)?;
+    fn __check_vec_len_before_push(existing: &T, existing_len: usize) -> Result<(), Self::Error> {
+        A::__check_vec_len_before_push(existing, existing_len).map_err(Either::Left)?;
         // `Vec::push` panics at `usize::MAX`, so let `B` reject before pushing.
         // At smaller lengths `B` still runs after `A` inspects the pushed item.
         if existing_len == usize::MAX {
-            return B::__check_vec_len_before_push(existing_len).map_err(Either::Right);
+            return B::__check_vec_len_before_push(existing, existing_len).map_err(Either::Right);
         }
         Ok(())
     }
@@ -145,11 +145,12 @@ impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for Or<A, B> {
         }
     }
 
-    // Reject before pushing only when both alternatives refuse `existing_len`.
+    // Reject before pushing only when both alternatives refuse the existing vector.
     #[inline]
-    fn __check_vec_len_before_push(existing_len: usize) -> Result<(), Self::Error> {
-        A::__check_vec_len_before_push(existing_len).or_else(|err_a| {
-            B::__check_vec_len_before_push(existing_len).map_err(|err_b| OrError(err_a, err_b))
+    fn __check_vec_len_before_push(existing: &T, existing_len: usize) -> Result<(), Self::Error> {
+        A::__check_vec_len_before_push(existing, existing_len).or_else(|err_a| {
+            B::__check_vec_len_before_push(existing, existing_len)
+                .map_err(|err_b| OrError(err_a, err_b))
         })
     }
 }
@@ -265,24 +266,65 @@ mod tests {
                 Ok(())
             }
 
-            fn __check_vec_len_before_push(existing_len: usize) -> Result<(), usize> {
+            fn __check_vec_len_before_push(_: &Vec<T>, existing_len: usize) -> Result<(), usize> {
                 if existing_len == N { Err(existing_len) } else { Ok(()) }
             }
         }
 
         #[test]
         fn checks_second_predicate_before_push_at_usize_max() {
+            use crate::primitive::{
+                Distinct, DistinctBy, DistinctChecker, DuplicateError, check_distinct_by,
+            };
+
+            struct UnitKey;
+            impl DistinctChecker<()> for UnitKey {
+                fn check_distinct(items: &[()]) -> Result<(), DuplicateError> {
+                    check_distinct_by(items, |item| item)
+                }
+            }
+
             type Rule = And<NoPushAt<2>, LenItems<0, { usize::MAX }>>;
+            type Full = LenItems<0, { usize::MAX }>;
             let push = |len| {
                 let mut items = Refined::<Vec<()>, Rule>::try_new(vec![(); len]).unwrap();
                 let result = items.try_push(());
                 (result, items.as_inner().len())
             };
             let full = LenError { actual: usize::MAX };
+            let dup = DuplicateError { index: 1 };
 
             assert_eq!(push(1), (Ok(()), 2));
             assert_eq!(push(2), (Err(Either::Left(2)), 2));
             assert_eq!(push(usize::MAX), (Err(Either::Right(full)), usize::MAX));
+
+            let mut or_left =
+                Refined::<Vec<()>, Or<Full, Distinct>>::try_new(vec![(); usize::MAX]).unwrap();
+            assert_eq!(or_left.try_push(()), Err(OrError(full, dup)));
+            assert_eq!(or_left.as_inner().len(), usize::MAX);
+
+            let mut or_right =
+                Refined::<Vec<()>, Or<Distinct, Full>>::try_new(vec![(); usize::MAX]).unwrap();
+            assert_eq!(or_right.try_push(()), Err(OrError(dup, full)));
+            assert_eq!(or_right.as_inner().len(), usize::MAX);
+
+            let mut or_by_left =
+                Refined::<Vec<()>, Or<Full, DistinctBy<UnitKey>>>::try_new(vec![(); usize::MAX])
+                    .unwrap();
+            assert_eq!(or_by_left.try_push(()), Err(OrError(full, dup)));
+            assert_eq!(or_by_left.as_inner().len(), usize::MAX);
+
+            let mut or_by_right =
+                Refined::<Vec<()>, Or<DistinctBy<UnitKey>, Full>>::try_new(vec![(); usize::MAX])
+                    .unwrap();
+            assert_eq!(or_by_right.try_push(()), Err(OrError(dup, full)));
+            assert_eq!(or_by_right.as_inner().len(), usize::MAX);
+
+            let mut small_by =
+                Refined::<Vec<()>, Or<LenItems<0, 2>, DistinctBy<UnitKey>>>::try_new(vec![()])
+                    .unwrap();
+            assert_eq!(small_by.try_push(()), Ok(()));
+            assert_eq!(small_by.as_inner().len(), 2);
         }
 
         #[test]
@@ -432,7 +474,7 @@ mod tests {
                             Err(Either::Right(RightErr(-4)))
                         );
                         assert_eq!(
-                            And::<IsEven, NonNegative>::__check_vec_len_before_push(0),
+                            And::<IsEven, NonNegative>::__check_vec_len_before_push(&0, 0),
                             Ok(())
                         );
                     }
@@ -687,7 +729,7 @@ mod proptests {
                                 Err(Either::Right(RightErr(right_fail)))
                             );
                             prop_assert_eq!(
-                                And::<IsEven, NonNegative>::__check_vec_len_before_push(0),
+                                And::<IsEven, NonNegative>::__check_vec_len_before_push(&0, 0),
                                 Ok(())
                             );
                         }
