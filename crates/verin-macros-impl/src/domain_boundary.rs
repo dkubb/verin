@@ -12,9 +12,13 @@ use syn::{
 use crate::schema_emit::{
     emit_decimal_arbitrary, emit_decimal_json_schema, emit_float_finite_arbitrary,
     emit_float_json_schema, emit_float_range_arbitrary, emit_http_url_arbitrary,
-    emit_http_url_json_schema, emit_uuid_arbitrary, emit_uuid_json_schema,
+    emit_http_url_json_schema, emit_int_or_decimal_arbitrary, emit_int_or_decimal_json_schema,
+    emit_uuid_arbitrary, emit_uuid_json_schema,
 };
-use crate::serde_emit::{emit_decimal_serde, emit_refined_serde, emit_url_serde, emit_uuid_serde};
+use crate::serde_emit::{
+    emit_decimal_serde, emit_delegated_wire_injective, emit_refined_serde, emit_url_serde,
+    emit_uuid_serde,
+};
 
 /// Valid RFC 9562 UUID version numbers supported by `#[verin::domain(uuid_v*)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,15 +218,25 @@ pub fn is_binary_float_type(ty: &Type) -> bool {
         .is_some_and(|id| matches!(crate::unraw_ident(id).as_str(), "f32" | "f64"))
 }
 
-/// Returns whether `ty` is written as `Decimal` or a path rooted at `rust_decimal`.
-pub fn is_decimal_type(ty: &Type) -> bool {
+/// Returns whether `ty` is written as a path rooted at `rust_decimal` ending in `Decimal`.
+pub fn is_qualified_decimal_type(ty: &Type) -> bool {
     let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
         return false;
     };
     let names: Vec<_> = tp.path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident)).collect();
     tp.qself.is_none()
+        && names.len() > 1
+        && names[0] == "rust_decimal"
         && names.last().is_some_and(|last| last == "Decimal")
-        && (names.len() == 1 || names[0] == "rust_decimal")
+}
+
+/// Returns whether `ty` is written as the bare single-segment identifier `Decimal`.
+pub fn is_bare_decimal_type(ty: &Type) -> bool {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
+        return false;
+    };
+    let names: Vec<_> = tp.path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident)).collect();
+    tp.qself.is_none() && names.len() == 1 && names[0] == "Decimal"
 }
 
 fn decimal_to_rational(lit: DecimalLit) -> syn::Result<(i64, u64)> {
@@ -975,6 +989,170 @@ fn expand_decimal(
                 }
 
                 /// Consume this domain value and return the underlying decimal.
+                #[inline]
+                #[must_use]
+                #vis fn into_inner(self) -> #raw_ty {
+                    ::verin::Refined::into_inner(self.0)
+                }
+            }
+
+            impl ::core::str::FromStr for #name {
+                type Err = ::verin::ParseError<<#raw_ty as ::core::str::FromStr>::Err, #err_name>;
+
+                #[inline]
+                fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                    let #raw_var = ::core::result::Result::map_err(
+                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
+                        ::verin::ParseError::Parse,
+                    )?;
+                    ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
+                }
+            }
+        };
+
+        #standard_impls
+
+        #serde_impls
+        #schema_impls
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn expand_int_or_decimal_range_with_emit(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    min: i128,
+    max: i128,
+    no_proptest: bool,
+    emit: &crate::EmitControls,
+) -> TokenStream {
+    let err_name = format_ident!("{}Error", crate::unraw_ident(name));
+    let body = expand_int_or_decimal_range(vis, name, attrs, inner_ty, &err_name, min, max, emit);
+    let allow_dep = crate::domain_allow(attrs);
+    let arb_impl =
+        crate::wrap_with_attrs(&allow_dep, emit_int_or_decimal_arbitrary(name, min, max));
+    if no_proptest {
+        body
+    } else {
+        quote! {
+            #body
+            #arb_impl
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn expand_int_or_decimal_range(
+    vis: &Visibility,
+    name: &Ident,
+    attrs: &[Attribute],
+    inner_ty: &Type,
+    err_name: &Ident,
+    min: i128,
+    max: i128,
+    emit: &crate::EmitControls,
+) -> TokenStream {
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
+    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
+    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
+    let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
+    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
+    let str_var = crate::fresh_hygienic_ident("__verin_s", &reserved);
+    let local_masks =
+        crate::emit_local_masks(&[&raw_var, &refined_var, &val_var, &fmt_var, &str_var]);
+    let pred_ty = quote! {
+        <#inner_ty as ::verin::__private::IntOrDecimalRange<#min, #max>>::Predicate
+    };
+    let gate_ty = quote! {
+        <#inner_ty as ::verin::__private::IntOrDecimalRange<#min, #max>>::Gate
+    };
+    let allow_dep = crate::domain_allow(attrs);
+    let raw_ty = raw_projection(name);
+    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let wire_impls = emit_delegated_wire_injective(name, &syn::Generics::default(), &[]);
+    let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
+    let range_serde = quote! { ::verin::__verin_if_range_serde! { #wire_impls #refined_serde } };
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(range_serde));
+    let schema_impls = crate::wrap_with_attrs(
+        &allow_dep,
+        emit.apply_schemars(emit_int_or_decimal_json_schema(name, min, max)),
+    );
+
+    quote! {
+        const _: () = ::verin::__private::force_gate::<#gate_ty>();
+
+        #(#attrs)*
+        #[repr(transparent)]
+        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+
+        /// Domain validation error returned when constructing this type.
+        #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+        #allow_dep
+        #[allow(clippy::exhaustive_enums)]
+        #vis enum #err_name {
+            /// Value fell below the allowed inclusive minimum.
+            BelowMin {
+                /// Rejected value.
+                value: #inner_ty,
+            },
+            /// Value exceeded the allowed inclusive maximum.
+            AboveMax {
+                /// Rejected value.
+                value: #inner_ty,
+            },
+        }
+
+        #allow_dep
+        const _: () = {
+            #local_masks
+
+            impl ::core::fmt::Display for #err_name {
+                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    match self {
+                        Self::BelowMin { value: #val_var } => {
+                            ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                        }
+                        Self::AboveMax { value: #val_var } => {
+                            ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                        }
+                    }
+                }
+            }
+
+            impl ::core::error::Error for #err_name {}
+
+            #[allow(clippy::same_name_method)]
+            impl #name {
+                /// Validate `raw` against the domain range invariant.
+                ///
+                /// # Errors
+                ///
+                /// Returns an error variant when `raw` violates the range bounds.
+                #[inline]
+                #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
+                    match ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
+                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
+                        }
+                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value: #val_var }) => {
+                            ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
+                        }
+                    }
+                }
+
+                /// Zero-cost shared borrow of the underlying value.
+                #[inline]
+                #[must_use]
+                #vis const fn as_inner(&self) -> &#raw_ty {
+                    ::verin::Refined::as_inner(&self.0)
+                }
+
+                /// Consume this domain value and return the underlying value.
                 #[inline]
                 #[must_use]
                 #vis fn into_inner(self) -> #raw_ty {

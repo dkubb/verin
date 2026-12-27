@@ -14,8 +14,9 @@ use syn::{
 use crate::bounds::{IntBound, UsizeBound, UsizeRange};
 use crate::domain_boundary::{
     BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DecimalLit, DecimalScale, Rfc9562Version,
-    expand_boundary_domain_with_emit, is_binary_float_type, is_decimal_type,
-    looks_like_float_or_decimal_range, parse_decimal_or_float_range,
+    expand_boundary_domain_with_emit, expand_int_or_decimal_range_with_emit, is_bare_decimal_type,
+    is_binary_float_type, is_qualified_decimal_type, looks_like_float_or_decimal_range,
+    parse_decimal_or_float_range,
 };
 use crate::domain_collection::{
     CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain_with_emit,
@@ -489,8 +490,8 @@ fn decimal_range(
     Ok(BoundaryDomainArgs::DecimalRange { min: bound(lo), max: bound(hi), max_scale })
 }
 
-/// Reinterpret integer-literal ranges on `Decimal` or binary float (`f32`/`f64`)
-/// fields as boundary ranges with scale zero.
+/// Reinterpret integer-literal ranges on qualified `rust_decimal::Decimal` or
+/// binary float (`f32`/`f64`) fields as boundary ranges with scale zero.
 fn resolve_boundary_literal_range(
     kind: DomainKind,
     const_param: Option<&str>,
@@ -499,7 +500,7 @@ fn resolve_boundary_literal_range(
     let DomainKind::Numeric { constraint, widens_to, no_proptest } = &kind else {
         return Ok(kind);
     };
-    let label = if is_decimal_type(inner_ty) {
+    let label = if is_qualified_decimal_type(inner_ty) {
         "`Decimal`"
     } else if is_binary_float_type(inner_ty) {
         "binary float"
@@ -734,6 +735,27 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let name = &item_struct.ident;
     let attrs = &item_struct.attrs;
     let inner_ty = crate::peel_type_group(&field.ty);
+    if is_bare_decimal_type(inner_ty)
+        && args.const_param.is_none()
+        && let DomainKind::Numeric {
+            constraint: NumericConstraint::Within { min, max },
+            widens_to,
+            no_proptest,
+        } = &args.kind
+        && widens_to.is_empty()
+        && let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value())
+    {
+        return Ok(expand_int_or_decimal_range_with_emit(
+            vis,
+            name,
+            attrs,
+            inner_ty,
+            lo,
+            hi,
+            *no_proptest,
+            &args.emit,
+        ));
+    }
     let kind = resolve_boundary_literal_range(args.kind, args.const_param, inner_ty)?;
 
     let (raw_constraint, widens_to, no_proptest) = match kind {
@@ -2676,8 +2698,31 @@ mod tests {
 
         #[test]
         fn reads_integer_ranges_on_a_decimal_as_decimal_ranges() {
-            for ty in [quote!(Decimal), quote!((r#Decimal)), quote!(::rust_decimal::Decimal)] {
+            for ty in [quote!(Decimal), quote!((r#Decimal))] {
                 let item = quote! { struct Amount(#ty); };
+                let output = expand(quote!(-5..=100), item.clone()).unwrap().to_string();
+                let min = -5_i128;
+                let dispatch = quote!(IntOrDecimalRange<#min, 100i128>);
+                assert!(output.contains(&dispatch.to_string()), "{output}");
+                let no_prop =
+                    expand(quote!(-5..=100, no_proptest), item.clone()).unwrap().to_string();
+                assert!(!no_prop.contains("Arbitrary"), "{no_prop}");
+                // One-sided, named, widens_to, const_param, and index_below stay on numeric
+                // expansion so `type Decimal = u8;` aliases retain full integer support.
+                for attr in [
+                    quote!(1..),
+                    quote!(..=-1),
+                    quote!(1..=MAX),
+                    quote!(1..=9, widens_to(Wide)),
+                    quote!(1..=9, const_param(u8)),
+                    quote!(index_below(4)),
+                ] {
+                    let expanded = expand(attr, item.clone()).unwrap().to_string();
+                    assert!(!expanded.contains("DecimalInRange"), "{expanded}");
+                }
+            }
+            {
+                let item = quote! { struct Amount(::rust_decimal::Decimal); };
                 let output = expand(quote!(-5..=100), item.clone()).unwrap().to_string();
                 let min = -5_i128;
                 let predicate = quote!(::verin::DecimalInRange<#min, 0u32, 100i128, 0u32>);
@@ -2704,6 +2749,7 @@ mod tests {
             ] {
                 let output = expand(quote!(1..=9), quote! { struct Amount(#ty); }).unwrap();
                 assert!(!output.to_string().contains("DecimalInRange"));
+                assert!(!output.to_string().contains("IntOrDecimalRange"));
             }
 
             for ty in [quote!(f64), quote!(f32), quote!(::core::primitive::f64)] {

@@ -182,6 +182,30 @@ fn decimal_ranges_with_integer_endpoints() {
     let (below, above) = (Decimal::new(99, 2), Decimal::new(10_001, 2));
     assert_eq!(Amount::try_new(below), Err(AmountError::BelowMin { value: below }));
     assert_eq!(Amount::try_new(above), Err(AmountError::AboveMax { value: above }));
+    assert_eq!("12.50".parse::<Amount>().unwrap().into_inner(), Decimal::new(1250, 2));
+
+    #[cfg(feature = "schemars")]
+    {
+        let schema = schemars::schema_for!(Amount);
+        assert_eq!(schema.as_value()["type"], serde_json::json!(["string", "number"]));
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        for _ in 0..16 {
+            let amt = any::<Amount>().new_tree(&mut runner).unwrap().current();
+            assert!(*amt.as_inner() >= Decimal::ONE && *amt.as_inner() <= Decimal::from(100));
+        }
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    {
+        let amt: Amount = serde_json::from_str("\"42.25\"").unwrap();
+        assert_eq!(amt.into_inner(), Decimal::new(4225, 2));
+        assert!(serde_json::from_str::<Amount>("\"0.50\"").is_err());
+    }
 
     for (mantissa, scale) in [(-5, 0), (-15, 1), (-1, 0)] {
         let raw = Decimal::new(mantissa, scale);

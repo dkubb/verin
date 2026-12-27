@@ -86,6 +86,7 @@ pub use boundary::float::{
 };
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+pub use boundary::range_dispatch::{IntOrDecimalRange, IntOrDecimalRangeKind};
 #[cfg(all(feature = "schemars", feature = "uuid"))]
 pub use boundary::schemars::uuid_version_schemars;
 #[cfg(feature = "schemars")]

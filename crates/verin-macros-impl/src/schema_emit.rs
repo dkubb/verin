@@ -161,6 +161,27 @@ pub fn emit_decimal_json_schema(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `impl schemars::JsonSchema` dispatching between integer and decimal
+/// schemas through [`verin::__private::IntOrDecimalRange`].
+#[cfg(feature = "schemars")]
+pub fn emit_int_or_decimal_json_schema(name: &Ident, min: i128, max: i128) -> TokenStream {
+    emit_json_schema_impl(
+        name,
+        None,
+        &quote!(
+            <<<Self as ::verin::DomainType>::Raw as ::verin::__private::IntOrDecimalRange<#min, #max>>::Kind
+                as ::verin::__private::IntOrDecimalRangeKind<<Self as ::verin::DomainType>::Raw, #min, #max>
+            >::json_schema(&<Self as ::verin::DomainType>::schema())
+        ),
+        true,
+    )
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_int_or_decimal_json_schema(_name: &Ident, _min: i128, _max: i128) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for a binary float (`f32`/`f64`) domain,
 /// using carrier-aware `float_domain_schemars` so `f32` bounds admit their own
 /// `serde_json` (`ryu`) shortest-decimal wire representations.
@@ -568,6 +589,25 @@ pub fn emit_decimal_arbitrary(
     _max_scale: u32,
     _max_allowed_scale: u32,
 ) -> TokenStream {
+    TokenStream::new()
+}
+
+/// Emit constructive `impl proptest::arbitrary::Arbitrary` dispatching between
+/// integer and decimal strategies through [`verin::__private::IntOrDecimalRange`].
+#[cfg(feature = "proptest")]
+pub fn emit_int_or_decimal_arbitrary(name: &Ident, min: i128, max: i128) -> TokenStream {
+    emit_arbitrary_impl(
+        name,
+        &quote!(
+            <<<Self as ::verin::DomainType>::Raw as ::verin::__private::IntOrDecimalRange<#min, #max>>::Kind
+                as ::verin::__private::IntOrDecimalRangeKind<<Self as ::verin::DomainType>::Raw, #min, #max>
+            >::strategy::<Self>()
+        ),
+    )
+}
+
+#[cfg(not(feature = "proptest"))]
+pub fn emit_int_or_decimal_arbitrary(_name: &Ident, _min: i128, _max: i128) -> TokenStream {
     TokenStream::new()
 }
 
