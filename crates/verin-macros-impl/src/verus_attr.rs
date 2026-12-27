@@ -2107,7 +2107,7 @@ fn find_loop_body_brace(
     clause_start: usize,
     ctx: BraceContext,
 ) -> Option<(usize, Group)> {
-    let mut start = clause_start + 1;
+    let mut start = clause_start;
     let mut fallback = None;
     loop {
         // Clauses may be empty before the next clause keyword.
@@ -2152,9 +2152,6 @@ fn find_loop_body_brace(
                     continue;
                 }
                 return Some((start, body));
-            }
-            if is_loop_clause_token(next) {
-                start += 1;
             }
         }
     }
