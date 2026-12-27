@@ -9090,6 +9090,31 @@ mod tests {
             assert!(plain.contains("fn inv (x : u8) -> u8 { x }"), "{plain}");
             assert!(plain.contains("fn dec (x : u8) -> u8 { x }"), "{plain}");
         }
+
+        #[test]
+        fn opaque_attr_len_strips_inner_verifier_attrs_and_rejects_non_bracket_forms() {
+            use super::super::{expand, opaque_attr_len};
+            let out = expand(&quote! {
+                fn f() -> u8 {
+                    #![allow(unused)]
+                    #![verifier::opaque]
+                    1
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("# ! [allow (unused)]"), "{plain}");
+            assert!(!plain.contains("verifier"), "{plain}");
+            for malformed in [
+                quote!(#(verifier::opaque)),
+                quote!(#!(verifier::opaque)),
+                quote!(#?[verifier::opaque]),
+            ] {
+                let v: Vec<proc_macro2::TokenTree> = malformed.clone().into_iter().collect();
+                assert!(opaque_attr_len(&v, 0).is_none(), "{malformed}");
+            }
+        }
     }
 }
 
