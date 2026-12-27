@@ -9171,6 +9171,52 @@ mod tests {
                 assert_eq!(next_continues_nested_fn_clause(first.as_ref()), expected, "{toks}");
             }
         }
+
+        #[test]
+        fn nested_item_slice_end_bounds_nested_items_across_modifiers_and_stops_at_fn_body() {
+            use super::super::{expand, nested_item_slice_end};
+            let fn_followed: Vec<proc_macro2::TokenTree> =
+                quote! { fn inner() {} if true { 2 } }.into_iter().collect();
+            assert_eq!(nested_item_slice_end(&fn_followed, 0), Some(4));
+            let bare_group: Vec<proc_macro2::TokenTree> =
+                quote!(group { a: 1 }).into_iter().collect();
+            assert_eq!(nested_item_slice_end(&bare_group, 0), None);
+            let uninterp_decl: proc_macro2::TokenStream =
+                "uninterp spec fn helper() -> int;".parse().unwrap();
+            let uninterp_tokens: Vec<proc_macro2::TokenTree> =
+                uninterp_decl.clone().into_iter().collect();
+            assert_eq!(nested_item_slice_end(&uninterp_tokens, 0), Some(uninterp_tokens.len()));
+            let out = expand(&quote! {
+                fn outer_u() {
+                    #uninterp_decl
+                }
+                fn outer() {
+                    pub fn first() requires true {}
+                    let _ = 0u8;
+                    pub fn second() requires true {}
+                    pub(crate) fn third() requires true {}
+                    extern "C" fn fourth() requires true {}
+                    fn braced_clause() requires match x { _ => true } ensures true {}
+                    open(crate) spec fn fifth() -> int { 1 }
+                    spec const C: int = 1;
+                    broadcast group G { helper }
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("fn outer_u () { }"), "{plain}");
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(!plain.contains("ensures"), "{plain}");
+            assert!(!plain.contains("fifth"), "{plain}");
+            assert!(!plain.contains("spec const"), "{plain}");
+            assert!(!plain.contains("broadcast"), "{plain}");
+            assert!(plain.contains("pub fn first () { }"), "{plain}");
+            assert!(plain.contains("pub fn second () { }"), "{plain}");
+            assert!(plain.contains("pub (crate) fn third () { }"), "{plain}");
+            assert!(plain.contains("extern \"C\" fn fourth () { }"), "{plain}");
+            assert!(plain.contains("fn braced_clause () { }"), "{plain}");
+        }
     }
 }
 
