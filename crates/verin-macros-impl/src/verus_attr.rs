@@ -9042,6 +9042,14 @@ mod tests {
                 assert_eq!(got, expected, "{modifier} {tokens}");
             }
         }
+
+        #[test]
+        fn is_unexpected_item_boundary_rejects_verus_modifier_item_after_missing_semicolon() {
+            assert!(
+                expand(&quote! { spec const BAD: bool = true broadcast group g { a }; }).is_err()
+            );
+            assert!(expand(&quote! { spec const OK: bool = x.broadcast group g { a }; }).is_ok());
+        }
     }
 }
 
