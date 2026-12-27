@@ -1764,6 +1764,11 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
             }
 
             fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                if v.len() == UUID_STR_LEN
+                    && let Ok(text) = core::str::from_utf8(v)
+                {
+                    return self.visit_str(text);
+                }
                 UuidBytesVisitor(self.0).visit_bytes(v)
             }
         }
