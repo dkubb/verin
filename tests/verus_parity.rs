@@ -2132,3 +2132,78 @@ parity_macro_case!(
     7u8,
     invoke_matches_path_constructor_macro_fragments
 );
+
+mod spec_fn_type_aliases_and_exec_types {
+    #[allow(unused_imports)]
+    use ::verin::__private::vstd::prelude::*;
+
+    ::verin::verus! {
+        pub type Pred = spec_fn(int) -> bool;
+        pub type GenericPred<T> = spec_fn(T) -> bool;
+        pub type NestedSpecFn = spec_fn(int) -> spec_fn(int) -> int;
+        pub type GhostSpecFn = Ghost<spec_fn(int) -> int>;
+        pub type OptionSpecFn = Option<spec_fn(int) -> bool>;
+        pub type ZeroArgSpecFn = spec_fn() -> bool;
+        pub type MultiArgSpecFn = spec_fn(a: int, b: bool,) -> int;
+        pub type UnitSpecFn = spec_fn(int);
+        pub type MapArgSpecFn = spec_fn(Map<int, bool>, Seq<int>) -> int;
+
+        pub open spec fn holds(p: Pred, x: int) -> bool { p(x) }
+
+        pub struct Wrapper<T>(pub Ghost<T>);
+        impl Wrapper<spec_fn(int) -> int> {
+            pub fn tag(&self) -> u8 { 1 }
+        }
+
+        pub struct Holder {
+            pub a: u8,
+            pub g: Ghost<spec_fn(int) -> int>,
+            pub p: Ghost<(spec_fn(int) -> int)>,
+            pub w: Wrapper<spec_fn(int) -> int>,
+        }
+
+        pub enum Choice {
+            WithSpecFn(Ghost<spec_fn(int) -> int>),
+            Empty,
+        }
+
+        pub const NONE_GHOST: Option<Ghost<spec_fn(int) -> int>> = None;
+
+        fn accept_param(x: u8, _g: Ghost<spec_fn(int) -> int>) -> u8 { x }
+
+        fn make_ghost() -> Ghost<spec_fn(int) -> int> { Ghost(|x: int| x + 1) }
+
+        fn make_named_ghost() -> (r: Ghost<spec_fn(int) -> int>)
+            ensures (r@)(1) == 2,
+        {
+            Ghost(|x: int| x + 1)
+        }
+
+        pub fn run() -> (r: u8) ensures r == 7 {
+            let g: Ghost<spec_fn(int) -> int> = make_ghost();
+            let g2 = make_named_ghost();
+            let _g3 = Ghost::<spec_fn(int)>(|_: int| ());
+            let h = Holder {
+                a: 4,
+                g,
+                p: Ghost(|x: int| x),
+                w: Wrapper(Ghost(|x: int| x)),
+            };
+            let c = Choice::WithSpecFn(g2);
+            let choice_v = match c {
+                Choice::WithSpecFn(_) => 2u8,
+                Choice::Empty => 0u8,
+            };
+            let none_ok = if NONE_GHOST.is_none() { 0u8 } else { 9u8 };
+            proof {
+                assert(holds(|x: int| x > 0, 1));
+            }
+            accept_param(h.a, g) + h.w.tag() + choice_v + none_ok
+        }
+    }
+
+    #[test]
+    fn lowers_spec_fn_types_in_aliases_and_exec_items() {
+        assert_eq!(run(), 7u8);
+    }
+}

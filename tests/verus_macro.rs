@@ -2469,3 +2469,31 @@ fn strips_closure_contract() {
 fn preserves_top_level_type_alias() {
     assert_eq!([larger_byte((1, 2)), larger_byte((2, 1))], [2, 2]);
 }
+
+#[test]
+fn lowers_spec_fn_types_without_verus_feature() {
+    verin::verus! {
+        type Pred = spec_fn(u8) -> bool;
+        type Nested = spec_fn(u8) -> spec_fn(u8) -> u8;
+        type UnitSpec = spec_fn(u8);
+        type NamedArgs = spec_fn(x: ::core::primitive::u8, y:&'static u8) -> bool;
+
+        struct Holder {
+            pred: Option<Pred>,
+            nested: Option<Nested>,
+            unit: Option<UnitSpec>,
+            named: Option<NamedArgs>,
+        }
+
+        fn make_holder() -> Holder {
+            let pred: Option<spec_fn(u8) -> bool> = None;
+            Holder { pred, nested: None, unit: None, named: None }
+        }
+    }
+
+    let h = make_holder();
+    assert!(h.pred.is_none());
+    assert!(h.nested.is_none());
+    assert!(h.unit.is_none());
+    assert!(h.named.is_none());
+}

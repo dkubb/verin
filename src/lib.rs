@@ -307,7 +307,11 @@ pub mod __private {
     #[cfg(feature = "verus")]
     pub use verin_core::vstd;
     #[cfg(feature = "verus")]
-    pub use verin_core::vstd::prelude::verus;
+    pub use verin_core::vstd::prelude::{FnSpec, verus};
+    /// Zero-sized placeholder for Verus `spec_fn(...) -> ...` types in plain
+    /// builds without the `verus` feature.
+    #[cfg(not(feature = "verus"))]
+    pub struct FnSpec<Args, Output>(core::marker::PhantomData<(Args, Output)>);
     #[cfg(feature = "serde")]
     pub use verin_core::{
         CapPolicy, DeserializeLabeled, FieldLabel, Labeled, LabeledRefinedFieldSeed, Plain,

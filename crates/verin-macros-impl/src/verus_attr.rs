@@ -205,12 +205,131 @@ fn is_clause_continuation_peek(input: ParseStream<'_>) -> bool {
     }
 }
 
+fn is_single_colon_at(tokens: &[TokenTree], idx: usize) -> bool {
+    let Some(TokenTree::Punct(p1)) = tokens.get(idx) else {
+        return false;
+    };
+    if p1.as_char() != ':' {
+        return false;
+    }
+    !(p1.spacing() == Spacing::Joint
+        && matches!(tokens.get(idx + 1), Some(TokenTree::Punct(p2)) if p2.as_char() == ':'))
+}
+
+fn rewrite_single_spec_fn_param(param: &[TokenTree]) -> TokenStream {
+    let ty_tokens =
+        if matches!(param.first(), Some(TokenTree::Ident(_))) && is_single_colon_at(param, 1) {
+            &param[2..]
+        } else {
+            param
+        };
+    strip_proof_blocks(ty_tokens.iter().cloned().collect(), BraceContext::Type)
+}
+
+fn rewrite_spec_fn_params(stream: TokenStream) -> TokenStream {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut param_tys = Vec::new();
+    let mut start = 0;
+    let mut angle_depth: usize = 0;
+    let mut prev_dash = false;
+    for (idx, tt) in tokens.iter().enumerate() {
+        match tt {
+            TokenTree::Punct(p) if p.as_char() == '<' => {
+                angle_depth += 1;
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == '>' => {
+                if !prev_dash {
+                    angle_depth = angle_depth.saturating_sub(1);
+                }
+                prev_dash = false;
+            }
+            TokenTree::Punct(p) if p.as_char() == '-' => {
+                prev_dash = true;
+            }
+            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 => {
+                prev_dash = false;
+                param_tys.push(rewrite_single_spec_fn_param(&tokens[start..idx]));
+                start = idx + 1;
+            }
+            _ => {
+                prev_dash = false;
+            }
+        }
+    }
+    if start < tokens.len() {
+        param_tys.push(rewrite_single_spec_fn_param(&tokens[start..]));
+    }
+    quote!((#(#param_tys ,)*))
+}
+
+fn rewrite_spec_fn_type(
+    tokens: &[TokenTree],
+    start: usize,
+    require_arrow: bool,
+) -> Option<(TokenStream, usize)> {
+    let TokenTree::Ident(id) = &tokens[start] else {
+        return None;
+    };
+    if id != "spec_fn" {
+        return None;
+    }
+    if let Some(prev_idx) = start.checked_sub(1) {
+        let prev = &tokens[prev_idx];
+        let is_path_sep = matches!(
+            (prev_idx.checked_sub(1).and_then(|k| tokens.get(k)), prev),
+            (Some(TokenTree::Punct(p1)), TokenTree::Punct(p2))
+                if p1.as_char() == ':' && p2.as_char() == ':'
+        );
+        if is_word(Some(prev), "fn")
+            || matches!(prev, TokenTree::Punct(p) if p.as_char() == '.')
+            || is_path_sep
+        {
+            return None;
+        }
+    }
+    let Some(TokenTree::Group(paren)) = tokens.get(start + 1) else {
+        return None;
+    };
+    if paren.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let has_arrow = matches!(
+        (tokens.get(start + 2), tokens.get(start + 3)),
+        (Some(TokenTree::Punct(dash)), Some(TokenTree::Punct(gt)))
+            if dash.as_char() == '-' && dash.spacing() == Spacing::Joint && gt.as_char() == '>'
+    );
+    let span = id.span();
+    if !has_arrow {
+        if require_arrow || is_single_colon_at(tokens, start + 2) {
+            return None;
+        }
+        let args = rewrite_spec_fn_params(paren.stream());
+        return Some((
+            quote::quote_spanned!(span => ::verin::__private::FnSpec<#args, ()>),
+            start + 2,
+        ));
+    }
+    let ret_start = start + 4;
+    let limit = tokens[ret_start..]
+        .iter()
+        .position(|t| is_semi(Some(t)))
+        .map_or(tokens.len(), |pos| ret_start + pos);
+    let ret_end = prefix_end(&tokens[..limit], ret_start, consume_verus_spec_type)?;
+    let ret_ty = strip_proof_blocks(
+        tokens[ret_start..ret_end].iter().cloned().collect(),
+        BraceContext::Type,
+    );
+    let args = rewrite_spec_fn_params(paren.stream());
+    Some((quote::quote_spanned!(span => ::verin::__private::FnSpec<#args, #ret_ty>), ret_end))
+}
+
 fn sanitize_type_brace_prefix(
     input: ParseStream<'_>,
     stop_at_top_brace: bool,
-) -> (TokenStream, usize) {
+) -> (TokenStream, Vec<usize>) {
     let fork = input.fork();
-    let mut sanitized = Vec::new();
+    let mut raw = Vec::new();
     let mut angle_depth: usize = 0;
     let mut prev_dash = false;
     let mut prev_bang = false;
@@ -219,27 +338,49 @@ fn sanitize_type_brace_prefix(
             break;
         };
         let is_semi = matches!(&tt, TokenTree::Punct(p) if p.as_char() == ';');
-        let was_bang = prev_bang;
         prev_bang = matches!(&tt, TokenTree::Punct(p) if p.as_char() == '!');
         match &tt {
             TokenTree::Punct(p) if p.as_char() == '<' => {
                 angle_depth += 1;
                 prev_dash = false;
-                sanitized.push(tt);
             }
             TokenTree::Punct(p) if p.as_char() == '>' => {
                 if !prev_dash {
                     angle_depth = angle_depth.saturating_sub(1);
                 }
                 prev_dash = false;
-                sanitized.push(tt);
             }
             TokenTree::Punct(p) if p.as_char() == '-' => {
                 prev_dash = true;
+            }
+            _ => {
+                prev_dash = false;
+            }
+        }
+        raw.push(tt);
+        if is_semi {
+            break;
+        }
+    }
+
+    let mut sanitized = Vec::with_capacity(raw.len());
+    let mut orig_offsets = Vec::with_capacity(raw.len() + 1);
+    let mut prev_bang = false;
+    let mut i = 0;
+    while i < raw.len() {
+        let was_bang = prev_bang;
+        prev_bang = matches!(&raw[i], TokenTree::Punct(p) if p.as_char() == '!');
+        if !was_bang && let Some((rewritten, next)) = rewrite_spec_fn_type(&raw, i, false) {
+            for tt in rewritten {
+                orig_offsets.push(i);
                 sanitized.push(tt);
             }
+            prev_bang = false;
+            i = next;
+            continue;
+        }
+        match &raw[i] {
             TokenTree::Group(g) if !was_bang => {
-                prev_dash = false;
                 let (inner, inner_erased) = match g.delimiter() {
                     Delimiter::Bracket => (strip_type_bracket_group(g.stream()), false),
                     Delimiter::Brace => strip_proof_blocks_inner(g.stream(), BraceContext::Block),
@@ -247,26 +388,26 @@ fn sanitize_type_brace_prefix(
                 };
                 let mut rebuilt = Group::new(g.delimiter(), inner);
                 rebuilt.set_span(if inner_erased { Span::mixed_site() } else { g.span() });
+                orig_offsets.push(i);
                 sanitized.push(TokenTree::Group(rebuilt));
             }
-            _ => {
-                prev_dash = false;
-                sanitized.push(tt);
+            other => {
+                orig_offsets.push(i);
+                sanitized.push(other.clone());
             }
         }
-        if is_semi {
-            break;
-        }
+        i += 1;
     }
-    let total = sanitized.len();
-    (sanitized.into_iter().collect(), total)
+    orig_offsets.push(raw.len());
+    (sanitized.into_iter().collect(), orig_offsets)
 }
 
 fn parse_with_stripped_type_braces<T: syn::parse::Parse>(
     input: ParseStream<'_>,
     stop_at_top_brace: bool,
 ) -> syn::Result<T> {
-    let (stream, total) = sanitize_type_brace_prefix(input, stop_at_top_brace);
+    let (stream, orig_offsets) = sanitize_type_brace_prefix(input, stop_at_top_brace);
+    let emitted_len = orig_offsets.len() - 1;
     let (val, leftover) = syn::parse::Parser::parse2(
         |s: ParseStream<'_>| -> syn::Result<(T, usize)> {
             let val: T = s.parse()?;
@@ -275,7 +416,8 @@ fn parse_with_stripped_type_braces<T: syn::parse::Parse>(
         },
         stream,
     )?;
-    for _ in 0..(total - leftover) {
+    let raw_consumed = orig_offsets[emitted_len - leftover];
+    for _ in 0..raw_consumed {
         drop(input.parse::<TokenTree>());
     }
     Ok(val)
@@ -2720,7 +2862,8 @@ fn rewrite_ghost_wrapper_call(
         return Some(i + 2);
     }
     let (paren_idx, end) = turbofish_call_end(tokens, i + 1)?;
-    let turbofish: TokenStream = tokens[i + 1..paren_idx].iter().cloned().collect();
+    let turbofish =
+        strip_proof_blocks(tokens[i + 1..paren_idx].iter().cloned().collect(), BraceContext::Type);
     out.extend(quote!(#id #turbofish ::assume_new()));
     Some(end)
 }
@@ -2937,6 +3080,12 @@ fn strip_proof_blocks_inner(stream: TokenStream, ctx: BraceContext) -> (TokenStr
         }
         if let Some((next, ghost_fn)) = rewrite_nested_fn(&tokens, i, ctx, &mut out) {
             erased_proof |= ghost_fn;
+            i = next;
+            continue;
+        }
+        if let Some((rewritten, next)) = rewrite_spec_fn_type(&tokens, i, ctx != BraceContext::Type)
+        {
+            out.extend(rewritten);
             i = next;
             continue;
         }
@@ -8170,6 +8319,80 @@ mod tests {
                 assert!(expand(&bad).is_err(), "expected error for `{bad}`");
             }
         }
+
+        #[test]
+        fn lowers_spec_fn_types_across_items_and_bodies() {
+            use proc_macro2::{Span, TokenTree};
+
+            use super::super::{BraceContext, rewrite_spec_fn_type, strip_proof_blocks};
+
+            let input = quote! {
+                type Pred = spec_fn(int) -> bool;
+                pub type GenericPred<T> = spec_fn(T) -> bool;
+                type Nested = spec_fn(Map<spec_fn(int) -> bool, int>, a: ::core::primitive::u8, b:&u8, core::primitive::u8,) -> spec_fn() -> int;
+                type UnitRet = spec_fn(int);
+                type GhostAlias = Ghost<spec_fn(int) -> int>;
+                type OptAlias = Option<spec_fn(int) -> bool>;
+                struct S {
+                    g: Ghost<spec_fn(int) -> int>,
+                    p: Ghost<(spec_fn(int) -> int)>,
+                    spec_fn: u8,
+                }
+                enum E {
+                    V(Ghost<spec_fn(int) -> int>),
+                }
+                struct W<T>(Ghost<T>);
+                impl W<spec_fn(int) -> int> {
+                    fn use_it(
+                        spec_fn(x): MyTuple,
+                        g: Ghost<spec_fn(int) -> int>,
+                        u: Ghost<spec_fn(int)>,
+                    ) -> Ghost<spec_fn(int) -> int> {
+                        let _l: Ghost<spec_fn(int) -> int> = g;
+                        let _t = Ghost::<spec_fn(int)>(|_: int| ());
+                        let _c = m::spec_fn(1) + spec_fn(2) + x.spec_fn(3) + spec_fn[0];
+                        g
+                    }
+                }
+                fn spec_fn(v: u8) -> u8 { v }
+            };
+            let out = expand(&input).unwrap().to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(
+                plain.contains("type Pred = :: verin :: __private :: FnSpec < (int ,) , bool > ;")
+            );
+            assert!(
+                plain.contains("type UnitRet = :: verin :: __private :: FnSpec < (int ,) , () > ;")
+            );
+            assert!(plain.contains("spec_fn (x) : MyTuple"));
+            assert!(
+                plain.contains("m :: spec_fn (1) + spec_fn (2) + x . spec_fn (3) + spec_fn [0]")
+            );
+            assert!(plain.contains("fn spec_fn (v : u8) -> u8"));
+            assert!(
+                rewrite_spec_fn_type(
+                    &[TokenTree::Ident(syn::Ident::new("spec_fn", Span::call_site()))],
+                    0,
+                    false,
+                )
+                .is_none()
+            );
+            let plain_unit =
+                strip_proof_blocks(quote!(spec_fn(int)), BraceContext::Type).to_string();
+            assert_eq!(plain_unit, ":: verin :: __private :: FnSpec < (int ,) , () >");
+            let colon_start =
+                strip_proof_blocks(quote!(: spec_fn(int)), BraceContext::Type).to_string();
+            assert_eq!(colon_start, ": :: verin :: __private :: FnSpec < (int ,) , () >");
+            let pat_arrow_fail =
+                strip_proof_blocks(quote!(spec_fn(int) ->), BraceContext::Block).to_string();
+            assert_eq!(pat_arrow_fail, "spec_fn (int) ->");
+            let joint_ref = strip_proof_blocks(
+                "spec_fn(y:&u8)".parse::<TokenStream>().unwrap(),
+                BraceContext::Type,
+            )
+            .to_string();
+            assert_eq!(joint_ref, ":: verin :: __private :: FnSpec < (& u8 ,) , () >");
+        }
     }
 }
 
@@ -9655,6 +9878,7 @@ mod proptests {
                     quote! { spec const BAD: bool = true union Foo where T: Copy { a: T } },
                     quote! { fn #fn_name(x: bool) requires x union Foo { a: u8 } },
                     quote! { spec fn #fn_name() -> Option::<u8 { None } },
+                    quote! { type BadSpecFn = spec_fn(int) -> ; },
                 ] {
                     prop_assert!(expand(&bad_e2).is_err());
                 }
