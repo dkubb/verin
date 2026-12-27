@@ -6,7 +6,7 @@
 //! rejection loops**.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -2440,9 +2440,13 @@ impl<T: ValueTree> VecItems<T> {
     }
 }
 
+type VecSameKeyFn<T> = Box<dyn Fn(&T, &T) -> bool>;
+
 struct DistinctVecTree<T> {
     items: VecItems<Box<dyn ValueTree<Value = T>>>,
     is_valid: VecValidFn<T>,
+    same_key: Option<VecSameKeyFn<T>>,
+    shifted: VecDeque<usize>,
 }
 
 impl<T: core::fmt::Debug> DistinctVecTree<T> {
@@ -2451,7 +2455,12 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
         min_len: usize,
         is_valid: VecValidFn<T>,
     ) -> Self {
-        Self { items: VecItems::new(trees, min_len), is_valid }
+        Self {
+            items: VecItems::new(trees, min_len),
+            is_valid,
+            same_key: None,
+            shifted: VecDeque::new(),
+        }
     }
 
     /// Shrink items in `order` (smallest key to largest) so smaller items free
@@ -2459,6 +2468,23 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
     fn in_order(mut self, order: Vec<usize>) -> Self {
         self.items.shrink.order = order;
         self
+    }
+
+    /// Provide pairwise key equality so a colliding shrink can shift the
+    /// occupying item before rolling back (for example, negative keys shrinking
+    /// upward toward zero).
+    fn with_same_key(mut self, same_key: VecSameKeyFn<T>) -> Self {
+        self.same_key = Some(same_key);
+        self
+    }
+
+    fn find_collision(&self, idx: usize) -> Option<usize> {
+        let same_key = self.same_key.as_ref()?;
+        let val = self.items.trees[idx].current();
+        self.items.shrink.included.iter().enumerate().find_map(|(other, &active)| {
+            (active && other != idx && same_key(&self.items.trees[other].current(), &val))
+                .then_some(other)
+        })
     }
 
     /// Offers the value that `trees[idx]` just stepped to. When that value
@@ -2476,6 +2502,30 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
         }
         self.items.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
     }
+
+    fn resolve_item_step(&mut self, idx: usize) {
+        self.shifted.clear();
+        self.shifted.push_back(idx);
+        let mut curr = idx;
+        while let Some(blocker) = self.find_collision(curr) {
+            if !self.shifted.contains(&blocker) && self.items.trees[blocker].simplify() {
+                self.shifted.push_back(blocker);
+                curr = blocker;
+                continue;
+            }
+            let mut unwind = Vec::with_capacity(self.shifted.len());
+            while let Some(step) = self.shifted.pop_front() {
+                let _ = self.items.trees[step].complicate();
+                unwind.push(step);
+            }
+            for step in unwind {
+                self.offer(step);
+            }
+            self.shifted.push_back(idx);
+            break;
+        }
+        self.offer(idx);
+    }
 }
 
 impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
@@ -2491,7 +2541,7 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
         }
         while let Some(idx) = self.items.shrink.next_included_from_item_cursor() {
             if self.items.trees[idx].simplify() {
-                self.offer(idx);
+                self.resolve_item_step(idx);
                 return true;
             }
             self.items.shrink.item_cursor += 1;
@@ -2501,11 +2551,23 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
     }
 
     fn complicate(&mut self) -> bool {
-        let stepped = self.items.complicate();
-        if let (true, Some(ShrinkOp::ShrinkItem(idx))) = (stepped, self.items.shrink.last) {
-            self.offer(idx);
+        match self.items.shrink.last {
+            Some(ShrinkOp::Remove(idx)) => {
+                self.items.shrink.restore_removed(idx);
+                true
+            }
+            Some(ShrinkOp::ShrinkItem(_)) => {
+                while let Some(&step) = self.shifted.front() {
+                    if self.items.trees[step].complicate() {
+                        self.offer(step);
+                        return true;
+                    }
+                    let _ = self.shifted.pop_front();
+                }
+                false
+            }
+            None => false,
         }
-        stepped
     }
 }
 
@@ -2515,27 +2577,55 @@ struct DistinctMapTree<K, V> {
     trees: Vec<MapEntryTree<K, V>>,
     shrinking_value: bool,
     shrink: SubsetShrink,
+    shifted: VecDeque<usize>,
 }
 
 impl<K, V> DistinctMapTree<K, V> {
     fn new(trees: Vec<MapEntryTree<K, V>>, min_len: usize) -> Self {
         let shrink = SubsetShrink::new(trees.len(), min_len);
-        Self { trees, shrink, shrinking_value: false }
+        Self { trees, shrink, shrinking_value: false, shifted: VecDeque::new() }
     }
 }
 
 impl<K: Ord + core::fmt::Debug, V> DistinctMapTree<K, V> {
+    fn find_collision(&self, idx: usize) -> Option<usize> {
+        if self.shrink.active <= 1 {
+            return None;
+        }
+        let key = self.trees[idx].0.current();
+        self.shrink.included.iter().enumerate().find_map(|(other, &active)| {
+            (active && other != idx && self.trees[other].0.current() == key).then_some(other)
+        })
+    }
+
     // Like distinct vectors, walk back through collisions on both simplify
     // and complicate. Only the changed key can introduce a collision.
     fn restore_unique(&mut self, idx: usize) {
-        while self.shrink.active > 1 {
-            let key = self.trees[idx].0.current();
-            if !self.shrink.included.iter().enumerate().any(|(other, &active)| {
-                active && other != idx && self.trees[other].0.current() == key
-            }) {
-                return;
-            }
+        while self.find_collision(idx).is_some() {
             assert!(self.trees[idx].0.complicate(), "map key could not restore uniqueness");
+        }
+    }
+
+    fn resolve_key_step(&mut self, idx: usize) {
+        self.shifted.clear();
+        self.shifted.push_back(idx);
+        let mut curr = idx;
+        while let Some(blocker) = self.find_collision(curr) {
+            if !self.shifted.contains(&blocker) && self.trees[blocker].0.simplify() {
+                self.shifted.push_back(blocker);
+                curr = blocker;
+                continue;
+            }
+            let mut unwind = Vec::with_capacity(self.shifted.len());
+            while let Some(step) = self.shifted.pop_front() {
+                let _ = self.trees[step].0.complicate();
+                unwind.push(step);
+            }
+            for step in unwind {
+                self.restore_unique(step);
+            }
+            self.shifted.push_back(idx);
+            break;
         }
     }
 }
@@ -2559,7 +2649,7 @@ impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTr
         while let Some(idx) = self.shrink.next_included_from_item_cursor() {
             // Equal keys can expose different data, even after a collision.
             if !self.shrinking_value && self.trees[idx].0.simplify() {
-                self.restore_unique(idx);
+                self.resolve_key_step(idx);
                 self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
                 return true;
             }
@@ -2585,11 +2675,14 @@ impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTr
                 if self.shrinking_value {
                     return self.trees[idx].1.complicate();
                 }
-                let stepped = self.trees[idx].0.complicate();
-                if stepped {
-                    self.restore_unique(idx);
+                while let Some(&step) = self.shifted.front() {
+                    if self.trees[step].0.complicate() {
+                        self.restore_unique(step);
+                        return true;
+                    }
+                    let _ = self.shifted.pop_front();
                 }
-                stepped
+                false
             }
             None => false,
         }
@@ -2636,6 +2729,7 @@ impl<T: Ord + core::fmt::Debug + 'static> Strategy for DistinctVecStrategy<T> {
             check_min_cardinality(trees.len(), self.min_len).map(|()| {
                 DistinctVecTree::new(trees, self.min_len, Box::new(all_distinct_ord))
                     .in_order(order)
+                    .with_same_key(Box::new(|a, b| a == b))
             })
         })
     }
@@ -2687,6 +2781,7 @@ where
             let trees: Vec<Box<dyn ValueTree<Value = T>>> =
                 kept.into_iter().map(|(_, t)| t).collect();
             let key_fn = self.key_fn.clone();
+            let eq_key_fn = self.key_fn.clone();
             check_min_cardinality(trees.len(), self.min_len).map(|()| {
                 DistinctVecTree::new(
                     trees,
@@ -2697,6 +2792,7 @@ where
                     }),
                 )
                 .in_order(order)
+                .with_same_key(Box::new(move |a, b| (eq_key_fn)(a) == (eq_key_fn)(b)))
             })
         })
     }
@@ -11275,6 +11371,153 @@ mod tests {
             assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![10, 20]);
             assert!(proptest::strategy::ValueTree::simplify(&mut cursor_tree));
             assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![5, 20]);
+        }
+
+        struct StepTree {
+            from: i8,
+            to: i8,
+            moved: bool,
+        }
+
+        impl StepTree {
+            fn boxed(from: i8, to: i8) -> alloc::boxed::Box<dyn ValueTree<Value = i8>> {
+                alloc::boxed::Box::new(Self { from, to, moved: false })
+            }
+        }
+
+        impl ValueTree for StepTree {
+            type Value = i8;
+
+            fn current(&self) -> i8 {
+                if self.moved { self.to } else { self.from }
+            }
+
+            fn simplify(&mut self) -> bool {
+                !core::mem::replace(&mut self.moved, true)
+            }
+
+            fn complicate(&mut self) -> bool {
+                core::mem::replace(&mut self.moved, false)
+            }
+        }
+
+        #[test]
+        fn shifts_colliding_vec_blockers_and_unwinds_cycles() {
+            use alloc::boxed::Box;
+            use proptest::strategy::{Just, ValueTree};
+
+            // Vec shift: [-2, -1] -> [-1, 0], then complicate restores [-2, 0] -> [-2, -1] -> false.
+            let mut neg_vec = super::super::DistinctVecTree::new(
+                alloc::vec![
+                    Box::new(proptest::num::i8::BinarySearch::new(-2)),
+                    Box::new(proptest::num::i8::BinarySearch::new(-1)),
+                ],
+                2,
+                Box::new(super::super::all_distinct_ord),
+            )
+            .with_same_key(Box::new(|a, b| a == b));
+            assert!(!neg_vec.complicate());
+            assert!(neg_vec.simplify());
+            assert_eq!(neg_vec.current(), alloc::vec![-1, 0]);
+            assert!(neg_vec.complicate());
+            assert_eq!(neg_vec.current(), alloc::vec![-2, 0]);
+            assert!(neg_vec.complicate());
+            assert_eq!(neg_vec.current(), alloc::vec![-2, -1]);
+            assert!(!neg_vec.complicate());
+
+            // Vec stationary blocker: 1->2 collides with fixed 2 and unwinds.
+            let mut blocked_vec = super::super::DistinctVecTree::new(
+                alloc::vec![StepTree::boxed(1, 2), Box::new(Just(2_i8))],
+                2,
+                Box::new(super::super::all_distinct_ord),
+            )
+            .with_same_key(Box::new(|a, b| a == b));
+            assert!(blocked_vec.simplify());
+            assert_eq!(blocked_vec.current(), alloc::vec![1, 2]);
+
+            // Vec cycle-break: 1->2, 2->3, 3->2 collides back into shifted chain and unwinds cleanly.
+            let mut cyc_vec = super::super::DistinctVecTree::new(
+                alloc::vec![StepTree::boxed(1, 2), StepTree::boxed(2, 3), StepTree::boxed(3, 2)],
+                3,
+                Box::new(super::super::all_distinct_ord),
+            )
+            .with_same_key(Box::new(|a, b| a == b));
+            assert!(cyc_vec.simplify());
+            assert_eq!(cyc_vec.current(), alloc::vec![1, 2, 3]);
+        }
+
+        #[test]
+        fn shifts_colliding_map_blockers_and_unwinds_cycles() {
+            use alloc::boxed::Box;
+            use alloc::vec::Vec;
+            use proptest::strategy::{Just, ValueTree};
+
+            // Map shift: {-2: 0, -1: 0} -> {-1: 0, 0: 0}, then complicate restores {-2, 0} -> {-2, -1}.
+            let mut neg_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (Box::new(proptest::num::i8::BinarySearch::new(-2)), Box::new(Just(0_u8))),
+                    (Box::new(proptest::num::i8::BinarySearch::new(-1)), Box::new(Just(0_u8))),
+                ],
+                2,
+            );
+            assert!(!neg_map.complicate());
+            assert!(neg_map.simplify());
+            assert_eq!(neg_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-1, 0]);
+            assert!(neg_map.complicate());
+            assert_eq!(neg_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-2, 0]);
+            assert!(neg_map.complicate());
+            assert_eq!(neg_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-2, -1]);
+            assert!(!neg_map.complicate());
+
+            // Single-entry map exercises `active <= 1` in `find_collision`.
+            let mut one_map = super::super::DistinctMapTree::new(
+                alloc::vec![(
+                    Box::new(proptest::num::i8::BinarySearch::new(-2)),
+                    Box::new(Just(0_u8)),
+                )],
+                1,
+            );
+            assert!(one_map.simplify());
+            assert_eq!(one_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-1]);
+
+            // Map stationary blocker: 1->2 collides with fixed 2 and unwinds.
+            let mut blocked_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (StepTree::boxed(1, 2), Box::new(Just(0_u8))),
+                    (Box::new(Just(2_i8)), Box::new(Just(0_u8))),
+                ],
+                2,
+            );
+            assert!(blocked_map.simplify());
+            assert_eq!(
+                blocked_map.current().keys().copied().collect::<Vec<_>>(),
+                alloc::vec![1, 2]
+            );
+
+            // Map cycle-break: 1->2, 2->3, 3->2 unwinds back to {1, 2, 3}.
+            let mut cyc_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (StepTree::boxed(1, 2), Box::new(Just(0_u8))),
+                    (StepTree::boxed(2, 3), Box::new(Just(0_u8))),
+                    (StepTree::boxed(3, 2), Box::new(Just(0_u8))),
+                ],
+                3,
+            );
+            assert!(cyc_map.simplify());
+            assert_eq!(cyc_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![1, 2, 3]);
+
+            // Map complicate collision: 4 -> 2, then complicate hits 3 (taken) and skips to 4.
+            let mut comp_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (Box::new(proptest::num::i8::BinarySearch::new(4)), Box::new(Just(0_u8))),
+                    (Box::new(Just(3_i8)), Box::new(Just(0_u8))),
+                ],
+                2,
+            );
+            assert!(comp_map.simplify());
+            assert_eq!(comp_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![2, 3]);
+            assert!(comp_map.complicate());
+            assert_eq!(comp_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![3, 4]);
         }
     }
 

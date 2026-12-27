@@ -7238,3 +7238,60 @@ fn single_multibyte_path_domains_sample_full_scalar_range() {
         proptest::arbitrary::any::<FiveTwoBytePaths>().new_tree(&mut runner).unwrap().current();
     assert_eq!(five.as_inner().len(), 5);
 }
+
+#[test]
+fn distinct_negative_keys_shrink_all_the_way_toward_zero() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use std::collections::BTreeMap;
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Side {
+        Left,
+        Right,
+    }
+
+    #[verin::domain(-2..=0)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Neg(i8);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PairNeg(Vec<Neg>);
+
+    #[verin::domain(len_entries(2..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NegMap(BTreeMap<Neg, Side>);
+
+    fn project(n: &Neg) -> &i8 {
+        n.as_inner()
+    }
+
+    #[verin::domain(len(2..=2), distinct_by(project))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Projected(Vec<Neg>);
+
+    fn assert_shrinks_neg_pair<T: proptest::arbitrary::Arbitrary>(extract: impl Fn(T) -> Vec<i8>) {
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let strategy = proptest::arbitrary::any::<T>();
+        let mut checked = 0_usize;
+        for _ in 0..256 {
+            let mut tree = strategy.new_tree(&mut runner).unwrap();
+            let mut before = extract(tree.current());
+            before.sort_unstable();
+            if before != [-2, -1] {
+                continue;
+            }
+            while tree.simplify() {}
+            let mut after = extract(tree.current());
+            after.sort_unstable();
+            assert_eq!(after, [-1, 0]);
+            checked += 1;
+        }
+        assert!(checked > 0, "expected at least one [-2, -1] draw");
+    }
+
+    assert_shrinks_neg_pair::<PairNeg>(|v| v.as_inner().iter().map(|n| *n.as_inner()).collect());
+    assert_shrinks_neg_pair::<NegMap>(|m| m.as_inner().keys().map(|n| *n.as_inner()).collect());
+    assert_shrinks_neg_pair::<Projected>(|v| v.as_inner().iter().map(|n| *n.as_inner()).collect());
+}
