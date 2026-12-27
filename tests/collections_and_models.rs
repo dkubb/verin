@@ -5646,3 +5646,92 @@ fn recursive_model_deserialization_handles_deep_nesting() {
         )
     );
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
+    use core::time::Duration;
+
+    #[verin::model(no_schemars, no_proptest)]
+    #[derive(Debug)]
+    struct DirectDuration {
+        item: Duration,
+    }
+
+    for bad in [
+        r#"{"item":{"secs":1}}"#,
+        r#"{"item":{"secs":1,"nanos":0,"extra":1}}"#,
+        r#"{"item":{"secs":1,"secs":2,"nanos":0}}"#,
+        r#"{"item":{"secs":18446744073709551615,"nanos":1000000000}}"#,
+    ] {
+        let err = serde_json::from_str::<DirectDuration>(bad).unwrap_err().to_string();
+        assert!(err.starts_with("field `item`: "), "expected label for {bad}, got: {err}");
+    }
+
+    #[cfg(feature = "url-serde")]
+    {
+        #[verin::model(no_schemars, no_proptest)]
+        #[derive(Debug)]
+        struct DirectUrl {
+            item: url::Url,
+        }
+
+        #[verin::model(no_schemars, no_proptest)]
+        #[derive(Debug)]
+        struct NestedUrl {
+            items: Vec<Option<url::Url>>,
+        }
+
+        let err = serde_json::from_str::<DirectUrl>(r#"{"item":"x"}"#).unwrap_err().to_string();
+        assert!(
+            err.starts_with("field `item`: relative URL without a base"),
+            "unexpected url err: {err}"
+        );
+        let nested =
+            serde_json::from_str::<NestedUrl>(r#"{"items":[null,"x"]}"#).unwrap_err().to_string();
+        assert!(
+            nested.starts_with("field `items`: relative URL without a base"),
+            "unexpected nested url err: {nested}"
+        );
+    }
+
+    #[cfg(feature = "uuid-serde")]
+    {
+        #[verin::model(no_schemars, no_proptest)]
+        #[derive(Debug)]
+        struct DirectUuid {
+            item: uuid::Uuid,
+        }
+
+        let err = serde_json::from_str::<DirectUuid>(r#"{"item":"bad"}"#).unwrap_err().to_string();
+        assert!(err.starts_with("field `item`: "), "unexpected uuid err: {err}");
+    }
+
+    #[cfg(feature = "chrono-serde")]
+    {
+        #[verin::model(no_schemars, no_proptest)]
+        #[derive(Debug)]
+        struct DirectDate {
+            item: chrono::NaiveDate,
+        }
+
+        let err = serde_json::from_str::<DirectDate>(r#"{"item":"bad"}"#).unwrap_err().to_string();
+        assert!(err.starts_with("field `item`: "), "unexpected date err: {err}");
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    {
+        #[verin::model(no_schemars, no_proptest)]
+        #[derive(Debug)]
+        struct DirectDecimal {
+            item: rust_decimal::Decimal,
+        }
+
+        let err =
+            serde_json::from_str::<DirectDecimal>(r#"{"item":"bad"}"#).unwrap_err().to_string();
+        assert!(
+            !err.starts_with("field `item`: "),
+            "structural decimal error must stay unprefixed: {err}"
+        );
+    }
+}

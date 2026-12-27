@@ -2328,6 +2328,22 @@ macro_rules! impl_deserialize_labeled_leaf {
     };
 }
 
+macro_rules! impl_deserialize_labeled_wrapped {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl<'de> DeserializeLabeled<'de> for $ty {
+                #[inline]
+                fn deserialize_labeled<D: Deserializer<'de>>(
+                    deserializer: D,
+                    label: FieldLabel<'_>,
+                ) -> Result<Self, D::Error> {
+                    deserialize_with_label(deserializer, label)
+                }
+            }
+        )*
+    };
+}
+
 impl_deserialize_labeled_leaf!(
     bool,
     char,
@@ -2348,7 +2364,6 @@ impl_deserialize_labeled_leaf!(
     (),
     Box<str>,
     String,
-    Duration,
     NonZeroI8,
     NonZeroI16,
     NonZeroI32,
@@ -2363,6 +2378,8 @@ impl_deserialize_labeled_leaf!(
     NonZeroUsize,
 );
 
+impl_deserialize_labeled_wrapped!(Duration);
+
 impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
@@ -2376,11 +2393,11 @@ impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
 #[cfg(feature = "decimal-serde")]
 impl_deserialize_labeled_leaf!(rust_decimal::Decimal);
 #[cfg(feature = "url-serde")]
-impl_deserialize_labeled_leaf!(url::Url);
+impl_deserialize_labeled_wrapped!(url::Url);
 #[cfg(feature = "uuid-serde")]
-impl_deserialize_labeled_leaf!(Uuid);
+impl_deserialize_labeled_wrapped!(Uuid);
 #[cfg(feature = "chrono-serde")]
-impl_deserialize_labeled_leaf!(chrono::NaiveDate);
+impl_deserialize_labeled_wrapped!(chrono::NaiveDate);
 
 struct OptionVisitor<S>(S);
 
