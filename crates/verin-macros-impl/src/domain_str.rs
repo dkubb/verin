@@ -1097,10 +1097,26 @@ pub(crate) struct StrPlan {
     min_bytes: usize,
     max_bytes: usize,
     min_chars: usize,
+    max_chars: usize,
     alphabet: verin_core::CharSet,
 }
 
 impl StrPlan {
+    fn implied_min_chars(&self) -> usize {
+        if self.alphabet.allow_non_ascii {
+            self.min_chars
+        } else {
+            self.min_chars.max(self.min_bytes)
+        }
+    }
+
+    fn implied_max_bytes(&self) -> usize {
+        if self.alphabet.allow_non_ascii {
+            self.max_bytes
+        } else {
+            self.max_bytes.min(self.max_chars)
+        }
+    }
     // Schema buckets non-ASCII literals together, so compare literals directly.
     fn allows_literal(&self, first: &StrPredSpec, atom: &CharAtom) -> bool {
         let CharAtom::Literal(ch) = atom else {
@@ -1133,6 +1149,7 @@ impl StrPlan {
             min_bytes: 0,
             max_bytes: usize::MAX,
             min_chars: 0,
+            max_chars: usize::MAX,
             alphabet: verin_core::CharSet::ANY,
         };
         plan.record(first);
@@ -1149,13 +1166,15 @@ impl StrPlan {
             match pred {
                 StrPredSpec::NonEmpty if plan.empty.is_some() => continue,
                 StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
-                    if lo <= hi && *lo <= plan.min_bytes && *hi >= plan.max_bytes =>
+                    if lo <= hi && *lo <= plan.min_bytes && *hi >= plan.implied_max_bytes() =>
                 {
                     continue;
                 }
-                // Every UTF-8 scalar occupies 1..=4 bytes, so a byte range implies a char-count range.
+                // Every UTF-8 scalar occupies 1..=4 bytes (1 byte for ASCII-only alphabets).
                 StrPredSpec::Chars(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
-                    if lo <= hi && *lo <= plan.min_chars && *hi >= plan.max_bytes =>
+                    if lo <= hi
+                        && *lo <= plan.implied_min_chars()
+                        && *hi >= plan.implied_max_bytes() =>
                 {
                     continue;
                 }
@@ -1193,6 +1212,8 @@ impl StrPlan {
             }
             StrPredSpec::Chars(lo, hi) => {
                 let min = lo.lit_value().unwrap_or(0);
+                self.min_chars = self.min_chars.max(min);
+                self.max_chars = self.max_chars.min(hi.lit_value().unwrap_or(usize::MAX));
                 self.min_bytes = self.min_bytes.max(min);
                 if min > 0 {
                     self.empty.get_or_insert(BuiltinVariantKey::CharLen);
@@ -1201,14 +1222,17 @@ impl StrPlan {
                     self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX).saturating_mul(4));
             }
             StrPredSpec::Bytes(lo, hi) => {
-                self.min_chars = self.min_chars.max(lo.lit_value().unwrap_or(0).div_ceil(4));
-                if lo.lit_value().is_some_and(|min| min > 0) {
+                let min = lo.lit_value().unwrap_or(0);
+                self.min_bytes = self.min_bytes.max(min);
+                self.min_chars = self.min_chars.max(min.div_ceil(4));
+                if min > 0 {
                     self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
                 }
                 self.max_bytes = self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX));
             }
             StrPredSpec::BytesEither(pair) => {
                 let min = pair.first().min(pair.second());
+                self.min_bytes = self.min_bytes.max(min);
                 self.min_chars = self.min_chars.max(min.div_ceil(4));
                 if min > 0 {
                     self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
@@ -2227,6 +2251,7 @@ fn check_counts_in_bytes(n: usize) {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 fn check_string_errors(n: usize, extra: char) {
     use CharAtom::{AsciiDigit, Literal};
     use StrPredSpec::{EachChar, NormalRelativePath};
@@ -2251,6 +2276,10 @@ fn check_string_errors(n: usize, extra: char) {
         (quote!(bytes(0..=#n), normal_relative_path, predicate(Empty)), true),
         (quote!(chars(#n), bytes(#n..=#widest), predicate(ByteLen)), false),
         (quote!(chars(#n), bytes(#n..=#n), predicate(ByteLen)), true),
+        (quote!(bytes(#n), each_char(ascii_digit), chars(#n), predicate(CharLen)), false),
+        (quote!(each_char(ascii_digit), bytes(#n), chars(#n), predicate(CharLen)), false),
+        (quote!(each_char(ascii_digit), chars(#n), bytes(#n), predicate(ByteLen)), false),
+        (quote!(bytes(#n), chars(#n), each_char(ascii_digit), predicate(CharLen)), n > 1),
     ] {
         assert_eq!(
             crate::domain::expand(
