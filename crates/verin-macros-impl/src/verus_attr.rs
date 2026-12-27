@@ -9420,6 +9420,18 @@ mod tests {
             let (cast_plain, _) = plain_cast.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(!cast_plain.contains("-> _"), "{cast_plain}");
         }
+
+        #[test]
+        fn matches_or_fragment_end_rejects_braced_or_pattern_in_matches_clause() {
+            let out = expand(&quote! {
+                fn f() {
+                    loop invariant x matches { true | false } {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            assert!(out.contains("cannot determine loop body"), "{out}");
+        }
     }
 }
 
