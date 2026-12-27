@@ -166,7 +166,10 @@ impl<T, const MIN: usize, const MAX: usize> Predicate<Vec<T>> for LenItems<MIN, 
     }
 
     #[inline]
-    fn __check_vec_len_before_push(existing_len: usize) -> Result<(), Self::Error> {
+    fn __check_vec_len_before_push(
+        _existing: &Vec<T>,
+        existing_len: usize,
+    ) -> Result<(), Self::Error> {
         force_gate::<LenGate<MIN, MAX>>();
         if existing_len >= MAX {
             return Err(LenError { actual: existing_len.saturating_add(1) });
@@ -282,6 +285,14 @@ impl<T, C: DistinctChecker<T>> Predicate<Vec<T>> for DistinctBy<C> {
     }
 
     #[inline]
+    fn __check_vec_len_before_push(
+        existing: &Vec<T>,
+        existing_len: usize,
+    ) -> Result<(), Self::Error> {
+        if existing_len == usize::MAX { Self::check(existing) } else { Ok(()) }
+    }
+
+    #[inline]
     fn __check_after_push(value: &Vec<T>) -> Result<(), Self::Error> {
         C::check_distinct_last(value.as_slice())
     }
@@ -296,6 +307,14 @@ impl<T: Ord> Predicate<Vec<T>> for Distinct {
     #[inline]
     fn check(value: &Vec<T>) -> Result<(), Self::Error> {
         check_distinct_by(value.as_slice(), |item| item)
+    }
+
+    #[inline]
+    fn __check_vec_len_before_push(
+        existing: &Vec<T>,
+        existing_len: usize,
+    ) -> Result<(), Self::Error> {
+        if existing_len == usize::MAX { Self::check(existing) } else { Ok(()) }
     }
 
     #[inline]
@@ -396,9 +415,56 @@ mod tests {
 
                     #[test]
                     fn rejects_duplicate_element() {
+                        struct FirstKey;
+                        impl super::super::super::super::DistinctChecker<(u8, u8)> for FirstKey {
+                            fn check_distinct(items: &[(u8, u8)]) -> Result<(), DuplicateError> {
+                                super::super::super::super::check_distinct_by(items, |(k, _)| k)
+                            }
+                            fn check_distinct_last(
+                                items: &[(u8, u8)],
+                            ) -> Result<(), DuplicateError> {
+                                super::super::super::super::check_distinct_last_by(
+                                    items,
+                                    |(k, _)| k,
+                                )
+                            }
+                        }
                         assert_eq!(
                             Distinct::check(&vec![1_u8, 2, 1]),
                             Err(DuplicateError { index: 2 })
+                        );
+                        assert_eq!(
+                            Distinct::__check_vec_len_before_push(&vec![1_u8, 2], 2),
+                            Ok(())
+                        );
+                        assert_eq!(
+                            Distinct::__check_vec_len_before_push(&vec![1_u8, 2, 1], usize::MAX),
+                            Err(DuplicateError { index: 2 })
+                        );
+                        assert_eq!(
+                            <super::super::super::super::DistinctBy<FirstKey> as Predicate<
+                                Vec<(u8, u8)>,
+                            >>::__check_vec_len_before_push(
+                                &vec![(1, 0), (2, 0)], 2
+                            ),
+                            Ok(())
+                        );
+                        assert_eq!(
+                            <super::super::super::super::DistinctBy<FirstKey> as Predicate<
+                                Vec<(u8, u8)>,
+                            >>::__check_vec_len_before_push(
+                                &vec![(1, 0), (1, 1)], usize::MAX
+                            ),
+                            Err(DuplicateError { index: 1 })
+                        );
+                        assert_eq!(
+                            <super::super::super::super::DistinctBy<FirstKey> as Predicate<
+                                Vec<(u8, u8)>,
+                            >>::__check_after_push(&vec![
+                                (1, 0),
+                                (2, 0)
+                            ]),
+                            Ok(())
                         );
                     }
                 }

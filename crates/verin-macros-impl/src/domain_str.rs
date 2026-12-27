@@ -190,8 +190,11 @@ pub fn parse_chars_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     let content;
     parenthesized!(content in input);
     let fork = content.fork();
-    if fork.parse::<ExprRange>().is_ok() && fork.is_empty() {
-        let (min, max) = parse_inclusive_bound_range(&content)?;
+    if let Ok(range) = fork.parse::<ExprRange>()
+        && fork.is_empty()
+    {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork);
+        let (min, max) = validate_inclusive_bound_range(&range, &content)?;
         return Ok(StrPredSpec::Chars(min, max));
     }
     let exact_expr: Expr = content.parse()?;
@@ -231,8 +234,11 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
         return Ok(StrPredSpec::BytesEither(pair));
     }
     let fork_range = content.fork();
-    if fork_range.parse::<ExprRange>().is_ok() && fork_range.is_empty() {
-        let (min, max) = parse_inclusive_bound_range(&content)?;
+    if let Ok(range) = fork_range.parse::<ExprRange>()
+        && fork_range.is_empty()
+    {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork_range);
+        let (min, max) = validate_inclusive_bound_range(&range, &content)?;
         return Ok(StrPredSpec::Bytes(min, max));
     }
     let exact_expr: Expr = content.parse()?;
@@ -246,8 +252,10 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
     Ok(StrPredSpec::Bytes(exact.clone(), exact))
 }
 
-fn parse_inclusive_bound_range(content: ParseStream<'_>) -> syn::Result<(UsizeBound, UsizeBound)> {
-    let range: ExprRange = content.parse()?;
+fn validate_inclusive_bound_range(
+    range: &ExprRange,
+    content: ParseStream<'_>,
+) -> syn::Result<(UsizeBound, UsizeBound)> {
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside length range"));
     }
@@ -263,8 +271,10 @@ fn parse_inclusive_bound_range(content: ParseStream<'_>) -> syn::Result<(UsizeBo
     }
 }
 
-fn parse_inclusive_range(content: ParseStream<'_>) -> syn::Result<(usize, usize)> {
-    let range: ExprRange = content.parse()?;
+fn validate_inclusive_range(
+    range: &ExprRange,
+    content: ParseStream<'_>,
+) -> syn::Result<(usize, usize)> {
     if !content.is_empty() {
         return Err(content.error("unexpected extra tokens inside length range"));
     }
@@ -283,7 +293,18 @@ pub fn parse_usize_range(input: ParseStream<'_>) -> syn::Result<OrderedRange<usi
     let content;
     parenthesized!(content in input);
     let span = content.span();
-    let (min, max) = parse_inclusive_range(&content)?;
+    let fork = content.fork();
+    let (min, max) = if let Ok(range) = fork.parse::<ExprRange>() {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork);
+        validate_inclusive_range(&range, &content)?
+    } else {
+        let exact_expr: Expr = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected extra tokens inside length constraint"));
+        }
+        let exact = parse_usize_expr(&exact_expr)?;
+        (exact, exact)
+    };
     OrderedRange::try_new(min, max)
         .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
 }
@@ -292,7 +313,18 @@ pub(crate) fn parse_usize_bound_range(input: ParseStream<'_>) -> syn::Result<Usi
     let content;
     parenthesized!(content in input);
     let span = content.span();
-    let (min, max) = parse_inclusive_bound_range(&content)?;
+    let fork = content.fork();
+    let (min, max) = if let Ok(range) = fork.parse::<ExprRange>() {
+        syn::parse::discouraged::Speculative::advance_to(&content, &fork);
+        validate_inclusive_bound_range(&range, &content)?
+    } else {
+        let exact_expr: Expr = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected extra tokens inside length constraint"));
+        }
+        let exact = parse_usize_bound_expr(&exact_expr, "length bound")?;
+        (exact.clone(), exact)
+    };
     UsizeRange::try_new(min, max)
         .ok_or_else(|| syn::Error::new(span, "length range minimum must be <= maximum"))
 }
@@ -1097,10 +1129,26 @@ pub(crate) struct StrPlan {
     min_bytes: usize,
     max_bytes: usize,
     min_chars: usize,
+    max_chars: usize,
     alphabet: verin_core::CharSet,
 }
 
 impl StrPlan {
+    fn implied_min_chars(&self) -> usize {
+        if self.alphabet.allow_non_ascii {
+            self.min_chars
+        } else {
+            self.min_chars.max(self.min_bytes)
+        }
+    }
+
+    fn implied_max_bytes(&self) -> usize {
+        if self.alphabet.allow_non_ascii {
+            self.max_bytes
+        } else {
+            self.max_bytes.min(self.max_chars)
+        }
+    }
     // Schema buckets non-ASCII literals together, so compare literals directly.
     fn allows_literal(&self, first: &StrPredSpec, atom: &CharAtom) -> bool {
         let CharAtom::Literal(ch) = atom else {
@@ -1133,6 +1181,7 @@ impl StrPlan {
             min_bytes: 0,
             max_bytes: usize::MAX,
             min_chars: 0,
+            max_chars: usize::MAX,
             alphabet: verin_core::CharSet::ANY,
         };
         plan.record(first);
@@ -1149,13 +1198,15 @@ impl StrPlan {
             match pred {
                 StrPredSpec::NonEmpty if plan.empty.is_some() => continue,
                 StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
-                    if lo <= hi && *lo <= plan.min_bytes && *hi >= plan.max_bytes =>
+                    if lo <= hi && *lo <= plan.min_bytes && *hi >= plan.implied_max_bytes() =>
                 {
                     continue;
                 }
-                // Every UTF-8 scalar occupies 1..=4 bytes, so a byte range implies a char-count range.
+                // Every UTF-8 scalar occupies 1..=4 bytes (1 byte for ASCII-only alphabets).
                 StrPredSpec::Chars(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
-                    if lo <= hi && *lo <= plan.min_chars && *hi >= plan.max_bytes =>
+                    if lo <= hi
+                        && *lo <= plan.implied_min_chars()
+                        && *hi >= plan.implied_max_bytes() =>
                 {
                     continue;
                 }
@@ -1193,6 +1244,8 @@ impl StrPlan {
             }
             StrPredSpec::Chars(lo, hi) => {
                 let min = lo.lit_value().unwrap_or(0);
+                self.min_chars = self.min_chars.max(min);
+                self.max_chars = self.max_chars.min(hi.lit_value().unwrap_or(usize::MAX));
                 self.min_bytes = self.min_bytes.max(min);
                 if min > 0 {
                     self.empty.get_or_insert(BuiltinVariantKey::CharLen);
@@ -1201,14 +1254,17 @@ impl StrPlan {
                     self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX).saturating_mul(4));
             }
             StrPredSpec::Bytes(lo, hi) => {
-                self.min_chars = self.min_chars.max(lo.lit_value().unwrap_or(0).div_ceil(4));
-                if lo.lit_value().is_some_and(|min| min > 0) {
+                let min = lo.lit_value().unwrap_or(0);
+                self.min_bytes = self.min_bytes.max(min);
+                self.min_chars = self.min_chars.max(min.div_ceil(4));
+                if min > 0 {
                     self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
                 }
                 self.max_bytes = self.max_bytes.min(hi.lit_value().unwrap_or(usize::MAX));
             }
             StrPredSpec::BytesEither(pair) => {
                 let min = pair.first().min(pair.second());
+                self.min_bytes = self.min_bytes.max(min);
                 self.min_chars = self.min_chars.max(min.div_ceil(4));
                 if min > 0 {
                     self.empty.get_or_insert(BuiltinVariantKey::ByteLen);
@@ -2227,6 +2283,7 @@ fn check_counts_in_bytes(n: usize) {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 fn check_string_errors(n: usize, extra: char) {
     use CharAtom::{AsciiDigit, Literal};
     use StrPredSpec::{EachChar, NormalRelativePath};
@@ -2251,6 +2308,10 @@ fn check_string_errors(n: usize, extra: char) {
         (quote!(bytes(0..=#n), normal_relative_path, predicate(Empty)), true),
         (quote!(chars(#n), bytes(#n..=#widest), predicate(ByteLen)), false),
         (quote!(chars(#n), bytes(#n..=#n), predicate(ByteLen)), true),
+        (quote!(bytes(#n), each_char(ascii_digit), chars(#n), predicate(CharLen)), false),
+        (quote!(each_char(ascii_digit), bytes(#n), chars(#n), predicate(CharLen)), false),
+        (quote!(each_char(ascii_digit), chars(#n), bytes(#n), predicate(ByteLen)), false),
+        (quote!(bytes(#n), chars(#n), each_char(ascii_digit), predicate(CharLen)), n > 1),
     ] {
         assert_eq!(
             crate::domain::expand(
@@ -2595,9 +2656,22 @@ mod tests {
                 parse_usize_range.parse2(quote!((1..=64))).unwrap(),
                 OrderedRange::try_new(1, 64).unwrap()
             );
+            assert_eq!(
+                parse_usize_range.parse2(quote!((3))).unwrap(),
+                OrderedRange::try_new(3, 3).unwrap()
+            );
+            let exact_lit = super::super::parse_usize_bound_range.parse2(quote!((3))).unwrap();
+            assert!(matches!(exact_lit.min(), crate::bounds::UsizeBound::Lit(3)));
+            assert!(matches!(exact_lit.max(), crate::bounds::UsizeBound::Lit(3)));
+            let exact_const =
+                super::super::parse_usize_bound_range.parse2(quote!((EXACT))).unwrap();
+            assert!(matches!(exact_const.min(), crate::bounds::UsizeBound::Const(_)));
+            assert!(matches!(exact_const.max(), crate::bounds::UsizeBound::Const(_)));
 
             for bad in [
                 quote!(1..=10),
+                quote!(()),
+                quote!((3 extra)),
                 quote!((10..=1)),
                 quote!((1..10)),
                 quote!((..)),
@@ -2612,6 +2686,9 @@ mod tests {
             }
 
             for bad in [
+                quote!(()),
+                quote!((3 extra)),
+                quote!(("bad")),
                 quote!((10..=1)),
                 quote!((1..=10 extra)),
                 quote!((<u8 as Trait>::MAX..=10)),

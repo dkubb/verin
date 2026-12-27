@@ -86,6 +86,9 @@ pub use boundary::float::{
 };
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
+pub use boundary::range_dispatch::{
+    FloatOrDecimalRange, FloatOrDecimalRangeKind, IntOrDecimalRange, IntOrDecimalRangeKind,
+};
 #[cfg(all(feature = "schemars", feature = "uuid"))]
 pub use boundary::schemars::uuid_version_schemars;
 #[cfg(feature = "schemars")]
@@ -189,6 +192,7 @@ pub mod __verus_internal {
     pub use crate::primitive::total_map::VerusClosedSet;
     #[cfg(verus_keep_ghost)]
     pub use crate::verus_proofs::{
-        VerusAsciiCharPred, VerusCloneEq, VerusStrImpliesPost, VerusStrPred, spec_distinct,
+        VerusAsciiCharPred, VerusCloneEq, VerusDistinctEq, VerusStrImpliesPost, VerusStrPred,
+        spec_distinct,
     };
 }

@@ -951,7 +951,10 @@ mod tests {
                     runner
                         .run_status(
                             &sh,
-                            &["-c", "test \"$RUSTDOCFLAGS\" = hello && test -z \"${TMPDIR:-}\""],
+                            &[
+                                "-c",
+                                "test \"$RUSTDOCFLAGS\" = hello && test -z \"${TMPDIR:-}\" && test . -ef /tmp && test /dev/fd/0 -ef /dev/null",
+                            ],
                             &[(EnvVar::RustdocFlags, val)],
                             &[EnvVar::TmpDir],
                             StdinMode::Null,
@@ -994,7 +997,10 @@ mod tests {
                     let ok = runner
                         .run_output(
                             &sh,
-                            &["-c", "printf '%s' \"$RUSTDOCFLAGS\"; printf 'err' >&2"],
+                            &[
+                                "-c",
+                                "test . -ef /tmp && printf '%s' \"$RUSTDOCFLAGS\"; printf 'err' >&2",
+                            ],
                             &[(EnvVar::RustdocFlags, val)],
                             Some(Path::new("/tmp")),
                         )
@@ -1628,7 +1634,7 @@ mod proptests {
                         );
                         let env_v = EnvArg::Owned(EnvValue::try_new(val.clone()).unwrap());
                         let script = format!(
-                            "test \"$RUSTDOCFLAGS\" = {val} && test -z \"${{TMPDIR:-}}\""
+                            "test \"$RUSTDOCFLAGS\" = {val} && test -z \"${{TMPDIR:-}}\" && test . -ef /tmp && test /dev/fd/0 -ef /dev/null"
                         );
                         prop_assert!(
                             runner
@@ -1693,7 +1699,10 @@ mod proptests {
                         let ok = runner
                             .run_output(
                                 &sh,
-                                &["-c", "printf '%s' \"$RUSTDOCFLAGS\"; printf 'e' >&2"],
+                                &[
+                                    "-c",
+                                    "test . -ef /tmp && printf '%s' \"$RUSTDOCFLAGS\"; printf 'e' >&2",
+                                ],
                                 &[(EnvVar::RustdocFlags, env_v)],
                                 Some(Path::new("/tmp")),
                             )

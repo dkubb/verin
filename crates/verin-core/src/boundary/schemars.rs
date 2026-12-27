@@ -85,8 +85,25 @@ pub fn type_schema_id<T: 'static>() -> Cow<'static, str> {
     Cow::Owned(alloc::format!("{}#{:?}", core::any::type_name::<T>(), core::any::TypeId::of::<T>()))
 }
 
+const MAX_SAFE_F64_INT: f64 = 9_007_199_254_740_992.0;
+
 fn json_int_i128(v: &Value) -> Option<i128> {
-    v.as_i64().map(i128::from).or_else(|| v.as_u64().map(i128::from))
+    if let Some(n) = v.as_i64() {
+        return Some(i128::from(n));
+    }
+    if let Some(n) = v.as_u64() {
+        return Some(i128::from(n));
+    }
+    let f = v.as_f64()?;
+    if (-MAX_SAFE_F64_INT..=MAX_SAFE_F64_INT).contains(&f) {
+        #[allow(clippy::cast_possible_truncation)]
+        let truncated = f as i64;
+        #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+        if (truncated as f64) == f {
+            return Some(i128::from(truncated));
+        }
+    }
+    None
 }
 
 fn digit_char(d: u128) -> char {
@@ -569,18 +586,97 @@ fn value_contains_key(val: &Value, keys: &[&str]) -> bool {
     }
 }
 
-// Rewrite absolute `$ref` targets pointing into the copied `$defs`/`definitions`
-// to match the scoped `$id`. Recurse only into keywords that hold subschemas, so
-// data (`const`, `examples`) and unknown annotations keep `$ref`-like objects.
+fn has_uri_scheme(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn normalize_uri_path(path: &str) -> String {
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let _ = segs.pop();
+            }
+            other => segs.push(other),
+        }
+    }
+    let mut out = String::from("/");
+    out.push_str(&segs.join("/"));
+    if path.ends_with('/') && out.len() > 1 {
+        out.push('/');
+    }
+    out
+}
+
+fn resolve_ref_base(old_id: &str, target_base: &str) -> Option<String> {
+    if target_base == old_id {
+        return Some(String::from(old_id));
+    }
+    if has_uri_scheme(target_base) {
+        return None;
+    }
+    let (scheme, after_scheme) = old_id.split_once("://")?;
+    let (authority, old_rest) = match after_scheme.find(['/', '?']) {
+        Some(pos) => (&after_scheme[..pos], &after_scheme[pos..]),
+        None => (after_scheme, ""),
+    };
+    if target_base.starts_with("//") {
+        return Some(alloc::format!("{scheme}:{target_base}"));
+    }
+    let old_path = old_rest.split_once('?').map_or(old_rest, |(p, _)| p);
+    if target_base.starts_with('?') {
+        return Some(alloc::format!("{scheme}://{authority}{old_path}{target_base}"));
+    }
+    let (rel_path, rel_query) = match target_base.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (target_base, None),
+    };
+    let merged_path = if rel_path.starts_with('/') {
+        normalize_uri_path(rel_path)
+    } else {
+        let base_dir = match old_path.rfind('/') {
+            Some(slash) => &old_path[..=slash],
+            None => "/",
+        };
+        normalize_uri_path(&alloc::format!("{base_dir}{rel_path}"))
+    };
+    let mut resolved = alloc::format!("{scheme}://{authority}{merged_path}");
+    if let Some(q) = rel_query {
+        resolved.push('?');
+        resolved.push_str(q);
+    }
+    Some(resolved)
+}
+
+fn rebase_definition_ref(target: &str, old_id: &str, new_id: &str) -> Option<String> {
+    let (target_base, _) = target.split_once('#')?;
+    if target_base.is_empty() {
+        return None;
+    }
+    let frag = &target[target_base.len()..];
+    let segs = parse_pointer_segments(frag)?;
+    if segs.len() < 2 || !matches!(segs[0].as_str(), "$defs" | "definitions") {
+        return None;
+    }
+    let resolved = resolve_ref_base(old_id, target_base)?;
+    (resolved == old_id).then(|| alloc::format!("{new_id}{frag}"))
+}
+
+// Rewrite `$ref` targets resolving into the copied `$defs`/`definitions`
+// resource to match the scoped `$id`. Recurse only into keywords that hold
+// subschemas, so data (`const`, `examples`) and unknown annotations keep
+// `$ref`-like objects.
 fn move_definition_refs(schema: &mut Map<String, Value>, old_id: &str, new_id: &str) {
     for (key, v) in schema.iter_mut() {
         match (key.as_str(), v) {
             ("$ref", Value::String(target)) => {
-                let moved = target
-                    .strip_prefix(old_id)
-                    .filter(|f| f.starts_with("#/$defs/") || f.starts_with("#/definitions/"))
-                    .map(|f| alloc::format!("{new_id}{f}"));
-                if let Some(moved) = moved {
+                if let Some(moved) = rebase_definition_ref(target, old_id, new_id) {
                     *target = moved;
                 }
             }
@@ -635,7 +731,7 @@ fn attach_resource_scope(
         }
     }
     // Only rewrite absolute URIs; relative `$id` values can resolve differently in nested scopes.
-    if base.contains("://") {
+    if has_uri_scheme(base) {
         move_definition_refs(dst, base, &new_id);
     }
     dst.insert(String::from("$id"), Value::String(new_id));
@@ -831,9 +927,7 @@ fn resolve_key_object(
 
 // Only copy self-contained string alternatives. Object branches may refer to
 // the map under construction; other key types can introduce their own wire names.
-fn string_union_names(obj: &Map<String, Value>) -> Option<Value> {
-    let branches = obj.get("oneOf").or_else(|| obj.get("anyOf"))?.as_array()?;
-
+fn filter_string_union_branches(branches: &[Value]) -> Option<Vec<Value>> {
     let mut strings = Vec::new();
     for branch in branches {
         match branch.get("type")?.as_str()? {
@@ -842,9 +936,41 @@ fn string_union_names(obj: &Map<String, Value>) -> Option<Value> {
             _ => return None,
         }
     }
+    (!strings.is_empty()).then_some(strings)
+}
+
+fn string_union_names(obj: &Map<String, Value>) -> Option<Value> {
     let mut names = Map::new();
-    strings.first()?;
-    names.insert(String::from("anyOf"), Value::Array(strings));
+    let mut found_union = false;
+    for combinator in ["oneOf", "anyOf"] {
+        if let Some(raw) = obj.get(combinator) {
+            let strings = filter_string_union_branches(raw.as_array()?)?;
+            names.insert(String::from(combinator), Value::Array(strings));
+            found_union = true;
+        }
+    }
+    if !found_union {
+        return None;
+    }
+    for (k, v) in obj {
+        if matches!(
+            k.as_str(),
+            "oneOf"
+                | "anyOf"
+                | "$id"
+                | "$defs"
+                | "definitions"
+                | "$schema"
+                | "title"
+                | "description"
+        ) {
+            continue;
+        }
+        if !is_self_contained(v) {
+            return None;
+        }
+        names.insert(k.clone(), v.clone());
+    }
     Some(Value::Object(names))
 }
 
@@ -2625,7 +2751,7 @@ mod tests {
             let mut ext_gen = SchemarsGenerator::default();
             drop(ext_gen.subschema_for::<ExternalRecKey>());
             assert_eq!(
-                ext_gen.definitions()["ExternalRecKey"]["oneOf"][1]["propertyNames"]["anyOf"][0]["type"],
+                ext_gen.definitions()["ExternalRecKey"]["oneOf"][1]["propertyNames"]["oneOf"][0]["type"],
                 Value::from("string")
             );
 
@@ -2891,6 +3017,231 @@ mod tests {
             }
             assert_eq!(names(serde_json::json!({"$ref": "#/$defs/Any"})), None);
             assert_eq!(names(Value::Bool(true)), None);
+        }
+
+        #[test]
+        #[allow(clippy::too_many_lines)]
+        fn rebases_percent_encoded_urn_and_relative_definition_refs() {
+            use super::super::rebase_definition_ref;
+
+            let https = "https://example.org/dir/key";
+            let https_new = "https://example.org/dir/key?verin_res=0";
+            for (target, expected) in [
+                (
+                    "https://example.org/dir/key#/%24defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/%24defs/Letters"),
+                ),
+                (
+                    "key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "./key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "../dir/key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "/dir/key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                (
+                    "//example.org/dir/key#/$defs/Letters",
+                    Some("https://example.org/dir/key?verin_res=0#/$defs/Letters"),
+                ),
+                ("#/$defs/Letters", None),
+                ("other#/$defs/Letters", None),
+                ("https://example.org/dir/key", None),
+                ("https://example.org/dir/key#/$defs", None),
+                ("https://example.org/dir/key#/other/Letters", None),
+                ("https://other.org/dir/key#/$defs/Letters", None),
+                ("1bad:scheme#/$defs/Letters", None),
+            ] {
+                assert_eq!(
+                    rebase_definition_ref(target, https, https_new).as_deref(),
+                    expected,
+                    "{target}"
+                );
+            }
+
+            // Query-bearing base, root authority without path, trailing slash, and URN base.
+            assert_eq!(
+                rebase_definition_ref(
+                    "?v=1#/$defs/Letters",
+                    "https://example.org/key?v=1",
+                    "https://example.org/key?v=1&verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/key?v=1&verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "key?v=1#/$defs/Letters",
+                    "https://example.org/key?v=1",
+                    "https://example.org/key?v=1&verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/key?v=1&verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "dir/#/$defs/Letters",
+                    "https://example.org/dir/",
+                    "https://example.org/dir/?verin_res=0"
+                )
+                .as_deref(),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "/dir/#/$defs/Letters",
+                    "https://example.org/dir/",
+                    "https://example.org/dir/?verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/dir/?verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "key#/$defs/Letters",
+                    "https://example.org",
+                    "https://example.org?verin_res=0"
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "urn:example:key#/$defs/Letters",
+                    "urn:example:key",
+                    "urn:example:key?verin_res=0"
+                )
+                .as_deref(),
+                Some("urn:example:key?verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "rel#/$defs/Letters",
+                    "urn:example:key",
+                    "urn:example:key?verin_res=0"
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref("urn+v1-a.b:other#/$defs/Letters", https, https_new),
+                None
+            );
+            assert_eq!(rebase_definition_ref("+bad:x#/$defs/Letters", https, https_new), None);
+            assert_eq!(
+                rebase_definition_ref("http!://other#/$defs/Letters", https, https_new),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref("https://example.org/dir/key#/$defs", https, https_new),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "https://example.org/dir/key#/properties/x",
+                    https,
+                    https_new
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "/#/$defs/Letters",
+                    "https://example.org/",
+                    "https://example.org/?verin_res=0"
+                )
+                .as_deref(),
+                Some("https://example.org/?verin_res=0#/$defs/Letters")
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "https://example.org/dir/key#not_a_pointer",
+                    https,
+                    https_new
+                ),
+                None
+            );
+            assert_eq!(
+                rebase_definition_ref(
+                    "https://example.org/dir/key#/definitions/Letters",
+                    https,
+                    https_new
+                )
+                .as_deref(),
+                Some("https://example.org/dir/key?verin_res=0#/definitions/Letters")
+            );
+        }
+
+        #[test]
+        fn string_union_names_preserves_one_of_and_self_contained_siblings() {
+            let project = |key: Value| {
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::try_from(key).unwrap(),
+                    &Map::new(),
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames")
+                .cloned()
+            };
+
+            let one_of = serde_json::json!({
+                "title": "Exclusive",
+                "oneOf": [
+                    {"type": "string", "enum": ["A", "C"]},
+                    {"type": "string", "enum": ["B", "C"]},
+                ]
+            });
+            let projected = project(one_of).unwrap();
+            assert!(projected.get("oneOf").is_some());
+            assert!(projected.get("anyOf").is_none());
+            assert!(projected.get("title").is_none());
+
+            let with_sibling = serde_json::json!({
+                "anyOf": [
+                    {"type": "string", "enum": ["A", "B", "C"]},
+                    {"type": "object"}
+                ],
+                "not": {"const": "C"}
+            });
+            let projected_sib = project(with_sibling).unwrap();
+            assert_eq!(projected_sib["not"], serde_json::json!({"const": "C"}));
+
+            // Non-self-contained sibling falls back conservatively instead of dropping `not`.
+            let ref_sibling = serde_json::json!({
+                "anyOf": [{"type": "string", "enum": ["A", "B"]}],
+                "not": {"$ref": "#/$defs/Forbidden"}
+            });
+            assert_eq!(project(ref_sibling), None);
+
+            let ref_branch = serde_json::json!({
+                "anyOf": [
+                    {"type": "string", "$ref": "#/$defs/Other"},
+                    {"type": "null"}
+                ]
+            });
+            assert_eq!(project(ref_branch), None);
+            assert_eq!(project(serde_json::json!({"oneOf": "bad"})), None);
+        }
+
+        #[test]
+        fn json_int_i128_accepts_exact_integral_floats_within_safe_range() {
+            use super::super::json_int_i128;
+
+            assert_eq!(json_int_i128(&serde_json::json!(-5)), Some(-5));
+            assert_eq!(json_int_i128(&serde_json::json!(u64::MAX)), Some(i128::from(u64::MAX)));
+            assert_eq!(json_int_i128(&serde_json::json!(2.0)), Some(2));
+            assert_eq!(json_int_i128(&serde_json::json!(0.0)), Some(0));
+            assert_eq!(json_int_i128(&serde_json::json!(-0.0)), Some(0));
+            assert_eq!(json_int_i128(&serde_json::json!(2.5)), None);
+            assert_eq!(json_int_i128(&serde_json::json!(1e20)), None);
+            assert_eq!(json_int_i128(&serde_json::json!("2")), None);
         }
 
         /// Returns the scoped constraint copy placed under `propertyNames.allOf[0]`.

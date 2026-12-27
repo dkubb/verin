@@ -1028,6 +1028,21 @@ mod text_as_bytes {
 
         assert_eq!(read(b" ab "), Ok(code("ab")));
         assert_eq!(read(b"business"), Ok(Cabin::Business));
+
+        #[cfg(feature = "uuid-serde")]
+        {
+            #[verin::domain(uuid_v7, no_proptest)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct EntityId(uuid::Uuid);
+
+            let text = "e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0";
+            let raw = uuid::Uuid::parse_str(text).unwrap();
+            let expected = EntityId::try_new(raw).unwrap();
+            assert_eq!(read(text.as_bytes()), Ok(expected));
+            assert_eq!(read(raw.as_bytes()), Ok(EntityId::try_new(raw).unwrap()));
+            assert!(read::<EntityId>(&[0xff; 36]).is_err());
+            assert!(read::<EntityId>(b"e0e0e0e0-e0e0-4ae0-8be0-e0e0e0e0e0e0").is_err());
+        }
         assert_eq!(
             read_row(&[("ab", 1), ("cd", 2)]),
             Ok(Columns::try_new(BTreeMap::from([(code("ab"), 1), (code("cd"), 2)])).unwrap())

@@ -6,7 +6,7 @@
 //! rejection loops**.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -145,6 +145,11 @@ fn distinct_len_plan(min_len: usize, max_len: usize, boolean: bool) -> DistinctL
     if boolean && min_len > 2 && min_len <= max_len {
         return DistinctLenPlan::Len(rejecting_strategy(CARRIER_EXHAUSTED));
     }
+    if min_len <= max_len
+        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = ()>>>(min_len).is_err()
+    {
+        return DistinctLenPlan::Len(rejecting_strategy("vec length too great to draw"));
+    }
     let max_len = if boolean { max_len.min(2) } else { max_len };
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => DistinctLenPlan::Reject,
@@ -206,7 +211,7 @@ struct Utf8Pools {
     allow_slash: bool,
     is_path: bool,
     #[cfg(feature = "unicode")]
-    runs: Option<(char, char)>,
+    runs: Option<(Vec<char>, Vec<char>)>,
 }
 
 fn pools_mask(pools: &[Vec<char>; 4]) -> u8 {
@@ -967,12 +972,14 @@ fn select_with_edges<T: Clone + core::fmt::Debug + 'static>(items: Vec<T>) -> Bo
 
 fn dp_fixed_len_strategy(nc: usize, nb: usize, plan: Arc<Utf8Pools>) -> BoxedStrategy<String> {
     #[cfg(feature = "unicode")]
-    if let Some((first, last)) = plan.runs {
+    if let Some((first, last)) = plan.runs.clone() {
         return (0..=nc)
-            .prop_map(move |split| {
-                core::iter::repeat_n(first, split)
-                    .chain(core::iter::repeat_n(last, nc - split))
-                    .collect()
+            .prop_flat_map(move |split| {
+                (
+                    proptest::collection::vec(proptest::sample::select(first.clone()), split),
+                    proptest::collection::vec(proptest::sample::select(last.clone()), nc - split),
+                )
+                    .prop_map(|(head, tail)| head.into_iter().chain(tail).collect())
             })
             .boxed();
     }
@@ -1041,6 +1048,29 @@ fn filter_non_ascii_literals(hint: &StrSampleHint) -> Option<Vec<char>> {
     hint.non_ascii_literals.clone()
 }
 
+#[cfg(feature = "unicode")]
+fn nfc_starter_runs_with(
+    letters: &[char],
+    composes: fn(char, char) -> bool,
+) -> Option<(Vec<char>, Vec<char>)> {
+    let mut head = Vec::new();
+    let mut tail = Vec::new();
+    for &ch in letters {
+        if letters.iter().any(|&next| composes(ch, next)) {
+            tail.push(ch);
+        } else {
+            head.push(ch);
+        }
+    }
+    if head.is_empty()
+        || tail.is_empty()
+        || tail.iter().any(|&a| tail.iter().any(|&b| composes(a, b)))
+    {
+        return None;
+    }
+    Some((head, tail))
+}
+
 fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStrategy<String> {
     let (min_c, max_c, min_b, max_b, charset) = match schema {
         Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, .. } => {
@@ -1069,6 +1099,7 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
             == (StrSampleHint {
                 trim_mode: hint.trim_mode,
                 discrete_byte_lens: hint.discrete_byte_lens.clone(),
+                is_normal_relative_path: hint.is_normal_relative_path,
                 ..StrSampleHint::default()
             })
     {
@@ -1115,21 +1146,17 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
     if hint.require_nfc {
         use unicode_normalization::char::{canonical_combining_class, compose};
 
-        // For two starters with exactly one forbidden adjacency, every
-        // normalized word is two runs. Both letters must fit every slot.
+        // Partition equal-width starters into non-composing prefix letters and
+        // mutually non-composing suffix letters so every `head* tail*` word is NFC.
         let letters: Vec<_> = plan.mid_pools.iter().flatten().copied().collect();
-        if let [a, b] = letters[..]
+        if letters.len() >= 2
             && !plan.allow_slash
             && plan.mid_pools == plan.edge_pools
-            && a.len_utf8() == b.len_utf8()
-            && canonical_combining_class(a) == 0
-            && canonical_combining_class(b) == 0
+            && letters.iter().all(|&ch| {
+                ch.len_utf8() == letters[0].len_utf8() && canonical_combining_class(ch) == 0
+            })
         {
-            plan.runs = match (compose(a, b), compose(b, a)) {
-                (Some(_), None) => Some((b, a)),
-                (None, Some(_)) => Some((a, b)),
-                _ => None,
-            };
+            plan.runs = nfc_starter_runs_with(&letters, |a, b| compose(a, b).is_some());
         }
     }
     dp_str_strategy(min_c, max_c, min_b, max_b, hint.discrete_byte_lens.as_deref(), plan)
@@ -1230,6 +1257,32 @@ where
         .boxed()
 }
 
+fn text_field_string_strategy(
+    min_c: usize,
+    max_c: Option<usize>,
+    min_b: usize,
+    max_b: Option<usize>,
+) -> BoxedStrategy<String> {
+    let ceiling = max_c.or(max_b).or(Some(1 + MAX_STR_SAMPLE_SPAN));
+    let charset = CharSet { allow_non_ascii: true, ..CharSet::ASCII_LOWERCASE };
+    let pools = Arc::new(utf8_pools(charset, None, false, StrTrimMode::None));
+    let Some(plan) = str_count_plan(min_c, ceiling, min_b, max_b, &pools) else {
+        return bounded_str_strategy(min_c, max_c, min_b, max_b);
+    };
+    if crate::algebra::schema::min_opt(max_c, max_b).is_some_and(|hi| min_c.max(min_b) > hi) {
+        return plan.strategy();
+    }
+
+    // Use the lowercase ASCII sampler for at least half the starts, including
+    // its non_empty upper edge, and shrink only the selected tree.
+    let ascii = bounded_str_strategy(min_c, max_c, min_b, max_b);
+    let mut starts = alloc::vec![ascii.clone(), ascii, plan.strategy()];
+    if max_c.is_none() && max_b.is_none() {
+        starts.push(bounded_str_strategy(min_c, ceiling, min_b, max_b));
+    }
+    proptest::sample::select(starts).prop_ind_flat_map(|strategy| strategy).boxed()
+}
+
 /// Sample lowercase ASCII and representative UTF-8 for a model field stored as a
 /// `String`, `Box<str>`, or `Cow<str>`.
 pub fn text_field_strategy<T: From<String> + core::fmt::Debug + 'static>(
@@ -1238,24 +1291,7 @@ pub fn text_field_strategy<T: From<String> + core::fmt::Debug + 'static>(
     min_b: usize,
     max_b: Option<usize>,
 ) -> BoxedStrategy<T> {
-    let ascii = bounded_str_strategy(min_c, max_c, min_b, max_b);
-    let ceiling = max_c.or(max_b).or(Some(1 + MAX_STR_SAMPLE_SPAN));
-    let charset = CharSet { allow_non_ascii: true, ..CharSet::ASCII_LOWERCASE };
-    let pools = Arc::new(utf8_pools(charset, None, false, StrTrimMode::None));
-    let Some(plan) = str_count_plan(min_c, ceiling, min_b, max_b, &pools) else {
-        return ascii.prop_map(T::from).boxed();
-    };
-
-    // Use the lowercase ASCII sampler for at least half the starts, including
-    // its non_empty upper edge, and shrink only the selected tree.
-    let mut starts = alloc::vec![ascii.clone(), ascii, plan.strategy()];
-    if max_c.is_none() && max_b.is_none() {
-        starts.push(bounded_str_strategy(min_c, ceiling, min_b, max_b));
-    }
-    proptest::sample::select(starts)
-        .prop_ind_flat_map(|strategy| strategy)
-        .prop_map(T::from)
-        .boxed()
+    text_field_string_strategy(min_c, max_c, min_b, max_b).prop_map(T::from).boxed()
 }
 
 /// Boundary-biased constructive `proptest` strategy for ASCII strings
@@ -1277,9 +1313,9 @@ pub fn bounded_str_strategy(
     if raw_hi == 0 {
         return proptest::strategy::Just(String::new()).boxed();
     }
-    // `proptest::collection::SizeRange` stores an exclusive end (`len + 1`),
-    // so `usize::MAX..=usize::MAX` overflows and panics.
-    if lo == usize::MAX {
+    // Reject lower bounds whose shrink-tree buffer cannot fit in a Rust allocation
+    // (including `usize::MAX`, where `proptest::collection::SizeRange` also overflows).
+    if core::alloc::Layout::array::<proptest::sample::SelectValueTree<char>>(lo).is_err() {
         return rejecting_strategy("string length too great to draw");
     }
     let pool: Vec<char> = ('a'..='z').collect();
@@ -2108,6 +2144,10 @@ struct PrefixVecStrategy<S> {
     min_len: usize,
 }
 
+fn vec_length_too_great(_: alloc::collections::TryReserveError) -> Reason {
+    Reason::from("vec length too great to draw")
+}
+
 impl<S: Strategy> Strategy for PrefixVecStrategy<S> {
     type Tree = PrefixVecTree<S::Tree>;
     type Value = Vec<S::Value>;
@@ -2118,7 +2158,8 @@ impl<S: Strategy> Strategy for PrefixVecStrategy<S> {
             // Match the RNG advancement of `prop_flat_map` into `collection::vec`
             // (a singleton size draw plus a child RNG fork) so seeds stay stable.
             let _size = proptest::num::sample_uniform_incl(runner, count, count);
-            let mut items = Vec::with_capacity(count);
+            let mut items = Vec::new();
+            items.try_reserve_exact(count).map_err(vec_length_too_great)?;
             for _ in 0..count {
                 items.push(self.items.new_tree(runner)?);
             }
@@ -2190,12 +2231,14 @@ pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<
 where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
+    if min_len <= max_len
+        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = T>>>(min_len).is_err()
+    {
+        return rejecting_strategy("vec length too great to draw");
+    }
     match collection_len_plan(min_len, max_len) {
         CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
         CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        // `proptest::collection::SizeRange` stores an exclusive upper bound
-        // (`len + 1`), so `usize::MAX..=usize::MAX` would panic.
-        CollectionLenPlan::Fixed(usize::MAX) => rejecting_strategy("vec length too great to draw"),
         CollectionLenPlan::Fixed(len) => proptest::collection::vec(child::<T>(), len..=len).boxed(),
         CollectionLenPlan::Bounded(lens) => {
             let items = child::<T>();
@@ -2397,9 +2440,13 @@ impl<T: ValueTree> VecItems<T> {
     }
 }
 
+type VecSameKeyFn<T> = Box<dyn Fn(&T, &T) -> bool>;
+
 struct DistinctVecTree<T> {
     items: VecItems<Box<dyn ValueTree<Value = T>>>,
     is_valid: VecValidFn<T>,
+    same_key: Option<VecSameKeyFn<T>>,
+    shifted: VecDeque<usize>,
 }
 
 impl<T: core::fmt::Debug> DistinctVecTree<T> {
@@ -2408,7 +2455,12 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
         min_len: usize,
         is_valid: VecValidFn<T>,
     ) -> Self {
-        Self { items: VecItems::new(trees, min_len), is_valid }
+        Self {
+            items: VecItems::new(trees, min_len),
+            is_valid,
+            same_key: None,
+            shifted: VecDeque::new(),
+        }
     }
 
     /// Shrink items in `order` (smallest key to largest) so smaller items free
@@ -2416,6 +2468,23 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
     fn in_order(mut self, order: Vec<usize>) -> Self {
         self.items.shrink.order = order;
         self
+    }
+
+    /// Provide pairwise key equality so a colliding shrink can shift the
+    /// occupying item before rolling back (for example, negative keys shrinking
+    /// upward toward zero).
+    fn with_same_key(mut self, same_key: VecSameKeyFn<T>) -> Self {
+        self.same_key = Some(same_key);
+        self
+    }
+
+    fn find_collision(&self, idx: usize) -> Option<usize> {
+        let same_key = self.same_key.as_ref()?;
+        let val = self.items.trees[idx].current();
+        self.items.shrink.included.iter().enumerate().find_map(|(other, &active)| {
+            (active && other != idx && same_key(&self.items.trees[other].current(), &val))
+                .then_some(other)
+        })
     }
 
     /// Offers the value that `trees[idx]` just stepped to. When that value
@@ -2433,6 +2502,30 @@ impl<T: core::fmt::Debug> DistinctVecTree<T> {
         }
         self.items.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
     }
+
+    fn resolve_item_step(&mut self, idx: usize) {
+        self.shifted.clear();
+        self.shifted.push_back(idx);
+        let mut curr = idx;
+        while let Some(blocker) = self.find_collision(curr) {
+            if !self.shifted.contains(&blocker) && self.items.trees[blocker].simplify() {
+                self.shifted.push_back(blocker);
+                curr = blocker;
+                continue;
+            }
+            let mut unwind = Vec::with_capacity(self.shifted.len());
+            while let Some(step) = self.shifted.pop_front() {
+                let _ = self.items.trees[step].complicate();
+                unwind.push(step);
+            }
+            for step in unwind {
+                self.offer(step);
+            }
+            self.shifted.push_back(idx);
+            break;
+        }
+        self.offer(idx);
+    }
 }
 
 impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
@@ -2448,7 +2541,7 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
         }
         while let Some(idx) = self.items.shrink.next_included_from_item_cursor() {
             if self.items.trees[idx].simplify() {
-                self.offer(idx);
+                self.resolve_item_step(idx);
                 return true;
             }
             self.items.shrink.item_cursor += 1;
@@ -2458,11 +2551,23 @@ impl<T: core::fmt::Debug> ValueTree for DistinctVecTree<T> {
     }
 
     fn complicate(&mut self) -> bool {
-        let stepped = self.items.complicate();
-        if let (true, Some(ShrinkOp::ShrinkItem(idx))) = (stepped, self.items.shrink.last) {
-            self.offer(idx);
+        match self.items.shrink.last {
+            Some(ShrinkOp::Remove(idx)) => {
+                self.items.shrink.restore_removed(idx);
+                true
+            }
+            Some(ShrinkOp::ShrinkItem(_)) => {
+                while let Some(&step) = self.shifted.front() {
+                    if self.items.trees[step].complicate() {
+                        self.offer(step);
+                        return true;
+                    }
+                    let _ = self.shifted.pop_front();
+                }
+                false
+            }
+            None => false,
         }
-        stepped
     }
 }
 
@@ -2472,27 +2577,55 @@ struct DistinctMapTree<K, V> {
     trees: Vec<MapEntryTree<K, V>>,
     shrinking_value: bool,
     shrink: SubsetShrink,
+    shifted: VecDeque<usize>,
 }
 
 impl<K, V> DistinctMapTree<K, V> {
     fn new(trees: Vec<MapEntryTree<K, V>>, min_len: usize) -> Self {
         let shrink = SubsetShrink::new(trees.len(), min_len);
-        Self { trees, shrink, shrinking_value: false }
+        Self { trees, shrink, shrinking_value: false, shifted: VecDeque::new() }
     }
 }
 
 impl<K: Ord + core::fmt::Debug, V> DistinctMapTree<K, V> {
+    fn find_collision(&self, idx: usize) -> Option<usize> {
+        if self.shrink.active <= 1 {
+            return None;
+        }
+        let key = self.trees[idx].0.current();
+        self.shrink.included.iter().enumerate().find_map(|(other, &active)| {
+            (active && other != idx && self.trees[other].0.current() == key).then_some(other)
+        })
+    }
+
     // Like distinct vectors, walk back through collisions on both simplify
     // and complicate. Only the changed key can introduce a collision.
     fn restore_unique(&mut self, idx: usize) {
-        while self.shrink.active > 1 {
-            let key = self.trees[idx].0.current();
-            if !self.shrink.included.iter().enumerate().any(|(other, &active)| {
-                active && other != idx && self.trees[other].0.current() == key
-            }) {
-                return;
-            }
+        while self.find_collision(idx).is_some() {
             assert!(self.trees[idx].0.complicate(), "map key could not restore uniqueness");
+        }
+    }
+
+    fn resolve_key_step(&mut self, idx: usize) {
+        self.shifted.clear();
+        self.shifted.push_back(idx);
+        let mut curr = idx;
+        while let Some(blocker) = self.find_collision(curr) {
+            if !self.shifted.contains(&blocker) && self.trees[blocker].0.simplify() {
+                self.shifted.push_back(blocker);
+                curr = blocker;
+                continue;
+            }
+            let mut unwind = Vec::with_capacity(self.shifted.len());
+            while let Some(step) = self.shifted.pop_front() {
+                let _ = self.trees[step].0.complicate();
+                unwind.push(step);
+            }
+            for step in unwind {
+                self.restore_unique(step);
+            }
+            self.shifted.push_back(idx);
+            break;
         }
     }
 }
@@ -2516,7 +2649,7 @@ impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTr
         while let Some(idx) = self.shrink.next_included_from_item_cursor() {
             // Equal keys can expose different data, even after a collision.
             if !self.shrinking_value && self.trees[idx].0.simplify() {
-                self.restore_unique(idx);
+                self.resolve_key_step(idx);
                 self.shrink.last = Some(ShrinkOp::ShrinkItem(idx));
                 return true;
             }
@@ -2542,11 +2675,14 @@ impl<K: Ord + core::fmt::Debug, V: core::fmt::Debug> ValueTree for DistinctMapTr
                 if self.shrinking_value {
                     return self.trees[idx].1.complicate();
                 }
-                let stepped = self.trees[idx].0.complicate();
-                if stepped {
-                    self.restore_unique(idx);
+                while let Some(&step) = self.shifted.front() {
+                    if self.trees[step].0.complicate() {
+                        self.restore_unique(step);
+                        return true;
+                    }
+                    let _ = self.shifted.pop_front();
                 }
-                stepped
+                false
             }
             None => false,
         }
@@ -2593,6 +2729,7 @@ impl<T: Ord + core::fmt::Debug + 'static> Strategy for DistinctVecStrategy<T> {
             check_min_cardinality(trees.len(), self.min_len).map(|()| {
                 DistinctVecTree::new(trees, self.min_len, Box::new(all_distinct_ord))
                     .in_order(order)
+                    .with_same_key(Box::new(|a, b| a == b))
             })
         })
     }
@@ -2625,8 +2762,9 @@ where
         self.len_strat.new_tree(runner).and_then(|len_tree| {
             let target_len = len_tree.current();
             let budget = distinct_attempt_budget(target_len);
-            let mut kept: Vec<(T, Box<dyn ValueTree<Value = T>>)> = Vec::with_capacity(target_len);
-            let mut order: Vec<usize> = Vec::with_capacity(target_len);
+            let mut kept: Vec<(T, Box<dyn ValueTree<Value = T>>)> = Vec::new();
+            kept.try_reserve_exact(target_len).map_err(vec_length_too_great)?;
+            let mut order: Vec<usize> = Vec::new();
             let mut attempts = 0_usize;
             while kept.len() < target_len && attempts < budget {
                 let tree = self.elem_strat.new_tree(runner)?;
@@ -2643,6 +2781,7 @@ where
             let trees: Vec<Box<dyn ValueTree<Value = T>>> =
                 kept.into_iter().map(|(_, t)| t).collect();
             let key_fn = self.key_fn.clone();
+            let eq_key_fn = self.key_fn.clone();
             check_min_cardinality(trees.len(), self.min_len).map(|()| {
                 DistinctVecTree::new(
                     trees,
@@ -2653,6 +2792,7 @@ where
                     }),
                 )
                 .in_order(order)
+                .with_same_key(Box::new(move |a, b| (eq_key_fn)(a) == (eq_key_fn)(b)))
             })
         })
     }
@@ -3422,6 +3562,9 @@ fn assert_str_boundaries_impl(schema: &Schema, try_ok: &mut dyn FnMut(String) ->
             schema.denotes_str(""),
             "schema empty string must be accepted"
         );
+        for bad in ["\0", "a"] {
+            assert!(!try_ok(String::from(bad)), "excluded char must be rejected");
+        }
         return true;
     }
     let alphabet = charset.ascii_chars();
@@ -4677,6 +4820,10 @@ mod test_support {
             type Reversed = EachChar<CharOr<CharLiteral<'ᅡ'>, CharLiteral<'ᄀ'>>>;
             type Reverse =
                 Refined<String, StrRule<And<LenChars<8, 8>, And<Reversed, crate::IsNfc>>>>;
+            type ThreeLetters =
+                EachChar<CharOr<CharLiteral<'ᄀ'>, CharOr<CharLiteral<'ᅡ'>, CharLiteral<'ᄂ'>>>>;
+            type ThreeWord =
+                Refined<String, StrRule<And<LenChars<128, 128>, And<ThreeLetters, crate::IsNfc>>>>;
             let words: BTreeSet<_> = (0..256)
                 .map(|bits| {
                     (0..8).map(|i| if bits & (1 << i) == 0 { 'ᄀ' } else { 'ᅡ' }).collect::<String>()
@@ -4710,6 +4857,24 @@ mod test_support {
                 assert_eq!(s.chars().count(), 32);
                 assert!(!s.contains("\u{1100}\u{1161}"));
             }
+            // Three equal-width Hangul starters (two leading consonants + one vowel).
+            let three_strat = any::<ThreeWord>();
+            let mut saw_n = false;
+            for _ in 0..16 {
+                let s = three_strat.new_tree(&mut r).unwrap().current().into_inner();
+                assert_eq!(s.chars().count(), 128);
+                assert!(!s.contains("\u{1100}\u{1161}"));
+                assert!(!s.contains("\u{1102}\u{1161}"));
+                saw_n |= s.contains('ᄂ');
+            }
+            assert!(saw_n);
+            assert_eq!(super::super::nfc_starter_runs_with(&['a', 'b'], |a, b| a != b), None);
+            assert_eq!(
+                super::super::nfc_starter_runs_with(&['a', 'b', 'c'], |a, b| {
+                    matches!((a, b), ('a', 'b') | ('b', 'c'))
+                }),
+                None
+            );
         }
     }
 
@@ -5894,6 +6059,34 @@ mod test_support {
         assert!(!super::assert_str_boundaries_impl(&impossible, &mut probe));
         assert_eq!(probes[0], "é".repeat(min));
         assert_eq!(probes.last().unwrap().as_bytes().last(), Some(&0));
+    }
+
+    pub fn empty_alphabet_probes() {
+        let only_empty = Schema::Str {
+            min_chars: 0,
+            max_chars: Some(4),
+            min_bytes: 0,
+            max_bytes: Some(4),
+            charset: CharSet { ascii_mask: 0, allow_non_ascii: false },
+            opaque: false,
+        };
+        let mut seen = Vec::new();
+        assert!(super::assert_str_boundaries_impl(&only_empty, &mut |s| {
+            let ok = s.is_empty();
+            seen.push(s);
+            ok
+        }));
+        assert_eq!(seen, alloc::vec![String::new(), String::from("\0"), String::from("a")]);
+
+        let unsatisfiable = Schema::Str {
+            min_chars: 1,
+            max_chars: Some(4),
+            min_bytes: 1,
+            max_bytes: Some(4),
+            charset: CharSet { ascii_mask: 0, allow_non_ascii: false },
+            opaque: false,
+        };
+        assert!(super::assert_str_boundaries_impl(&unsatisfiable, &mut |_| false));
     }
 
     pub fn uneven_bounds(min: usize) {
@@ -8588,6 +8781,8 @@ mod tests {
                 NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
             };
 
+            super::super::test_support::empty_alphabet_probes();
+
             assert_boundaries::<DomI8>();
             assert_boundaries::<DomI16>();
             assert_boundaries::<DomI32>();
@@ -8686,6 +8881,38 @@ mod tests {
             probe_nonzero_dom!(DomNzU64, NonZeroU64, 1, 10);
             probe_nonzero_dom!(DomNzUsize, NonZeroUsize, 1, 10);
         }
+
+        #[test]
+        #[should_panic(expected = "excluded char must be rejected")]
+        fn rejects_loose_predicate_with_empty_alphabet_on_nul() {
+            let schema = crate::algebra::Schema::Str {
+                min_chars: 0,
+                max_chars: Some(4),
+                min_bytes: 0,
+                max_bytes: Some(4),
+                charset: crate::algebra::CharSet { ascii_mask: 0, allow_non_ascii: false },
+                opaque: false,
+            };
+            let _ = super::super::assert_str_boundaries_impl(&schema, &mut |s| {
+                s.is_empty() || s == "\0"
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "excluded char must be rejected")]
+        fn rejects_loose_predicate_with_empty_alphabet_on_ascii() {
+            let schema = crate::algebra::Schema::Str {
+                min_chars: 0,
+                max_chars: Some(4),
+                min_bytes: 0,
+                max_bytes: Some(4),
+                charset: crate::algebra::CharSet { ascii_mask: 0, allow_non_ascii: false },
+                opaque: false,
+            };
+            let _ = super::super::assert_str_boundaries_impl(&schema, &mut |s| {
+                s.is_empty() || s == "a"
+            });
+        }
     }
 
     mod prop_total {
@@ -8720,6 +8947,44 @@ mod tests {
                 count.set(count.get() + 1);
             });
             assert_eq!(count.get(), 64);
+        }
+    }
+
+    mod text_field_strategy {
+        use alloc::string::String;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::text_field_strategy;
+
+        #[test]
+        fn skips_infeasible_ascii_branch_when_only_multibyte_utf8_fits() {
+            for (min_c, max_c, min_b, max_b) in
+                [(1, Some(1), 1, Some(1)), (1, Some(1), 2, Some(2)), (1, Some(1), 2, None)]
+            {
+                let strategy = text_field_strategy::<String>(min_c, max_c, min_b, max_b);
+                let mut runner = TestRunner::deterministic();
+                for _ in 0..100 {
+                    let s = strategy.new_tree(&mut runner).unwrap().current();
+                    assert_eq!(s.chars().count(), 1);
+                    assert!(s.len() >= min_b);
+                    if let Some(hi) = max_b {
+                        assert!(s.len() <= hi);
+                    }
+                }
+            }
+
+            let mut runner = TestRunner::deterministic();
+            let unbounded = text_field_strategy::<String>(0, None, 0, None);
+            assert!(unbounded.new_tree(&mut runner).is_ok());
+            let byte_capped = text_field_strategy::<String>(0, None, 0, Some(4));
+            assert!(byte_capped.new_tree(&mut runner).is_ok());
+            assert!(
+                text_field_strategy::<String>(2, Some(2), 1, Some(1))
+                    .new_tree(&mut runner)
+                    .is_err()
+            );
         }
     }
 
@@ -9065,7 +9330,13 @@ mod tests {
         #[test]
         fn rejects_draws_of_the_greatest_length() {
             let mut runner = TestRunner::deterministic();
-            for (chars, bytes) in [((usize::MAX, Some(usize::MAX)), 0), ((0, None), usize::MAX)] {
+            for (chars, bytes) in [
+                ((usize::MAX, Some(usize::MAX)), 0),
+                ((usize::MAX - 1, Some(usize::MAX - 1)), 0),
+                ((usize::MAX - 1, Some(usize::MAX)), 0),
+                ((0, None), usize::MAX),
+                ((0, None), usize::MAX - 1),
+            ] {
                 let strategy = bounded_str_strategy(chars.0, chars.1, bytes, None);
 
                 let reason = strategy.new_tree(&mut runner).err().unwrap();
@@ -10546,11 +10817,102 @@ mod tests {
 
         #[test]
         fn rejects_draws_of_the_greatest_length() {
-            let strategy = bounded_vec_strategy::<()>(usize::MAX, usize::MAX);
+            let mut runner = TestRunner::deterministic();
+            for (min, max) in [
+                (usize::MAX, usize::MAX),
+                (usize::MAX - 1, usize::MAX - 1),
+                (usize::MAX - 1, usize::MAX),
+            ] {
+                let unit_reason =
+                    bounded_vec_strategy::<()>(min, max).new_tree(&mut runner).err().unwrap();
+                assert_eq!(unit_reason.message(), "vec length too great to draw");
 
-            let reason = strategy.new_tree(&mut TestRunner::deterministic()).err().unwrap();
+                let byte_reason =
+                    bounded_vec_strategy::<u8>(min, max).new_tree(&mut runner).err().unwrap();
+                assert_eq!(byte_reason.message(), "vec length too great to draw");
 
-            assert_eq!(reason.message(), "vec length too great to draw");
+                let map_reason = super::super::bounded_map_strategy::<u8, u8>(min, max)
+                    .new_tree(&mut runner)
+                    .err()
+                    .unwrap();
+                assert_eq!(map_reason.message(), "vec length too great to draw");
+            }
+
+            let prefix_reason = super::super::PrefixVecStrategy {
+                lens: proptest::strategy::Just(usize::MAX - 1).boxed(),
+                items: proptest::strategy::Just(()).boxed(),
+                min_len: usize::MAX - 1,
+            }
+            .new_tree(&mut runner)
+            .err()
+            .unwrap();
+            assert_eq!(prefix_reason.message(), "vec length too great to draw");
+            assert_eq!(
+                super::super::PrefixVecStrategy {
+                    lens: proptest::strategy::Just(1).boxed(),
+                    items: proptest::strategy::Just(()).boxed(),
+                    min_len: 1,
+                }
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .len(),
+                1
+            );
+            assert!(
+                super::super::PrefixVecStrategy {
+                    lens: proptest::strategy::Just(1).boxed(),
+                    items: super::super::rejecting_strategy::<()>("child failed"),
+                    min_len: 1,
+                }
+                .new_tree(&mut runner)
+                .is_err()
+            );
+
+            let distinct_by_reason = super::super::DistinctByVecStrategy {
+                len_strat: proptest::strategy::Just(usize::MAX - 1).boxed(),
+                elem_strat: proptest::strategy::Just(0_u8).boxed(),
+                min_len: usize::MAX - 1,
+                key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+            }
+            .new_tree(&mut runner)
+            .err()
+            .unwrap();
+            assert_eq!(distinct_by_reason.message(), "vec length too great to draw");
+            let mut distinct_ok = super::super::DistinctByVecStrategy {
+                len_strat: proptest::strategy::Just(2).boxed(),
+                elem_strat: proptest::sample::select(alloc::vec![0_u8, 1_u8]).boxed(),
+                min_len: 2,
+                key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+            }
+            .new_tree(&mut runner)
+            .unwrap();
+            assert_eq!(distinct_ok.current().len(), 2);
+            let _ = distinct_ok.simplify();
+            assert!(
+                super::super::DistinctByVecStrategy {
+                    len_strat: proptest::strategy::Just(1).boxed(),
+                    elem_strat: super::super::rejecting_strategy::<u8>("child failed"),
+                    min_len: 1,
+                    key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                    _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+                }
+                .new_tree(&mut runner)
+                .is_err()
+            );
+            assert!(
+                super::super::DistinctByVecStrategy {
+                    len_strat: proptest::strategy::Just(2).boxed(),
+                    elem_strat: proptest::strategy::Just(0_u8).boxed(),
+                    min_len: 2,
+                    key_fn: core::borrow::Borrow::<u8>::borrow as fn(&u8) -> &u8,
+                    _key: core::marker::PhantomData::<fn(&u8) -> &u8>,
+                }
+                .new_tree(&mut runner)
+                .is_err()
+            );
         }
 
         #[test]
@@ -11009,6 +11371,153 @@ mod tests {
             assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![10, 20]);
             assert!(proptest::strategy::ValueTree::simplify(&mut cursor_tree));
             assert_eq!(proptest::strategy::ValueTree::current(&cursor_tree), alloc::vec![5, 20]);
+        }
+
+        struct StepTree {
+            from: i8,
+            to: i8,
+            moved: bool,
+        }
+
+        impl StepTree {
+            fn boxed(from: i8, to: i8) -> alloc::boxed::Box<dyn ValueTree<Value = i8>> {
+                alloc::boxed::Box::new(Self { from, to, moved: false })
+            }
+        }
+
+        impl ValueTree for StepTree {
+            type Value = i8;
+
+            fn current(&self) -> i8 {
+                if self.moved { self.to } else { self.from }
+            }
+
+            fn simplify(&mut self) -> bool {
+                !core::mem::replace(&mut self.moved, true)
+            }
+
+            fn complicate(&mut self) -> bool {
+                core::mem::replace(&mut self.moved, false)
+            }
+        }
+
+        #[test]
+        fn shifts_colliding_vec_blockers_and_unwinds_cycles() {
+            use alloc::boxed::Box;
+            use proptest::strategy::{Just, ValueTree};
+
+            // Vec shift: [-2, -1] -> [-1, 0], then complicate restores [-2, 0] -> [-2, -1] -> false.
+            let mut neg_vec = super::super::DistinctVecTree::new(
+                alloc::vec![
+                    Box::new(proptest::num::i8::BinarySearch::new(-2)),
+                    Box::new(proptest::num::i8::BinarySearch::new(-1)),
+                ],
+                2,
+                Box::new(super::super::all_distinct_ord),
+            )
+            .with_same_key(Box::new(|a, b| a == b));
+            assert!(!neg_vec.complicate());
+            assert!(neg_vec.simplify());
+            assert_eq!(neg_vec.current(), alloc::vec![-1, 0]);
+            assert!(neg_vec.complicate());
+            assert_eq!(neg_vec.current(), alloc::vec![-2, 0]);
+            assert!(neg_vec.complicate());
+            assert_eq!(neg_vec.current(), alloc::vec![-2, -1]);
+            assert!(!neg_vec.complicate());
+
+            // Vec stationary blocker: 1->2 collides with fixed 2 and unwinds.
+            let mut blocked_vec = super::super::DistinctVecTree::new(
+                alloc::vec![StepTree::boxed(1, 2), Box::new(Just(2_i8))],
+                2,
+                Box::new(super::super::all_distinct_ord),
+            )
+            .with_same_key(Box::new(|a, b| a == b));
+            assert!(blocked_vec.simplify());
+            assert_eq!(blocked_vec.current(), alloc::vec![1, 2]);
+
+            // Vec cycle-break: 1->2, 2->3, 3->2 collides back into shifted chain and unwinds cleanly.
+            let mut cyc_vec = super::super::DistinctVecTree::new(
+                alloc::vec![StepTree::boxed(1, 2), StepTree::boxed(2, 3), StepTree::boxed(3, 2)],
+                3,
+                Box::new(super::super::all_distinct_ord),
+            )
+            .with_same_key(Box::new(|a, b| a == b));
+            assert!(cyc_vec.simplify());
+            assert_eq!(cyc_vec.current(), alloc::vec![1, 2, 3]);
+        }
+
+        #[test]
+        fn shifts_colliding_map_blockers_and_unwinds_cycles() {
+            use alloc::boxed::Box;
+            use alloc::vec::Vec;
+            use proptest::strategy::{Just, ValueTree};
+
+            // Map shift: {-2: 0, -1: 0} -> {-1: 0, 0: 0}, then complicate restores {-2, 0} -> {-2, -1}.
+            let mut neg_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (Box::new(proptest::num::i8::BinarySearch::new(-2)), Box::new(Just(0_u8))),
+                    (Box::new(proptest::num::i8::BinarySearch::new(-1)), Box::new(Just(0_u8))),
+                ],
+                2,
+            );
+            assert!(!neg_map.complicate());
+            assert!(neg_map.simplify());
+            assert_eq!(neg_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-1, 0]);
+            assert!(neg_map.complicate());
+            assert_eq!(neg_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-2, 0]);
+            assert!(neg_map.complicate());
+            assert_eq!(neg_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-2, -1]);
+            assert!(!neg_map.complicate());
+
+            // Single-entry map exercises `active <= 1` in `find_collision`.
+            let mut one_map = super::super::DistinctMapTree::new(
+                alloc::vec![(
+                    Box::new(proptest::num::i8::BinarySearch::new(-2)),
+                    Box::new(Just(0_u8)),
+                )],
+                1,
+            );
+            assert!(one_map.simplify());
+            assert_eq!(one_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![-1]);
+
+            // Map stationary blocker: 1->2 collides with fixed 2 and unwinds.
+            let mut blocked_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (StepTree::boxed(1, 2), Box::new(Just(0_u8))),
+                    (Box::new(Just(2_i8)), Box::new(Just(0_u8))),
+                ],
+                2,
+            );
+            assert!(blocked_map.simplify());
+            assert_eq!(
+                blocked_map.current().keys().copied().collect::<Vec<_>>(),
+                alloc::vec![1, 2]
+            );
+
+            // Map cycle-break: 1->2, 2->3, 3->2 unwinds back to {1, 2, 3}.
+            let mut cyc_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (StepTree::boxed(1, 2), Box::new(Just(0_u8))),
+                    (StepTree::boxed(2, 3), Box::new(Just(0_u8))),
+                    (StepTree::boxed(3, 2), Box::new(Just(0_u8))),
+                ],
+                3,
+            );
+            assert!(cyc_map.simplify());
+            assert_eq!(cyc_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![1, 2, 3]);
+
+            // Map complicate collision: 4 -> 2, then complicate hits 3 (taken) and skips to 4.
+            let mut comp_map = super::super::DistinctMapTree::new(
+                alloc::vec![
+                    (Box::new(proptest::num::i8::BinarySearch::new(4)), Box::new(Just(0_u8))),
+                    (Box::new(Just(3_i8)), Box::new(Just(0_u8))),
+                ],
+                2,
+            );
+            assert!(comp_map.simplify());
+            assert_eq!(comp_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![2, 3]);
+            assert!(comp_map.complicate());
+            assert_eq!(comp_map.current().keys().copied().collect::<Vec<_>>(), alloc::vec![3, 4]);
         }
     }
 

@@ -2520,6 +2520,7 @@ pub mod s14_scope {
 
             /// Proves `SpecGetterPermutationA` and `SpecGetterPermutationB` allocate
             /// identical spec getter names for each field regardless of field order.
+            #[allow(dead_code)]
             pub(crate) fn prove_permutation_invariant_getters(
                 a: SpecGetterPermutationA,
                 b: SpecGetterPermutationB,
@@ -3278,6 +3279,7 @@ pub mod s14_scope {
                 verin::verus! {
                     /// Proves private closed-set inherent `spec_wire_bytes` matches `verus_as_bytes`
                     /// and `verus_parse_bytes` inside its defining module.
+                    #[allow(dead_code)]
                     pub(crate) fn prove_priv_wire_eq(raw: &[u8]) -> (out: Option<&'static [u8]>)
                         ensures
                             out matches Some(bs) ==> bs@ =~= raw@,
@@ -3634,6 +3636,7 @@ pub mod s14_scope {
                 pub struct Receipt<T>(pub T);
 
                 impl Receipt<RefBatchVec<NoCloneTag>> {
+                    #[allow(dead_code)]
                     fn owned(self) -> (yes: bool)
                         ensures
                             yes,
@@ -3661,6 +3664,7 @@ pub mod s14_scope {
                 }
 
                 impl Receipt<RefBatchMap<NoCloneTag>> {
+                    #[allow(dead_code)]
                     fn owned(self) -> (yes: bool)
                         ensures
                             yes,
@@ -3693,6 +3697,7 @@ pub mod s14_scope {
                 }
 
                 impl Receipt<FakeCloneIsDebug> {
+                    #[allow(dead_code)]
                     fn owned(self) -> (yes: bool)
                         ensures
                             yes,
@@ -5821,9 +5826,7 @@ pub mod custom_rule {
 
 /// Regression proofs and runtime parity tests for `verin::verus!`.
 pub mod review4_verus_macro {
-    #[cfg(verus_keep_ghost)]
-    use vstd::prelude::int;
-    use vstd::prelude::{Ghost, Tracked};
+    use vstd::prelude::{Ghost, Tracked, int};
 
     macro_rules! compound_expr_case {
         ($n:expr, $e:expr, $m:meta) => {
@@ -6038,6 +6041,97 @@ pub mod review4_verus_macro {
                 *n >= MIN && *n < 10
             }
         }
+
+        /// Type alias for a Verus specification predicate.
+        pub type IntPred = spec_fn(int) -> bool;
+
+        /// Generic type alias for a Verus specification predicate.
+        pub type GenericPred<T> = spec_fn(T) -> bool;
+
+        /// Nested `spec_fn` type alias.
+        pub type NestedSpecFn = spec_fn(int) -> spec_fn(int) -> int;
+
+        /// Type alias wrapping `spec_fn` in `Ghost`.
+        pub type GhostSpecFn = Ghost<spec_fn(int) -> int>;
+
+        /// Type alias wrapping `spec_fn` in `Option`.
+        pub type OptionSpecFn = core::option::Option<spec_fn(int) -> bool>;
+
+        /// Spec predicate evaluator using a `spec_fn` type alias.
+        pub open spec fn pred_holds(p: IntPred, x: int) -> bool {
+            p(x)
+        }
+
+        /// Generic wrapper storing a ghost value.
+        pub struct SpecFnWrap<T>(pub Ghost<T>);
+
+        impl SpecFnWrap<spec_fn(int) -> int> {
+            /// Returns a fixed tag.
+            pub fn tag(&self) -> (r: u64)
+                ensures
+                    r == 1,
+            {
+                1
+            }
+        }
+
+        /// Enum carrying a ghost `spec_fn` payload.
+        pub enum SpecFnChoice {
+            /// Carries a ghost closure.
+            WithFn(Ghost<spec_fn(int) -> int>),
+            /// Empty variant.
+            Empty,
+        }
+
+        /// Exec struct storing a ghost `spec_fn` closure.
+        pub struct SpecFnHolder {
+            /// Executable value.
+            pub a: u64,
+            /// Ghost specification closure.
+            pub g: Ghost<spec_fn(int) -> int>,
+            /// Parenthesized ghost specification closure.
+            #[allow(unused_parens)]
+            pub p: Ghost<(spec_fn(int) -> int)>,
+            /// Generic wrapper carrying a `spec_fn` type argument.
+            pub w: SpecFnWrap<spec_fn(int) -> int>,
+        }
+
+        /// Accepts a ghost `spec_fn` parameter and returns the exec value.
+        pub fn pass_spec_fn(
+            a: u64,
+            _g: Ghost<spec_fn(int) -> int>,
+        ) -> (r: u64)
+            ensures
+                r == a,
+        {
+            a
+        }
+
+        /// Returns a ghost `spec_fn` closure.
+        pub fn mk_spec_fn_ghost() -> (r: Ghost<spec_fn(int) -> int>)
+            ensures
+                (r@)(1) == 2,
+        {
+            Ghost(|x: int| x + 1)
+        }
+
+        /// Builds a [`SpecFnHolder`] whose ghost closure increments its argument.
+        pub fn mk_spec_fn_holder(a: u64) -> (r: SpecFnHolder)
+            ensures
+                r.a == a,
+                (r.g@)(1) == 2,
+                pred_holds(|x: int| x > 0, (r.g@)(1)),
+        {
+            let g: Ghost<spec_fn(int) -> int> = mk_spec_fn_ghost();
+            let _choice = SpecFnChoice::WithFn(g);
+            let checked = pass_spec_fn(a, g);
+            SpecFnHolder {
+                a: checked,
+                g,
+                p: Ghost(|x: int| x + 1),
+                w: SpecFnWrap(Ghost(|x: int| x + 1)),
+            }
+        }
     }
 
     #[cfg(test)]
@@ -6056,6 +6150,7 @@ pub mod review4_verus_macro {
             assert_eq!(wrapper_roundtrip(vstd::prelude::Tracked::assume_new()), 7);
             assert!(SelfCheckedModel::try_new(3).is_ok());
             assert!(SelfCheckedModel::try_new(20).is_err());
+            assert_eq!(mk_spec_fn_holder(42).a, 42);
         }
     }
 }

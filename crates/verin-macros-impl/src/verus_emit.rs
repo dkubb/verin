@@ -1242,6 +1242,20 @@ fn clone_eq_law(ty: &Type) -> (TokenStream, TokenStream) {
     (quote!(for<#lifetime> #ty: #law), quote!(<#ty as #law>::lemma_clone_eq();))
 }
 
+/// Build the HRTB `VerusDistinctEq` bound for `ty` on distinct `Vec`
+/// `try_new` and `try_push` methods.
+///
+/// Plain `Distinct` deduplicates via `Ord` (`BTreeSet`), whereas Verus proves
+/// structural `==` distinctness. Deferring the sealed `VerusDistinctEq` bound
+/// via a higher-ranked lifetime rejects shadowed scalar aliases (such as
+/// `type u8 = Custom;`) at any Verus `try_new` or `try_push` call site without
+/// rejecting unrelated declarations.
+fn distinct_eq_where(ty: &Type) -> TokenStream {
+    let law = quote!(::verin::__private::__verus_internal::VerusDistinctEq);
+    let lifetime = syn::Lifetime::new("'__verin_a", proc_macro2::Span::mixed_site());
+    quote!(where for<#lifetime> #ty: #law)
+}
+
 /// Verified check pair `(variant, exec_fn, spec_fn)` for `#[verin::model]`.
 pub struct ModelVerusCheck<'a> {
     pub variant: &'a Ident,
@@ -2964,6 +2978,11 @@ pub fn emit_vec_verus(
     } else {
         quote! {}
     };
+    let try_new_where = if needs_eq {
+        distinct_eq_where(elem_ty)
+    } else {
+        quote! {}
+    };
     let try_new_requires = if needs_eq {
         quote! {
             requires
@@ -3060,6 +3079,7 @@ pub fn emit_vec_verus(
             /// Push `item` while preserving all collection invariants atomically.
             #[inline]
             #vis fn try_push(&mut self, #item_var: #elem_ty) -> (#out_var: ::core::result::Result<(), #err_name>)
+                #try_new_where
                 requires
                     ::verin::__private::vstd::laws_eq::obeys_concrete_eq::<#elem_ty>(),
                     ::verin::__private::vstd::pervasive::obeys_clone_eq::<#elem_ty>(),
@@ -3177,6 +3197,7 @@ pub fn emit_vec_verus(
                         /// Validate `raw` against the collection invariant and construct `Self`.
                         #[inline]
                         #vis fn try_new(#raw_var: #inner_ty) -> (#out_var: ::core::result::Result<Self, #err_name>)
+                            #try_new_where
                             #try_new_requires
                             ensures
                                 #out_var matches ::core::result::Result::Ok(#res_var) #imp (
@@ -5636,6 +5657,12 @@ mod tests {
             assert!(distinct_only.contains("group_laws_eq"));
             assert!(distinct_only.contains("obeys_concrete_eq :: < u16 > ()"));
             assert!(distinct_only.contains("obeys_clone_eq :: < u16 > ()"));
+            assert_eq!(
+                distinct_only
+                    .matches("for < '__verin_a > u16 : :: verin :: __private :: __verus_internal :: VerusDistinctEq")
+                    .count(),
+                2
+            );
             assert!(distinct_only.contains("verus_clone_eq"));
             assert!(distinct_only.contains("verus_try_push_cloned"));
             assert!(distinct_only.contains("IdsError :: Duplicate { index : __verin_index }"));
@@ -5654,6 +5681,12 @@ mod tests {
             )
             .to_string();
             assert!(len_distinct_empty.contains("spec_distinct"));
+            assert_eq!(
+                len_distinct_empty
+                    .matches("for < '__verin_a > u16 : :: verin :: __private :: __verus_internal :: VerusDistinctEq")
+                    .count(),
+                2
+            );
             assert!(len_distinct_empty.contains("IdsError :: Len { actual : __verin_actual }"));
             assert!(len_distinct_empty.contains("IdsError :: Duplicate { index : __verin_index }"));
             assert!(!len_distinct_empty.contains("pub fn first"));
@@ -7145,6 +7178,11 @@ mod proptests {
                 prop_assert!(d.contains("group_laws_eq"));
                 prop_assert!(d.contains("obeys_concrete_eq :: < u16 > ()"));
                 prop_assert!(d.contains("obeys_clone_eq :: < u16 > ()"));
+                prop_assert_eq!(
+                    d.matches("for < '__verin_a > u16 : :: verin :: __private :: __verus_internal :: VerusDistinctEq")
+                        .count(),
+                    2
+                );
                 prop_assert!(d.contains("verus_clone_eq"));
                 prop_assert!(d.contains("verus_try_push_cloned"));
                 prop_assert!(d.contains(&expected_dup_err));
@@ -7163,6 +7201,11 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(ld0.contains("spec_distinct"));
+                prop_assert_eq!(
+                    ld0.matches("for < '__verin_a > u16 : :: verin :: __private :: __verus_internal :: VerusDistinctEq")
+                        .count(),
+                    2
+                );
                 prop_assert!(ld0.contains(&expected_len_err));
                 prop_assert!(ld0.contains(&expected_dup_err));
                 prop_assert!(!ld0.contains("pub fn first"));

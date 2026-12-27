@@ -258,6 +258,38 @@ fn parse_interpreter_spec(spec: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
+fn strip_just_line_prefix(line: &str) -> &str {
+    line.strip_prefix('@').or_else(|| line.strip_prefix('-')).unwrap_or(line)
+}
+
+/// Groups ordinary `just` recipe lines into separate logical shell commands.
+///
+/// `just` runs each logical line of a non-shebang, non-`[script]` recipe in
+/// its own shell process, joining lines whose trailing `\` continues the
+/// command onto the next line.
+fn group_ordinary_recipe_commands(raw_lines: &[String]) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut current = String::new();
+    for raw in raw_lines {
+        if current.is_empty() {
+            if raw.trim().is_empty() {
+                continue;
+            }
+            current.push_str(strip_just_line_prefix(raw));
+        } else {
+            current.push('\n');
+            current.push_str(raw);
+        }
+        if !raw.ends_with('\\') {
+            commands.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        commands.push(current);
+    }
+    commands
+}
+
 #[allow(clippy::too_many_lines)]
 fn extract_justfile_recipes_json(
     doc: &Value,
@@ -338,7 +370,7 @@ fn extract_justfile_recipes_json(
                 ));
             }
 
-            let body = if is_shebang && !is_script_attr {
+            let bodies: Vec<String> = if is_shebang && !is_script_attr {
                 if first_line != expected_shebang {
                     errors.push(ShellLintViolation::new(
                         ShellLintTag::Shebang,
@@ -347,21 +379,18 @@ fn extract_justfile_recipes_json(
                 }
                 let mut text = raw_lines.join("\n");
                 text.push('\n');
-                text
-            } else {
-                let mut script_lines = Vec::with_capacity(raw_lines.len() + 1);
-                script_lines.push(expected_shebang.to_owned());
-                for raw in &raw_lines {
-                    let cleaned = if is_script_attr {
-                        raw.as_str()
-                    } else {
-                        raw.strip_prefix('@').or_else(|| raw.strip_prefix('-')).unwrap_or(raw)
-                    };
-                    script_lines.push(cleaned.to_owned());
-                }
-                let mut text = script_lines.join("\n");
+                vec![text]
+            } else if is_script_attr {
+                let mut text = String::from(expected_shebang);
                 text.push('\n');
-                text
+                text.push_str(&raw_lines.join("\n"));
+                text.push('\n');
+                vec![text]
+            } else {
+                group_ordinary_recipe_commands(&raw_lines)
+                    .into_iter()
+                    .map(|cmd| format!("{expected_shebang}\n{cmd}\n"))
+                    .collect()
             };
 
             let recipe_name = match RecipeName::try_new(full_name) {
@@ -374,15 +403,19 @@ fn extract_justfile_recipes_json(
                     continue;
                 }
             };
-            match ShellBlock::try_new(body) {
-                Ok(block) => {
-                    blocks
-                        .push(ScriptBlock { label: ScriptLabel::Recipe(recipe_name), body: block });
+            for body in bodies {
+                match ShellBlock::try_new(body) {
+                    Ok(block) => {
+                        blocks.push(ScriptBlock {
+                            label: ScriptLabel::Recipe(recipe_name.clone()),
+                            body: block,
+                        });
+                    }
+                    Err(err) => errors.push(ShellLintViolation::new(
+                        ShellLintTag::ShellLint,
+                        format!("{label}: shell block out of bounds: {err}"),
+                    )),
                 }
-                Err(err) => errors.push(ShellLintViolation::new(
-                    ShellLintTag::ShellLint,
-                    format!("{label}: shell block out of bounds: {err}"),
-                )),
             }
         }
     }
@@ -485,36 +518,36 @@ fn extract_thin_justfile_recipes(
     let mut blocks = Vec::new();
     let mut saw_set_shell = false;
     let mut current_recipe: Option<ThinRecipeName> = None;
+    let mut current_indent: Option<&str> = None;
     let mut current_lines: Vec<String> = Vec::new();
 
     let flush = |name: &mut Option<ThinRecipeName>,
+                 indent: &mut Option<&str>,
                  lines: &mut Vec<String>,
                  out: &mut Vec<ScriptBlock>,
                  errs: &mut Vec<ShellLintViolation>| {
-        if let Some(thin_name) = name.take()
-            && !lines.is_empty()
-        {
-            let mut body = String::from(expected_shebang);
-            body.push('\n');
-            for line in lines.drain(..) {
-                body.push_str(&line);
-                body.push('\n');
-            }
-            match ShellBlock::try_new(body) {
-                Ok(block) => {
-                    out.push(ScriptBlock {
-                        label: ScriptLabel::ThinRecipe(thin_name),
-                        body: block,
-                    });
+        *indent = None;
+        if let Some(thin_name) = name.take() {
+            for cmd in group_ordinary_recipe_commands(lines) {
+                let body = format!("{expected_shebang}\n{cmd}\n");
+                match ShellBlock::try_new(body) {
+                    Ok(block) => {
+                        out.push(ScriptBlock {
+                            label: ScriptLabel::ThinRecipe(thin_name.clone()),
+                            body: block,
+                        });
+                    }
+                    Err(err) => errs.push(ShellLintViolation::new(
+                        ShellLintTag::ShellLint,
+                        format!(
+                            "justfile::{}: shell block out of bounds: {err}",
+                            thin_name.as_inner()
+                        ),
+                    )),
                 }
-                Err(err) => errs.push(ShellLintViolation::new(
-                    ShellLintTag::ShellLint,
-                    format!("justfile::{}: shell block out of bounds: {err}", thin_name.as_inner()),
-                )),
             }
-        } else {
-            lines.clear();
         }
+        lines.clear();
     };
 
     for (idx, line) in content.lines().enumerate() {
@@ -551,13 +584,16 @@ fn extract_thin_justfile_recipes(
                 ));
                 continue;
             }
-            let cleaned =
-                trimmed.strip_prefix('@').or_else(|| trimmed.strip_prefix('-')).unwrap_or(trimmed);
-            current_lines.push(cleaned.to_owned());
+            let base_indent = *current_indent.get_or_insert_with(|| {
+                let rest = line.trim_start();
+                &line[..line.len() - rest.len()]
+            });
+            let relative = line.strip_prefix(base_indent).unwrap_or(trimmed).trim_end();
+            current_lines.push(relative.to_owned());
             continue;
         }
 
-        flush(&mut current_recipe, &mut current_lines, &mut blocks, errors);
+        flush(&mut current_recipe, &mut current_indent, &mut current_lines, &mut blocks, errors);
 
         if trimmed.starts_with('#') {
             continue;
@@ -627,7 +663,7 @@ fn extract_thin_justfile_recipes(
             ));
         }
     }
-    flush(&mut current_recipe, &mut current_lines, &mut blocks, errors);
+    flush(&mut current_recipe, &mut current_indent, &mut current_lines, &mut blocks, errors);
 
     if !saw_set_shell {
         errors.push(ShellLintViolation::new(
@@ -1188,6 +1224,10 @@ fn collect_sorted_files(
     let mut paths = Vec::new();
     for entry in walk {
         match entry {
+            Ok(e) if e.path_is_symlink() => errors.push(ShellLintViolation::new(
+                ShellLintTag::Io,
+                format!("{error_context}: forbidden symlink `{}`", e.path().display()),
+            )),
             Ok(e) if e.file_type().is_file() => paths.push(e.into_path()),
             Ok(_) => {}
             Err(err) => errors
@@ -1488,7 +1528,7 @@ fn check_env_unparsed() {
 mod tests {
     mod run {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         use serde_json::json;
 
@@ -1540,6 +1580,7 @@ mod tests {
             crate::shell_lint::check_env_split("bash");
         }
 
+        #[allow(clippy::too_many_lines)]
         #[test]
         fn passes_in_thin_and_json_modes_with_scripts_and_all_valid_yaml_forms() {
             let repo = create_valid_fixture_repo("verin_sl_ok");
@@ -1556,8 +1597,8 @@ mod tests {
                 repo.path(),
                 "justfile",
                 &crate::valid_justfile_text().replacen(
-                    "check:\n",
-                    "[group(\"a, script \"), group(x, script, y), group(\")\", y, script, z)]\ncheck:\n",
+                    "check:\n    cargo xtask check\n",
+                    "[group(\"a, script \"), group(x, script, y), group(\")\", y, script, z)]\ncheck:\n    @cargo xtask \\\n        check\n    -echo done\n\techo tab\n",
                     1,
                 ),
             );
@@ -1590,21 +1631,40 @@ mod tests {
                 assert!(thin_r.stdin_calls.iter().any(|c| c.args.contains(&source.to_owned())));
             }
             assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.starts_with(&shebang)));
+            assert!(
+                thin_r
+                    .stdin_calls
+                    .iter()
+                    .any(|c| c.stdin_data == format!("{shebang}\ncargo xtask \\\n    check\n"))
+            );
+            assert!(
+                thin_r
+                    .stdin_calls
+                    .iter()
+                    .any(|c| c.stdin_data == format!("{shebang}\necho done\n"))
+            );
+            assert!(
+                thin_r.stdin_calls.iter().any(|c| c.stdin_data == format!("{shebang}\necho tab\n"))
+            );
             assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with("echo one\n")));
             assert!(thin_r.stdin_calls.iter().any(|c| c.stdin_data.ends_with("echo two\n")));
 
             // JSON mode (`just --dump`) with valid shebang, [script], @/- prefixes, empty body,
-            // non-script attr, and nested submodule with valid set shell.
+            // non-script attr, line continuation, blank line, trailing backslash, and nested submodule.
             let doc = json!({
                 "settings": {
                     "shell": strict_shell_json(),
                     "script_interpreter": { "command": STRICT_SHELL[0], "arguments": &STRICT_SHELL[1..] }
                 },
                 "recipes": {
-                    "at-cmd": { "body": [["@echo a"], ["-echo b"]], "shebang": false, "attributes": ["private", { "doc": "hi" }] },
+                    "at-cmd": {
+                        "body": [["@echo a \\"], ["    b"], [], ["-echo c"], ["echo d \\"]],
+                        "shebang": false,
+                        "attributes": ["private", { "doc": "hi" }]
+                    },
                     "no-attrs": { "body": [["echo na"]], "shebang": false },
-                    "shebang-ok": { "body": [[&shebang], ["echo sb"]], "shebang": true, "attributes": [] },
-                    "script-default": { "body": [["echo sd"]], "shebang": true, "attributes": [{ "script": null }] },
+                    "shebang-ok": { "body": [[&shebang], ["x=ok"], ["echo \"$x\""]], "shebang": true, "attributes": [] },
+                    "script-default": { "body": [["x=ok"], ["echo \"$x\""]], "shebang": true, "attributes": [{ "script": null }] },
                     "script-explicit": {
                         "body": [["echo se"]],
                         "shebang": false,
@@ -1640,7 +1700,35 @@ mod tests {
                     .iter()
                     .any(|c| c.args.contains(&"justfile::sub::deep::leaf".to_owned()))
             );
-            assert!(json_r.stdin_calls.iter().any(|c| c.stdin_data.contains("echo a\necho b\n")));
+            // Ordinary multi-line recipes are linted as separate shells while preserving continuations.
+            assert!(
+                json_r
+                    .stdin_calls
+                    .iter()
+                    .any(|c| c.stdin_data == format!("{shebang}\necho a \\\n    b\n"))
+            );
+            assert!(
+                json_r.stdin_calls.iter().any(|c| c.stdin_data == format!("{shebang}\necho c\n"))
+            );
+            assert!(
+                json_r
+                    .stdin_calls
+                    .iter()
+                    .any(|c| c.stdin_data == format!("{shebang}\necho d \\\n"))
+            );
+            assert!(
+                !json_r
+                    .stdin_calls
+                    .iter()
+                    .any(|c| c.stdin_data.contains("echo a \\\n    b\necho c"))
+            );
+            // Shebang and [script] recipes stay together as one shell block.
+            assert!(
+                json_r
+                    .stdin_calls
+                    .iter()
+                    .any(|c| c.stdin_data == format!("{shebang}\nx=ok\necho \"$x\"\n"))
+            );
         }
 
         #[test]
@@ -1890,6 +1978,10 @@ mod tests {
             let locked_sc = repo_sc.path().join("scripts/locked_dir");
             fs::create_dir_all(&locked_sc).unwrap();
             fs::set_permissions(&locked_sc, fs::Permissions::from_mode(0o000)).unwrap();
+            write_file(repo_sc.path(), "outside.sh", "#!/bin/bash\necho ok\n");
+            symlink("../outside.sh", repo_sc.path().join("scripts/linked.sh")).unwrap();
+            fs::create_dir_all(repo_sc.path().join("outside_dir")).unwrap();
+            symlink("../outside_dir", repo_sc.path().join("scripts/linked_dir")).unwrap();
 
             let mut r_sc = runner_no_just();
             r_sc.push_stdin(Err("sc_err".to_owned()));
@@ -1909,6 +2001,9 @@ mod tests {
                 "invalid repository-relative path",
                 "failed to read file",
                 "failed walking scripts/",
+                "forbidden symlink",
+                "scripts/linked.sh",
+                "scripts/linked_dir",
                 "[shellcheck]",
                 "[shfmt]",
             ] {
@@ -2213,6 +2308,7 @@ mod proptests {
                 .unwrap();
         }
 
+        #[allow(clippy::too_many_lines)]
         #[test]
         fn enforces_strict_shell_across_thin_json_scripts_and_workflows() {
             use proptest::test_runner::{Config, TestRunner};
@@ -2271,8 +2367,15 @@ mod proptests {
                     };
                     prop_assert!(run(ok_repo.path(), &mut runner).is_ok());
                     if json_mode {
+                        let echo_a = format!("{shebang}\necho a\n");
+                        let echo_b = format!("{shebang}\necho b\n");
+                        prop_assert!(runner.stdin_calls.iter().any(|c| c.stdin_data == echo_a));
+                        prop_assert!(runner.stdin_calls.iter().any(|c| c.stdin_data == echo_b));
                         prop_assert!(
-                            runner.stdin_calls.iter().any(|c| c.stdin_data.contains("echo a\necho b\n"))
+                            !runner
+                                .stdin_calls
+                                .iter()
+                                .any(|c| c.stdin_data.contains("echo a\necho b"))
                         );
                     } else {
                         let expected_echo = format!("echo {step_cmd}\n");

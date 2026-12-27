@@ -6432,7 +6432,7 @@ mod boundary_matrix {
                 assert!(!try_assert_boundaries::<FlightCode>());
                 assert!(!try_assert_boundaries::<OpaqueInt>());
                 assert_eq!(strings(Schema::Opaque), Vec::<String>::new());
-                assert_eq!(strings(text(0, 5, 0, None, CharSet::EMPTY)), [""]);
+                assert_eq!(strings(text(0, 5, 0, None, CharSet::EMPTY)), ["", "\0", "a"]);
                 assert!(strings(text(1, 5, 0, None, CharSet::literal('é'))).contains(&"é".into()));
                 for (raw, canonical) in [(" ab1 ", "AB1"), ("ab123456", "AB123456")] {
                     assert_eq!(FlightCode::try_new(raw.to_owned()).unwrap().as_inner(), canonical);
@@ -6577,7 +6577,7 @@ mod boundary_matrix {
             fn skipped_or_empty() {
                 runner()
                     .run(&(0usize..=8, "[a-z0-9]{3,8}"), |(max, code)| {
-                        assert_eq!(strings(text(0, max, 0, None, CharSet::EMPTY)), [""]);
+                        assert_eq!(strings(text(0, max, 0, None, CharSet::EMPTY)), ["", "\0", "a"]);
                         assert!(
                             strings(text(1, max + 1, 0, None, CharSet::literal('é')))
                                 .contains(&"é".into())
@@ -6991,4 +6991,409 @@ mod optional_keys {
         check::<Months>(&[("1", true), ("12", true), ("0", false), ("13", false), ("x", false)]);
         check::<Cabins>(&[("economy", true), ("first", false), ("null", false)]);
     }
+}
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn map_key_schemas_preserve_integral_float_integer_limits() {
+    use serde_json::json;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    #[verin::domain(2..=4, no_proptest)]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Key(u8);
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    struct DecimalBounds(Key);
+    impl schemars::JsonSchema for DecimalBounds {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("DecimalBounds")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "type": "integer",
+                "minimum": 2.0,
+                "maximum": 4.0
+            })
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    struct NzFloatZero(core::num::NonZeroI8);
+    impl schemars::JsonSchema for NzFloatZero {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("NzFloatZero")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "type": "integer",
+                "minimum": -128.0,
+                "maximum": 127.0,
+                "not": { "const": 0.0 }
+            })
+        }
+    }
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Table<K: Ord>(BTreeMap<K, bool>);
+
+    let dec_schema = schemars::schema_for!(Table<DecimalBounds>);
+    let dec_val = jsonschema::validator_for(dec_schema.as_value()).unwrap();
+    for (k, ok) in [("0", false), ("1", false), ("2", true), ("3", true), ("4", true), ("5", false)]
+    {
+        let doc = json!({ k: true });
+        assert_eq!(dec_val.is_valid(&doc), ok, "DecimalBounds key {k}");
+        assert_eq!(serde_json::from_str::<Table<DecimalBounds>>(&doc.to_string()).is_ok(), ok);
+    }
+
+    let nz_schema = schemars::schema_for!(Table<NzFloatZero>);
+    let nz_val = jsonschema::validator_for(nz_schema.as_value()).unwrap();
+    assert!(!nz_val.is_valid(&json!({ "0": true })));
+    assert!(nz_val.is_valid(&json!({ "1": true })));
+    assert!(nz_val.is_valid(&json!({ "-1": true })));
+}
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn map_key_schemas_preserve_one_of_exclusivity_and_sibling_restrictions() {
+    use serde_json::json;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    enum Key {
+        A,
+        B,
+    }
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    #[serde(transparent)]
+    struct ExclusiveKey(Key);
+    impl schemars::JsonSchema for ExclusiveKey {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("ExclusiveKey")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "oneOf": [
+                    { "type": "string", "enum": ["A", "C"] },
+                    { "type": "string", "enum": ["B", "C"] }
+                ]
+            })
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    #[serde(transparent)]
+    struct SiblingNotKey(Key);
+    impl schemars::JsonSchema for SiblingNotKey {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("SiblingNotKey")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "anyOf": [
+                    { "type": "string", "enum": ["A", "B", "C"] },
+                    { "type": "object" }
+                ],
+                "not": { "const": "C" }
+            })
+        }
+    }
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Table<K: Ord>(BTreeMap<K, u8>);
+
+    for (schema, label) in [
+        (schemars::schema_for!(Table<ExclusiveKey>), "ExclusiveKey"),
+        (schemars::schema_for!(Table<SiblingNotKey>), "SiblingNotKey"),
+    ] {
+        let val = jsonschema::validator_for(schema.as_value()).unwrap();
+        assert!(val.is_valid(&json!({ "A": 1 })), "{label} should accept A");
+        assert!(val.is_valid(&json!({ "B": 1 })), "{label} should accept B");
+        assert!(!val.is_valid(&json!({ "C": 1 })), "{label} must reject C");
+    }
+}
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn map_key_schemas_preserve_percent_encoded_urn_and_relative_resource_refs() {
+    use serde_json::json;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    enum Key {
+        A,
+        B,
+    }
+
+    macro_rules! resource_key {
+        ($name:ident, $id:expr, $target:expr) => {
+            #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+            #[serde(transparent)]
+            struct $name(Key);
+            impl schemars::JsonSchema for $name {
+                fn schema_name() -> Cow<'static, str> {
+                    Cow::Borrowed(stringify!($name))
+                }
+                fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                    schemars::json_schema!({
+                        "$id": $id,
+                        "type": "string",
+                        "$defs": { "Letters": { "enum": ["A", "B"] } },
+                        "allOf": [{ "$ref": $target }]
+                    })
+                }
+            }
+        };
+    }
+
+    resource_key!(
+        EncodedRefKey,
+        "https://example.org/key",
+        "https://example.org/key#/%24defs/Letters"
+    );
+    resource_key!(UrnRefKey, "urn:example:key", "urn:example:key#/$defs/Letters");
+    resource_key!(RelativeRefKey, "https://example.org/key", "key#/$defs/Letters");
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Table<K: Ord>(BTreeMap<K, u8>);
+
+    for (schema, label) in [
+        (schemars::schema_for!(Table<EncodedRefKey>), "EncodedRefKey"),
+        (schemars::schema_for!(Table<UrnRefKey>), "UrnRefKey"),
+        (schemars::schema_for!(Table<RelativeRefKey>), "RelativeRefKey"),
+    ] {
+        let val = jsonschema::validator_for(schema.as_value()).unwrap();
+        assert!(val.is_valid(&json!({ "A": 1 })), "{label} should accept A");
+        assert!(val.is_valid(&json!({ "B": 1 })), "{label} should accept B");
+        assert!(!val.is_valid(&json!({ "C": 1 })), "{label} must reject C");
+    }
+}
+
+#[test]
+fn bare_distinct_collection_schema_and_proptest_stay_unbounded() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use serde_json::json;
+
+    #[verin::domain(distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Tags(Vec<u8>);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+    struct Entry {
+        id: u8,
+    }
+
+    impl Entry {
+        fn id(&self) -> &u8 {
+            &self.id
+        }
+    }
+
+    impl schemars::JsonSchema for Entry {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("BareDistinctEntry")
+        }
+
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            let id_schema = generator.subschema_for::<u8>();
+            schemars::json_schema!({
+                "type": "object",
+                "properties": { "id": id_schema },
+                "required": ["id"],
+                "additionalProperties": false
+            })
+        }
+    }
+
+    impl proptest::arbitrary::Arbitrary for Entry {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+        fn arbitrary_with((): ()) -> Self::Strategy {
+            proptest::strategy::Strategy::prop_map(proptest::arbitrary::any::<u8>(), |id| Self {
+                id,
+            })
+            .boxed()
+        }
+    }
+
+    #[verin::domain(distinct_by(Entry::id, wire_key_preserving))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Entries(Vec<Entry>);
+
+    let tag_schema = serde_json::to_value(schemars::schema_for!(Tags)).unwrap();
+    let tag_validator = jsonschema::validator_for(&tag_schema).unwrap();
+    for len in [0_u8, 1, 16, 17, 200] {
+        let items: Vec<u8> = (0..len).collect();
+        let tags = Tags::try_new(items.clone()).unwrap();
+        let wire = json!(items);
+        assert!(tag_validator.is_valid(&wire), "{len} items refused by {tag_schema}");
+        assert_eq!(tags.as_inner().len(), usize::from(len));
+        #[cfg(feature = "serde")]
+        assert_eq!(serde_json::from_value::<Tags>(wire).unwrap(), tags);
+    }
+    assert!(!tag_validator.is_valid(&json!([1, 1])));
+
+    let entry_schema = serde_json::to_value(schemars::schema_for!(Entries)).unwrap();
+    let entry_validator = jsonschema::validator_for(&entry_schema).unwrap();
+    for len in [0_u8, 1, 16, 17] {
+        let items: Vec<Entry> = (0..len).map(|id| Entry { id }).collect();
+        let entries = Entries::try_new(items).unwrap();
+        let wire: serde_json::Value = (0..len).map(|id| json!({ "id": id })).collect();
+        assert!(entry_validator.is_valid(&wire), "{len} entries refused by {entry_schema}");
+        assert_eq!(entries.as_inner().len(), usize::from(len));
+        #[cfg(feature = "serde")]
+        assert_eq!(serde_json::from_value::<Entries>(wire).unwrap(), entries);
+    }
+
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let tag_strategy = proptest::arbitrary::any::<Tags>();
+    let mut saw_multi_tags = false;
+    for _ in 0..64 {
+        let tags = tag_strategy.new_tree(&mut runner).unwrap().current();
+        let mut sorted = tags.as_inner().clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), tags.as_inner().len());
+        saw_multi_tags |= tags.as_inner().len() > 1;
+    }
+    assert!(saw_multi_tags, "bare distinct generator must draw multi-item vectors");
+
+    let entry_strategy = proptest::arbitrary::any::<Entries>();
+    let mut saw_multi_entries = false;
+    for _ in 0..64 {
+        let entries = entry_strategy.new_tree(&mut runner).unwrap().current();
+        let mut ids: Vec<u8> = entries.as_inner().iter().map(|e| *e.id()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), entries.as_inner().len());
+        saw_multi_entries |= entries.as_inner().len() > 1;
+    }
+    assert!(saw_multi_entries, "bare distinct_by generator must draw multi-item vectors");
+}
+
+#[test]
+fn single_multibyte_path_domains_sample_full_scalar_range() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use std::collections::BTreeSet;
+
+    #[verin::domain(chars(1), bytes(2), normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct TwoBytePath(String);
+
+    #[verin::domain(chars(1), bytes(3), normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct ThreeBytePath(String);
+
+    #[verin::domain(chars(1), bytes(4), normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct FourBytePath(String);
+
+    #[verin::domain(len(5..=5), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FiveTwoBytePaths(Vec<TwoBytePath>);
+
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let seen_two: BTreeSet<_> = (0..64)
+        .map(|_| {
+            proptest::arbitrary::any::<TwoBytePath>()
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    assert!(seen_two.len() > 4, "expected >4 distinct 2-byte path chars, got {seen_two:?}");
+    let seen_three: BTreeSet<_> = (0..64)
+        .map(|_| {
+            proptest::arbitrary::any::<ThreeBytePath>()
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    assert!(seen_three.len() > 4, "expected >4 distinct 3-byte path chars, got {seen_three:?}");
+    let seen_four: BTreeSet<_> = (0..64)
+        .map(|_| {
+            proptest::arbitrary::any::<FourBytePath>()
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    assert!(seen_four.len() > 4, "expected >4 distinct 4-byte path chars, got {seen_four:?}");
+
+    let five =
+        proptest::arbitrary::any::<FiveTwoBytePaths>().new_tree(&mut runner).unwrap().current();
+    assert_eq!(five.as_inner().len(), 5);
+}
+
+#[test]
+fn distinct_negative_keys_shrink_all_the_way_toward_zero() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use std::collections::BTreeMap;
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Side {
+        Left,
+        Right,
+    }
+
+    #[verin::domain(-2..=0)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Neg(i8);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PairNeg(Vec<Neg>);
+
+    #[verin::domain(len_entries(2..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NegMap(BTreeMap<Neg, Side>);
+
+    fn project(n: &Neg) -> &i8 {
+        n.as_inner()
+    }
+
+    #[verin::domain(len(2..=2), distinct_by(project))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Projected(Vec<Neg>);
+
+    fn assert_shrinks_neg_pair<T: proptest::arbitrary::Arbitrary>(extract: impl Fn(T) -> Vec<i8>) {
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let strategy = proptest::arbitrary::any::<T>();
+        let mut checked = 0_usize;
+        for _ in 0..256 {
+            let mut tree = strategy.new_tree(&mut runner).unwrap();
+            let mut before = extract(tree.current());
+            before.sort_unstable();
+            if before != [-2, -1] {
+                continue;
+            }
+            while tree.simplify() {}
+            let mut after = extract(tree.current());
+            after.sort_unstable();
+            assert_eq!(after, [-1, 0]);
+            checked += 1;
+        }
+        assert!(checked > 0, "expected at least one [-2, -1] draw");
+    }
+
+    assert_shrinks_neg_pair::<PairNeg>(|v| v.as_inner().iter().map(|n| *n.as_inner()).collect());
+    assert_shrinks_neg_pair::<NegMap>(|m| m.as_inner().keys().map(|n| *n.as_inner()).collect());
+    assert_shrinks_neg_pair::<Projected>(|v| v.as_inner().iter().map(|n| *n.as_inner()).collect());
 }

@@ -1327,3 +1327,60 @@ fn refused_path_roots_are_described_as_a_slash_or_drive_prefix() {
         assert_eq!(error.to_string(), verin::PathError::AbsoluteRoot.to_string());
     }
 }
+
+#[test]
+fn integer_alias_named_decimal_supports_closed_and_one_sided_ranges() {
+    type Decimal = u8;
+
+    #[verin::domain(0..=9)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Digit(Decimal);
+
+    #[verin::domain(..=9)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MaxDigit(Decimal);
+
+    #[verin::domain(1..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PosDigit(Decimal);
+
+    #[verin::domain(0..=9, const_param(u8))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ConstDigit(Decimal);
+
+    assert_eq!(*Digit::try_new(0).unwrap().as_inner(), 0);
+    assert_eq!(*Digit::try_new(9).unwrap().as_inner(), 9);
+    assert_eq!(Digit::try_new(10), Err(DigitError::AboveMax { value: 10 }));
+    assert_eq!("7".parse::<Digit>().unwrap().into_inner(), 7);
+    assert_eq!(*MaxDigit::try_new(9).unwrap().as_inner(), 9);
+    assert!(MaxDigit::try_new(10).is_err());
+    assert!(PosDigit::try_new(0).is_err());
+    assert_eq!(*PosDigit::try_new(1).unwrap().as_inner(), 1);
+    assert_eq!(ConstDigit::const_new::<5>().into_inner(), 5);
+
+    #[cfg(feature = "schemars")]
+    {
+        let schema = schemars::schema_for!(Digit);
+        let val = schema.as_value();
+        assert_eq!(val["type"], "integer");
+        assert_eq!(val["minimum"], 0);
+        assert_eq!(val["maximum"], 9);
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        for _ in 0..16 {
+            let d = any::<Digit>().new_tree(&mut runner).unwrap().current();
+            assert!(*d.as_inner() <= 9);
+        }
+    }
+
+    #[cfg(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal"))))]
+    {
+        let d: Digit = serde_json::from_str("4").unwrap();
+        assert_eq!(d.into_inner(), 4);
+        assert!(serde_json::from_str::<Digit>("10").is_err());
+    }
+}

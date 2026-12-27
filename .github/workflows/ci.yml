@@ -144,10 +144,18 @@ jobs:
           toolchain: 1.100.1
       - name: Cache Cargo registry and feature-matrix target
         uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            xtask -> target
+      - name: Pin vstd
+        uses: $/.github/actions/pin-vstd
       - name: Install cargo-hack
         uses: taiki-e/install-action@v2.91.9
         with:
           tool: cargo-hack@0.6.48
+      - name: Check workspace feature matrix and test-slice compilation
+        run: cargo xtask feature-matrix
       - name: Check verin feature powerset (depth 2)
         run: cargo hack check --depth 2 --feature-powerset --package verin --skip verus
 

@@ -99,15 +99,24 @@ Reach for the smallest tool that expresses your invariant:
     `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
     views omit `NotNormalized` whenever the macro proves the checks imply
     normalization (some cases keep it even when unreachable, such as Unicode
-    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero).
+    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero). In
+    generated JSON Schemas, `each_char(...)` is exact for ASCII characters, but
+    any non-ASCII literal widens the schema pattern to accept every non-ASCII
+    Unicode scalar while Rust `try_new` and `Deserialize` still enforce the
+    exact literal set.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
-    `#[verin::domain(len_entries(1..=16))]`, including generic collection
+    `#[verin::domain(len_entries(1..=16))]` (or exact `len(N)` /
+    `len_entries(N)`), including generic collection
     domains (`Vec<T>`, `BTreeMap<K, V>`), named `const` bounds, and public
-    `verin::serde_caps` helpers. Duration bounds that exclude no values (`0ms..`
-    or an inclusive ceiling at `Duration::MAX`) keep their error variants, and
-    map domains and model fields keep their length error even when the key type
-    makes failure impossible (e.g., `len_entries(0..=2)` on `bool` keys).
+    `verin::serde_caps` helpers. Unlike string domains (which run checks in
+    declared order), collection domains always check `len(...)` before
+    `distinct` or `distinct_by` regardless of attribute order so length caps
+    bound work and match streaming `serde` caps. Duration bounds that exclude no
+    values (`0ms..` or an inclusive ceiling at `Duration::MAX`) keep their error
+    variants, and map domains and model fields keep their length error even when
+    the key type makes failure impossible (e.g., `len_entries(0..=2)` on `bool`
+    keys).
     In-memory `distinct_by` checks need no opt-in
     even with `serde` enabled; generated codecs require `wire_key_preserving`,
     asserting that equal keys stay equal and distinct keys stay distinct across
@@ -127,7 +136,13 @@ Reach for the smallest tool that expresses your invariant:
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
     `struct`, `enum`, `const`, `type`, `ghost struct`, and loop specification
     clauses) with carried `#[verifier::type_invariant]` bounds and zero `vstd`
-    dependencies without the `verus` feature.
+    dependencies without the `verus` feature. Non-eligible domain shapes
+    (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
+    `predicate(Custom)`) emit plain Rust outside `verus!`, so referencing them
+    inside `verin::verus!` causes Verus to report them as
+    `"declared outside the verus! macro"` / ignored; for a custom rule that
+    Verus should reason about, use a single-field `#[verin::model]` with
+    `#[verin::check(Variant, "msg", exec = Self::check_fn, spec = Self::spec_fn)]`.
 
 > **Serde DoS Cap & Precision Note:** Bounded string deserializers check
 > borrowed byte length before copying into a `String`, while bounded collection
@@ -396,13 +411,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
     their errors, including `BelowMin` for `0ms..` and `AboveMax` for an
     inclusive ceiling at `Duration::MAX`.
-1. **Collections:** Use `len(min..=max)` + optional `distinct` /
-    `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(min..=max)` on
-    `BTreeMap<K, V>`, including generic collection domains such as
-    `pub struct BoundedItems<T>(Vec<T>);` and
-    `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. Map domains and model
-    fields keep the length error even when the range covers every possible size
-    (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). A positive
+1. **Collections:** Use `len(N)` / `len(min..=max)` + optional `distinct` /
+    `distinct_by(Item::key)` on `Vec<T>`, or `len_entries(N)` /
+    `len_entries(min..=max)` on `BTreeMap<K, V>`, including generic collection
+    domains such as `pub struct BoundedItems<T>(Vec<T>);` and
+    `pub struct BoundedTable<K, V>(BTreeMap<K, V>);`. Unlike string domains
+    (which run checks in declared order), collection domains always check
+    `len(...)` before `distinct` / `distinct_by` regardless of attribute order
+    so length caps bound work and match streaming `serde` caps. Map domains and
+    model fields keep the length error even when the range covers every possible
+    size (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). A positive
     literal vector minimum gives `.first()` and `.last()` returning `&T`; for
     a positive named minimum, import `verin::DomainType` and call them on
     `.as_refined()`. Only a literal cap of zero or one removes the `Duplicate`
@@ -512,10 +530,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
     `propertyNames` for constrained map keys, `format: "uuid"` for RFC 9562
     UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
-    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). Note that wire
-    equality (e.g. `"1.0"` vs `"1.00"` for `Decimal`) and opaque predicates
-    (trim, NFC, relative path, non-singleton dates, `distinct_by`) remain
-    enforced by `try_new` / `Deserialize`. Raw collection elements, keys, and
+    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). For
+    `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
+    characters, while any non-ASCII literal widens the schema pattern to accept
+    every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still
+    enforce the exact literal set). Note that wire equality (e.g. `"1.0"` vs
+    `"1.00"` for `Decimal`) and opaque predicates (trim, NFC, relative path,
+    non-singleton dates, `distinct_by`) remain enforced by `try_new` /
+    `Deserialize`. Raw collection elements, keys, and
     values inherit their `schemars` formats; with `chrono04` or `url2`, strict
     format checks can reject a valid `NaiveDate` in year `+10000` or a `Url`
     ending in a bare `%`, so treat `format` as an annotation in that case.
@@ -568,11 +590,13 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `as_inner()`; for `Vec` this needs an element type whose `==` has such a
     specification. Verus states nothing about `==` on `BTreeMap`. Non-eligible
     shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
-    `predicate(..)`) fall back cleanly to plain Rust, so Verus reports them as
-    ignored. For a custom rule that Verus needs to reason about, use a
-    single-field `#[verin::model]` with `#[verin::check(Variant, "message",
-    exec = f, spec = g)]` instead of `predicate(..)` (serialized as a
-    single-field object). Write canonical `derive` and
+    `predicate(..)`) fall back cleanly to plain Rust outside `verus!`, so
+    referencing them inside `verin::verus!` causes Verus to report them as
+    ignored (`"declared outside the verus! macro"`). For a custom rule that
+    Verus needs to reason about, use a single-field `#[verin::model]` with
+    `#[verin::check(Variant, "message", exec = f, spec = g)]` instead of
+    `predicate(..)` (serialized as a single-field object). Write canonical
+    `derive` and
     `Clone`/`Copy`/`PartialEq` paths (`#[derive(Clone)]`,
     `core::clone::Clone`, `core::marker::Copy`, or `core`/`std` prelude paths)
     so verified non-`Copy` `Clone` rewriting matches plain Rust exactly.

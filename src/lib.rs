@@ -221,6 +221,26 @@ macro_rules! __verin_if_decimal_serde {
     ($($tt:tt)*) => {};
 }
 
+/// Emits `serde` macro output for carrier-dispatched range domains when every
+/// eligible carrier implements `serde` (`serde` without `decimal`, or `decimal-serde`).
+#[cfg(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal"))))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_range_serde {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Drops `serde` macro output for carrier-dispatched range domains when `decimal`
+/// is enabled without `decimal-serde`.
+#[cfg(not(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal")))))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __verin_if_range_serde {
+    ($($tt:tt)*) => {};
+}
+
 /// Emits `url-serde` macro output when this `verin` build enables `url-serde`.
 #[cfg(feature = "url-serde")]
 #[doc(hidden)]
@@ -307,7 +327,11 @@ pub mod __private {
     #[cfg(feature = "verus")]
     pub use verin_core::vstd;
     #[cfg(feature = "verus")]
-    pub use verin_core::vstd::prelude::verus;
+    pub use verin_core::vstd::prelude::{FnSpec, verus};
+    /// Zero-sized placeholder for Verus `spec_fn(...) -> ...` types in plain
+    /// builds without the `verus` feature.
+    #[cfg(not(feature = "verus"))]
+    pub struct FnSpec<Args, Output>(core::marker::PhantomData<(Args, Output)>);
     #[cfg(feature = "serde")]
     pub use verin_core::{
         CapPolicy, DeserializeLabeled, FieldLabel, Labeled, LabeledRefinedFieldSeed, Plain,
@@ -323,7 +347,10 @@ pub mod __private {
     pub use verin_core::{DateBoundGate, DateRangeGate};
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleGate};
-    pub use verin_core::{FloatCarrierRangeGate, FloatRangeGate, MapCarrier, SeqCarrier};
+    pub use verin_core::{
+        FloatCarrierRangeGate, FloatOrDecimalRange, FloatOrDecimalRangeKind, FloatRangeGate,
+        IntOrDecimalRange, IntOrDecimalRangeKind, MapCarrier, SeqCarrier,
+    };
     #[cfg(feature = "proptest")]
     pub use verin_core::{
         bounded_int_strategy, bounded_map_strategy, bounded_str_strategy, bounded_vec_strategy,

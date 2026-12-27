@@ -3487,3 +3487,67 @@ tasks:
   depends_on:
   - NH-409
   evidence: 'commit 5808e9d8: verified with fmt-check, llms-full-check, lint, verify, shell-lint, deny, msrv (1.100.1), plain-consumers, kani 0.69.0 (16/16), verus_attr tests, verus_parity, and 100.00% 4-axis coverage on seeds 818491 and 42'
+- id: NH-411
+  title: Fix spec_fn types in type aliases and exec items inside verin::verus!
+  description: Lower spec_fn types in type aliases, exec struct fields, enum variants, return types, impl/generic arguments, exec parameters, and let types inside verin::verus!.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-410
+  evidence: 'commit 75cfd621: Fix spec_fn type lowering in verin::verus!; verified with verus_attr, verus_macro, verus_parity, verus-consumer (3426 verified, 0 errors), lint, verify, and 100.00% 4-axis coverage'
+- id: NH-412
+  title: Fix item lint spans in verin::verus! and check diagnostics in verus_parity
+  description: Preserve source spans on rebuilt items so dead_code and missing_docs lints match native verus!, update stale verus_attr.rs comment, and add JSON diagnostic parity tests to verus_parity.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-411
+  evidence: 'commit 63b0111b: Fix item spans in verin::verus! expansion; verified with verus_attr, verus_macro, verus_parity (diagnostic parity), verus-consumer, lint, verify, and 100.00% 4-axis coverage'
+- id: NH-413
+  title: Fix alias domain types and map-key JSON schemas
+  description: Fix integer bounds on float domains, integer aliases named Decimal, float type aliases in bounded domains, and map-key JSON Schema handling for integral float bounds, string unions, and URI definition ref rebasing.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-412
+  evidence: 'commits ee5ba73c, cad562cf, b231016f, 7af26296, c264ad37, d84ab8b2: verified with domain_boundary, boundary_carriers, schemars, schema_and_proptest, feature-matrix, lint, verify, and 100.00% 4-axis coverage'
+- id: NH-414
+  title: Fix test and CI verification gate gaps
+  description: Close gaps for labeled_de compound hints, xtask cmd cwd/stdin checks, justfile variable assignment parity, shell-lint symlink and recipe-line checks, tests/ coverage(off) audit, empty-alphabet assert_boundaries, bare distinct collection schema tests, release URL offset check, and CI feature-matrix.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-413
+  evidence: 'commits d191f5b4, 4584ed68, 6c0b7091, 11ef7cba, 2d4ebe3b, 51d48bed, 670485bc, 18ed58f2, dffe257b, 073923d3: verified with labeled_de, xtask, shell-lint, verify, feature-matrix, schema_and_proptest, lint, and 100.00% 4-axis coverage'
+- id: NH-415
+  title: Fix property generators, boundary serde, and remaining defects
+  description: Fix text_field_strategy UTF-8 sampling, multi-byte path sampling, NFC Hangul generation, extreme collection length rejection, distinct key shrinking, readable UUID byte deserialization, boundary field labels, ASCII CharLen/ByteLen elision, maximal Vec try_push under union Distinct rules, and CHANGELOG TCB site count.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-414
+  evidence: 'commits f23d2746, c25259d1, 6c562c6b, 7e548940, 6207a619, 4ea7150e, 558cac69, bfed10b9, bf35308b, 89572a69: verified with testing, schema_and_proptest, collections_and_models, uuid_buffer, domain_str, collection, lint, verify, and 100.00% 4-axis coverage'
+- id: NH-416
+  title: Fix quadratic expansion in verin::verus! to run in linear time
+  description: Eliminate quadratic scaling in verin::verus! expansion via exponential window doubling, incremental match/statement tracking, and bounded scans, with deterministic token-work regression tests.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-415
+  evidence: 'commit 2cf71727: Fix quadratic expansion in verin::verus!; verified with verus_attr linear work tests, verus_macro, verus_parity, verus-consumer, lint, verify, and 100.00% 4-axis coverage'
+- id: NH-417
+  title: Add exact-length shorthand and document domain friction points
+  description: Support len(N)/len_entries(N) shorthand matching chars(N)/bytes(N) and document collection len-before-distinct ordering, non-ASCII each_char JSON Schema widening, and custom predicate Verus fallback in README.md and skills/verin/SKILL.md.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-416
+  evidence: 'commits 033c4ba3, bcc4a130: verified with domain_str, domain_collection, model, collections_and_models, llms-full-check, doc-build, lint, verify, and 100.00% 4-axis coverage'
+- id: NH-418
+  title: Resolve trusted-spec audit findings
+  description: Guard shadowed scalar aliases in distinct Vec Verus proofs with sealed VerusDistinctEq HRTB bounds, document ClosedSet/VerusClosedSet/TotalMap soundness contracts, and list verin::verus! erasure and cfg-split twin bodies in docs/verification.md.
+  status: completed
+  assignee: antigravity://lane-a/1
+  depends_on:
+  - NH-417
+  evidence: 'commits 6bfb923e, 2954f441, f256401a: verified with verus_emit, verus_parity, verus-consumer (3426 verified, 0 errors), doc-build, lint, verify (65 pinned TCB sites, 0 violations), and dual-seed 100.00% 4-axis coverage (seeds 818491 and 42)'

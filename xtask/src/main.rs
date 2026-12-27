@@ -265,9 +265,12 @@ fn parse_justfile_recipe_docs(src: &str) -> Result<Vec<(String, String)>, String
             continue;
         }
 
-        let Some((head, _)) = trimmed.split_once(':') else {
+        let Some((head, tail)) = trimmed.split_once(':') else {
             return Err(format!("justfile: malformed recipe header `{trimmed}`"));
         };
+        if tail.starts_with('=') {
+            return Err(format!("justfile: unsupported variable assignment `{trimmed}`"));
+        }
         let Some(name) = head.split_whitespace().next() else {
             return Err(format!("justfile: empty recipe name in `{trimmed}`"));
         };
@@ -704,6 +707,19 @@ mod tests {
             fs::write(repo.path().join("justfile"), grouped).unwrap();
             verify_justfile_parity(repo.path()).unwrap();
 
+            // Reject variable or alias assignments (`:=`) impersonating a recipe.
+            let assigned = valid_justfile_text().replacen(
+                "check:\n    cargo xtask check\n",
+                "check := \"gone\"\n",
+                1,
+            );
+            fs::write(repo.path().join("justfile"), assigned).unwrap();
+            assert!(
+                verify_justfile_parity(repo.path())
+                    .unwrap_err()
+                    .contains("unsupported variable assignment")
+            );
+
             // Drifted summary at index 1 while index 0 matches.
             let drifted = valid_justfile_text().replacen(
                 "Check rustfmt formatting across workspace and xtask",
@@ -853,8 +869,8 @@ mod tests {
                 (&["fmt-check"], "fmt", 2),
                 (&["lint"], "clippy", 3),
                 (&["feature-matrix"], "schema_and_proptest", 7),
-                (&["test"], "test", 3),
-                (&["test", "--skip-ui"], "--skip", 3),
+                (&["test"], "test", 4),
+                (&["test", "--skip-ui"], "--skip", 4),
                 (&["ui-tests"], "compile_fail", 1),
                 (&["examples"], "--example", 2),
                 (&["doc-build"], "doc", 2),
@@ -953,7 +969,7 @@ mod tests {
                 stderr: String::new(),
             }));
             assert_eq!(call(&manifest_dir, &["ci"], &mut cir).0, ExitCode::SUCCESS);
-            assert_eq!(cir.status_calls.len(), 20);
+            assert_eq!(cir.status_calls.len(), 21);
         }
 
         #[derive(Default)]
@@ -1096,6 +1112,18 @@ mod proptests {
                     prop_assert!(verify_justfile_parity(repo.path()).unwrap_err().contains(needle));
                 }
 
+                let assigned = valid_justfile_text().replacen(
+                    "check:\n    cargo xtask check\n",
+                    &format!("check := \"{bad_summary}\"\n"),
+                    1,
+                );
+                fs::write(repo.path().join("justfile"), assigned).unwrap();
+                prop_assert!(
+                    verify_justfile_parity(repo.path())
+                        .unwrap_err()
+                        .contains("unsupported variable assignment")
+                );
+
                 let drifted = valid_justfile_text().replacen(
                     "Check rustfmt formatting across workspace and xtask",
                     &bad_summary,
@@ -1228,8 +1256,8 @@ mod proptests {
                     (&["fmt-check"], "fmt", 2),
                     (&["lint"], "clippy", 3),
                     (&["feature-matrix"], "schema_and_proptest", 7),
-                    (&["test"], "test", 3),
-                    (&["test", "--skip-ui"], "--skip", 3),
+                    (&["test"], "test", 4),
+                    (&["test", "--skip-ui"], "--skip", 4),
                     (&["ui-tests"], "compile_fail", 1),
                     (&["examples"], "--example", 2),
                     (&["doc-build"], "doc", 2),
@@ -1321,7 +1349,7 @@ mod proptests {
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);
-                prop_assert_eq!(cir.status_calls.len(), 20);
+                prop_assert_eq!(cir.status_calls.len(), 21);
             }
         }
     }

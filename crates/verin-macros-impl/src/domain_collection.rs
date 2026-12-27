@@ -1061,7 +1061,10 @@ fn expand_vec_domain(
 
                     #[inline]
                     fn try_new(#owner: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
-                        Self::try_new(#owner)
+                        match ::verin::Refined::try_new(#owner) {
+                            ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
+                            ::core::result::Result::Err(#owner) => ::core::result::Result::Err(#map_err_expr),
+                        }
                     }
 
                     #[inline]
@@ -1102,7 +1105,7 @@ fn expand_vec_domain(
 
                     #[inline]
                     fn try_from(#owner: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                        Self::try_new(#owner)
+                        <Self as ::verin::DomainType>::try_new(#owner)
                     }
                 }
             };

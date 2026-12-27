@@ -943,6 +943,63 @@ impl<T: VerusCloneEq> VerusCloneEq for alloc::boxed::Box<T> {
     }
 }
 
+mod distinct_eq_sealed {
+    pub trait Sealed {}
+}
+
+/// Sealed marker for built-in scalar types whose plain-Rust `Ord` (`BTreeSet`)
+/// deduplication agrees identically with Verus structural equality (`==`).
+///
+/// Bounding `try_new` and `try_push` on `for<'a> T: VerusDistinctEq` rejects
+/// shadowed scalar aliases (such as `type u8 = Custom;`) whose `Ord` disagrees
+/// with `Eq`, while allowing unaffected declarations and `Clone` checks to
+/// verify.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a built-in scalar type whose `Ord` matches Verus `==`",
+    note = "distinct `Vec` `try_new` and `try_push` verify only for built-in scalar elements (`bool`, `char`, primitive integers, and `NonZero*`)"
+)]
+pub trait VerusDistinctEq: distinct_eq_sealed::Sealed {}
+
+macro_rules! impl_verus_distinct_eq {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            verus! {
+                impl distinct_eq_sealed::Sealed for $ty {}
+                impl VerusDistinctEq for $ty {}
+            }
+        )*
+    };
+}
+
+impl_verus_distinct_eq!(
+    bool,
+    char,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    core::num::NonZeroI8,
+    core::num::NonZeroI16,
+    core::num::NonZeroI32,
+    core::num::NonZeroI64,
+    core::num::NonZeroI128,
+    core::num::NonZeroIsize,
+    core::num::NonZeroU8,
+    core::num::NonZeroU16,
+    core::num::NonZeroU32,
+    core::num::NonZeroU64,
+    core::num::NonZeroU128,
+    core::num::NonZeroUsize,
+);
+
 /// Verus byte-level postcondition bridge for normalization predicates implied by
 /// ASCII `EachChar` predicates (zero TCB).
 pub trait VerusBytePost: VerusStrPred {

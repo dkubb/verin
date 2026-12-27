@@ -13,6 +13,7 @@ pub mod float;
 pub(crate) mod labeled_de;
 #[cfg(feature = "regex")]
 pub mod pattern;
+pub mod range_dispatch;
 #[cfg(feature = "schemars")]
 pub mod schemars;
 #[cfg(feature = "serde")]

@@ -433,7 +433,7 @@ impl<T: Value, P: Predicate<Vec<T>>> Refined<Vec<T>, P> {
             }
         }
 
-        P::__check_vec_len_before_push(self.inner.len())?;
+        P::__check_vec_len_before_push(&self.inner, self.inner.len())?;
         let old_cap = self.inner.capacity();
         self.inner.push(item);
         let guard = RestoreOnDrop(&mut self.inner, old_cap);
