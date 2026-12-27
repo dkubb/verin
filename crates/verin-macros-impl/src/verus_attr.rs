@@ -9154,6 +9154,23 @@ mod tests {
             assert!(plain.contains("# ! [allow (unused)]"), "{plain}");
             assert!(!plain.contains("assert"), "{plain}");
         }
+
+        #[test]
+        fn next_continues_nested_fn_clause_rejects_semicolons_attributes_and_non_clause_idents() {
+            use super::super::next_continues_nested_fn_clause;
+            assert!(!next_continues_nested_fn_clause(None));
+            for (toks, expected) in [
+                (quote!(;), false),
+                (quote!(#), false),
+                (quote!(+), true),
+                (quote!(let), false),
+                (quote!(requires), true),
+                (quote!({}), true),
+            ] {
+                let first = toks.clone().into_iter().next();
+                assert_eq!(next_continues_nested_fn_clause(first.as_ref()), expected, "{toks}");
+            }
+        }
     }
 }
 
