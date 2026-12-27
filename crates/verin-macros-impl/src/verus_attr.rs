@@ -4687,24 +4687,6 @@ fn assert_invalid_loop_clauses(value: &TokenStream) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    mod consume_balanced_angles {
-        use quote::quote;
-        use syn::parse::Parser as _;
-
-        use super::super::consume_balanced_angles;
-
-        #[test]
-        fn stops_at_following_item() {
-            for (angles, ok) in [
-                (quote!(<impl Copy + use<>>), true),
-                (quote!(<u8 use m::Item>), false),
-                (quote!(<u8; 2>), false),
-            ] {
-                assert_eq!(consume_balanced_angles.parse2(angles).is_ok(), ok);
-            }
-        }
-    }
-
     mod expand {
         use proc_macro2::{TokenStream, TokenTree};
         use quote::{format_ident, quote};
@@ -8852,6 +8834,19 @@ mod tests {
                 super::super::BraceContext::Block,
             );
             assert!(!stripped_edge.is_empty());
+        }
+
+        #[test]
+        fn consume_balanced_angles_stops_at_following_item() {
+            use syn::parse::Parser as _;
+
+            for (angles, ok) in [
+                (quote!(<impl Copy + use<>>), true),
+                (quote!(<u8 use m::Item>), false),
+                (quote!(<u8; 2>), false),
+            ] {
+                assert_eq!(super::super::consume_balanced_angles.parse2(angles).is_ok(), ok);
+            }
         }
     }
 }
