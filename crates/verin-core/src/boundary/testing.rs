@@ -1069,6 +1069,7 @@ fn raw_str_strategy_with_hint(schema: &Schema, hint: &StrSampleHint) -> BoxedStr
             == (StrSampleHint {
                 trim_mode: hint.trim_mode,
                 discrete_byte_lens: hint.discrete_byte_lens.clone(),
+                is_normal_relative_path: hint.is_normal_relative_path,
                 ..StrSampleHint::default()
             })
     {

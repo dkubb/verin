@@ -7175,3 +7175,66 @@ fn map_key_schemas_preserve_percent_encoded_urn_and_relative_resource_refs() {
         assert!(!val.is_valid(&json!({ "C": 1 })), "{label} must reject C");
     }
 }
+
+}
+
+#[test]
+fn single_multibyte_path_domains_sample_full_scalar_range() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use std::collections::BTreeSet;
+
+    #[verin::domain(chars(1), bytes(2), normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct TwoBytePath(String);
+
+    #[verin::domain(chars(1), bytes(3), normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct ThreeBytePath(String);
+
+    #[verin::domain(chars(1), bytes(4), normal_relative_path)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct FourBytePath(String);
+
+    #[verin::domain(len(5..=5), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FiveTwoBytePaths(Vec<TwoBytePath>);
+
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let seen_two: BTreeSet<_> = (0..64)
+        .map(|_| {
+            proptest::arbitrary::any::<TwoBytePath>()
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    assert!(seen_two.len() > 4, "expected >4 distinct 2-byte path chars, got {seen_two:?}");
+    let seen_three: BTreeSet<_> = (0..64)
+        .map(|_| {
+            proptest::arbitrary::any::<ThreeBytePath>()
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    assert!(seen_three.len() > 4, "expected >4 distinct 3-byte path chars, got {seen_three:?}");
+    let seen_four: BTreeSet<_> = (0..64)
+        .map(|_| {
+            proptest::arbitrary::any::<FourBytePath>()
+                .new_tree(&mut runner)
+                .unwrap()
+                .current()
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    assert!(seen_four.len() > 4, "expected >4 distinct 4-byte path chars, got {seen_four:?}");
+
+    let five =
+        proptest::arbitrary::any::<FiveTwoBytePaths>().new_tree(&mut runner).unwrap().current();
+    assert_eq!(five.as_inner().len(), 5);
+}
