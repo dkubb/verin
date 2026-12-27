@@ -2562,7 +2562,9 @@ pub fn emit_str_verus(
                         )
                     }
 
-                    /// Validate a borrowed `&str` directly with zero heap allocation.
+                    /// Validate a borrowed `&str` without copying the text.
+                    ///
+                    /// The checks themselves can still allocate, for example for an error.
                     #[inline]
                     #vis fn try_new(#raw_var: &'a ::core::primitive::str) -> (#out_var: ::core::result::Result<Self, #borrowed_err_ty>)
                         ensures

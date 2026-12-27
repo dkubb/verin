@@ -118,7 +118,9 @@ Reach for the smallest tool that expresses your invariant:
     encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
     `verin` types (infallible `new`) or checked models with inline
-    `#[verin(...)]` constraints, `#[verin::check(Variant, "msg", Self::method)]`
+    `#[verin(...)]` constraints (inline constraints do not apply to `Option<T>`
+    fields — define a `#[verin::domain(...)]` type and use `Option<Domain>`),
+    `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
     models), fail-fast `try_new`, and bounded `try_new_all`. Per-type
     `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
@@ -268,6 +270,13 @@ and hashes equal to positive zero. With `rust_decimal`'s default string codec,
 yields `0.00`. Treat both zeros identically in model checks and `distinct_by`
 keys, or store the sign separately, so models never reject their own output and
 sign keys never violate `wire_key_preserving`.
+
+**Required `Option` fields and TOML:** `#[verin::model]` requires every field
+key to appear on the wire, including `Option<T>` fields, so an omitted key
+fails with `missing field` instead of silently becoming `None`. Formats with
+explicit `null` values (such as JSON and YAML) round-trip `None` fields as
+`null`. TOML has no `null` and omits `None` fields during serialization, so
+models with `Option` fields set to `None` cannot round-trip through TOML.
 
 ## Runnable Examples
 

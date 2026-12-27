@@ -2553,10 +2553,16 @@ mod diagnostic_parity {
         std::fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
     }
 
-    fn collect_diagnostics(body: &str) -> Result<(Vec<DiagEntry>, Vec<DiagEntry>), String> {
+    struct ProbeDiagnostics {
+        verin: Vec<DiagEntry>,
+        verin_plain: Vec<DiagEntry>,
+        native: Vec<DiagEntry>,
+    }
+
+    fn collect_diagnostics(prefix: &str, body: &str) -> Result<ProbeDiagnostics, String> {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let unique = format!(
-            "verin_diag_parity_{}_{}",
+            "verin_diag_parity_{prefix}_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2565,32 +2571,52 @@ mod diagnostic_parity {
         let root = std::env::temp_dir().join(unique);
         let _guard = TempDirGuard(root.clone());
 
+        let verin_pkg = format!("{prefix}_verin");
+        let plain_pkg = format!("{prefix}_verin_plain");
+        let native_pkg = format!("{prefix}_native");
         let verin_path = manifest_dir.to_string_lossy().replace('\\', "/");
         write_file(
             &root.join("Cargo.toml"),
-            "[workspace]\nresolver = \"3\"\nmembers = [\"verin_probe\", \"native_probe\"]\n",
+            &format!(
+                "[workspace]\nresolver = \"3\"\nmembers = [\"{verin_pkg}\", \"{plain_pkg}\", \"{native_pkg}\"]\n"
+            ),
         )?;
         std::fs::copy(manifest_dir.join("Cargo.lock"), root.join("Cargo.lock"))
             .map_err(|e| format!("copy Cargo.lock: {e}"))?;
 
-        for (pkg, macro_path) in
-            [("verin_probe", "::verin::verus!"), ("native_probe", "::verin::__private::verus!")]
-        {
+        for (pkg, dep_spec, preamble, macro_path) in [
+            (
+                verin_pkg.as_str(),
+                format!("verin = {{ path = \"{verin_path}\", features = [\"verus\"] }}"),
+                "#[allow(unused_imports)]\nuse ::verin::__private::vstd::prelude::*;\n",
+                "::verin::verus!",
+            ),
+            (
+                plain_pkg.as_str(),
+                format!("verin = {{ path = \"{verin_path}\", default-features = false }}"),
+                "#[allow(unused_imports)]\nuse ::core::primitive::u64 as _;\n",
+                "::verin::verus!",
+            ),
+            (
+                native_pkg.as_str(),
+                format!("verin = {{ path = \"{verin_path}\", features = [\"verus\"] }}"),
+                "#[allow(unused_imports)]\nuse ::verin::__private::vstd::prelude::*;\n",
+                "::verin::__private::verus!",
+            ),
+        ] {
             write_file(
                 &root.join(pkg).join("Cargo.toml"),
                 &format!(
                     "[package]\nname = \"{pkg}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
-                     [dependencies]\nverin = {{ path = \"{verin_path}\", features = [\"verus\"] }}\n"
+                     [dependencies]\n{dep_spec}\n"
                 ),
             )?;
-            // Place the macro invocation on the exact same line in both crates
-            // so every item span line/column compares 1-to-1.
+            // Place the macro invocation on the exact same line in all crates
+            // so every item and body span line/column compares 1-to-1.
             let src = format!(
                 "//! Diagnostic parity probe crate.\n\
-                 #![warn(missing_docs, dead_code, unused_variables, unused_mut, unused_parens, unreachable_code)]\n\
-                 #[allow(unused_imports)]\n\
-                 use ::verin::__private::vstd::prelude::*;\n\
-                 {macro_path} {{\n{body}\n}}\n"
+                 #![warn(missing_docs, dead_code, unused_variables, unused_mut, unused_parens, unreachable_code, unused_attributes, unused_doc_comments)]\n\
+                 {preamble}{macro_path} {{\n{body}\n}}\n"
             );
             write_file(&root.join(pkg).join("src").join("lib.rs"), &src)?;
         }
@@ -2620,10 +2646,20 @@ mod diagnostic_parity {
             return Err(format!("probe cargo check failed:\nstderr:\n{stderr}\nstdout:\n{stdout}"));
         }
 
-        Ok(parse_probe_diagnostics(&String::from_utf8_lossy(&output.stdout)))
+        Ok(parse_probe_diagnostics(
+            &String::from_utf8_lossy(&output.stdout),
+            &verin_pkg,
+            &plain_pkg,
+            &native_pkg,
+        ))
     }
 
-    fn parse_probe_diagnostics(stdout: &str) -> (Vec<DiagEntry>, Vec<DiagEntry>) {
+    fn parse_probe_diagnostics(
+        stdout: &str,
+        verin_pkg: &str,
+        plain_pkg: &str,
+        native_pkg: &str,
+    ) -> ProbeDiagnostics {
         let mut by_pkg: BTreeMap<String, Vec<DiagEntry>> = BTreeMap::new();
         for line in stdout.lines() {
             let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -2635,7 +2671,7 @@ mod diagnostic_parity {
             let Some(pkg) = val
                 .pointer("/target/name")
                 .and_then(serde_json::Value::as_str)
-                .filter(|name| *name == "verin_probe" || *name == "native_probe")
+                .filter(|name| *name == verin_pkg || *name == plain_pkg || *name == native_pkg)
             else {
                 continue;
             };
@@ -2680,11 +2716,13 @@ mod diagnostic_parity {
             });
         }
 
-        let mut verin = by_pkg.remove("verin_probe").unwrap_or_default();
-        let mut native = by_pkg.remove("native_probe").unwrap_or_default();
+        let mut verin = by_pkg.remove(verin_pkg).unwrap_or_default();
+        let mut verin_plain = by_pkg.remove(plain_pkg).unwrap_or_default();
+        let mut native = by_pkg.remove(native_pkg).unwrap_or_default();
         verin.sort();
+        verin_plain.sort();
         native.sort();
-        (verin, native)
+        ProbeDiagnostics { verin, verin_plain, native }
     }
 
     #[test]
@@ -2727,8 +2765,13 @@ pub enum UndocEnum {
 pub const UNDOC_CONST: u64 = 7;
 pub type UndocAlias = u64;
 ";
-        let (verin, native) = collect_diagnostics(body)?;
+        let ProbeDiagnostics { verin, verin_plain, native } =
+            collect_diagnostics("item_body", body)?;
         assert_eq!(verin, native, "diagnostics diverged between verin::verus! and native verus!");
+        assert_eq!(
+            verin_plain, native,
+            "diagnostics diverged between plain verin::verus! and native verus!"
+        );
 
         // Guard against both sides silently dropping diagnostics.
         for expected_dead in [
@@ -2768,6 +2811,56 @@ pub type UndocAlias = u64;
             assert!(
                 verin.iter().any(|d| d.code == expected_lint),
                 "missing expected body lint `{expected_lint}` in {verin:#?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exec_body_attribute_lints_match_native_verus() -> Result<(), String> {
+        let body = r#"
+/// Cold on an expression.
+pub fn cold_expr() -> u64 { let a: u64 = 15; #[cold] a }
+
+/// Doc comment on a let binding.
+pub fn doc_let() -> u64 { #[doc = "x"] let a: u64 = 9; a }
+
+/// Conditional doc comment on a let binding.
+pub fn cfg_doc_let() -> u64 { #[cfg_attr(all(), doc = "y")] let a: u64 = 9; a }
+
+/// must_use on a match arm.
+pub fn must_use_arm() -> u64 { match 1u64 { #[must_use] 0 => 0, _ => 11 } }
+
+/// deprecated on a statement and inline on a match arm.
+pub fn stmt_and_arm_attrs() -> u64 {
+    let a: u64 = 1;
+    #[deprecated] { let _ = a; }
+    match a { #[inline] 0 => 0, _ => a }
+}
+"#;
+        let ProbeDiagnostics { verin, verin_plain, native } =
+            collect_diagnostics("exec_attr", body)?;
+        assert_eq!(verin, native, "diagnostics diverged between verin::verus! and native verus!");
+        assert_eq!(
+            verin_plain, native,
+            "diagnostics diverged between plain verin::verus! and native verus!"
+        );
+        for expected_lint in ["unused_doc_comments", "unused_attributes"] {
+            assert!(
+                verin.iter().any(|d| d.code == expected_lint),
+                "missing expected body lint `{expected_lint}` in {verin:#?}"
+            );
+        }
+        for expected_msg in [
+            "the `cold` attribute cannot be used on expressions",
+            "the `must_use` attribute cannot be used on match arms",
+            "the `deprecated` attribute cannot be used on expressions",
+            "the `inline` attribute cannot be used on match arms",
+            "unused doc comment",
+        ] {
+            assert!(
+                verin.iter().any(|d| d.message == expected_msg),
+                "missing expected body-attribute diagnostic `{expected_msg}` in {verin:#?}"
             );
         }
         Ok(())

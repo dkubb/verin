@@ -123,7 +123,9 @@ Reach for the smallest tool that expresses your invariant:
     encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
     `verin` types (infallible `new`) or checked models with inline
-    `#[verin(...)]` constraints, `#[verin::check(Variant, "msg", Self::method)]`
+    `#[verin(...)]` constraints (inline constraints do not apply to `Option<T>`
+    fields — define a `#[verin::domain(...)]` type and use `Option<Domain>`),
+    `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
     models), fail-fast `try_new`, and bounded `try_new_all`. Per-type
     `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
@@ -273,6 +275,13 @@ and hashes equal to positive zero. With `rust_decimal`'s default string codec,
 yields `0.00`. Treat both zeros identically in model checks and `distinct_by`
 keys, or store the sign separately, so models never reject their own output and
 sign keys never violate `wire_key_preserving`.
+
+**Required `Option` fields and TOML:** `#[verin::model]` requires every field
+key to appear on the wire, including `Option<T>` fields, so an omitted key
+fails with `missing field` instead of silently becoming `None`. Formats with
+explicit `null` values (such as JSON and YAML) round-trip `None` fields as
+`null`. TOML has no `null` and omits `None` fields during serialization, so
+models with `Option` fields set to `None` cannot round-trip through TOML.
 
 ## Runnable Examples
 
@@ -440,7 +449,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
-    cross-field checks. Inline integer ranges and `len`, `len_entries`,
+    cross-field checks. Inline `#[verin(...)]` constraints are not supported on
+    `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type
+    and use `Option<Domain>`. Inline integer ranges and `len`, `len_entries`,
     `chars`, and `bytes` require literal bounds; for named constants, define a
     domain with that constraint and use it as the field type. Models composed
     solely of already-validated `verin`
@@ -506,6 +517,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     a model as a row (use a plain Serde row struct instead). `csv` can read a
     model from a file with a header row, but not from headerless rows, and
     `quick-xml` requires `to_string_with_root` for a root-level model.
+    Models require every field key on the wire, including `Option<T>` fields
+    (written explicitly as `null` in JSON/YAML so omissions never silently
+    become `None`). Because TOML has no `null` and omits `None` fields during
+    serialization, models with `Option` fields set to `None` cannot round-trip
+    through TOML.
     Collection `serde` codecs for `distinct` require `WireInjective`
     (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
     as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an `http_url`
@@ -750,7 +766,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Pass owned value as proof-carrying borrowed view:
     assert_eq!(gate_assignment(&gates, ba.as_domain_ref()), Some("Gate B14"));
 
-    // Or validate a borrowed `&str` directly with zero heap allocation:
+    // Or validate a borrowed `&str` without copying the text (custom rules may still allocate, e.g. for an error):
     let borrowed = FlightCodeRef::try_new("BA2490")?;
     assert_eq!(gate_assignment(&gates, borrowed), Some("Gate B14"));
 

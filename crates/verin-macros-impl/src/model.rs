@@ -299,52 +299,26 @@ fn is_canonical_deserialize_derive(path: &syn::Path) -> bool {
     }
 }
 
-fn reject_forbidden_derive_tokens(
-    tokens: TokenStream,
-    default_policy: DefaultDerivePolicy,
-    target_macro: &str,
-) -> syn::Result<()> {
-    let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
-    if let Ok(paths) = syn::parse::Parser::parse2(parser, tokens) {
-        for path in paths {
-            if default_policy == DefaultDerivePolicy::Forbid
-                && crate::verus_emit::is_canonical_std_derive(&path, "default", "Default")
-            {
-                return Err(syn::Error::new(
-                    path.span(),
-                    format!(
-                        "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
-                    ),
-                ));
-            }
-            if is_canonical_deserialize_derive(&path) {
-                return Err(syn::Error::new(
-                    path.span(),
-                    format!(
-                        "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn reject_forbidden_meta(
+fn visit_derive_paths(
     meta: &syn::Meta,
-    default_policy: DefaultDerivePolicy,
-    target_macro: &str,
+    visit: &mut impl FnMut(&syn::Path) -> syn::Result<()>,
 ) -> syn::Result<()> {
     let syn::Meta::List(list) = meta else {
         return Ok(());
     };
     match crate::parse_util::classify_builtin_attr(&list.path) {
         crate::parse_util::BuiltinAttr::Derive => {
-            reject_forbidden_derive_tokens(list.tokens.clone(), default_policy, target_macro)
+            let parser = syn::punctuated::Punctuated::<syn::Path, Token![,]>::parse_terminated;
+            if let Ok(paths) = syn::parse::Parser::parse2(parser, list.tokens.clone()) {
+                for path in &paths {
+                    visit(path)?;
+                }
+            }
+            Ok(())
         }
         crate::parse_util::BuiltinAttr::CfgAttr => {
             for nested in crate::parse_cfg_attr_metas(list.tokens.clone()) {
-                reject_forbidden_meta(&nested, default_policy, target_macro)?;
+                visit_derive_paths(&nested, visit)?;
             }
             Ok(())
         }
@@ -357,11 +331,80 @@ pub(crate) fn reject_forbidden_derive(
     default_policy: DefaultDerivePolicy,
     target_macro: &str,
 ) -> syn::Result<()> {
-    reject_forbidden_meta(&attr.meta, default_policy, target_macro)
+    visit_derive_paths(&attr.meta, &mut |path| {
+        if default_policy == DefaultDerivePolicy::Forbid
+            && crate::verus_emit::is_canonical_std_derive(path, "default", "Default")
+        {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        if is_canonical_deserialize_derive(path) {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        Ok(())
+    })
+}
+
+fn reject_self_ref_clone_copy_derive(attr: &Attribute) -> syn::Result<()> {
+    visit_derive_paths(&attr.meta, &mut |path| {
+        let derive_name = if crate::verus_emit::is_canonical_std_derive(path, "clone", "Clone") {
+            Some("Clone")
+        } else if crate::verus_emit::is_canonical_std_derive(path, "marker", "Copy") {
+            Some("Copy")
+        } else {
+            None
+        };
+        if let Some(name) = derive_name {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive({name})]` is not allowed on `#[verin::model]` with a `&Self` `#[verin::check]` predicate because a rejected candidate could escape via `Clone` or `Copy`; remove `Clone` and `Copy` from `#[derive(...)]`, or switch to `#[verin::check(..., exec = Self::check_fn)]` when every field is `Copy`"
+                ),
+            ));
+        }
+        Ok(())
+    })
 }
 
 fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
     reject_forbidden_derive(attr, DefaultDerivePolicy::Forbid, "#[verin::model]")
+}
+
+fn is_option_type(ty: &Type) -> bool {
+    let Type::Path(tp) = crate::peel_type_group(ty) else {
+        return false;
+    };
+    if tp.qself.is_some() {
+        return false;
+    }
+    let mut iter = tp.path.segments.iter();
+    let last =
+        match (tp.path.leading_colon.is_some(), iter.next(), iter.next(), iter.next(), iter.next())
+        {
+            (false, Some(only), None, None, None)
+                if crate::unraw_ident(&only.ident) == "Option" =>
+            {
+                only
+            }
+            (_, Some(root), Some(mid), Some(leaf), None)
+                if matches!(crate::unraw_ident(&root.ident).as_str(), "core" | "std")
+                    && crate::unraw_ident(&mid.ident) == "option"
+                    && crate::unraw_ident(&leaf.ident) == "Option" =>
+            {
+                leaf
+            }
+            _ => return false,
+        };
+    matches!(last.arguments, syn::PathArguments::AngleBracketed(_))
 }
 
 fn is_verin_check_attr(attr: &Attribute) -> bool {
@@ -926,6 +969,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             struct_attrs.push(attr.clone());
         }
     }
+    let any_self_ref = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
+    if any_self_ref {
+        for attr in &struct_attrs {
+            reject_self_ref_clone_copy_derive(attr)?;
+        }
+    }
 
     let vis = &item_struct.vis;
     let name = &item_struct.ident;
@@ -1071,6 +1120,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     return Err(syn::Error::new(
                         attr.span(),
                         "duplicate `#[verin(...)]` constraint on field",
+                    ));
+                }
+                if is_option_type(ty) {
+                    return Err(syn::Error::new(
+                        attr.span(),
+                        "inline `#[verin(...)]` constraints are not supported on `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type and use `Option<Domain>`",
                     ));
                 }
                 let parsed_constraint: FieldConstraint = attr.parse_args()?;
@@ -1225,7 +1280,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let clean_fields: Vec<TokenStream> = fields.iter().map(|f| f.clean.clone()).collect();
 
     let any_verus_spec = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsWithSpec { .. }));
-    let any_self_ref = checks.iter().any(|c| matches!(c.mode, CheckMode::SelfRef(_)));
     let any_exec_only = checks.iter().any(|c| matches!(c.mode, CheckMode::FieldsExecOnly(_)));
     let any_plain_check = any_self_ref || any_exec_only;
     if any_verus_spec && (any_plain_check || !all_fields_verus_eligible) {
@@ -2760,6 +2814,7 @@ mod tests {
                 &quote!(no_proptest),
                 quote!(
                     #[verin::check(Ok, "must hold", Self::ok)]
+                    #[derive(Debug, PartialEq, Eq)]
                     pub struct CheckOnly {
                         x: u8,
                     }
@@ -2769,6 +2824,73 @@ mod tests {
             .to_string();
             assert!(check_only.contains("validate_candidate"));
             assert!(check_only.contains("SelfRefModelSeal"));
+
+            let self_ref_clone_err = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[verin::check(Ok, "must hold", Self::ok)]
+                    #[derive(Debug, Clone)]
+                    pub struct SelfRefClone {
+                        x: u8,
+                    }
+                ),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(self_ref_clone_err.contains("`#[derive(Clone)]`"));
+            assert!(self_ref_clone_err.contains("exec = Self::check_fn"));
+
+            let self_ref_copy_err = expand(
+                &quote!(no_proptest),
+                quote!(
+                    #[verin::check(Ok, "must hold", Self::ok)]
+                    #[cfg_attr(all(), derive(core::marker::Copy))]
+                    pub struct SelfRefCopy {
+                        x: u8,
+                    }
+                ),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(self_ref_copy_err.contains("`#[derive(Copy)]`"));
+            assert!(self_ref_copy_err.contains("exec = Self::check_fn"));
+
+            for opt_ty in [
+                quote!(Option<u8>),
+                quote!(core::option::Option<u8>),
+                quote!(std::option::Option<String>),
+                quote!(::core::option::Option<u8>),
+                quote!(::std::option::Option<String>),
+            ] {
+                let err = expand(
+                    &quote!(no_proptest),
+                    quote!(
+                        pub struct OptField {
+                            #[verin(0..=5)]
+                            val: #opt_ty,
+                        }
+                    ),
+                )
+                .unwrap_err()
+                .to_string();
+                assert!(err.contains(
+                    "inline `#[verin(...)]` constraints are not supported on `Option<T>` fields"
+                ));
+            }
+            for non_opt_ty in [
+                quote!([u8; 2]),
+                quote!(<u8 as Copy>::Item),
+                quote!(Option),
+                quote!(::Option<u8>),
+                quote!(other::option::Option<u8>),
+                quote!(core::other::Option<u8>),
+                quote!(core::option::Other<u8>),
+                quote!(core::option::Option::Extra),
+                quote!(u8),
+            ] {
+                let ty: syn::Type = syn::parse2(non_opt_ty).unwrap();
+                assert!(!super::super::is_option_type(&ty));
+            }
 
             let exec_only = expand(
                 &quote!(no_proptest),

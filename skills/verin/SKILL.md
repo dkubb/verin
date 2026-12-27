@@ -119,7 +119,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
-    cross-field checks. Inline integer ranges and `len`, `len_entries`,
+    cross-field checks. Inline `#[verin(...)]` constraints are not supported on
+    `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type
+    and use `Option<Domain>`. Inline integer ranges and `len`, `len_entries`,
     `chars`, and `bytes` require literal bounds; for named constants, define a
     domain with that constraint and use it as the field type. Models composed
     solely of already-validated `verin`
@@ -185,6 +187,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     a model as a row (use a plain Serde row struct instead). `csv` can read a
     model from a file with a header row, but not from headerless rows, and
     `quick-xml` requires `to_string_with_root` for a root-level model.
+    Models require every field key on the wire, including `Option<T>` fields
+    (written explicitly as `null` in JSON/YAML so omissions never silently
+    become `None`). Because TOML has no `null` and omits `None` fields during
+    serialization, models with `Option` fields set to `None` cannot round-trip
+    through TOML.
     Collection `serde` codecs for `distinct` require `WireInjective`
     (`SerializeRule` + `DeserializeRule`), excluding lossy representations such
     as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an `http_url`

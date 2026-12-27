@@ -16,7 +16,9 @@ pub use schemars::SchemaGenerator as SchemarsGenerator;
 use serde_json::{Map, Value};
 
 use crate::algebra::{PredicateSchema, Schema, StrSchemaOf};
-use crate::primitive::{MapCarrier, SeqCarrier, StrRule};
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+use crate::primitive::total_map::VerusClosedSet;
+use crate::primitive::{ClosedSet, MapCarrier, SeqCarrier, StrRule, TotalMap};
 
 /// Step a non-zero finite `f64` down by one ULP toward `-∞` (MSRV 1.85.0 safe).
 fn f64_step_down_nonzero(x: f64) -> f64 {
@@ -1956,6 +1958,82 @@ pub fn model_map_schemars_for<K: schemars::JsonSchema, V: schemars::JsonSchema>(
         &mut SchemarsGenerator::subschema_for::<V>,
         generator,
     )
+}
+
+fn total_map_schema_name<K: ClosedSet, V: schemars::JsonSchema>() -> Cow<'static, str> {
+    Cow::Owned(alloc::format!(
+        "TotalMap_for_{}_and_{}",
+        core::any::type_name::<K>(),
+        V::schema_name()
+    ))
+}
+
+fn total_map_schema_id<K: ClosedSet, V: schemars::JsonSchema>() -> Cow<'static, str> {
+    Cow::Owned(alloc::format!(
+        "verin::TotalMap<{}, {}>",
+        core::any::type_name::<K>(),
+        V::schema_id()
+    ))
+}
+
+fn total_map_json_schema<K: ClosedSet, V: schemars::JsonSchema>(
+    generator: &mut SchemarsGenerator,
+) -> JsonSchemaVal {
+    let val_schema = generator.subschema_for::<V>();
+    let members = K::members();
+    let mut properties = Map::with_capacity(members.len());
+    let mut required = Vec::with_capacity(members.len());
+    for &member in members {
+        let key = member.as_str();
+        properties.insert(String::from(key), Value::from(val_schema.clone()));
+        required.push(Value::String(String::from(key)));
+    }
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("object"));
+    obj.insert(String::from("properties"), Value::Object(properties));
+    obj.insert(String::from("required"), Value::Array(required));
+    obj.insert(String::from("additionalProperties"), Value::Bool(false));
+    JsonSchemaVal::from(obj)
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: schemars::JsonSchema> schemars::JsonSchema for TotalMap<K, V> {
+    fn schema_name() -> Cow<'static, str> {
+        total_map_schema_name::<K, V>()
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        total_map_schema_id::<K, V>()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(generator: &mut SchemarsGenerator) -> JsonSchemaVal {
+        total_map_json_schema::<K, V>(generator)
+    }
+}
+
+#[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<K: ClosedSet + VerusClosedSet, V: schemars::JsonSchema> schemars::JsonSchema
+    for TotalMap<K, V>
+{
+    fn schema_name() -> Cow<'static, str> {
+        total_map_schema_name::<K, V>()
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        total_map_schema_id::<K, V>()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(generator: &mut SchemarsGenerator) -> JsonSchemaVal {
+        total_map_json_schema::<K, V>(generator)
+    }
 }
 
 /// Build the subschema for a model field inferred from its getter closure so
@@ -7372,6 +7450,89 @@ mod proptests {
                 Ok(())
             })
             .unwrap();
+        }
+    }
+
+    mod total_map {
+        use schemars::JsonSchema;
+        use serde_json::{Value, json};
+
+        use super::super::SchemarsGenerator;
+        use crate::kernel::Value as VerinValue;
+        use crate::primitive::{ClosedSet, TotalMap};
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Tier {
+            Economy,
+            Business,
+        }
+
+        impl VerinValue for Tier {}
+
+        impl ClosedSet for Tier {
+            const COUNT: usize = 2;
+
+            fn index(self) -> usize {
+                match self {
+                    Self::Economy => 0,
+                    Self::Business => 1,
+                }
+            }
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    Self::Economy => "economy",
+                    Self::Business => "business",
+                }
+            }
+
+            fn members() -> &'static [Self] {
+                &[Self::Economy, Self::Business]
+            }
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum EmptyKey {}
+
+        impl VerinValue for EmptyKey {}
+
+        impl ClosedSet for EmptyKey {
+            const COUNT: usize = 0;
+
+            fn index(self) -> usize {
+                match self {}
+            }
+
+            fn as_str(self) -> &'static str {
+                match self {}
+            }
+
+            fn members() -> &'static [Self] {
+                &[]
+            }
+        }
+
+        #[test]
+        fn emits_strict_closed_object_schema_in_member_order() {
+            assert_eq!(Tier::Economy.index(), 0);
+            assert_eq!(Tier::Business.index(), 1);
+            assert!(TotalMap::<Tier, u32>::inline_schema());
+            assert!(TotalMap::<Tier, u32>::schema_name().contains("Tier"));
+            assert!(TotalMap::<Tier, u32>::schema_id().contains("verin::TotalMap<"));
+
+            let mut generator = SchemarsGenerator::default();
+            let val = Value::from(generator.subschema_for::<TotalMap<Tier, u32>>());
+            assert_eq!(val["type"], json!("object"));
+            assert_eq!(val["required"], json!(["economy", "business"]));
+            assert_eq!(val["additionalProperties"], json!(false));
+            assert_eq!(val["properties"]["economy"]["type"], json!("integer"));
+            assert_eq!(val["properties"]["business"]["type"], json!("integer"));
+
+            let empty = Value::from(generator.subschema_for::<TotalMap<EmptyKey, u32>>());
+            assert_eq!(empty["type"], json!("object"));
+            assert_eq!(empty["properties"], json!({}));
+            assert_eq!(empty["required"], json!([]));
+            assert_eq!(empty["additionalProperties"], json!(false));
         }
     }
 }

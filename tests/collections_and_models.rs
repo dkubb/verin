@@ -5797,3 +5797,109 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         );
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn model_with_total_map_serde_round_trips_and_enforces_strict_keys() {
+    #[verin::closed_set(no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Tier {
+        #[verin(wire = "economy")]
+        Economy,
+        #[verin(wire = "business")]
+        Business,
+    }
+
+    #[verin::domain(1..=10_000, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Price(u32);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Fares {
+        raw: verin::TotalMap<Tier, u32>,
+        prices: verin::TotalMap<Tier, Price>,
+        optional: Option<verin::TotalMap<Tier, u32>>,
+    }
+
+    fn assert_wire<T: verin::WireInjective + verin::NonNullWire>() {}
+    fn assert_opt_wire<T: verin::WireInjective>() {}
+
+    struct FailWriter {
+        remaining: usize,
+    }
+
+    impl std::io::Write for FailWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(std::io::Error::other("write failed"));
+            }
+            self.remaining -= 1;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    assert_wire::<verin::TotalMap<Tier, u32>>();
+    assert_opt_wire::<Option<verin::TotalMap<Tier, u32>>>();
+
+    let raw = verin::TotalMap::try_new([(Tier::Economy, 100), (Tier::Business, 400)]).unwrap();
+
+    let mut fail_start = FailWriter { remaining: 0 };
+    assert!(serde_json::to_writer(&mut fail_start, &raw).is_err());
+    let mut fail_entry = FailWriter { remaining: 1 };
+    assert!(serde_json::to_writer(&mut fail_entry, &raw).is_err());
+    let mut ok_writer = FailWriter { remaining: 64 };
+    serde_json::to_writer(&mut ok_writer, &raw).unwrap();
+
+    let prices = verin::TotalMap::try_new([
+        (Tier::Economy, Price::try_new(100).unwrap()),
+        (Tier::Business, Price::try_new(400).unwrap()),
+    ])
+    .unwrap();
+    let fares = Fares::new(raw.clone(), prices, Some(raw));
+    let json = serde_json::to_string(&fares).unwrap();
+    assert_eq!(
+        json,
+        r#"{"raw":{"economy":100,"business":400},"prices":{"economy":100,"business":400},"optional":{"economy":100,"business":400}}"#
+    );
+    assert_eq!(serde_json::from_str::<Fares>(&json).unwrap(), fares);
+
+    let missing = serde_json::from_str::<Fares>(
+        r#"{"raw":{"economy":100},"prices":{"economy":100,"business":400},"optional":null}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(missing.contains("field `raw`: missing field `business`"), "{missing}");
+
+    let dup = serde_json::from_str::<Fares>(
+        r#"{"raw":{"economy":100,"economy":200},"prices":{"economy":100,"business":400},"optional":null}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(dup.contains("field `raw`: duplicate field `economy`"), "{dup}");
+
+    let unknown = serde_json::from_str::<Fares>(
+        r#"{"raw":{"first":100,"business":400},"prices":{"economy":100,"business":400},"optional":null}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(unknown.contains("field `raw`: unrecognized closed-set wire value"), "{unknown}");
+
+    let excess = serde_json::from_str::<Fares>(
+        r#"{"raw":{"economy":100,"business":400,"extra":1},"prices":{"economy":100,"business":400},"optional":null}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(excess.contains("field `raw`: map entry count exceeds ingress cap"), "{excess}");
+
+    let invalid_val = serde_json::from_str::<Fares>(
+        r#"{"raw":{"economy":100,"business":400},"prices":{"economy":0,"business":400},"optional":null}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(invalid_val.starts_with("field `prices`: "), "{invalid_val}");
+}

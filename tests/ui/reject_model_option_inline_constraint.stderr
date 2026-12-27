@@ -1,0 +1,5 @@
+error: inline `#[verin(...)]` constraints are not supported on `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type and use `Option<Domain>`
+ --> tests/ui/reject_model_option_inline_constraint.rs:4:5
+  |
+4 |     #[verin(0..=5)]
+  |     ^

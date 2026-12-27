@@ -94,7 +94,7 @@ impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {}
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V> TotalMap<K, V> {
     /// Fixed-size generation already produces one value per declaration index.
-    #[cfg(any(test, feature = "proptest"))]
+    #[cfg(any(test, feature = "proptest", feature = "serde"))]
     pub(crate) fn from_ordered_values(values: Vec<V>) -> Self {
         assert_eq!(values.len(), K::COUNT);
         Self { values, _key: PhantomData }
