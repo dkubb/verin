@@ -369,15 +369,23 @@ mod tests {
 
         #[test]
         fn rejects_coverage_off_before_running_llvm_cov() {
-            let repo = create_valid_fixture_repo("verin_cov_off");
-            write_file(repo.path(), "src/lib.rs", "#[coverage(off)]\npub fn hidden() {}\n");
-            let mut runner = FakeRunner {
-                write_output_path: Some(PASSING_JSON.to_owned()),
-                ..FakeRunner::default()
-            };
-            let err = run(repo.path(), &mut runner).unwrap_err();
-            assert!(err.contains("src/lib.rs: forbidden `coverage(...)` attribute"));
-            assert_eq!(runner.status_calls.len(), 0);
+            for (rel, snippet) in [
+                ("src/lib.rs", "#[coverage(off)]\npub fn hidden() {}\n"),
+                (
+                    "tests/zz_unused.rs",
+                    "#![feature(coverage_attribute)]\n#[coverage(off)]\npub fn uncovered() {}\n",
+                ),
+            ] {
+                let repo = create_valid_fixture_repo("verin_cov_off");
+                write_file(repo.path(), rel, snippet);
+                let mut runner = FakeRunner {
+                    write_output_path: Some(PASSING_JSON.to_owned()),
+                    ..FakeRunner::default()
+                };
+                let err = run(repo.path(), &mut runner).unwrap_err();
+                assert!(err.contains(&format!("{rel}: forbidden `coverage(...)` attribute")));
+                assert_eq!(runner.status_calls.len(), 0);
+            }
         }
 
         #[test]

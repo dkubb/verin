@@ -41,6 +41,11 @@ enum FromProvenPolicy {
     AllowInKernel,
 }
 
+enum ScanMode<'a> {
+    Full { proven_policy: FromProvenPolicy, tcb_counts: &'a mut TcbCounts },
+    CoverageOnly,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TokenScope {
     TopLevel,
@@ -755,11 +760,11 @@ fn record_verifier_directive(
 fn scan_attr_meta(
     file: &RepoRelPath,
     stream: TokenStream,
-    tcb_counts: &mut TcbCounts,
+    mode: &mut ScanMode<'_>,
     errors: &mut Vec<String>,
 ) {
     if has_fragment(stream.clone()) {
-        scan_fragment_attr(file, stream, tcb_counts, errors);
+        scan_fragment_attr(file, stream, mode, errors);
         return;
     }
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
@@ -771,14 +776,14 @@ fn scan_attr_meta(
             "cfg_attr" => {
                 let args: Vec<TokenTree> = args.stream().into_iter().collect();
                 for activated in args.split(is_comma).skip(1) {
-                    scan_attr_meta(file, activated.iter().cloned().collect(), tcb_counts, errors);
+                    scan_attr_meta(file, activated.iter().cloned().collect(), mode, errors);
                 }
                 return;
             }
             _ => {}
         }
     }
-    scan_attr_head(file, &tokens, tcb_counts, errors);
+    scan_attr_head(file, &tokens, mode, errors);
 }
 
 fn is_comma(token: &TokenTree) -> bool {
@@ -1220,16 +1225,20 @@ fn fragment_attr_bodies(
 fn scan_fragment_attr(
     file: &RepoRelPath,
     stream: TokenStream,
-    tcb_counts: &mut TcbCounts,
+    mode: &mut ScanMode<'_>,
     errors: &mut Vec<String>,
 ) {
     let mut after_dollar = false;
     for token in stream {
         match &token {
-            TokenTree::Group(group) => scan_fragment_attr(file, group.stream(), tcb_counts, errors),
+            TokenTree::Group(group) => scan_fragment_attr(file, group.stream(), mode, errors),
             TokenTree::Ident(ident) if !after_dollar => match ident_name(ident).as_str() {
                 "coverage" => errors.push(coverage_diagnostic(file)),
-                name => record_verifier_directive(file, name, tcb_counts, errors),
+                name => {
+                    if let ScanMode::Full { tcb_counts, .. } = mode {
+                        record_verifier_directive(file, name, tcb_counts, errors);
+                    }
+                }
             },
             _ => {}
         }
@@ -1251,7 +1260,7 @@ fn coverage_diagnostic(file: &RepoRelPath) -> String {
 fn scan_attr_head(
     file: &RepoRelPath,
     tokens: &[TokenTree],
-    tcb_counts: &mut TcbCounts,
+    mode: &mut ScanMode<'_>,
     errors: &mut Vec<String>,
 ) {
     let is_colon = |tt: &TokenTree| match tt {
@@ -1269,21 +1278,30 @@ fn scan_attr_head(
                 errors.push(coverage_diagnostic(file));
             }
         }
-        "verifier" => match after {
-            [TokenTree::Punct(p1), TokenTree::Punct(p2), TokenTree::Ident(dir), ..]
-                if p1.as_char() == ':' && p2.as_char() == ':' =>
-            {
-                record_verifier_directive(file, &ident_name(dir), tcb_counts, errors);
-            }
-            [TokenTree::Group(group), ..] => {
-                for inner in group.stream() {
-                    if let TokenTree::Ident(dir) = inner {
-                        record_verifier_directive(file, &ident_name(&dir), tcb_counts, errors);
+        "verifier" => {
+            if let ScanMode::Full { tcb_counts, .. } = mode {
+                match after {
+                    [TokenTree::Punct(p1), TokenTree::Punct(p2), TokenTree::Ident(dir), ..]
+                        if p1.as_char() == ':' && p2.as_char() == ':' =>
+                    {
+                        record_verifier_directive(file, &ident_name(dir), tcb_counts, errors);
                     }
+                    [TokenTree::Group(group), ..] => {
+                        for inner in group.stream() {
+                            if let TokenTree::Ident(dir) = inner {
+                                record_verifier_directive(
+                                    file,
+                                    &ident_name(&dir),
+                                    tcb_counts,
+                                    errors,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
-            _ => {}
-        },
+        }
         _ => {}
     }
 }
@@ -1394,29 +1412,19 @@ fn has_bodiless_spec_fn(after_spec: &[TokenTree]) -> bool {
 
 fn scan_code_tokens(
     file: &RepoRelPath,
-    proven_policy: FromProvenPolicy,
     scope: TokenScope,
     stream: TokenStream,
-    tcb_counts: &mut TcbCounts,
+    mode: &mut ScanMode<'_>,
     errors: &mut Vec<String>,
 ) {
-    scan_code_tokens_with_vars(
-        file,
-        proven_policy,
-        scope,
-        stream,
-        &BTreeMap::new(),
-        tcb_counts,
-        errors,
-    );
+    scan_code_tokens_with_vars(file, scope, stream, &BTreeMap::new(), mode, errors);
 }
 
 fn scan_macro_rules_arms(
     file: &RepoRelPath,
-    proven_policy: FromProvenPolicy,
     rules: TokenStream,
     outer_vars: &BTreeMap<String, bool>,
-    tcb_counts: &mut TcbCounts,
+    mode: &mut ScanMode<'_>,
     errors: &mut Vec<String>,
 ) {
     let tokens: Vec<TokenTree> = rules.into_iter().collect();
@@ -1435,22 +1443,20 @@ fn scan_macro_rules_arms(
         {
             scan_code_tokens_with_vars(
                 file,
-                proven_policy,
                 TokenScope::TopLevel,
                 matcher.stream(),
                 outer_vars,
-                tcb_counts,
+                mode,
                 errors,
             );
             let mut arm_vars = outer_vars.clone();
             collect_matcher_var_solidity(matcher.stream(), &mut arm_vars);
             scan_code_tokens_with_vars(
                 file,
-                proven_policy,
                 TokenScope::TopLevel,
                 body.stream(),
                 &arm_vars,
-                tcb_counts,
+                mode,
                 errors,
             );
             rest = match after_arm {
@@ -1460,15 +1466,7 @@ fn scan_macro_rules_arms(
             continue;
         }
         let remainder: TokenStream = rest.iter().cloned().collect();
-        scan_code_tokens_with_vars(
-            file,
-            proven_policy,
-            TokenScope::TopLevel,
-            remainder,
-            outer_vars,
-            tcb_counts,
-            errors,
-        );
+        scan_code_tokens_with_vars(file, TokenScope::TopLevel, remainder, outer_vars, mode, errors);
         break;
     }
 }
@@ -1500,11 +1498,10 @@ fn check_forbidden_ident(
 #[allow(clippy::too_many_lines)]
 fn scan_code_tokens_with_vars(
     file: &RepoRelPath,
-    proven_policy: FromProvenPolicy,
     scope: TokenScope,
     stream: TokenStream,
     solid_vars: &BTreeMap<String, bool>,
-    tcb_counts: &mut TcbCounts,
+    mode: &mut ScanMode<'_>,
     errors: &mut Vec<String>,
 ) {
     let file_str = file.as_inner();
@@ -1525,15 +1522,10 @@ fn scan_code_tokens_with_vars(
             && ident_name(kw) == "macro_rules"
             && bang.as_char() == '!'
         {
-            check_forbidden_ident(file_str, proven_policy, &ident_name(macro_name), errors);
-            scan_macro_rules_arms(
-                file,
-                proven_policy,
-                rules.stream(),
-                solid_vars,
-                tcb_counts,
-                errors,
-            );
+            if let ScanMode::Full { proven_policy, .. } = mode {
+                check_forbidden_ident(file_str, *proven_policy, &ident_name(macro_name), errors);
+            }
+            scan_macro_rules_arms(file, rules.stream(), solid_vars, mode, errors);
             rest = tail;
             continue;
         }
@@ -1544,7 +1536,7 @@ fn scan_code_tokens_with_vars(
             && p.as_char() == '#'
         {
             for body in fragment_attr_bodies(after_hash, solid_vars) {
-                scan_fragment_attr(file, body, tcb_counts, errors);
+                scan_fragment_attr(file, body, mode, errors);
             }
         }
         // `$(fn $name() {} #)* [...]`, `$(... )#*`, and self-wrapping
@@ -1571,7 +1563,7 @@ fn scan_code_tokens_with_vars(
                 let _ = collect_fragment_attr_bodies(&rep_tokens, solid_vars, &mut bodies);
             }
             for body in bodies {
-                scan_fragment_attr(file, body, tcb_counts, errors);
+                scan_fragment_attr(file, body, mode, errors);
             }
         } else if let [TokenTree::Punct(dollar), TokenTree::Group(rep), tail @ ..] = rest
             && dollar.as_char() == '$'
@@ -1581,7 +1573,7 @@ fn scan_code_tokens_with_vars(
             let mut bodies = Vec::new();
             collect_all_bracket_groups(tail, &mut bodies);
             for body in bodies {
-                scan_fragment_attr(file, body, tcb_counts, errors);
+                scan_fragment_attr(file, body, mode, errors);
             }
         }
         // Outer attribute `#[...]` or inner attribute `#![...]`.
@@ -1589,14 +1581,13 @@ fn scan_code_tokens_with_vars(
             [TokenTree::Punct(p), TokenTree::Group(group), tail @ ..]
                 if p.as_char() == '#' && group.delimiter() == Delimiter::Bracket =>
             {
-                scan_attr_meta(file, group.stream(), tcb_counts, errors);
+                scan_attr_meta(file, group.stream(), mode, errors);
                 scan_code_tokens_with_vars(
                     file,
-                    proven_policy,
                     TokenScope::TopLevel,
                     group.stream(),
                     solid_vars,
-                    tcb_counts,
+                    mode,
                     errors,
                 );
                 rest = tail;
@@ -1607,14 +1598,13 @@ fn scan_code_tokens_with_vars(
                     && bang.as_char() == '!'
                     && group.delimiter() == Delimiter::Bracket =>
             {
-                scan_attr_meta(file, group.stream(), tcb_counts, errors);
+                scan_attr_meta(file, group.stream(), mode, errors);
                 scan_code_tokens_with_vars(
                     file,
-                    proven_policy,
                     TokenScope::TopLevel,
                     group.stream(),
                     solid_vars,
-                    tcb_counts,
+                    mode,
                     errors,
                 );
                 rest = tail;
@@ -1625,63 +1615,62 @@ fn scan_code_tokens_with_vars(
 
         match first {
             TokenTree::Ident(id) => {
-                let raw_ident = id.to_string();
-                let name = ident_name(id);
-                match name.as_str() {
-                    "trait" if raw_ident == "trait" => {
-                        if let Some((header, body, tail)) = split_trait_header_and_body(after) {
-                            let header_stream: TokenStream = header.iter().cloned().collect();
-                            scan_code_tokens_with_vars(
-                                file,
-                                proven_policy,
-                                TokenScope::TopLevel,
-                                header_stream,
-                                solid_vars,
-                                tcb_counts,
-                                errors,
-                            );
-                            scan_code_tokens_with_vars(
-                                file,
-                                proven_policy,
-                                TokenScope::TraitBody,
-                                body.stream(),
-                                solid_vars,
-                                tcb_counts,
-                                errors,
-                            );
-                            rest = tail;
-                            continue;
+                if let ScanMode::Full { proven_policy, .. } = *mode {
+                    let raw_ident = id.to_string();
+                    let name = ident_name(id);
+                    match name.as_str() {
+                        "trait" if raw_ident == "trait" => {
+                            if let Some((header, body, tail)) = split_trait_header_and_body(after) {
+                                let header_stream: TokenStream = header.iter().cloned().collect();
+                                scan_code_tokens_with_vars(
+                                    file,
+                                    TokenScope::TopLevel,
+                                    header_stream,
+                                    solid_vars,
+                                    mode,
+                                    errors,
+                                );
+                                scan_code_tokens_with_vars(
+                                    file,
+                                    TokenScope::TraitBody,
+                                    body.stream(),
+                                    solid_vars,
+                                    mode,
+                                    errors,
+                                );
+                                rest = tail;
+                                continue;
+                            }
                         }
-                    }
-                    "spec" if scope == TokenScope::TopLevel => {
-                        if has_bodiless_spec_fn(after) {
-                            errors.push(format!(
-                                "{file_str}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
-                            ));
+                        "spec" if scope == TokenScope::TopLevel => {
+                            if has_bodiless_spec_fn(after) {
+                                errors.push(format!(
+                                    "{file_str}: forbidden bodiless non-trait `spec fn` (uninterpreted Verus function)"
+                                ));
+                            }
                         }
-                    }
-                    "axiom" => {
-                        if matches!(
-                            after.first(),
-                            Some(TokenTree::Ident(next))
-                                if matches!(ident_name(next).as_str(), "fn" | "proof" | "spec")
-                        ) {
-                            errors.push(format!(
-                                "{file_str}: forbidden Verus soundness escape `axiom fn`"
-                            ));
+                        "axiom" => {
+                            if matches!(
+                                after.first(),
+                                Some(TokenTree::Ident(next))
+                                    if matches!(ident_name(next).as_str(), "fn" | "proof" | "spec")
+                            ) {
+                                errors.push(format!(
+                                    "{file_str}: forbidden Verus soundness escape `axiom fn`"
+                                ));
+                            }
                         }
+                        other => check_forbidden_ident(file_str, proven_policy, other, errors),
                     }
-                    other => check_forbidden_ident(file_str, proven_policy, other, errors),
                 }
             }
             TokenTree::Group(group) => {
                 scan_code_tokens_with_vars(
                     file,
-                    proven_policy,
                     TokenScope::TopLevel,
                     group.stream(),
                     solid_vars,
-                    tcb_counts,
+                    mode,
                     errors,
                 );
             }
@@ -1689,6 +1678,19 @@ fn scan_code_tokens_with_vars(
         }
         rest = after;
     }
+}
+
+fn check_coverage_only_source(file: &RepoRelPath, source: &str) -> Vec<String> {
+    let mut errors = Vec::new();
+    let stream = match TokenStream::from_str(source) {
+        Ok(stream) => stream,
+        Err(err) => {
+            errors.push(format!("{}: failed to lex token stream: {err}", file.as_inner()));
+            return errors;
+        }
+    };
+    scan_code_tokens(file, TokenScope::TopLevel, stream, &mut ScanMode::CoverageOnly, &mut errors);
+    errors
 }
 
 fn check_source(file: &RepoRelPath, source: &str, tcb_counts: &mut TcbCounts) -> Vec<String> {
@@ -1719,7 +1721,8 @@ fn check_source(file: &RepoRelPath, source: &str, tcb_counts: &mut TcbCounts) ->
     }
     visitor.visit_file(&parsed);
     errors.extend(visitor.errors);
-    scan_code_tokens(file, proven_policy, TokenScope::TopLevel, stream, tcb_counts, &mut errors);
+    let mut mode = ScanMode::Full { proven_policy, tcb_counts };
+    scan_code_tokens(file, TokenScope::TopLevel, stream, &mut mode, &mut errors);
     errors
 }
 
@@ -1835,6 +1838,67 @@ fn check_tcb_manifest(observed: &TcbCounts, errors: &mut Vec<String>) {
     }
 }
 
+fn audit_coverage_file(repo_root: &Path, path: &Path, errors: &mut Vec<String>) {
+    let rel = match parse_repo_rel_path(repo_root, path) {
+        Ok(r) => r,
+        Err(err) => {
+            errors.push(err);
+            return;
+        }
+    };
+    let source = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            errors.push(format!("{}: failed to read file: {err}", rel.as_inner()));
+            return;
+        }
+    };
+    errors.extend(check_coverage_only_source(&rel, &source));
+}
+
+fn audit_coverage_targets(repo_root: &Path, errors: &mut Vec<String>) {
+    let root_build = repo_root.join("build.rs");
+    if root_build.is_file() {
+        audit_coverage_file(repo_root, &root_build, errors);
+    }
+    let skip_dirs = [
+        repo_root.join("tests/ui"),
+        repo_root.join("tests/verus_consumer/src"),
+        repo_root.join("tests/plain_consumer/src"),
+        repo_root.join("tests/no_std_consumer/src"),
+    ];
+    for root_str in ["tests", "examples"] {
+        let root_path = repo_root.join(root_str);
+        if !root_path.exists() {
+            continue;
+        }
+        let walk = WalkDir::new(&root_path).into_iter().filter_entry(|e| {
+            !skip_dirs.iter().any(|s| s == e.path()) && e.file_name() != "target"
+        });
+        for entry_res in walk {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    errors.push(format!("{root_str}: directory walk failed: {err}"));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            if entry.path_is_symlink() && path.is_dir() {
+                errors.push(format!(
+                    "{root_str}: forbidden directory symlink `{}` (its files would not be audited)",
+                    path.display()
+                ));
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            audit_coverage_file(repo_root, path, errors);
+        }
+    }
+}
+
 /// Runs all AST hygiene and Verus TCB manifest checks across the repository.
 pub fn run(repo_root: &Path) -> Result<(), String> {
     let mut all_errors = Vec::new();
@@ -1888,6 +1952,8 @@ pub fn run(repo_root: &Path) -> Result<(), String> {
         }
         root_files
     });
+
+    audit_coverage_targets(repo_root, &mut all_errors);
 
     let checked_files: usize = AuditRoot::members()
         .iter()
@@ -2368,6 +2434,91 @@ mod tests {
         fn rejects_all_soundness_hygiene_derive_and_gate_violations() {
             for &(rel, snippet, needle) in VIOLATION_CASES {
                 expect_violation(rel, snippet, needle);
+            }
+        }
+
+        #[test]
+        fn audits_coverage_attributes_in_tests_examples_and_build_script() {
+            // Skips tests/ui, target/, non-.rs files, and absent examples/ cleanly;
+            // allows Verus test fixtures inside integration tests while forbidding coverage attrs.
+            let clean = create_valid_fixture_repo("verin_v_cov_clean");
+            write_file(
+                clean.path(),
+                "tests/fixture.rs",
+                concat!(
+                    "macro_rules! m { ($x:ident) => { #[verifier::external_body] #[$x] fn f() {} }; }\n",
+                    "#[test]\nfn ok() {}\n",
+                ),
+            );
+            write_file(clean.path(), "tests/README.md", "ignored\n");
+            write_file(
+                clean.path(),
+                "tests/ui/compile_fail.rs",
+                "#[coverage(off)]\nfn broken( { \"unterminated\n",
+            );
+            write_file(
+                clean.path(),
+                "tests/plain_consumer/target/gen.rs",
+                "#[coverage(off)]\nfn generated() {}\n",
+            );
+            fs::remove_dir_all(clean.path().join("examples")).unwrap();
+            run(clean.path()).unwrap();
+
+            for (rel, snippet, needle) in [
+                (
+                    "tests/zz_unused.rs",
+                    "#![feature(coverage_attribute)]\n#[coverage(off)]\npub fn uncovered() {}\n",
+                    "tests/zz_unused.rs: forbidden `coverage(...)` attribute",
+                ),
+                (
+                    "tests/macro_cov.rs",
+                    "macro_rules! hide { ($x:ident) => { #[cfg_attr(all(), coverage(off))] fn $x() {} }; }\n",
+                    "tests/macro_cov.rs: forbidden `coverage(...)` attribute",
+                ),
+                (
+                    "examples/demo.rs",
+                    "#[cfg_attr(all(), coverage(off))]\nfn main() {}\n",
+                    "examples/demo.rs: forbidden `coverage(...)` attribute",
+                ),
+                (
+                    "build.rs",
+                    "#[coverage(off)]\nfn main() {}\n",
+                    "build.rs: forbidden `coverage(...)` attribute",
+                ),
+                (
+                    "tests/bad_lex.rs",
+                    "fn f() { let s = \"unterminated; }\n",
+                    "tests/bad_lex.rs: failed to lex",
+                ),
+            ] {
+                expect_violation(rel, snippet, needle);
+            }
+
+            // Directory walk error, symlinked dir, oversized path, and unreadable file in tests/.
+            let fs_err = create_valid_fixture_repo("verin_v_cov_fs");
+            let long_rel =
+                format!("tests/{}/{}/{}.rs", "a".repeat(200), "b".repeat(200), "c".repeat(120));
+            write_file(fs_err.path(), &long_rel, "fn ok() {}\n");
+            let unreadable = fs_err.path().join("tests/unreadable.rs");
+            fs::write(&unreadable, "fn ok() {}\n").unwrap();
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+            let locked = fs_err.path().join("tests/locked_dir");
+            fs::create_dir_all(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            let outside = fs_err.path().join("outside_tests");
+            fs::create_dir_all(&outside).unwrap();
+            symlink(&outside, fs_err.path().join("tests/linked_dir")).unwrap();
+
+            let err = run(fs_err.path()).unwrap_err();
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            for needle in [
+                "invalid repository-relative path",
+                "tests/unreadable.rs: failed to read file",
+                "tests: directory walk failed",
+                "tests: forbidden directory symlink",
+            ] {
+                assert!(err.contains(needle), "missing `{needle}` in:\n{err}");
             }
         }
 
