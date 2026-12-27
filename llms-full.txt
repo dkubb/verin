@@ -750,7 +750,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Pass owned value as proof-carrying borrowed view:
     assert_eq!(gate_assignment(&gates, ba.as_domain_ref()), Some("Gate B14"));
 
-    // Or validate a borrowed `&str` directly with zero heap allocation:
+    // Or validate a borrowed `&str` without copying the text (custom rules may still allocate, e.g. for an error):
     let borrowed = FlightCodeRef::try_new("BA2490")?;
     assert_eq!(gate_assignment(&gates, borrowed), Some("Gate B14"));
 
