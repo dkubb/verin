@@ -9529,6 +9529,18 @@ mod tests {
             assert!(!plain.contains("requires"), "{plain}");
             assert!(plain.contains("fn inner () { }"), "{plain}");
         }
+
+        #[test]
+        fn is_ident_token_rejects_parenthesized_variant_after_is() {
+            let out = expand(&quote! {
+                fn f() {
+                    loop invariant x is (A) {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            assert!(out.contains("cannot determine loop body"), "{out}");
+        }
     }
 }
 
