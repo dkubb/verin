@@ -8824,6 +8824,7 @@ mod tests {
 
             for (angles, ok) in [
                 (quote!(<impl Copy + use<>>), true),
+                (quote!(<u8,>), true),
                 (quote!(<u8 use m::Item>), false),
                 (quote!(<u8; 2>), false),
             ] {
