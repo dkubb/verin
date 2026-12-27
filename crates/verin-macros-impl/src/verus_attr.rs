@@ -8830,6 +8830,41 @@ mod tests {
                 assert_eq!(super::super::consume_balanced_angles.parse2(angles).is_ok(), ok);
             }
         }
+
+        #[test]
+        fn sanitize_type_brace_prefix_stops_at_top_level_brace_and_sanitizes_type_groups() {
+            use syn::parse::Parser as _;
+
+            let run = |tokens: proc_macro2::TokenStream| {
+                (|input: syn::parse::ParseStream<'_>| {
+                    let (stream, orig_offsets) =
+                        super::super::sanitize_type_brace_prefix(input, true);
+                    drop(input.parse::<proc_macro2::TokenStream>());
+                    Ok((stream.to_string(), *orig_offsets.last().unwrap()))
+                })
+                .parse2(tokens)
+                .unwrap()
+            };
+
+            assert_eq!(run(quote!(Foo<u8> { body })), ("Foo < u8 >".to_owned(), 4));
+            assert_eq!(run(quote!(Foo<u8,> { body })), ("Foo < u8 , >".to_owned(), 5));
+            let (arrow_const, total) = run(quote!(Foo<fn() -> u8, { proof {} 1 }> { body }));
+            assert_eq!(total, 10);
+            assert!(arrow_const.contains("{ 1 }"), "{arrow_const}");
+            assert!(!arrow_const.contains("body"), "{arrow_const}");
+
+            let out = expand(&quote! {
+                type MacroTy = m! { proof {} };
+                type ArrClos = [u8; (|x: usize| requires x > 0 { x })(1)];
+                fn ret_const() -> Foo<fn() -> u8, { proof {} 1 }> { 0 }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("type MacroTy = m ! { proof { } } ;"), "{plain}");
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn ret_const () -> Foo < fn () -> u8 , { 1 } >"), "{plain}");
+        }
     }
 }
 
