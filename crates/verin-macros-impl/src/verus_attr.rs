@@ -9582,6 +9582,19 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("pub use core :: option :: Option ;"), "{plain}");
         }
+
+        #[test]
+        fn ghost_match_arm_len_preserves_assert_call_in_tuple_without_fat_arrow() {
+            let out = expand(&quote! {
+                fn f() -> ((), u8) {
+                    (assert(true), 1)
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("(assert (true) , 1)"), "{plain}");
+        }
     }
 }
 
