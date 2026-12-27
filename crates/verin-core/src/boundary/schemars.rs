@@ -848,9 +848,7 @@ fn resolve_key_object(
 
 // Only copy self-contained string alternatives. Object branches may refer to
 // the map under construction; other key types can introduce their own wire names.
-fn string_union_names(obj: &Map<String, Value>) -> Option<Value> {
-    let branches = obj.get("oneOf").or_else(|| obj.get("anyOf"))?.as_array()?;
-
+fn filter_string_union_branches(branches: &[Value]) -> Option<Vec<Value>> {
     let mut strings = Vec::new();
     for branch in branches {
         match branch.get("type")?.as_str()? {
@@ -859,9 +857,41 @@ fn string_union_names(obj: &Map<String, Value>) -> Option<Value> {
             _ => return None,
         }
     }
+    (!strings.is_empty()).then_some(strings)
+}
+
+fn string_union_names(obj: &Map<String, Value>) -> Option<Value> {
     let mut names = Map::new();
-    strings.first()?;
-    names.insert(String::from("anyOf"), Value::Array(strings));
+    let mut found_union = false;
+    for combinator in ["oneOf", "anyOf"] {
+        if let Some(raw) = obj.get(combinator) {
+            let strings = filter_string_union_branches(raw.as_array()?)?;
+            names.insert(String::from(combinator), Value::Array(strings));
+            found_union = true;
+        }
+    }
+    if !found_union {
+        return None;
+    }
+    for (k, v) in obj {
+        if matches!(
+            k.as_str(),
+            "oneOf"
+                | "anyOf"
+                | "$id"
+                | "$defs"
+                | "definitions"
+                | "$schema"
+                | "title"
+                | "description"
+        ) {
+            continue;
+        }
+        if !is_self_contained(v) {
+            return None;
+        }
+        names.insert(k.clone(), v.clone());
+    }
     Some(Value::Object(names))
 }
 
@@ -2642,7 +2672,7 @@ mod tests {
             let mut ext_gen = SchemarsGenerator::default();
             drop(ext_gen.subschema_for::<ExternalRecKey>());
             assert_eq!(
-                ext_gen.definitions()["ExternalRecKey"]["oneOf"][1]["propertyNames"]["anyOf"][0]["type"],
+                ext_gen.definitions()["ExternalRecKey"]["oneOf"][1]["propertyNames"]["oneOf"][0]["type"],
                 Value::from("string")
             );
 
@@ -2908,6 +2938,59 @@ mod tests {
             }
             assert_eq!(names(serde_json::json!({"$ref": "#/$defs/Any"})), None);
             assert_eq!(names(Value::Bool(true)), None);
+        }
+
+        #[test]
+        fn string_union_names_preserves_one_of_and_self_contained_siblings() {
+            let project = |key: Value| {
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::try_from(key).unwrap(),
+                    &Map::new(),
+                    JsonSchemaVal::from(true),
+                ))
+                .get("propertyNames")
+                .cloned()
+            };
+
+            let one_of = serde_json::json!({
+                "title": "Exclusive",
+                "oneOf": [
+                    {"type": "string", "enum": ["A", "C"]},
+                    {"type": "string", "enum": ["B", "C"]},
+                ]
+            });
+            let projected = project(one_of).unwrap();
+            assert!(projected.get("oneOf").is_some());
+            assert!(projected.get("anyOf").is_none());
+            assert!(projected.get("title").is_none());
+
+            let with_sibling = serde_json::json!({
+                "anyOf": [
+                    {"type": "string", "enum": ["A", "B", "C"]},
+                    {"type": "object"}
+                ],
+                "not": {"const": "C"}
+            });
+            let projected_sib = project(with_sibling).unwrap();
+            assert_eq!(projected_sib["not"], serde_json::json!({"const": "C"}));
+
+            // Non-self-contained sibling falls back conservatively instead of dropping `not`.
+            let ref_sibling = serde_json::json!({
+                "anyOf": [{"type": "string", "enum": ["A", "B"]}],
+                "not": {"$ref": "#/$defs/Forbidden"}
+            });
+            assert_eq!(project(ref_sibling), None);
+
+            let ref_branch = serde_json::json!({
+                "anyOf": [
+                    {"type": "string", "$ref": "#/$defs/Other"},
+                    {"type": "null"}
+                ]
+            });
+            assert_eq!(project(ref_branch), None);
+            assert_eq!(project(serde_json::json!({"oneOf": "bad"})), None);
         }
 
         #[test]

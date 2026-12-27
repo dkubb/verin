@@ -7054,3 +7054,66 @@ fn map_key_schemas_preserve_integral_float_integer_limits() {
     assert!(nz_val.is_valid(&json!({ "1": true })));
     assert!(nz_val.is_valid(&json!({ "-1": true })));
 }
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn map_key_schemas_preserve_one_of_exclusivity_and_sibling_restrictions() {
+    use serde_json::json;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    enum Key {
+        A,
+        B,
+    }
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    #[serde(transparent)]
+    struct ExclusiveKey(Key);
+    impl schemars::JsonSchema for ExclusiveKey {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("ExclusiveKey")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "oneOf": [
+                    { "type": "string", "enum": ["A", "C"] },
+                    { "type": "string", "enum": ["B", "C"] }
+                ]
+            })
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    #[serde(transparent)]
+    struct SiblingNotKey(Key);
+    impl schemars::JsonSchema for SiblingNotKey {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("SiblingNotKey")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "anyOf": [
+                    { "type": "string", "enum": ["A", "B", "C"] },
+                    { "type": "object" }
+                ],
+                "not": { "const": "C" }
+            })
+        }
+    }
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Table<K: Ord>(BTreeMap<K, u8>);
+
+    for (schema, label) in [
+        (schemars::schema_for!(Table<ExclusiveKey>), "ExclusiveKey"),
+        (schemars::schema_for!(Table<SiblingNotKey>), "SiblingNotKey"),
+    ] {
+        let val = jsonschema::validator_for(schema.as_value()).unwrap();
+        assert!(val.is_valid(&json!({ "A": 1 })), "{label} should accept A");
+        assert!(val.is_valid(&json!({ "B": 1 })), "{label} should accept B");
+        assert!(!val.is_valid(&json!({ "C": 1 })), "{label} must reject C");
+    }
+}
