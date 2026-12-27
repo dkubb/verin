@@ -5903,3 +5903,39 @@ fn model_with_total_map_serde_round_trips_and_enforces_strict_keys() {
     .to_string();
     assert!(invalid_val.starts_with("field `prices`: "), "{invalid_val}");
 }
+
+#[test]
+#[allow(clippy::option_option)]
+fn wire_injective_markers_and_no_serde_distinct_work_without_serde_feature() {
+    #[verin::closed_set(no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Tier {
+        #[verin(wire = "a")]
+        A,
+        #[verin(wire = "b")]
+        B,
+    }
+
+    #[verin::domain(1..=10, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Rank(u8);
+
+    #[verin::domain(len(0..=2), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueRanks(Vec<Rank>);
+
+    #[verin::domain(len(0..=2), distinct, no_serde, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InMemoryNestedOption(Vec<Option<Option<u8>>>);
+
+    fn assert_wire<T: verin::WireInjective + verin::NonNullWire>() {}
+    assert_wire::<Tier>();
+    assert_wire::<Rank>();
+    assert_wire::<UniqueRanks>();
+
+    let ok = UniqueRanks::try_new(vec![Rank::const_new::<1>(), Rank::const_new::<2>()]).unwrap();
+    assert_eq!(ok.as_inner().len(), 2);
+    let mem = InMemoryNestedOption::try_new(vec![None, Some(None)]).unwrap();
+    assert_eq!(mem.as_inner().len(), 2);
+    assert!(InMemoryNestedOption::try_new(vec![Some(None), Some(None)]).is_err());
+}

@@ -9,7 +9,7 @@ use syn::visit_mut::VisitMut;
 use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
 
 use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema};
-use crate::serde_emit::emit_closed_set_serde;
+use crate::serde_emit::{emit_closed_set_serde, emit_wire_injective};
 use crate::verus_emit::{verus_anon_trait_imports, verus_ext_eq, verus_implies};
 
 fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, bool, crate::EmitControls)> {
@@ -240,7 +240,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         },
     );
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
+    let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls = emit.apply_serde(emit_closed_set_serde(name, max_wire_bytes));
+    let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = emit.apply_schemars(emit_closed_set_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_closed_set_arbitrary(name) };
     let imp = verus_implies();

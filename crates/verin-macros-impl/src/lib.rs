@@ -83,6 +83,22 @@ pub(crate) enum EmitControl {
 }
 
 impl EmitControl {
+    pub(crate) fn apply_cfg(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+        if tokens.is_empty() {
+            return tokens;
+        }
+        match self {
+            Self::Default => tokens,
+            Self::Never => proc_macro2::TokenStream::new(),
+            Self::Cfg(meta) => quote::quote! {
+                #[cfg(#meta)]
+                const _: () = {
+                    #tokens
+                };
+            },
+        }
+    }
+
     fn apply(
         &self,
         if_feature: &proc_macro2::TokenStream,
@@ -135,6 +151,15 @@ impl EmitControls {
     /// Emit `serde` impls gated by both this policy and the target `verin` crate's `serde` feature.
     pub(crate) fn apply_serde(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         self.serde.apply(&quote::quote!(::verin::__verin_if_serde!), tokens)
+    }
+
+    /// Emit wire-injectivity markers or guards gated only by `no_serde` / `serde_cfg(...)`,
+    /// independent of whether the `serde` Cargo feature is enabled.
+    pub(crate) fn apply_wire_injective(
+        &self,
+        tokens: proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
+        self.serde.apply_cfg(tokens)
     }
 
     /// Emit `schemars` impls gated by both this policy and the target `verin` crate's `schemars` feature.
@@ -537,6 +562,28 @@ mod tests {
                     "expected error for `{bad}`"
                 );
             }
+        }
+
+        #[test]
+        fn applies_unconditional_cfg_policy_across_all_variants() {
+            let empty = proc_macro2::TokenStream::new();
+            let body = quote!(
+                const X: u8 = 0;
+            );
+            let default_ec = EmitControls::default();
+            assert!(default_ec.apply_wire_injective(empty.clone()).is_empty());
+            assert_eq!(default_ec.apply_wire_injective(body.clone()).to_string(), body.to_string());
+
+            let (_, never_ec) =
+                EmitControls::parse_attr_options(&quote!(no_serde), "#[m]").unwrap();
+            assert!(never_ec.apply_wire_injective(body.clone()).is_empty());
+
+            let (_, cfg_ec) =
+                EmitControls::parse_attr_options(&quote!(serde_cfg(feature = "wire")), "#[m]")
+                    .unwrap();
+            let rendered = cfg_ec.apply_wire_injective(body).to_string();
+            assert!(rendered.contains("# [cfg (feature = \"wire\")]"));
+            assert!(rendered.contains("const X : u8 = 0 ;"));
         }
     }
 }

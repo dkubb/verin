@@ -102,12 +102,12 @@ pub use boundary::schemars::{
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
     CapPolicy, DeserializeLabeled, DeserializeRule, FieldLabel, Labeled, LabeledRefinedFieldSeed,
-    NonNullWire, Plain, PlainDispatch, RefinedFieldSeed, RefinedMapSeed, RefinedSeqSeed,
-    SerializeRule, SpecDispatch, StrCap, StrCapPolicy, StrLenCap, TupleElem, TupleSeeds,
-    WireInjective, WireKeyPreserving, deserialize_capped_map, deserialize_capped_map_with_seeds,
-    deserialize_capped_string, deserialize_capped_string_with_label, deserialize_capped_vec,
-    deserialize_capped_vec_with_seed, deserialize_map_with_policy_and_seeds,
-    deserialize_normalized_str, deserialize_vec_with_policy_and_seed, deserialize_vec_with_seed,
+    Plain, PlainDispatch, RefinedFieldSeed, RefinedMapSeed, RefinedSeqSeed, SerializeRule,
+    SpecDispatch, StrCap, StrCapPolicy, StrLenCap, TupleElem, TupleSeeds, WireKeyPreserving,
+    deserialize_capped_map, deserialize_capped_map_with_seeds, deserialize_capped_string,
+    deserialize_capped_string_with_label, deserialize_capped_vec, deserialize_capped_vec_with_seed,
+    deserialize_map_with_policy_and_seeds, deserialize_normalized_str,
+    deserialize_vec_with_policy_and_seed, deserialize_vec_with_seed,
 };
 #[cfg(all(feature = "proptest", feature = "chrono"))]
 pub use boundary::testing::date_range_strategy;
@@ -136,6 +136,7 @@ pub use boundary::uuid::{
     UUID_STR_LEN, UuidVersion, UuidVersionError, UuidVersionGate, check_uuid_version_bytes,
     parse_uuid_version,
 };
+pub use boundary::wire::{NonNullWire, WireInjective};
 pub use composition::{And, Chain, Either, IdempotentChain, Or, OrError};
 pub use kernel::{
     AlwaysValidGate, ClonePreservingFor, DomainType, Gate, Implies, Normalize, Predicate, Refined,

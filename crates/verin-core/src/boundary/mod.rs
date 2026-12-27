@@ -26,3 +26,4 @@ pub mod unicode;
 pub mod url;
 #[cfg(feature = "uuid")]
 pub mod uuid;
+pub mod wire;

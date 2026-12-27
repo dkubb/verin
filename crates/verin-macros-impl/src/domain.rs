@@ -1238,9 +1238,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     };
 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
-    let wire_impls = emit_wire_injective(name);
-    let serde_impls = emit_refined_serde(name, inner_ty, &pred_ty);
-    let serde_impls = args.emit.apply_serde(quote! { #wire_impls #serde_impls });
+    let wire_impls = args.emit.apply_wire_injective(emit_wire_injective(name));
+    let serde_impls = args.emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty));
+    let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
     let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {

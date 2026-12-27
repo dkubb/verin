@@ -107,8 +107,10 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     plain Rust, allowing derived `Copy`/`Clone` only when all fields are `Copy`
     (while Verus builds synthesize a verified `Clone` impl against
     `#[verifier::type_invariant]` when the struct declares `#[derive(Clone)]`
-    without `Copy`). Distinct collection `serde` codecs require
-    `WireInjective` (`SerializeRule` + `DeserializeRule`), excluding lossy
+    without `Copy`). Distinct vector domains require
+    `WireInjective` across all Cargo feature sets unless `no_serde` is set
+    (and `serde` codecs additionally require `SerializeRule` +
+    `DeserializeRule`), excluding lossy
     wire representations such as `Option<Option<T>>`, `Option<()>`, a raw
     `url::Url` (use an `http_url` domain), and arbitrary skipped-field structs
     at compile time. In-memory `distinct_by`

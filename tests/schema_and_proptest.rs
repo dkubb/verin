@@ -3239,20 +3239,20 @@ fn json_schema_soundness_and_precision_regressions() {
     assert_eq!(sd_val.as_inner().len(), 2);
     assert!(sd_validator.is_valid(&json!([0.0, -0.0])));
 
-    // Without `serde`, non-injective distinct carriers still compile in-memory and
-    // their JSON Schema omits `uniqueItems` so serialized duplicates stay valid.
-    // With `serde` enabled, `WireInjective` rejects all three at compile time
-    // (covered by `tests/ui/reject_distinct_*.rs`).
-    #[cfg(not(feature = "serde"))]
+    // With `no_serde`, non-injective distinct carriers compile in-memory across
+    // all feature sets and their JSON Schema omits `uniqueItems` so serialized
+    // duplicates stay valid. Without `no_serde`, `WireInjective` rejects all
+    // three at compile time (covered by `tests/ui/reject_distinct_*.rs`).
     {
-        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[verin::domain(len(2..=2), distinct, no_serde, no_proptest)]
         #[derive(Debug, Clone, PartialEq, Eq)]
+        #[allow(clippy::option_option)]
         struct NestedNullDistinct(Vec<Option<Option<u8>>>);
         let nnd_validator = compile(schemars::schema_for!(NestedNullDistinct));
         assert!(NestedNullDistinct::try_new(vec![None, Some(None)]).is_ok());
         assert!(nnd_validator.is_valid(&json!([null, null])));
 
-        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[verin::domain(len(2..=2), distinct, no_serde, no_proptest)]
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct UnitOptDistinct(Vec<Option<()>>);
         let uod_validator = compile(schemars::schema_for!(UnitOptDistinct));
@@ -3273,7 +3273,7 @@ fn json_schema_soundness_and_precision_regressions() {
                 u8::json_schema(generator)
             }
         }
-        #[verin::domain(len(2..=2), distinct, no_proptest)]
+        #[verin::domain(len(2..=2), distinct, no_serde, no_proptest)]
         #[derive(Debug, Clone, PartialEq, Eq)]
         struct TaggedDistinct(Vec<TaggedScalar>);
         let td_val = TaggedDistinct::try_new(vec![

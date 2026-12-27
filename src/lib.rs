@@ -49,11 +49,12 @@ pub use verin_core::{
     DurationRangeError, EachChar, Either, EmptyError, Finite, FiniteError, FloatCarrier,
     FloatInRange, FloatRangeError, IdempotentChain, IndexBelow, IndexOutOfRange, InvalidCharError,
     IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither,
-    LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec, NormalRelativePath, Normalize,
-    NotNormalizedError, Numeric, Or, OrError, ParseError, PathError, Predicate, PredicateSchema,
-    PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule, StrSchemaOf,
-    ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, TrimAscii, ValidationCollector,
-    ValidationReport, Value, Within, bytes_eq, check_distinct_by, check_distinct_last_by,
+    LenChars, LenEntries, LenError, LenItems, NonEmpty, NonEmptyVec, NonNullWire,
+    NormalRelativePath, Normalize, NotNormalizedError, Numeric, Or, OrError, ParseError, PathError,
+    Predicate, PredicateSchema, PrintableLine, PrintableLineChar, RangeError, StrCarrier, StrRule,
+    StrSchemaOf, ToAsciiLowercase, ToAsciiUppercase, TotalMapError, Trim, TrimAscii,
+    ValidationCollector, ValidationReport, Value, WireInjective, Within, bytes_eq,
+    check_distinct_by, check_distinct_last_by,
 };
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
@@ -61,9 +62,9 @@ pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, Decimal
 pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
 #[cfg(feature = "serde")]
 pub use verin_core::{
-    DeserializeRule, FieldLabel, NonNullWire, SerializeRule, StrCap, StrCapPolicy, StrLenCap,
-    WireInjective, WireKeyPreserving, deserialize_capped_map, deserialize_capped_string,
-    deserialize_capped_vec, deserialize_normalized_str,
+    DeserializeRule, FieldLabel, SerializeRule, StrCap, StrCapPolicy, StrLenCap, WireKeyPreserving,
+    deserialize_capped_map, deserialize_capped_string, deserialize_capped_vec,
+    deserialize_normalized_str,
 };
 
 /// DoS-capped streaming `serde` deserialization helpers and wire-injectivity traits.

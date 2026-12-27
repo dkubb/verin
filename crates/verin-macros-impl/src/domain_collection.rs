@@ -10,8 +10,8 @@ use crate::schema_emit::{
     emit_vec_json_schema,
 };
 use crate::serde_emit::{
-    RefinedReader, emit_delegated_wire_injective, emit_refined_serde_with_generics,
-    emit_wire_key_preserving,
+    RefinedReader, emit_delegated_wire_injective, emit_distinct_wire_guard,
+    emit_refined_serde_with_generics, emit_wire_key_preserving,
 };
 use crate::verus_emit::{
     VecVerusKind, emit_map_verus, emit_vec_verus, error_clone, is_verus_builtin_type,
@@ -268,7 +268,11 @@ pub fn expand_collection_domain_with_emit(
                 Vec::new()
             };
             let struct_where = crate::extend_where_clause(base_where, &struct_extra);
-            let wire_impls = emit_delegated_wire_injective(name, generics, &struct_extra);
+            let wire_impls = emit.apply_wire_injective(emit_delegated_wire_injective(
+                name,
+                generics,
+                &struct_extra,
+            ));
             let refined_serde = emit_refined_serde_with_generics(
                 name,
                 generics,
@@ -277,7 +281,8 @@ pub fn expand_collection_domain_with_emit(
                 &struct_extra,
                 None,
             );
-            let serde_impls = emit.apply_serde(quote! { #wire_impls #refined_serde });
+            let map_serde = emit.apply_serde(refined_serde);
+            let serde_impls = quote! { #wire_impls #map_serde };
             let schema_impls = emit.apply_schemars(emit_map_json_schema(
                 name,
                 generics,
@@ -840,9 +845,16 @@ fn expand_vec_domain(
     let emit_serde =
         !matches!(raw_distinct, Some(VecDistinct::By { wire_key_preserving: false, .. }));
     let require_elem_wire_injective =
-        (collapsed_distinct && matches!(raw_distinct, Some(VecDistinct::Ord))).then_some(elem_ty);
+        (is_generic && collapsed_distinct && matches!(raw_distinct, Some(VecDistinct::Ord)))
+            .then_some(elem_ty);
+    let distinct_wire_guard = if !is_generic && matches!(raw_distinct, Some(VecDistinct::Ord)) {
+        emit.apply_wire_injective(emit_distinct_wire_guard(name, &reserved))
+    } else {
+        TokenStream::new()
+    };
     let serde_impls = if emit_serde {
-        let wire_impls = emit_delegated_wire_injective(name, generics, &struct_extra);
+        let wire_impls =
+            emit.apply_wire_injective(emit_delegated_wire_injective(name, generics, &struct_extra));
         let refined_serde = emit_refined_serde_with_generics(
             name,
             generics,
@@ -851,7 +863,8 @@ fn expand_vec_domain(
             &struct_extra,
             require_elem_wire_injective,
         );
-        emit.apply_serde(quote! { #wire_impls #refined_serde })
+        let vec_serde = emit.apply_serde(refined_serde);
+        quote! { #distinct_wire_guard #wire_impls #vec_serde }
     } else {
         TokenStream::new()
     };
@@ -1387,6 +1400,25 @@ mod tests {
             assert!(len_distinct_ord.contains("Distinct"));
             assert!(len_distinct_ord.contains("pub fn first"));
             assert!(len_distinct_ord.contains("pub fn last"));
+            assert!(len_distinct_ord.contains("__verin_assert_wire_elem"));
+
+            let (_, no_serde_emit) =
+                crate::EmitControls::parse_attr_options(&quote::quote!(no_serde), "#[m]").unwrap();
+            let no_serde_distinct = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 5), distinct: Some(VecDistinct::Ord) },
+                    no_proptest: true,
+                },
+                &no_serde_emit,
+            )
+            .to_string();
+            assert!(!no_serde_distinct.contains("__verin_assert_wire_elem"));
+            assert!(!no_serde_distinct.contains("WireInjective"));
 
             for cap in [0_usize, 1_usize] {
                 let trivial_distinct = expand_collection_domain(
