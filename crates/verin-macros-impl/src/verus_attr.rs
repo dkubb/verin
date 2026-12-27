@@ -9569,6 +9569,19 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert!(plain.contains("let ghost g"), "{plain}");
         }
+
+        #[test]
+        fn ghost_statement_len_preserves_pub_use_item_inside_exec_body() {
+            let out = expand(&quote! {
+                fn f() {
+                    pub use core::option::Option;
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(plain.contains("pub use core :: option :: Option ;"), "{plain}");
+        }
     }
 }
 
