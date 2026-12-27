@@ -6992,3 +6992,65 @@ mod optional_keys {
         check::<Cabins>(&[("economy", true), ("first", false), ("null", false)]);
     }
 }
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
+fn map_key_schemas_preserve_integral_float_integer_limits() {
+    use serde_json::json;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    #[verin::domain(2..=4, no_proptest)]
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Key(u8);
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    struct DecimalBounds(Key);
+    impl schemars::JsonSchema for DecimalBounds {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("DecimalBounds")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "type": "integer",
+                "minimum": 2.0,
+                "maximum": 4.0
+            })
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value, serde::Deserialize)]
+    struct NzFloatZero(core::num::NonZeroI8);
+    impl schemars::JsonSchema for NzFloatZero {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("NzFloatZero")
+        }
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "type": "integer",
+                "minimum": -128.0,
+                "maximum": 127.0,
+                "not": { "const": 0.0 }
+            })
+        }
+    }
+
+    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[derive(Debug)]
+    struct Table<K: Ord>(BTreeMap<K, bool>);
+
+    let dec_schema = schemars::schema_for!(Table<DecimalBounds>);
+    let dec_val = jsonschema::validator_for(dec_schema.as_value()).unwrap();
+    for (k, ok) in [("0", false), ("1", false), ("2", true), ("3", true), ("4", true), ("5", false)]
+    {
+        let doc = json!({ k: true });
+        assert_eq!(dec_val.is_valid(&doc), ok, "DecimalBounds key {k}");
+        assert_eq!(serde_json::from_str::<Table<DecimalBounds>>(&doc.to_string()).is_ok(), ok);
+    }
+
+    let nz_schema = schemars::schema_for!(Table<NzFloatZero>);
+    let nz_val = jsonschema::validator_for(nz_schema.as_value()).unwrap();
+    assert!(!nz_val.is_valid(&json!({ "0": true })));
+    assert!(nz_val.is_valid(&json!({ "1": true })));
+    assert!(nz_val.is_valid(&json!({ "-1": true })));
+}

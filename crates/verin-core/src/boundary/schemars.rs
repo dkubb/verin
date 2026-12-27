@@ -85,8 +85,25 @@ pub fn type_schema_id<T: 'static>() -> Cow<'static, str> {
     Cow::Owned(alloc::format!("{}#{:?}", core::any::type_name::<T>(), core::any::TypeId::of::<T>()))
 }
 
+const MAX_SAFE_F64_INT: f64 = 9_007_199_254_740_992.0;
+
 fn json_int_i128(v: &Value) -> Option<i128> {
-    v.as_i64().map(i128::from).or_else(|| v.as_u64().map(i128::from))
+    if let Some(n) = v.as_i64() {
+        return Some(i128::from(n));
+    }
+    if let Some(n) = v.as_u64() {
+        return Some(i128::from(n));
+    }
+    let f = v.as_f64()?;
+    if (-MAX_SAFE_F64_INT..=MAX_SAFE_F64_INT).contains(&f) {
+        #[allow(clippy::cast_possible_truncation)]
+        let truncated = f as i64;
+        #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+        if (truncated as f64) == f {
+            return Some(i128::from(truncated));
+        }
+    }
+    None
 }
 
 fn digit_char(d: u128) -> char {
@@ -2891,6 +2908,20 @@ mod tests {
             }
             assert_eq!(names(serde_json::json!({"$ref": "#/$defs/Any"})), None);
             assert_eq!(names(Value::Bool(true)), None);
+        }
+
+        #[test]
+        fn json_int_i128_accepts_exact_integral_floats_within_safe_range() {
+            use super::super::json_int_i128;
+
+            assert_eq!(json_int_i128(&serde_json::json!(-5)), Some(-5));
+            assert_eq!(json_int_i128(&serde_json::json!(u64::MAX)), Some(i128::from(u64::MAX)));
+            assert_eq!(json_int_i128(&serde_json::json!(2.0)), Some(2));
+            assert_eq!(json_int_i128(&serde_json::json!(0.0)), Some(0));
+            assert_eq!(json_int_i128(&serde_json::json!(-0.0)), Some(0));
+            assert_eq!(json_int_i128(&serde_json::json!(2.5)), None);
+            assert_eq!(json_int_i128(&serde_json::json!(1e20)), None);
+            assert_eq!(json_int_i128(&serde_json::json!("2")), None);
         }
 
         /// Returns the scoped constraint copy placed under `propertyNames.allOf[0]`.
