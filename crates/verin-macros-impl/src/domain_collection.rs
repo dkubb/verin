@@ -261,6 +261,7 @@ pub fn expand_collection_domain_with_emit(
             let struct_extra = if is_generic {
                 vec![
                     quote! { #key_ty: ::verin::Value },
+                    quote! { #key_ty: ::core::cmp::Ord },
                     quote! { #val_ty: ::verin::Value },
                     quote! { #inner_ty: ::verin::Value },
                 ]
@@ -2167,6 +2168,7 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(gen_kv_map.contains("LenEntries"));
+                prop_assert!(gen_kv_map.contains("MapCarrier > :: Key : :: core :: cmp :: Ord"));
                 prop_assert!(!gen_kv_map.contains("__verin_if_not_verus"));
             }
         }

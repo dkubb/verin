@@ -3311,6 +3311,7 @@ pub fn emit_map_verus(
             base_where,
             &[
                 quote!(#key_ty: ::verin::Value),
+                quote!(#key_ty: ::core::cmp::Ord),
                 quote!(#val_ty: ::verin::Value),
                 quote!(#inner_ty: ::verin::Value),
             ],
@@ -3328,6 +3329,7 @@ pub fn emit_map_verus(
             })
             .collect();
         extra.push(quote!(#key_ty: ::verin::Value));
+        extra.push(quote!(#key_ty: ::core::cmp::Ord));
         extra.push(quote!(#val_ty: ::verin::Value + ::core::clone::Clone));
         extra.push(quote!(#inner_ty: ::verin::Value));
         extra.push(key_bound);

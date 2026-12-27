@@ -181,7 +181,9 @@ impl<T, const MIN: usize, const MAX: usize> Predicate<Vec<T>> for LenItems<MIN, 
 /// Predicate requiring `MIN <= map.len() <= MAX` for a [`BTreeMap`].
 pub struct LenEntries<const MIN: usize, const MAX: usize>;
 
-impl<K, V, const MIN: usize, const MAX: usize> Predicate<BTreeMap<K, V>> for LenEntries<MIN, MAX> {
+impl<K: Ord, V, const MIN: usize, const MAX: usize> Predicate<BTreeMap<K, V>>
+    for LenEntries<MIN, MAX>
+{
     type Error = LenError;
 
     #[inline]
