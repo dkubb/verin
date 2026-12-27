@@ -2443,3 +2443,104 @@ pub type UndocAlias = u64;
         Ok(())
     }
 }
+
+mod shadowed_scalar_distinct_vec {
+    use core::cmp::Ordering;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct BadOrd {
+        a: core::primitive::u8,
+        b: core::primitive::u8,
+    }
+
+    impl Ord for BadOrd {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.a.cmp(&other.a)
+        }
+    }
+
+    impl PartialOrd for BadOrd {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl verin::Value for BadOrd {}
+
+    #[allow(non_camel_case_types)]
+    type u8 = BadOrd;
+
+    #[verin::domain(distinct, no_serde, no_schemars, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ShadowedDistinct(Vec<u8>);
+
+    #[verin::domain(len(1..=4), distinct, no_serde, no_schemars, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ShadowedLenDistinct(Vec<u8>);
+
+    #[test]
+    fn witnesses_ord_eq_disagreement_and_rejects_shadowed_primitive_guard() {
+        let first = BadOrd { a: 1, b: 0 };
+        let second = BadOrd { a: 1, b: 1 };
+        assert_ne!(first, second);
+        assert_eq!(first.cmp(&second), Ordering::Equal);
+
+        // Plain `Distinct` checks duplicates via `BTreeSet` (`Ord`), so `try_new`
+        // rejects two values that are unequal under `==`.
+        assert_eq!(
+            ShadowedDistinct::try_new(vec![first, second]),
+            Err(ShadowedDistinctError::Duplicate { index: 1 })
+        );
+        assert_eq!(
+            ShadowedLenDistinct::try_new(vec![first, second]),
+            Err(ShadowedLenDistinctError::Duplicate { index: 1 })
+        );
+
+        // The sealed HRTB `VerusDistinctEq` bound emitted by `emit_vec_verus` on
+        // `try_new` and `try_push` allows unrelated declarations while rejecting
+        // calls on shadowed scalar aliases at compile time.
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let mut child = Command::new(rustc)
+            .args(["--edition=2024", "--crate-type=lib", "--emit=metadata", "-o", "/dev/null", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn rustc");
+        child
+            .stdin
+            .as_mut()
+            .expect("piped stdin")
+            .write_all(
+                b"mod sealed { pub trait Sealed {} }\n\
+                  pub trait VerusDistinctEq: sealed::Sealed {}\n\
+                  impl sealed::Sealed for ::core::primitive::u8 {}\n\
+                  impl VerusDistinctEq for ::core::primitive::u8 {}\n\
+                  pub struct BadOrd;\n\
+                  #[allow(non_camel_case_types)]\n\
+                  type u8 = BadOrd;\n\
+                  pub struct Set(Vec<u8>);\n\
+                  impl Set {\n\
+                      pub fn try_new(raw: Vec<u8>) -> Self\n\
+                      where\n\
+                          for<'a> u8: VerusDistinctEq,\n\
+                      {\n\
+                          Self(raw)\n\
+                      }\n\
+                  }\n\
+                  pub fn call() -> Set { Set::try_new(vec![BadOrd]) }\n",
+            )
+            .expect("write probe");
+        let output = child.wait_with_output().expect("wait rustc");
+        assert!(!output.status.success(), "expected shadowed scalar try_new to fail compilation");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("E0277")
+                && stderr.contains("BadOrd")
+                && stderr.contains("VerusDistinctEq"),
+            "expected VerusDistinctEq bound error against BadOrd, got:\n{stderr}"
+        );
+    }
+}

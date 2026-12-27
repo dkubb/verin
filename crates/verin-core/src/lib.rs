@@ -192,6 +192,7 @@ pub mod __verus_internal {
     pub use crate::primitive::total_map::VerusClosedSet;
     #[cfg(verus_keep_ghost)]
     pub use crate::verus_proofs::{
-        VerusAsciiCharPred, VerusCloneEq, VerusStrImpliesPost, VerusStrPred, spec_distinct,
+        VerusAsciiCharPred, VerusCloneEq, VerusDistinctEq, VerusStrImpliesPost, VerusStrPred,
+        spec_distinct,
     };
 }
