@@ -1188,6 +1188,10 @@ fn collect_sorted_files(
     let mut paths = Vec::new();
     for entry in walk {
         match entry {
+            Ok(e) if e.path_is_symlink() => errors.push(ShellLintViolation::new(
+                ShellLintTag::Io,
+                format!("{error_context}: forbidden symlink `{}`", e.path().display()),
+            )),
             Ok(e) if e.file_type().is_file() => paths.push(e.into_path()),
             Ok(_) => {}
             Err(err) => errors
@@ -1488,7 +1492,7 @@ fn check_env_unparsed() {
 mod tests {
     mod run {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         use serde_json::json;
 
@@ -1890,6 +1894,10 @@ mod tests {
             let locked_sc = repo_sc.path().join("scripts/locked_dir");
             fs::create_dir_all(&locked_sc).unwrap();
             fs::set_permissions(&locked_sc, fs::Permissions::from_mode(0o000)).unwrap();
+            write_file(repo_sc.path(), "outside.sh", "#!/bin/bash\necho ok\n");
+            symlink("../outside.sh", repo_sc.path().join("scripts/linked.sh")).unwrap();
+            fs::create_dir_all(repo_sc.path().join("outside_dir")).unwrap();
+            symlink("../outside_dir", repo_sc.path().join("scripts/linked_dir")).unwrap();
 
             let mut r_sc = runner_no_just();
             r_sc.push_stdin(Err("sc_err".to_owned()));
@@ -1909,6 +1917,9 @@ mod tests {
                 "invalid repository-relative path",
                 "failed to read file",
                 "failed walking scripts/",
+                "forbidden symlink",
+                "scripts/linked.sh",
+                "scripts/linked_dir",
                 "[shellcheck]",
                 "[shfmt]",
             ] {
