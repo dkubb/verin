@@ -9318,6 +9318,22 @@ mod tests {
             assert!(!plain.contains("a : 1"), "{plain}");
             assert_eq!(plain.matches("{ 7u8 }").count(), 6, "{plain}");
         }
+
+        #[test]
+        fn advance_clause_operator_distinguishes_arrow_projection_from_shift_operators() {
+            let out = expand(&quote! {
+                fn outer() {
+                    fn proj() requires return e->f {}
+                    fn shift() requires a >> (1) {}
+                }
+            })
+            .unwrap()
+            .to_string();
+            let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(!plain.contains("requires"), "{plain}");
+            assert!(plain.contains("fn proj () { }"), "{plain}");
+            assert!(plain.contains("fn shift () { }"), "{plain}");
+        }
     }
 }
 
