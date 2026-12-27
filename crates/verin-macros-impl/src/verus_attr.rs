@@ -9446,6 +9446,21 @@ mod tests {
             let (plain, _) = out.split_once(":: verin :: __verin_if_verus !").unwrap();
             assert_eq!(plain.matches("proof { let y = 1 ; }").count(), 2, "{plain}");
         }
+
+        #[test]
+        fn strip_proof_blocks_inner_propagates_nested_ghost_fn_erasure_to_outer_brace_span() {
+            use super::super::{BraceContext, strip_proof_blocks};
+            let input: proc_macro2::TokenStream =
+                "  { spec fn h() -> int { 1 } 9u8 }".parse().unwrap();
+            let stripped: Vec<proc_macro2::TokenTree> =
+                strip_proof_blocks(input, BraceContext::Block).into_iter().collect();
+            assert_eq!(stripped.len(), 1, "{stripped:?}");
+            assert_eq!(
+                stripped[0].span().start().column,
+                0,
+                "brace group with erased nested ghost fn should use mixed_site"
+            );
+        }
     }
 }
 

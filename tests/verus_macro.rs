@@ -1398,6 +1398,18 @@ mod verus_s16_b2_warning_free {
             }
             1u8
         }
+
+        pub fn nested_spec_fn_braces_span(flag: bool) -> u8 {
+            if flag {
+                return {
+                    spec fn helper() -> int {
+                        1
+                    }
+                    9u8
+                };
+            }
+            0u8
+        }
     }
 }
 
@@ -1619,6 +1631,8 @@ fn verus_s16_b2_warning_free_loops_and_proof_erasure() {
     assert_eq!(verus_s16_b2_warning_free::ArrayProofLen([0; 7]).0.len(), 7);
     assert_eq!(verus_s16_b2_warning_free::block_braces_span(true), 7);
     assert_eq!(verus_s16_b2_warning_free::block_braces_span(false), 1);
+    assert_eq!(verus_s16_b2_warning_free::nested_spec_fn_braces_span(true), 9);
+    assert_eq!(verus_s16_b2_warning_free::nested_spec_fn_braces_span(false), 0);
 
     assert_eq!(m::open_range_grouped(), 3);
     assert_eq!(m::open_range_braced(), 3);
