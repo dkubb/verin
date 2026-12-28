@@ -1,13 +1,14 @@
 //! Implementation of `#[verin::model]` with field constraints and
 //! `#[verin::check(Variant, "message", Self::method)]` cross-field invariants.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Type, Visibility};
 
 use crate::bounds::OrderedRange;
+use crate::domain_boundary::{NaiveDateCeDays, looks_like_date_literal, parse_date_literal};
 use crate::domain_collection::{extract_map_kv_types_opt, extract_vec_elem_type_opt};
 use crate::domain_str::parse_usize_range;
 use crate::schema_emit::{
@@ -93,14 +94,6 @@ impl Parse for CheckSpec {
     }
 }
 
-type NaiveDateCeDays = verin_core::Refined<
-    i32,
-    verin_core::Within<
-        { verin_core::NAIVE_DATE_MIN_CE_DAYS as i128 },
-        { verin_core::NAIVE_DATE_MAX_CE_DAYS as i128 },
-    >,
->;
-
 enum FieldConstraint {
     DateRange(OrderedRange<NaiveDateCeDays>),
     DateAtLeast(NaiveDateCeDays),
@@ -113,80 +106,6 @@ enum FieldConstraint {
     NumWithin(OrderedRange<i128>),
     NumAtLeast(i128),
     NumAtMost(i128),
-}
-
-fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
-    let fork = input.fork();
-    let _ = fork.parse::<Token![-]>().is_ok() || fork.parse::<Token![+]>().is_ok();
-    fork.parse::<LitInt>().is_ok()
-        && fork.parse::<Token![-]>().is_ok()
-        && fork.parse::<LitInt>().is_ok()
-}
-
-const fn is_valid_gregorian_ymd(year: i32, month: u32, day: u32) -> bool {
-    if day < 1 {
-        return false;
-    }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    day <= max_day
-}
-
-fn format_iso_ymd(year: i32, month: u32, day: u32) -> String {
-    if year < 0 {
-        format!("-{:04}-{month:02}-{day:02}", year.unsigned_abs())
-    } else if year > 9999 {
-        format!("+{year:05}-{month:02}-{day:02}")
-    } else {
-        format!("{year:04}-{month:02}-{day:02}")
-    }
-}
-
-fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
-    let negative = input.parse::<Token![-]>().is_ok();
-    if !negative {
-        drop(input.parse::<Token![+]>());
-    }
-    let year_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
-    let span = year_lit.span();
-    let year: i32 = if negative {
-        format!("-{}", year_lit.base10_digits())
-            .parse::<i32>()
-            .map_err(|err| syn::Error::new(span, format!("invalid date year: {err}")))?
-    } else {
-        year_lit.base10_parse()?
-    };
-    let _: Token![-] = input.parse()?;
-    let month_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
-    let month: u32 = month_lit.base10_parse()?;
-    let _: Token![-] = input.parse()?;
-    let day_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
-    let day: u32 = day_lit.base10_parse()?;
-    if !is_valid_gregorian_ymd(year, month, day) {
-        // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.
-        let invalid = if (1..=12).contains(&month) { &day_lit } else { &month_lit };
-        let rendered = format_iso_ymd(year, month, day);
-        return Err(syn::Error::new(
-            invalid.span(),
-            format!("invalid Gregorian date `{rendered}`"),
-        ));
-    }
-    let refined_days = verin_core::ymd_to_ce_days(year, month, day)
-        .and_then(|days| NaiveDateCeDays::const_try_new(days).ok())
-        .ok_or_else(|| {
-            let rendered = format_iso_ymd(year, month, day);
-            syn::Error::new(span, format!("date `{rendered}` is outside chrono::NaiveDate range"))
-        })?;
-    Ok((refined_days, span))
 }
 
 fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<i128> {

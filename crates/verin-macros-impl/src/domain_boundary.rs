@@ -2,11 +2,13 @@
 //! binary floats (`f32`/`f64`), fixed-point decimals (`Decimal`), and hardened
 //! HTTP/HTTPS URLs (`url::Url`).
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
+use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Expr, ExprLit, ExprRange, ExprUnary, Ident, Lit, RangeLimits, Type, UnOp, Visibility,
+    Attribute, Expr, ExprLit, ExprRange, ExprUnary, Ident, Lit, LitInt, RangeLimits, Token, Type,
+    UnOp, Visibility,
 };
 
 use crate::schema_emit::{
@@ -20,6 +22,88 @@ use crate::serde_emit::{
     emit_decimal_serde, emit_delegated_wire_injective, emit_refined_serde, emit_url_serde,
     emit_uuid_serde, emit_wire_injective,
 };
+
+pub(crate) type NaiveDateCeDays = verin_core::Refined<
+    i32,
+    verin_core::Within<
+        { verin_core::NAIVE_DATE_MIN_CE_DAYS as i128 },
+        { verin_core::NAIVE_DATE_MAX_CE_DAYS as i128 },
+    >,
+>;
+
+pub(crate) fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
+    let fork = input.fork();
+    let _ = fork.parse::<Token![-]>().is_ok() || fork.parse::<Token![+]>().is_ok();
+    fork.parse::<LitInt>().is_ok()
+        && fork.parse::<Token![-]>().is_ok()
+        && fork.parse::<LitInt>().is_ok()
+}
+
+const fn is_valid_gregorian_ymd(year: i32, month: u32, day: u32) -> bool {
+    if day < 1 {
+        return false;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day <= max_day
+}
+
+fn format_iso_ymd(year: i32, month: u32, day: u32) -> String {
+    if year < 0 {
+        format!("-{:04}-{month:02}-{day:02}", year.unsigned_abs())
+    } else if year > 9999 {
+        format!("+{year:05}-{month:02}-{day:02}")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+}
+
+pub(crate) fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
+    let negative = input.parse::<Token![-]>().is_ok();
+    if !negative {
+        drop(input.parse::<Token![+]>());
+    }
+    let year_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
+    let span = year_lit.span();
+    let year: i32 = if negative {
+        format!("-{}", year_lit.base10_digits())
+            .parse::<i32>()
+            .map_err(|err| syn::Error::new(span, format!("invalid date year: {err}")))?
+    } else {
+        year_lit.base10_parse()?
+    };
+    let _: Token![-] = input.parse()?;
+    let month_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
+    let month: u32 = month_lit.base10_parse()?;
+    let _: Token![-] = input.parse()?;
+    let day_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
+    let day: u32 = day_lit.base10_parse()?;
+    if !is_valid_gregorian_ymd(year, month, day) {
+        // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.
+        let invalid = if (1..=12).contains(&month) { &day_lit } else { &month_lit };
+        let rendered = format_iso_ymd(year, month, day);
+        return Err(syn::Error::new(
+            invalid.span(),
+            format!("invalid Gregorian date `{rendered}`"),
+        ));
+    }
+    let refined_days = verin_core::ymd_to_ce_days(year, month, day)
+        .and_then(|days| NaiveDateCeDays::const_try_new(days).ok())
+        .ok_or_else(|| {
+            let rendered = format_iso_ymd(year, month, day);
+            syn::Error::new(span, format!("date `{rendered}` is outside chrono::NaiveDate range"))
+        })?;
+    Ok((refined_days, span))
+}
 
 /// Valid RFC 9562 UUID version numbers supported by `#[verin::domain(uuid_v*)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
