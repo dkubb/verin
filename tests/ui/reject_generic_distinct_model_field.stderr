@@ -1,0 +1,500 @@
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
+   |
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Vec<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+note: required by a bound in `Refined`
+  --> crates/verin-core/src/kernel/carrier.rs
+   |
+   | pub struct Refined<T: Value, P> {
+   |                       ^^^^^ required by this bound in `Refined`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:59:19
+   |
+59 | struct WrappedVec(Vec<GenDistinct<Option<Option<u8>>>>);
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Vec<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+note: required by a bound in `verin::DomainType::Raw`
+  --> crates/verin-core/src/kernel/traits.rs
+   |
+   | pub trait DomainType: Sized + Value {
+   |     /// Underlying raw carrier type.
+   |     type Raw: Value;
+   |               ^^^^^ required by this bound in `DomainType::Raw`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:28:8
+   |
+28 |     f: GenDistinct<Option<Option<u8>>>,
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:34:8
+   |
+34 |     f: GenDistinctSingle<Option<Option<u8>>>,
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinctSingle<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:13:1
+   |
+13 | #[verin::domain(len(0..=1), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+14 | #[derive(Debug, Clone, PartialEq, Eq)]
+15 | struct GenDistinctSingle<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `(): NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:40:8
+   |
+40 |     f: GenDistinctUnbounded<Option<()>>,
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `()`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
+   = note: required for `Option<()>` to implement `WireInjective`
+note: required for `GenDistinctUnbounded<Option<()>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:17:1
+   |
+17 | #[verin::domain(distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+18 | #[derive(Debug, Clone, PartialEq, Eq)]
+19 | struct GenDistinctUnbounded<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:46:8
+   |
+46 |     f: GenDistinctCfgOn<Option<Option<u8>>>,
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinctCfgOn<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:21:1
+   |
+21 | #[verin::domain(len(0..=3), distinct, serde_cfg(true), no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+22 | #[derive(Debug, Clone, PartialEq, Eq)]
+23 | struct GenDistinctCfgOn<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:52:10
+   |
+52 |     opt: Option<GenDistinct<Option<Option<u8>>>>,
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Option<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:53:11
+   |
+53 |     list: Vec<GenDistinct<Option<Option<u8>>>>,
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Vec<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `LossyItem` does not guarantee wire-injective `serde` serialization (`verin::WireInjective`)
+  --> tests/ui/reject_generic_distinct_model_field.rs:54:10
+   |
+54 |     map: BTreeMap<u8, GenDistinct<LossyItem>>,
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ distinct collection `serde` requires wire-injective elements so serialized values round-trip without collapsing into duplicates
+   |
+help: the trait `WireInjective` is not implemented for `LossyItem`
+  --> tests/ui/reject_generic_distinct_model_field.rs:4:1
+   |
+ 4 | struct LossyItem {
+   | ^^^^^^^^^^^^^^^^
+   = note: `Option<Option<T>>`, `Option<()>`, `SocketAddrV6`/`SocketAddr`, `Url` without `HttpUrl`, feature-dependent `Decimal`, and custom structs with skipped/lossy fields are intentionally excluded; implement `verin::WireInjective` only when a value that is written and read back is always equal to the original, or pass `no_serde` on the domain to keep `distinct` in memory only
+   = help: the following other types implement trait `WireInjective<Marker>`:
+             &T
+             ()
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+note: required for `GenDistinct<LossyItem>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `BTreeMap<u8, GenDistinct<LossyItem>>` to implement `Value`
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
+   |
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Vec<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+note: required by a bound in `verin::__private::AssertValue::CHECK`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait AssertValue: Value {
+   |                        ^^^^^ required by this bound in `AssertValue::CHECK`
+   |     /// Zero-cost compile-time assertion anchor checking `Self: Value`.
+   |     const CHECK: () = ();
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
+   |
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+58 | #[derive(Debug, Clone, PartialEq, Eq)]
+   |          ----- in this derive macro expansion
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Vec<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+   = note: required for `Refined<Vec<GenDistinct<Option<Option<u8>>>>, LenItems<0, 2>>` to implement `Debug`
+   = note: 1 redundant requirement hidden
+   = note: required for `&Refined<Vec<GenDistinct<Option<Option<u8>>>>, LenItems<0, 2>>` to implement `Debug`
+   = note: required for the cast from `&&Refined<Vec<GenDistinct<Option<Option<u8>>>>, LenItems<0, 2>>` to `&dyn Debug`
+   = note: this error originates in the derive macro `Debug` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
+   |
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+58 | #[derive(Debug, Clone, PartialEq, Eq)]
+   |                 ----- in this derive macro expansion
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Vec<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+note: required by a bound in `Refined`
+  --> crates/verin-core/src/kernel/carrier.rs
+   |
+   | pub struct Refined<T: Value, P> {
+   |                       ^^^^^ required by this bound in `Refined`
+   = note: this error originates in the derive macro `Clone` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0369]: binary operation `==` cannot be applied to type `Refined<Vec<GenDistinct<Option<Option<u8>>>>, LenItems<0, 2>>`
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
+   |
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+58 | #[derive(Debug, Clone, PartialEq, Eq)]
+   |                        --------- in this derive macro expansion
+   |
+note: `Option<u8>` does not implement `NonNullWire`
+  --> $RUST/core/src/option.rs
+   |
+   = note: `Option<u8>` is defined in another crate
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
+   |
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+58 | #[derive(Debug, Clone, PartialEq, Eq)]
+   |                                   -- in this derive macro expansion
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+   = note: 1 redundant requirement hidden
+   = note: required for `Vec<GenDistinct<Option<Option<u8>>>>` to implement `Value`
+note: required by a bound in `Refined`
+  --> crates/verin-core/src/kernel/carrier.rs
+   |
+   | pub struct Refined<T: Value, P> {
+   |                       ^^^^^ required by this bound in `Refined`
+   = note: this error originates in the derive macro `Eq` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
+   |
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+   |
+   = help: the following other types implement trait `NonNullWire<Marker>`:
+             &T
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `Option<Option<u8>>` to implement `WireInjective`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `Value`
+  --> tests/ui/reject_generic_distinct_model_field.rs:9:1
+   |
+ 9 | #[verin::domain(len(0..=3), distinct, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+10 | #[derive(Debug, Clone, PartialEq, Eq)]
+11 | struct GenDistinct<T>(Vec<T>);
+   |        ^^^^^^^^^^^^^^
+note: required by a bound in `Refined::<Vec<T>, P>::try_push`
+  --> crates/verin-core/src/kernel/carrier.rs
+   |
+   | impl<T: Value, P: Predicate<Vec<T>>> Refined<Vec<T>, P> {
+   |         ^^^^^ required by this bound in `Refined::<Vec<T>, P>::try_push`
+...
+   |     pub fn try_push(&mut self, item: T) -> Result<(), P::Error> {
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

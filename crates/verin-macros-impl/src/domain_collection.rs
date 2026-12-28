@@ -1065,6 +1065,58 @@ fn expand_vec_domain(
     } else {
         TokenStream::new()
     };
+    let (value_impl, domain_where) = match (
+        is_generic && matches!(raw_distinct, Some(VecDistinct::Ord)),
+        &emit.serde,
+    ) {
+        (false, _) | (true, crate::EmitControl::Never) => (
+            quote! {
+                impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
+                    #vec_value_impl_body
+                }
+            },
+            struct_where.clone(),
+        ),
+        (true, crate::EmitControl::Default) => {
+            let mut wire_extra = struct_extra.clone();
+            wire_extra.push(quote! { #elem_ty: ::verin::WireInjective });
+            let wire_where = crate::extend_where_clause(base_where, &wire_extra);
+            (
+                quote! {
+                    impl #impl_generics ::verin::Value for #self_ref #ty_generics #wire_where {
+                        #vec_value_impl_body
+                    }
+                },
+                wire_where,
+            )
+        }
+        (true, crate::EmitControl::Cfg(meta)) => {
+            let mut wire_extra = struct_extra.clone();
+            wire_extra.push(quote! { #elem_ty: ::verin::WireInjective });
+            let wire_where = crate::extend_where_clause(base_where, &wire_extra);
+            let mut domain_extra = struct_extra.clone();
+            domain_extra.push(quote! { Self: ::verin::Value });
+            let domain_where = crate::extend_where_clause(base_where, &domain_extra);
+            (
+                quote! {
+                    #[cfg(#meta)]
+                    impl #impl_generics ::verin::Value for #self_ref #ty_generics #wire_where {
+                        #vec_value_impl_body
+                    }
+                    #[cfg(not(#meta))]
+                    impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
+                        #vec_value_impl_body
+                    }
+                },
+                domain_where,
+            )
+        }
+    };
+    let try_from_body = if is_generic {
+        quote! { Self::try_new(#owner) }
+    } else {
+        quote! { <Self as ::verin::DomainType>::try_new(#owner) }
+    };
     let vec_gates = crate::wrap_with_attrs(&allow_dep, quote! { #(#gates)* #vec_field_check });
     let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
     let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
@@ -1075,9 +1127,7 @@ fn expand_vec_domain(
             #self_alias_def
             #error_def
 
-            impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
-                #vec_value_impl_body
-            }
+            #value_impl
 
             impl #impl_generics ::core::convert::AsRef<[#elem_ty]> for #self_ref #ty_generics #struct_where {
                 #[inline]
@@ -1103,7 +1153,7 @@ fn expand_vec_domain(
             const _: () = {
                 #owner_mask
 
-                impl #impl_generics ::verin::DomainType for #self_ref #ty_generics #struct_where {
+                impl #impl_generics ::verin::DomainType for #self_ref #ty_generics #domain_where {
                     type Raw = #inner_ty;
                     type Predicate = #pred_ty;
                     type Error = #err_alias;
@@ -1154,7 +1204,7 @@ fn expand_vec_domain(
 
                     #[inline]
                     fn try_from(#owner: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
-                        <Self as ::verin::DomainType>::try_new(#owner)
+                        #try_from_body
                     }
                 }
             };
@@ -1641,7 +1691,67 @@ mod tests {
             .to_string();
             assert!(gen_vec_ord.contains("Item : Copy"));
             assert!(gen_vec_ord.contains("SeqCarrier > :: Elem : :: core :: cmp :: Ord"));
+            assert!(gen_vec_ord.contains("SeqCarrier > :: Elem : :: verin :: WireInjective"));
+            assert!(gen_vec_ord.contains("Self :: try_new"));
             assert!(!gen_vec_ord.contains(":: verin :: __private :: verus !"));
+
+            let gen_vec_ord_collapsed = expand_collection_domain(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(0, 1), distinct: Some(VecDistinct::Ord) },
+                    no_proptest: true,
+                },
+            )
+            .to_string();
+            assert!(
+                gen_vec_ord_collapsed.contains("SeqCarrier > :: Elem : :: verin :: WireInjective")
+            );
+
+            let gen_vec_ord_no_serde = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 8), distinct: Some(VecDistinct::Ord) },
+                    no_proptest: true,
+                },
+                &no_serde_emit,
+            )
+            .to_string();
+            assert!(
+                !gen_vec_ord_no_serde.contains("SeqCarrier > :: Elem : :: verin :: WireInjective")
+            );
+
+            let (_, cfg_serde_emit) = crate::EmitControls::parse_attr_options(
+                &quote::quote!(serde_cfg(feature = "wire")),
+                "#[m]",
+            )
+            .unwrap();
+            let gen_vec_ord_cfg_serde = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 8), distinct: Some(VecDistinct::Ord) },
+                    no_proptest: true,
+                },
+                &cfg_serde_emit,
+            )
+            .to_string();
+            assert!(gen_vec_ord_cfg_serde.contains("# [cfg (feature = \"wire\")]"));
+            assert!(gen_vec_ord_cfg_serde.contains("# [cfg (not (feature = \"wire\"))]"));
+            assert!(
+                gen_vec_ord_cfg_serde.contains("SeqCarrier > :: Elem : :: verin :: WireInjective")
+            );
+            assert!(gen_vec_ord_cfg_serde.contains("Self : :: verin :: Value"));
 
             let gen_vec_distinct_only_ord = expand_collection_domain(
                 &vis,

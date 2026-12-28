@@ -42,8 +42,12 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if name == "reject_distinct_raw_url.rs" && !cfg!(feature = "url-serde") {
                 return None;
             }
-            if matches!(name, "reject_model_borrowed_str.rs" | "reject_collection_borrowed_str.rs")
-                && !(cfg!(feature = "serde") && cfg!(feature = "proptest"))
+            if matches!(
+                name,
+                "reject_model_borrowed_str.rs"
+                    | "reject_collection_borrowed_str.rs"
+                    | "reject_generic_distinct_model_default.rs"
+            ) && !(cfg!(feature = "serde") && cfg!(feature = "proptest"))
             {
                 return None;
             }
