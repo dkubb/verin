@@ -200,8 +200,10 @@ jobs:
             . -> target/tests/trybuild
       - name: Pin vstd
         uses: $/.github/actions/pin-vstd
-      - name: Run trybuild compile-fail and pass UI suite
+      - name: Run trybuild compile-fail and pass UI suite (all-features)
         run: cargo test --all-features --test compile_fail
+      - name: Run trybuild compile-fail and pass UI suite (no-default-features)
+        run: cargo test --no-default-features --test compile_fail
 
   plain-consumer:
     name: Plain & no_std Consumers (Strict Lints & Zero vstd)
