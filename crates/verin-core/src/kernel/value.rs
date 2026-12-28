@@ -114,7 +114,6 @@ pub trait NoRawBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
 }
 
 impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
 
 /// Compile-time guard rejecting borrowed references and borrowed domain views
 /// in `#[verin::model]` fields and collection domains across all feature sets.
@@ -130,7 +129,6 @@ pub trait OwnedBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
 }
 
 impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
-impl<T: ?Sized> OwnedBoundaryCarrier<T, VALUE_FLAG_RAW_CARRIER> for () {}
 
 macro_rules! impl_value_primitives {
     ($($ty:ty),* $(,)?) => {
@@ -770,11 +768,11 @@ mod tests {
             assert_eq!(<Refined<u8, Within<0, 10>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             let () = <() as NoRawBoundaryCarrier<
                 Cow<'static, str>,
-                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS },
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_RAW_CARRIER },
             >>::CHECK;
             let () = <() as OwnedBoundaryCarrier<
                 Cow<'static, str>,
-                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS },
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_BORROWED },
             >>::CHECK;
 
             assert_eq!(<&'static str as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
@@ -824,6 +822,27 @@ mod tests {
             assert_eq!(<uuid::Uuid as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_RAW_CARRIER);
             #[cfg(feature = "url")]
             assert_eq!(<url::Url as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_RAW_CARRIER);
+        }
+
+        #[test]
+        fn clears_only_raw_carrier_flag_on_refined_preserving_arbitrary_bits() {
+            const SENTINEL: u8 = 1 << 7;
+
+            struct Synthetic(u8);
+            impl Value for Synthetic {
+                const __VERIN_BOUNDARY_FLAGS: u8 =
+                    VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | SENTINEL;
+            }
+
+            assert_eq!(Synthetic(1).0, 1);
+            assert_eq!(
+                <Option<Synthetic> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | SENTINEL
+            );
+            assert_eq!(
+                <Refined<Synthetic, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED | SENTINEL
+            );
         }
     }
 }

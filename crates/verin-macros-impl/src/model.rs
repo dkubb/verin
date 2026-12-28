@@ -2557,8 +2557,8 @@ mod tests {
                 .unwrap()
                 .to_string();
                 for ty in [quote!(A), quote!(B), quote!(C)] {
-                    let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
-                    let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                    let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_RAW_CARRIER }>>::CHECK;);
+                    let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
                     assert!(out.contains(&raw.to_string()));
                     assert!(out.contains(&owned.to_string()));
                 }
@@ -4265,8 +4265,8 @@ mod proptests {
                         .unwrap()
                         .to_string();
                         for ty in &types {
-                            let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
-                            let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                            let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_RAW_CARRIER }>>::CHECK;);
+                            let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
                             prop_assert!(out.contains(&raw.to_string()));
                             prop_assert!(out.contains(&owned.to_string()));
                         }

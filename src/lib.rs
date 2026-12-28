@@ -315,7 +315,8 @@ pub mod __private {
     pub use verin_core::kernel::{
         AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor, Gate, Implies, ModelCheck,
         ModelSeal, NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal,
-        VALUE_FLAG_BORROWED, field_needs_drop, force_gate, validate_candidate,
+        VALUE_FLAG_BORROWED, VALUE_FLAG_RAW_CARRIER, field_needs_drop, force_gate,
+        validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,

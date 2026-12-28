@@ -4,15 +4,13 @@ error[E0277]: `&'static str` contains a borrowed reference (`&T` or borrowed dom
 1 | #[verin::model]
   | ^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
   |
-  = help: the trait `verin::__private::OwnedBoundaryCarrier<&'static str, 2>` is not implemented for `()`
   = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`
-help: `()` implements trait `verin::__private::OwnedBoundaryCarrier<T, FLAGS>`
+help: the trait `OwnedBoundaryCarrier<&'static str, 2>` is not implemented for `()`
+      but trait `OwnedBoundaryCarrier<&'static str, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
   |
   | impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::OwnedBoundaryCarrier<T, 0>`
-  | impl<T: ?Sized> OwnedBoundaryCarrier<T, VALUE_FLAG_RAW_CARRIER> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::OwnedBoundaryCarrier<T, 1>`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<&'static str>`, but its trait bounds were not satisfied

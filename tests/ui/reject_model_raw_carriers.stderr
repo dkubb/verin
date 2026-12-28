@@ -4,15 +4,13 @@ error[E0277]: `NaiveDate` contains a raw foreign boundary carrier (`chrono::Naiv
 1 | #[verin::model]
   | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
   |
-  = help: the trait `verin::__private::NoRawBoundaryCarrier<NaiveDate, 1>` is not implemented for `()`
   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
-help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+help: the trait `NoRawBoundaryCarrier<NaiveDate, 1>` is not implemented for `()`
+      but trait `NoRawBoundaryCarrier<NaiveDate, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
   |
   | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
-  | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `NaiveDate: verin::__private::schemars::JsonSchema` is not satisfied
@@ -99,15 +97,13 @@ error[E0277]: `Decimal` contains a raw foreign boundary carrier (`chrono::NaiveD
 7 | #[verin::model]
   | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
   |
-  = help: the trait `verin::__private::NoRawBoundaryCarrier<Decimal, 1>` is not implemented for `()`
   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
-help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+help: the trait `NoRawBoundaryCarrier<Decimal, 1>` is not implemented for `()`
+      but trait `NoRawBoundaryCarrier<Decimal, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
   |
   | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
-  | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `Decimal: verin::__private::schemars::JsonSchema` is not satisfied
@@ -194,15 +190,13 @@ error[E0277]: `Uuid` contains a raw foreign boundary carrier (`chrono::NaiveDate
 13 | #[verin::model]
    | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
    |
-   = help: the trait `verin::__private::NoRawBoundaryCarrier<Uuid, 1>` is not implemented for `()`
    = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
-help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+help: the trait `NoRawBoundaryCarrier<Uuid, 1>` is not implemented for `()`
+      but trait `NoRawBoundaryCarrier<Uuid, 0>` is implemented for it
   --> crates/verin-core/src/kernel/value.rs
    |
    | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
-   | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `Uuid: verin::__private::schemars::JsonSchema` is not satisfied
@@ -289,15 +283,13 @@ error[E0277]: `Url` contains a raw foreign boundary carrier (`chrono::NaiveDate`
 19 | #[verin::model]
    | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
    |
-   = help: the trait `verin::__private::NoRawBoundaryCarrier<Url, 1>` is not implemented for `()`
    = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
-help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+help: the trait `NoRawBoundaryCarrier<Url, 1>` is not implemented for `()`
+      but trait `NoRawBoundaryCarrier<Url, 0>` is implemented for it
   --> crates/verin-core/src/kernel/value.rs
    |
    | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
-   | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `Url: verin::__private::schemars::JsonSchema` is not satisfied

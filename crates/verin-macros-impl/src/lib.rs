@@ -178,13 +178,13 @@ impl EmitControls {
         let check_raw = quote::quote! {
             let () = <() as ::verin::__private::NoRawBoundaryCarrier<
                 #ty,
-                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_RAW_CARRIER }
             >>::CHECK;
         };
         let check_owned = quote::quote! {
             let () = <() as ::verin::__private::OwnedBoundaryCarrier<
                 #ty,
-                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }
             >>::CHECK;
         };
         let check_both = quote::quote! {
