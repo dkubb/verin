@@ -2084,7 +2084,7 @@ impl<'de, T, P> Deserialize<'de> for Refined<T, P>
 where
     T: Value,
     P: DeserializeRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     #[inline]
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2113,7 +2113,7 @@ impl<'de, T, P> DeserializeLabeled<'de> for Refined<T, P>
 where
     T: Value,
     P: DeserializeRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
@@ -2121,7 +2121,7 @@ where
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
         let raw = P::deserialize_raw_field_label(deserializer, label)?;
-        Self::try_new(raw).map_err(|err| label.format_err(format_args!("{err:?}")))
+        Self::try_new(raw).map_err(|err| label.format_err(err))
     }
 }
 
@@ -3012,7 +3012,7 @@ impl<'de, T, P> DeserializeSeed<'de> for RefinedFieldSeed<T, P>
 where
     T: Value,
     P: DeserializeRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = T;
 
@@ -3092,7 +3092,7 @@ impl<'de, T, P> DeserializeSeed<'de> for LabeledRefinedFieldSeed<'_, T, P>
 where
     T: Value,
     P: FieldRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = T;
 
@@ -3126,7 +3126,7 @@ where
     S: Copy + DeserializeSeed<'de>,
     Vec<S::Value>: Value,
     P: DeserializeRule<'de, Vec<S::Value>>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = Vec<S::Value>;
 
@@ -3168,7 +3168,7 @@ where
     V: Copy + DeserializeSeed<'de>,
     BTreeMap<K::Value, V::Value>: Value,
     P: DeserializeRule<'de, BTreeMap<K::Value, V::Value>>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = BTreeMap<K::Value, V::Value>;
 
@@ -3189,10 +3189,10 @@ fn check_field<T, P, E>(raw: T, label: FieldLabel<'_>) -> Result<Refined<T, P>, 
 where
     T: Value,
     P: Predicate<T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
     E: de::Error,
 {
-    Refined::<T, P>::try_new(raw).map_err(|err| label.format_err(format_args!("{err:?}")))
+    Refined::<T, P>::try_new(raw).map_err(|err| label.format_err(err))
 }
 
 #[cfg(test)]
@@ -6473,7 +6473,7 @@ mod tests {
             type Port = Refined<u8, AtLeast<1>>;
 
             const LABEL: FieldLabel<'static> = FieldLabel::Single("ports");
-            const BELOW: Option<&str> = Some("field `ports`: BelowMin { value: 0 }");
+            const BELOW: Option<&str> = Some("field `ports`: value 0 is below the allowed minimum");
 
             #[test]
             fn selects_reader_for_borrowed_field_type() {
@@ -6521,11 +6521,11 @@ mod tests {
                 assert_eq!(error(json!([1, 2])), None);
                 assert_eq!(
                     error(json!([1, 0])).as_deref(),
-                    Some("field `ports`: BelowMin { value: 0 }")
+                    Some("field `ports`: value 0 is below the allowed minimum")
                 );
                 assert_eq!(
                     error(json!([1])).as_deref(),
-                    Some("field `ports`: LenError { actual: 1 }")
+                    Some("field `ports`: collection length 1 is out of allowed range")
                 );
                 let over_cap = error(json!([1, 2, 3, 4]));
                 assert!(over_cap.is_some());
@@ -6555,11 +6555,14 @@ mod tests {
 
                 assert_eq!(error(json!({"1": 1, "2": 2})), None);
                 for bad in [json!({"0": 1, "2": 2}), json!({"1": 0, "2": 2})] {
-                    assert_eq!(error(bad).as_deref(), Some("field `ports`: BelowMin { value: 0 }"));
+                    assert_eq!(
+                        error(bad).as_deref(),
+                        Some("field `ports`: value 0 is below the allowed minimum")
+                    );
                 }
                 assert_eq!(
                     error(json!({"1": 1})).as_deref(),
-                    Some("field `ports`: LenError { actual: 1 }")
+                    Some("field `ports`: collection length 1 is out of allowed range")
                 );
                 let over_cap = error(json!({"1": 1, "2": 2, "3": 3, "4": 4}));
                 assert!(over_cap.is_some());
@@ -6760,7 +6763,7 @@ mod tests {
             type Wrapped = Option<Box<Vec<CustomValMap>>>;
             type DeepPlainToPort = BTreeMap<Port, BTreeMap<PlainWrap, CustomValMap>>;
             let label = FieldLabel::Single("routes");
-            let expected = "field `routes`: BelowMin { value: 0 }";
+            let expected = "field `routes`: value 0 is below the allowed minimum";
 
             // Single-level mixed maps: custom key + labeled value, and labeled key + custom value.
             let pair = || MapDeserializer::<_, TestErr>::new([(0u8, 0u8)].into_iter());
@@ -6834,7 +6837,10 @@ mod tests {
                 .deserialize(serde_json::json!({"a": [{"2": {"0": 3}}]}))
                 .unwrap_err();
 
-            assert_eq!(alloc::format!("{err}"), "field `groups`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{err}"),
+                "field `groups`: value 0 is below the allowed minimum"
+            );
         }
 
         #[test]
@@ -6855,12 +6861,18 @@ mod tests {
             let err = SpecDispatch::<Groups>::new()[()](FieldLabel::Single("groups"))
                 .deserialize(serde_json::json!({"a": {"1": [{"0": 3}]}}))
                 .unwrap_err();
-            assert_eq!(alloc::format!("{err}"), "field `groups`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{err}"),
+                "field `groups`: value 0 is below the allowed minimum"
+            );
 
             let deep_err = SpecDispatch::<DeepAlternating>::new()[()](FieldLabel::Single("deep"))
                 .deserialize(serde_json::json!({"1": {"2": {"3": {"0": 4}}}}))
                 .unwrap_err();
-            assert_eq!(alloc::format!("{deep_err}"), "field `deep`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{deep_err}"),
+                "field `deep`: value 0 is below the allowed minimum"
+            );
 
             let syntax_err = SpecDispatch::<Groups>::new()[()](FieldLabel::Single("groups"))
                 .deserialize(serde_json::json!({"a": {"1": [{"2": "not-a-u8"}]}}))
@@ -6877,21 +6889,30 @@ mod tests {
                     Some("ports"),
                 )
                 .unwrap_err();
-            assert_eq!(alloc::format!("{distinct_err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{distinct_err}"),
+                "field `ports`: value 0 is below the allowed minimum"
+            );
             let by_err =
                 <crate::DistinctBy<KeyPass> as DeserializeRule<'_, Vec<Port>>>::deserialize_raw_labeled(
                     serde_json::json!([0]),
                     Some("ports"),
                 )
                 .unwrap_err();
-            assert_eq!(alloc::format!("{by_err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{by_err}"),
+                "field `ports`: value 0 is below the allowed minimum"
+            );
             let by_field_err =
                 <crate::DistinctBy<KeyPass> as DeserializeRule<'_, Vec<Port>>>::deserialize_raw_field_label(
                     serde_json::json!([0]),
                     FieldLabel::Single("ports"),
                 )
                 .unwrap_err();
-            assert_eq!(alloc::format!("{by_field_err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{by_field_err}"),
+                "field `ports`: value 0 is below the allowed minimum"
+            );
             assert!(<KeyPass as crate::DistinctChecker<Port>>::check_distinct(&[]).is_ok());
         }
 
@@ -6907,7 +6928,10 @@ mod tests {
                     alloc::format!("{}", err.unwrap_err())
                 });
 
-            assert_eq!(errors, ["field `routes`: BelowMin { value: 0 }"; 2].map(String::from));
+            assert_eq!(
+                errors,
+                ["field `routes`: value 0 is below the allowed minimum"; 2].map(String::from)
+            );
         }
 
         #[test]
@@ -6919,7 +6943,10 @@ mod tests {
                 .deserialize(serde_json::json!([1, 1, 1, 1, 0]))
                 .unwrap_err();
 
-            assert_eq!(alloc::format!("{err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{err}"),
+                "field `ports`: value 0 is below the allowed minimum"
+            );
         }
 
         #[test]
@@ -6977,7 +7004,10 @@ mod tests {
 
             assert_eq!(
                 errors.map(|err| alloc::format!("{err}")),
-                ["field `pick`: BelowMin { value: 0 }", "field `pick`: BelowMin { value: 0 }"]
+                [
+                    "field `pick`: value 0 is below the allowed minimum",
+                    "field `pick`: value 0 is below the allowed minimum"
+                ]
             );
         }
 
@@ -6997,7 +7027,10 @@ mod tests {
 
             assert_eq!(
                 errors.map(|err| alloc::format!("{err}")),
-                ["field `pairs`: BelowMin { value: 0 }", "field `pairs`: BelowMin { value: 0 }"]
+                [
+                    "field `pairs`: value 0 is below the allowed minimum",
+                    "field `pairs`: value 0 is below the allowed minimum"
+                ]
             );
         }
 
@@ -10609,8 +10642,9 @@ mod proptests {
 
                 TestRunner::new(config)
                     .run(&(0_u8..=2), |raw| {
-                        let error = (raw == 0)
-                            .then(|| String::from("field `ports`: BelowMin { value: 0 }"));
+                        let error = (raw == 0).then(|| {
+                            String::from("field `ports`: value 0 is below the allowed minimum")
+                        });
                         let whole = SpecDispatch::of_field(own::<Port>());
                         let item = SpecDispatch::of_field(own::<Vec<Port>>()).elem();
                         let key = SpecDispatch::of_field(own::<BTreeMap<Port, u8>>()).key();

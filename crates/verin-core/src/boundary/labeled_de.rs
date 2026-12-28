@@ -2614,7 +2614,7 @@ mod tests {
                     .unwrap();
             assert_eq!(
                 format!("{nested_custom}"),
-                "field `x`: field `inner`: BelowMin { value: 0 }"
+                "field `x`: field `inner`: value 0 is below the allowed minimum"
             );
             let nested_native =
                 deserialize_with_label::<NestedProbe, _>(serde_json::json!(300), label)
@@ -2631,14 +2631,17 @@ mod tests {
             let root_err =
                 deserialize_with_label::<Port, _>(serde_json::json!(0), FieldLabel::None)
                     .unwrap_err();
-            assert_eq!(format!("{root_err}"), "BelowMin { value: 0 }");
+            assert_eq!(format!("{root_err}"), "value 0 is below the allowed minimum");
 
             let deep_err = deserialize_with_label::<Deep, _>(
                 serde_json::json!({"a": {"1": [{"0": 2}]}}),
                 FieldLabel::Single("groups"),
             )
             .unwrap_err();
-            assert_eq!(format!("{deep_err}"), "field `groups`: BelowMin { value: 0 }");
+            assert_eq!(
+                format!("{deep_err}"),
+                "field `groups`: value 0 is below the allowed minimum"
+            );
 
             let ok = deserialize_with_label::<Deep, _>(
                 serde_json::json!({"a": {"1": [{"2": 3}]}}),

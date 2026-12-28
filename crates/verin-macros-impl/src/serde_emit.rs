@@ -261,10 +261,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                             Self,
                         ),
                         |#err_var| {
-                            ::verin::__private::FieldLabel::format_err(
-                                #label_var,
-                                ::core::format_args!("{:?}", #err_var),
-                            )
+                            ::verin::__private::FieldLabel::format_err(#label_var, #err_var)
                         },
                     )
                 }
@@ -312,10 +309,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                             Self,
                         ),
                         |#err_var| {
-                            ::verin::__private::FieldLabel::format_err(
-                                #label_var,
-                                ::core::format_args!("{:?}", #err_var),
-                            )
+                            ::verin::__private::FieldLabel::format_err(#label_var, #err_var)
                         },
                     )
                 }

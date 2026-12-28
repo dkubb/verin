@@ -2348,7 +2348,10 @@ fn aliased_map_values_keep_the_enclosing_model_path() {
     let ok: RouteConfig = serde_json::from_value(make_json(3)).unwrap();
     assert_eq!(serde_json::to_value(ok).unwrap(), make_json(3));
     let err = serde_json::from_value::<RouteConfig>(make_json(0)).unwrap_err();
-    assert_eq!(err.to_string(), "field `groups`: field `port`: BelowMin { value: 0 }");
+    assert_eq!(
+        err.to_string(),
+        "field `groups`: field `port`: value 0 is below the allowed minimum"
+    );
 }
 
 #[cfg(feature = "serde")]
@@ -2445,18 +2448,32 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
 
     // Nominal Pair: JSON and compact sequence (MessagePack-style) identify BOTH `from` and `to`.
     let e_from = serde_json::from_str::<Pair>(r#"{"from":0,"to":1}"#).unwrap_err().to_string();
-    assert!(e_from.contains("field `from`: ") && e_from.contains("BelowMin"), "{e_from}");
+    assert!(
+        e_from.contains("field `from`: ")
+            && e_from.contains("value 0 is below the allowed minimum"),
+        "{e_from}"
+    );
     assert!(!e_from.contains("field `to`: "), "{e_from}");
 
     let e_to = serde_json::from_str::<Pair>(r#"{"from":1,"to":0}"#).unwrap_err().to_string();
-    assert!(e_to.contains("field `to`: ") && e_to.contains("BelowMin"), "{e_to}");
+    assert!(
+        e_to.contains("field `to`: ") && e_to.contains("value 0 is below the allowed minimum"),
+        "{e_to}"
+    );
     assert!(!e_to.contains("field `from`: "), "{e_to}");
 
     let seq_from = from_compact::<Pair>("[0, 1]").unwrap_err().to_string();
-    assert!(seq_from.contains("field `from`: ") && seq_from.contains("BelowMin"), "{seq_from}");
+    assert!(
+        seq_from.contains("field `from`: ")
+            && seq_from.contains("value 0 is below the allowed minimum"),
+        "{seq_from}"
+    );
     assert!(!seq_from.contains("field `to`: "), "{seq_from}");
     let seq_to = from_compact::<Pair>("[1, 0]").unwrap_err().to_string();
-    assert!(seq_to.contains("field `to`: ") && seq_to.contains("BelowMin"), "{seq_to}");
+    assert!(
+        seq_to.contains("field `to`: ") && seq_to.contains("value 0 is below the allowed minimum"),
+        "{seq_to}"
+    );
     assert!(!seq_to.contains("field `from`: "), "{seq_to}");
     assert_eq!(
         from_compact::<Pair>("[1, 2]").unwrap(),
@@ -2466,7 +2483,11 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
     // CheckedPair: field failure carries field label; cross-field failure carries check message.
     let chk_from =
         serde_json::from_str::<CheckedPair>(r#"{"from":0,"to":1}"#).unwrap_err().to_string();
-    assert!(chk_from.contains("field `from`: ") && chk_from.contains("BelowMin"), "{chk_from}");
+    assert!(
+        chk_from.contains("field `from`: ")
+            && chk_from.contains("value 0 is below the allowed minimum"),
+        "{chk_from}"
+    );
     let chk_cross =
         serde_json::from_str::<CheckedPair>(r#"{"from":3,"to":1}"#).unwrap_err().to_string();
     assert!(chk_cross.contains("from must precede to"), "{chk_cross}");
@@ -2485,12 +2506,12 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
     for (needle_label, needle_cause, json) in [
         (
             "field `left`: field `to`: ",
-            "BelowMin",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(r#""left":{"from":1,"to":2}"#, r#""left":{"from":1,"to":0}"#),
         ),
         (
             "field `right`: field `to`: ",
-            "BelowMin",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(r#""right":{"from":3,"to":4}"#, r#""right":{"from":3,"to":0}"#),
         ),
         (
@@ -2500,14 +2521,22 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         ),
         (
             "field `route`: field `from`: ",
-            "BelowMin",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(r#""route":{"from":2,"to":3}"#, r#""route":{"from":0,"to":3}"#),
         ),
-        ("field `boxed`: ", "BelowMin", valid_outer.replace(r#""boxed":7"#, r#""boxed":0"#)),
-        ("field `list`: ", "BelowMin", valid_outer.replace(r#""list":[1,2]"#, r#""list":[1,0]"#)),
+        (
+            "field `boxed`: ",
+            "value 0 is below the allowed minimum",
+            valid_outer.replace(r#""boxed":7"#, r#""boxed":0"#),
+        ),
+        (
+            "field `list`: ",
+            "value 0 is below the allowed minimum",
+            valid_outer.replace(r#""list":[1,2]"#, r#""list":[1,0]"#),
+        ),
         (
             "field `by_key`: field `from`: ",
-            "BelowMin",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(
                 r#""by_key":{"k":{"from":1,"to":2}}"#,
                 r#""by_key":{"k":{"from":0,"to":2}}"#,
@@ -2736,7 +2765,10 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             let mut bad_val = base_json.clone();
             bad_val[field]["aa"] = 0.into();
             let err = serde_json::from_value::<ContainerHost>(bad_val).unwrap_err();
-            assert_eq!(err.to_string(), format!("field `{field}`: BelowMin {{ value: 0 }}"));
+            assert_eq!(
+                err.to_string(),
+                format!("field `{field}`: value 0 is below the allowed minimum")
+            );
         }
         check_labeled_err(
             base_json.clone(),
@@ -2793,7 +2825,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             let err = serde_json::from_value::<ContainerHost>(bad_prio).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                format!("field `{parent}`: field `priority`: BelowMin {{ value: 0 }}")
+                format!("field `{parent}`: field `priority`: value 0 is below the allowed minimum")
             );
         }
 
@@ -2837,7 +2869,9 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
                     let err = CompactPair::deserialize(make_compact(bad_rows)).unwrap_err();
                     assert_eq!(
                         err.to_string(),
-                        format!("field `{parent}`: field `{field}`: BelowMin {{ value: 0 }}")
+                        format!(
+                            "field `{parent}`: field `{field}`: value 0 is below the allowed minimum"
+                        )
                     );
                 }
             }
@@ -3177,9 +3211,9 @@ mod deserialize {
 
     fn cause(bad: u8) -> String {
         if bad == 0 {
-            "BelowMin { value: 0 }".to_owned()
+            "value 0 is below the allowed minimum".to_owned()
         } else {
-            format!("AboveMax {{ value: {bad} }}")
+            format!("value {bad} exceeds the allowed maximum")
         }
     }
 
@@ -3224,8 +3258,8 @@ mod deserialize {
         assert_eq!(
             errors,
             [
-                "field `cells`: field `socket`: BelowMin { value: 0 }",
-                "field `pick`: field `socket`: BelowMin { value: 0 }",
+                "field `cells`: field `socket`: value 0 is below the allowed minimum",
+                "field `pick`: field `socket`: value 0 is below the allowed minimum",
             ]
         );
     }
@@ -3640,7 +3674,7 @@ mod deserialize {
                 #[test]
                 fn short_checked_collection_names_its_field() {
                     let row = json!({"socket": 1});
-                    let reason = "LenError { actual: 0 }";
+                    let reason = "collection length 0 is out of allowed range";
                     check::<CheckedMap>(&json!({"ok": row}), &json!({}), reason);
                     check::<CheckedVec>(&json!([row]), &json!([]), reason);
                 }
@@ -5197,14 +5231,20 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
         r#"{"simple":{"a":{"0":1}},"deep":{},"by_plain":{}}"#,
     )
     .unwrap_err();
-    assert_eq!(err.to_string(), "field `simple`: BelowMin { value: 0 } at line 1 column 19");
+    assert_eq!(
+        err.to_string(),
+        "field `simple`: value 0 is below the allowed minimum at line 1 column 19"
+    );
 
     // 2. Reported failing shape: plain map -> refined map -> Option -> Box -> Vec -> refined map -> third-party struct.
     let deep_key_err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{},"deep":{"a":{"1":[{"0":{"port":2}}]}},"by_plain":{}}"#,
     )
     .unwrap_err();
-    assert_eq!(deep_key_err.to_string(), "field `deep`: BelowMin { value: 0 } at line 1 column 35");
+    assert_eq!(
+        deep_key_err.to_string(),
+        "field `deep`: value 0 is below the allowed minimum at line 1 column 35"
+    );
 
     let deep_struct_err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{},"deep":{"a":{"1":[{"2":{"port":0}}]}},"by_plain":{}}"#,
@@ -5212,7 +5252,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     .unwrap_err();
     assert_eq!(
         deep_struct_err.to_string(),
-        "field `deep`: BelowMin { value: 0 } at line 1 column 50"
+        "field `deep`: value 0 is below the allowed minimum at line 1 column 50"
     );
 
     // 3. Nested `#[verin::model]` inside a plain-keyed map composes outer and inner field labels.
@@ -5222,7 +5262,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     .unwrap_err();
     assert_eq!(
         nested_model_val_err.to_string(),
-        "field `by_plain`: field `port`: BelowMin { value: 0 } at line 1 column 49"
+        "field `by_plain`: field `port`: value 0 is below the allowed minimum at line 1 column 49"
     );
 
     let nested_model_missing_err =
@@ -5399,7 +5439,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     .unwrap_err();
     assert_eq!(
         nested_domain_err.to_string(),
-        "field `wrapper`: field `port`: BelowMin { value: 0 } at line 1 column 46"
+        "field `wrapper`: field `port`: value 0 is below the allowed minimum at line 1 column 46"
     );
 }
 
@@ -5692,7 +5732,7 @@ fn recursive_model_deserialization_handles_deep_nesting() {
     assert_eq!(
         leaf_domain_err.to_string(),
         format!(
-            "{expected_prefix}field `port`: BelowMin {{ value: 0 }} at line 1 column {expected_domain_col}"
+            "{expected_prefix}field `port`: value 0 is below the allowed minimum at line 1 column {expected_domain_col}"
         )
     );
 
@@ -6076,4 +6116,55 @@ fn generic_distinct_domains_honor_wire_injective_and_opt_outs_across_features() 
 
     let cfg_on = CfgOnModel::new(GenDistinctCfgOn::try_new(vec![1, 2]).unwrap());
     assert_eq!(cfg_on.items().as_inner(), &[1, 2]);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn serde_rule_errors_format_with_display_across_domains() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(3..=200, no_proptest, no_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Num(u8);
+
+    #[verin::domain(len(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConcreteSeq(Vec<Num>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConcreteMap(BTreeMap<String, Num>);
+
+    #[verin::domain(len(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericSeq<T>(Vec<T>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericMap<K: Ord, V>(BTreeMap<K, V>);
+
+    assert_eq!(
+        serde_json::from_str::<Num>("1").unwrap_err().to_string(),
+        "value 1 is below the allowed minimum"
+    );
+    assert_eq!(
+        serde_json::from_str::<Num>("201").unwrap_err().to_string(),
+        "value 201 exceeds the allowed maximum"
+    );
+    assert_eq!(
+        serde_json::from_str::<ConcreteSeq>("[]").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
+    assert_eq!(
+        serde_json::from_str::<ConcreteMap>("{}").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
+    assert_eq!(
+        serde_json::from_str::<GenericSeq<u8>>("[]").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
+    assert_eq!(
+        serde_json::from_str::<GenericMap<String, u8>>("{}").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
 }

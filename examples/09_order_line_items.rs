@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(serde_json::from_str::<Vec<LineItem>>(escaped)?[1], more_hats);
         assert!(matches!(
             serde_json::from_str::<OrderLines>(escaped),
-            Err(err) if err.to_string().contains("DuplicateError { index: 1 }")
+            Err(err) if err.to_string().contains("duplicate entry at index 1")
         ));
 
         let canonical = r#"[{"sku":"HAT-01","quantity":1}]"#;
