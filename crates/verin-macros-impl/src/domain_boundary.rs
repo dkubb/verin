@@ -429,6 +429,7 @@ fn emit_domain_standard_impls(
     let BoundaryHeader { name, inner_ty, err_name, .. } = header;
     let value_flags = emit.value_flags_body(false, None);
     let manual_serde = crate::wrap_with_attrs(allow_dep, emit.apply_manual_serde_check(name));
+    let manual_schemars = crate::wrap_with_attrs(allow_dep, emit.apply_manual_schemars_check(name));
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -527,6 +528,7 @@ fn emit_domain_standard_impls(
         };
 
         #manual_serde
+        #manual_schemars
     }
 }
 

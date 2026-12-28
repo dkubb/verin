@@ -293,6 +293,12 @@ pub fn expand_collection_domain_with_emit(
                 &min_rt,
                 &max_rt,
             ));
+            let manual_schemars = if is_generic {
+                TokenStream::new()
+            } else {
+                emit.apply_manual_schemars_check(name)
+            };
+            let schema_impls = quote! { #schema_impls #manual_schemars };
             let arb_impl = match emit.proptest {
                 crate::ProptestControl::Default => emit_map_arbitrary(
                     name,
@@ -905,6 +911,9 @@ fn expand_vec_domain(
         schema_max.as_ref(),
         schema_unique,
     ));
+    let manual_schemars =
+        if is_generic { TokenStream::new() } else { emit.apply_manual_schemars_check(name) };
+    let schema_impls = quote! { #schema_impls #manual_schemars };
     let arb_impl = match emit.proptest {
         crate::ProptestControl::Default => {
             let (arb_min, arb_max, distinct_mode) = match spec {
@@ -1873,6 +1882,59 @@ mod tests {
             )
             .to_string();
             assert!(!generic_manual_serde_map.contains("__verin_if_serde"));
+
+            let manual_schema_emit =
+                crate::EmitControls::parse_attr_options(&quote::quote!(manual_schemars), "#[m]")
+                    .unwrap();
+            let concrete_manual_schema_vec = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
+                },
+                &manual_schema_emit,
+            )
+            .to_string();
+            assert!(concrete_manual_schema_vec.contains("__verin_if_schemars"));
+            assert!(concrete_manual_schema_vec.contains("JsonSchema"));
+            let generic_manual_schema_vec = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
+                },
+                &manual_schema_emit,
+            )
+            .to_string();
+            assert!(!generic_manual_schema_vec.contains("__verin_if_schemars"));
+            let concrete_manual_schema_map = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &manual_schema_emit,
+            )
+            .to_string();
+            assert!(concrete_manual_schema_map.contains("__verin_if_schemars"));
+            let generic_manual_schema_map = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_kv,
+                &attrs,
+                &gen_kv_map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &manual_schema_emit,
+            )
+            .to_string();
+            assert!(!generic_manual_schema_map.contains("__verin_if_schemars"));
 
             let gen_int_map_out = expand_collection_domain(
                 &vis,

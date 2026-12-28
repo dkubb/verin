@@ -346,6 +346,8 @@ pub fn expand_duration_domain_with_emit(
     let manual_serde = emit.apply_manual_serde_check(name);
     let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = emit.apply_schemars(emit_duration_json_schema(name));
+    let manual_schemars = emit.apply_manual_schemars_check(name);
+    let schema_impls = quote! { #schema_impls #manual_schemars };
     let (arb_min, arb_max) = match constraint {
         DurationConstraint::InRange(range) => (range.min().as_nanos(), range.max().as_nanos()),
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),

@@ -7738,3 +7738,48 @@ fn manual_proptest_domains_models_and_collections_sample_inside_default_models()
         assert_eq!(b.map().as_inner().len(), 1);
     });
 }
+
+#[test]
+fn manual_schemars_domains_and_closed_sets_emit_schemas_inside_default_models() {
+    #[verin::domain(1..=9, manual_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CustomDigit(u8);
+
+    impl schemars::JsonSchema for CustomDigit {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("CustomDigit")
+        }
+
+        fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({ "type": "integer", "minimum": 1, "maximum": 9 })
+        }
+    }
+
+    #[verin::closed_set(manual_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum CustomMode {
+        Fast,
+    }
+
+    impl schemars::JsonSchema for CustomMode {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("CustomMode")
+        }
+
+        fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({ "type": "string", "enum": ["Fast"] })
+        }
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Config {
+        digit: CustomDigit,
+        mode: CustomMode,
+    }
+
+    let schema = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&json!({ "digit": 5, "mode": "Fast" })));
+    assert!(!validator.is_valid(&json!({ "digit": 0, "mode": "Fast" })));
+}

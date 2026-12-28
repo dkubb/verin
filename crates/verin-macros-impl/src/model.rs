@@ -1499,6 +1499,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let _ = (&schema_fields, &gen_param);
         wrap_impls(emit.apply_schemars(emit_model_json_schema(name, &gen_param, &schema_fields)))
     };
+    let manual_schemars = wrap_impls(emit.apply_manual_schemars_check(name));
+    let schema_impls = quote! { #schema_impls #manual_schemars };
     let arb_impls = match emit.proptest {
         crate::ProptestControl::Default => {
             let first_arb =

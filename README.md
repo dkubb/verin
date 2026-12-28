@@ -158,9 +158,9 @@ Reach for the smallest tool that expresses your invariant:
     their elements and own any element bounds their handwritten impls need,
     while raw foreign carriers and borrowed elements still require a concrete
     collection or enclosing opt-out).
-    Per-type `no_serde`, `manual_serde`, `no_schemars`, `serde_cfg(...)`, and
-    `schemars_cfg(...)` controls isolate workspace feature unification across
-    `domain`, `closed_set`, and `model`.
+    Per-type `no_serde`, `manual_serde`, `no_schemars`, `manual_schemars`,
+    `serde_cfg(...)`, and `schemars_cfg(...)` controls isolate workspace
+    feature unification across `domain`, `closed_set`, and `model`.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),

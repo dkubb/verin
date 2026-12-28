@@ -245,9 +245,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `verin/serde` or `verin/schemars` across crates that do not depend on
     `serde` or `schemars`, annotate `#[verin::domain(...)]`,
     `#[verin::closed_set(...)]`, or `#[verin::model(...)]` with `no_serde`,
-    `manual_serde`, `no_schemars`, `serde_cfg(feature = "...")`, or
-    `schemars_cfg(feature = "...")` to opt out, supply handwritten `serde`
-    impls, or gate generated impls on a crate-local feature. Types omitting
+    `manual_serde`, `no_schemars`, `manual_schemars`,
+    `serde_cfg(feature = "...")`, or `schemars_cfg(feature = "...")` to opt
+    out, supply handwritten `serde`/`schemars` impls, or gate generated impls
+    on a crate-local feature. Types omitting
     generated `serde` (`no_serde`, inactive `serde_cfg(...)`, or `distinct_by`
     without `wire_key_preserving`) require `no_serde`, `manual_serde`, or
     matching `serde_cfg(...)` on any enclosing model or collection; use

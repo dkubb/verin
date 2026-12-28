@@ -383,6 +383,31 @@ impl EmitControls {
         self.schemars.apply(&quote::quote!(::verin::__verin_if_schemars!), tokens)
     }
 
+    /// Emit a feature-gated compile-time `JsonSchema` check when
+    /// `manual_schemars` is selected on a non-generic type.
+    pub(crate) fn apply_manual_schemars_check(
+        &self,
+        name: &syn::Ident,
+    ) -> proc_macro2::TokenStream {
+        if matches!(self.schemars, EmitControl::Manual) {
+            let check = crate::hygienic_ident("__verin_assert_manual_schemars");
+            quote::quote! {
+                ::verin::__verin_if_schemars! {
+                    const _: () = {
+                        fn #check()
+                        where
+                            #name: ::verin::__private::schemars::JsonSchema,
+                        {
+                        }
+                        let _ = #check;
+                    };
+                }
+            }
+        } else {
+            proc_macro2::TokenStream::new()
+        }
+    }
+
     pub(crate) fn parse_clause(
         &mut self,
         ident: &syn::Ident,
@@ -431,11 +456,23 @@ impl EmitControls {
                     return Err(syn::Error::new(
                         ident.span(),
                         format!(
-                            "duplicate or conflicting `no_schemars` / `schemars_cfg(...)` clause in `{macro_name}`"
+                            "duplicate or conflicting `no_schemars` / `manual_schemars` / `schemars_cfg(...)` clause in `{macro_name}`"
                         ),
                     ));
                 }
                 self.schemars = EmitControl::Never;
+                Ok(true)
+            }
+            "manual_schemars" => {
+                if !matches!(self.schemars, EmitControl::Default) {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!(
+                            "duplicate or conflicting `no_schemars` / `manual_schemars` / `schemars_cfg(...)` clause in `{macro_name}`"
+                        ),
+                    ));
+                }
+                self.schemars = EmitControl::Manual;
                 Ok(true)
             }
             "schemars_cfg" => {
@@ -443,7 +480,7 @@ impl EmitControls {
                     return Err(syn::Error::new(
                         ident.span(),
                         format!(
-                            "duplicate or conflicting `no_schemars` / `schemars_cfg(...)` clause in `{macro_name}`"
+                            "duplicate or conflicting `no_schemars` / `manual_schemars` / `schemars_cfg(...)` clause in `{macro_name}`"
                         ),
                     ));
                 }
@@ -494,7 +531,7 @@ impl EmitControls {
                         syn::Error::new(
                             proc_macro2::Span::call_site(),
                             format!(
-                                "`{macro_name}` only accepts optional `no_proptest`, `manual_proptest`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`"
+                                "`{macro_name}` only accepts optional `no_proptest`, `manual_proptest`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, `manual_schemars`, or `schemars_cfg(...)`"
                             ),
                         )
                     })?;
@@ -502,7 +539,7 @@ impl EmitControls {
                         return Err(syn::Error::new(
                             ident.span(),
                             format!(
-                                "unrecognized `{macro_name}` argument `{ident}`; expected `no_proptest`, `manual_proptest`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`"
+                                "unrecognized `{macro_name}` argument `{ident}`; expected `no_proptest`, `manual_proptest`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, `manual_schemars`, or `schemars_cfg(...)`"
                             ),
                         ));
                     }
@@ -574,19 +611,13 @@ fn syntax_errors(tokens: &proc_macro2::TokenStream) -> Vec<syn::Error> {
 fn check_emission_errors(serde: &str, schema: &str) {
     use quote::{format_ident, quote};
 
-    for (name, has_manual, feature, other) in
-        [("serde", true, serde, schema), ("schemars", false, schema, serde)]
-    {
+    for (name, feature, other) in [("serde", serde, schema), ("schemars", schema, serde)] {
         let off = format_ident!("no_{name}");
         let cfg = format_ident!("{name}_cfg");
         let enabled = quote!(#cfg(feature = #feature));
-        let conflict = if has_manual {
-            format!(
-                "duplicate or conflicting `{off}` / `manual_{name}` / `{cfg}(...)` clause in `#[verin::model]`"
-            )
-        } else {
-            format!("duplicate or conflicting `{off}` / `{cfg}(...)` clause in `#[verin::model]`")
-        };
+        let conflict = format!(
+            "duplicate or conflicting `{off}` / `manual_{name}` / `{cfg}(...)` clause in `#[verin::model]`"
+        );
         let error = |attr| {
             EmitControls::parse_attr_options(&attr, "#[verin::model]").err().unwrap().to_string()
         };
@@ -665,19 +696,23 @@ mod tests {
 
         #[test]
         fn rejects_conflicting_and_malformed_options() {
-            for (expected, twice) in [
+            for (off, manual, cfg, twice) in [
+                ("no_serde", "manual_serde", "serde_cfg", quote::quote!(no_serde, no_serde)),
                 (
-                    "duplicate or conflicting `no_serde` / `manual_serde` / `serde_cfg(...)` clause in `#[verin::model]`",
-                    quote::quote!(no_serde, no_serde),
-                ),
-                (
-                    "duplicate or conflicting `no_schemars` / `schemars_cfg(...)` clause in `#[verin::model]`",
+                    "no_schemars",
+                    "manual_schemars",
+                    "schemars_cfg",
                     quote::quote!(no_schemars, no_schemars),
                 ),
             ] {
                 let error =
                     EmitControls::parse_attr_options(&twice, "#[verin::model]").err().unwrap();
-                assert_eq!(error.to_string(), expected);
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "duplicate or conflicting `{off}` / `{manual}` / `{cfg}(...)` clause in `#[verin::model]`"
+                    )
+                );
             }
             super::super::check_emission_errors("read", "write");
         }
@@ -809,6 +844,11 @@ mod tests {
                 quote!(serde_cfg(test), no_serde),
                 quote!(serde_cfg(test), serde_cfg(test)),
                 quote!(no_schemars, no_schemars),
+                quote!(manual_schemars, manual_schemars),
+                quote!(no_schemars, manual_schemars),
+                quote!(manual_schemars, no_schemars),
+                quote!(manual_schemars, schemars_cfg(test)),
+                quote!(schemars_cfg(test), manual_schemars),
                 quote!(no_schemars, schemars_cfg(test)),
                 quote!(schemars_cfg(test), no_schemars),
                 quote!(schemars_cfg(test), schemars_cfg(test)),
@@ -1000,6 +1040,23 @@ mod tests {
             assert!(manual_serde_field.contains("NoRawBoundaryCarrier < MyField"));
             assert!(!manual_serde_field.contains("OwnedBoundaryCarrier"));
             assert!(!manual_serde_field.contains("FieldSupportsSerde"));
+
+            let manual_schema_ec =
+                EmitControls::parse_attr_options(&quote!(no_proptest, manual_schemars), "#[m]")
+                    .unwrap();
+            let manual_schema_check = manual_schema_ec
+                .apply_manual_schemars_check(&quote::format_ident!("MyDom"))
+                .to_string();
+            assert!(manual_schema_check.contains("__verin_if_schemars"));
+            assert!(manual_schema_check.contains("JsonSchema"));
+            assert!(
+                default_ec.apply_manual_schemars_check(&quote::format_ident!("MyDom")).is_empty()
+            );
+            let manual_schema_field =
+                manual_schema_ec.emit_field_check(false, &quote!(MyField)).to_string();
+            assert!(manual_schema_field.contains("OwnedBoundaryCarrier < MyField"));
+            assert!(manual_schema_field.contains("FieldSupportsSerde < MyField"));
+            assert!(!manual_schema_field.contains("NoRawBoundaryCarrier"));
         }
     }
 }

@@ -1610,6 +1610,8 @@ pub fn expand_string_domain_with_emit(
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
     });
+    let manual_schemars = emit.apply_manual_schemars_check(name);
+    let schema_impls = quote! { #schema_impls #manual_schemars };
     if combined_charset.is_empty() {
         let message = "combined `each_char` clauses leave an empty character set for a non-empty string domain";
         if plan.empty.is_some() {

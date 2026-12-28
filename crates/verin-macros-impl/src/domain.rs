@@ -1215,6 +1215,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let manual_serde = args.emit.apply_manual_serde_check(name);
     let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
+    let manual_schemars = args.emit.apply_manual_schemars_check(name);
+    let schema_impls = quote! { #schema_impls #manual_schemars };
     let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
     let value_flags = args.emit.value_flags_body(false, None);
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
