@@ -93,8 +93,9 @@ Reach for the smallest tool that expresses your invariant:
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
     `bytes(N)` / `bytes(A | B)` / `bytes(min..=max)` / `each_char(...)`
     (including `ascii_hexdigit`, `ascii_hexdigit_lower`, `ascii_hexdigit_upper`)
-    / `printable_line` / `normal_relative_path`, with optional `borrowed = FooRef`,
-    `no_proptest`, and `error_copy`. Checks run in order: a positive literal
+    / `printable_line` / `normal_relative_path`, with optional
+    `borrowed = FooRef`, `no_proptest`, `manual_proptest`, and `error_copy`.
+    Checks run in order: a positive literal
     length before a path check drops `Empty`, and `chars(1), bytes(1..=4)` drops
     `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
     views omit `NotNormalized` whenever the macro proves the checks imply
@@ -134,12 +135,42 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(...)]` newtype (unless opting out with `no_proptest,
     no_schemars`), borrowed references (`&T` and borrowed views) require an
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
-    opting out with `no_proptest, no_serde`), `len_entries` map keys require
-    `Ord`, and `distinct` vector elements require `WireInjective` even without
-    `serde` (unless `no_serde` is set). Per-type
-    `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
-    controls isolate workspace feature unification across `domain`,
-    `closed_set`, and `model`.
+    opting out with `no_proptest, no_serde`, or adding `no_schemars` for
+    borrowed domain views), `len_entries` map keys require
+    `Ord`, `distinct` vector elements require `WireInjective` even without
+    `serde` (unless `no_serde` or `manual_serde` is set; a `manual_serde`
+    element inside a default `distinct` vector needs a handwritten
+    `WireInjective` impl), and fields or elements omitting
+    generated `proptest::Arbitrary` (via `no_proptest`, custom string
+    predicates, non-ASCII-only `each_char`, or unsafe-only path charsets)
+    require `no_proptest` or `manual_proptest` on the enclosing model or
+    collection (use `manual_proptest` on a type with a handwritten `Arbitrary`
+    impl; generic `manual_proptest` collections clear only
+    `VALUE_FLAG_NO_PROPTEST` on behalf of their elements and own any element
+    bounds their handwritten impl needs, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out),
+    and fields or elements omitting generated `serde` impls (via `no_serde`, an
+    inactive `serde_cfg(...)`, or in-memory `distinct_by` without
+    `wire_key_preserving`) require `no_serde`, `manual_serde`, or matching
+    `serde_cfg(...)` on the enclosing model or collection (use `manual_serde`
+    on a type with handwritten `Serialize`/`Deserialize` impls; generic
+    `manual_serde` collections clear only `VALUE_FLAG_NO_SERDE` on behalf of
+    their elements and own any element bounds their handwritten impls need,
+    while raw foreign carriers and borrowed elements still require a concrete
+    collection or enclosing opt-out), and fields or
+    elements omitting generated `schemars::JsonSchema` (via `no_schemars`, an
+    inactive `schemars_cfg(...)`, or a borrowed domain view) require
+    `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` on the
+    enclosing model or collection (use `manual_schemars` on a type with a
+    handwritten `JsonSchema` impl; generic `manual_schemars` collections clear
+    only `VALUE_FLAG_NO_SCHEMARS` on behalf of their elements and own any
+    element bounds their handwritten impl needs, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out).
+    Per-type `no_serde`, `manual_serde`, `no_schemars`, `manual_schemars`,
+    `serde_cfg(...)`, and `schemars_cfg(...)` controls isolate workspace
+    feature unification across `domain`, `closed_set`, and `model`.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),

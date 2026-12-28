@@ -36,8 +36,11 @@ use crate::primitive::{ClosedSet, TotalMap};
 /// `T: NonNullWire`, `#[verin::closed_set]` enums, integer/string/url/uuid/
 /// duration `#[verin::domain]` wrappers, and collection `#[verin::domain]`
 /// wrappers whose carrier is wire-injective. Macros emit this marker unless
-/// `no_serde` is set (and under `serde_cfg(...)` when configured), independent
-/// of whether the `serde` Cargo feature is enabled.
+/// `no_serde`, `manual_serde`, or in-memory `distinct_by` (without
+/// `wire_key_preserving`) is used (and under `serde_cfg(...)` when
+/// configured), independent of whether the `serde` Cargo feature is enabled;
+/// a `manual_serde` element used inside a default `distinct` vector must
+/// implement `WireInjective` manually if its handwritten codec is injective.
 ///
 /// Intentionally **not** implemented for:
 /// - `Option<Option<T>>` and `Option<()>` (multiple values collapse to `null`),

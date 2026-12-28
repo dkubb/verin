@@ -1,0 +1,194 @@
+error[E0277]: `NoSerdeDom` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:52:1
+   |
+52 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoSerdeDom` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<NoSerdeDom, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<NoSerdeDom, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `DisabledSerdeDom` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `DisabledSerdeDom` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<DisabledSerdeDom, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<DisabledSerdeDom, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoSerdeSet` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoSerdeSet` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<NoSerdeSet, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<NoSerdeSet, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoSerdeInner` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoSerdeInner` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<NoSerdeInner, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<NoSerdeInner, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `InMemoryDistinct` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `InMemoryDistinct` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<InMemoryDistinct, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<InMemoryDistinct, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Option<NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Option<NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Option<NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Vec<NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Vec<NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<BTreeMap<u8, NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<BTreeMap<u8, NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `GenericManualSerdeVec<NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `GenericManualSerdeVec<NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<GenericManualSerdeVec<NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<GenericManualSerdeVec<NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `GenericManualProptestMap<NoSerdeDom, NoProptestDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `GenericManualProptestMap<NoSerdeDom, NoProptestDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<GenericManualProptestMap<NoSerdeDom, NoProptestDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<GenericManualProptestMap<NoSerdeDom, NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `GenericManualProptestVec<NoPropOrSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:58:1
+   |
+58 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `GenericManualProptestVec<NoPropOrSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<GenericManualProptestVec<NoPropOrSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<GenericManualProptestVec<NoPropOrSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:75:1
+   |
+75 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Vec<NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Vec<NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_no_features.rs:79:1
+   |
+79 | #[verin::domain(len_entries(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<BTreeMap<u8, NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<BTreeMap<u8, NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

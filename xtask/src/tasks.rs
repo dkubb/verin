@@ -330,36 +330,25 @@ pub fn test(
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
-    match scope {
-        TestScope::SkipUi => {
-            runner.run_status(
-                &cargo,
-                &["test", "--all-features", "--workspace", "--", "--skip", "compile_fail_guards"],
-                &[],
-                &[],
-                StdinMode::Inherit,
-                Some(repo_root),
-            )?;
-        }
-        TestScope::Full => {
-            runner.run_status(
-                &cargo,
-                &["test", "--all-features", "--workspace"],
-                &[],
-                &[],
-                StdinMode::Inherit,
-                Some(repo_root),
-            )?;
-        }
-    }
-    runner.run_status(
-        &cargo,
-        &["test", "--no-default-features", "--workspace", "--", "--skip", "compile_fail_guards"],
-        &[],
-        &[],
-        StdinMode::Inherit,
-        Some(repo_root),
-    )?;
+    let (all_features_args, no_default_args): (&[&str], &[&str]) = match scope {
+        TestScope::SkipUi => (
+            &["test", "--all-features", "--workspace", "--", "--skip", "compile_fail_guards"],
+            &[
+                "test",
+                "--no-default-features",
+                "--workspace",
+                "--",
+                "--skip",
+                "compile_fail_guards",
+            ],
+        ),
+        TestScope::Full => (
+            &["test", "--all-features", "--workspace"],
+            &["test", "--no-default-features", "--workspace"],
+        ),
+    };
+    runner.run_status(&cargo, all_features_args, &[], &[], StdinMode::Inherit, Some(repo_root))?;
+    runner.run_status(&cargo, no_default_args, &[], &[], StdinMode::Inherit, Some(repo_root))?;
     runner.run_status(
         &cargo,
         &["test", "-p", "verin-core", "--release", "--all-features", "--lib", "boundary::url"],
@@ -378,11 +367,21 @@ pub fn test(
     )
 }
 
-/// Runs `trybuild` compile-fail and pass UI tests.
+/// Runs `trybuild` compile-fail and pass UI tests under both `--all-features`
+/// and `--no-default-features`.
 pub fn ui_tests(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    let cargo = Program::Tool(Tool::Cargo);
     runner.run_status(
-        &Program::Tool(Tool::Cargo),
+        &cargo,
         &["test", "--all-features", "--test", "compile_fail"],
+        &[],
+        &[],
+        StdinMode::Inherit,
+        Some(repo_root),
+    )?;
+    runner.run_status(
+        &cargo,
+        &["test", "--no-default-features", "--test", "compile_fail"],
         &[],
         &[],
         StdinMode::Inherit,
@@ -948,6 +947,10 @@ mod tests {
             assert_eq!(full.status_calls.len(), 4);
             assert_eq!(full.status_calls[0].args, vec!["test", "--all-features", "--workspace"]);
             assert_eq!(
+                full.status_calls[1].args,
+                vec!["test", "--no-default-features", "--workspace"]
+            );
+            assert_eq!(
                 full.status_calls[2].args,
                 vec![
                     "test",
@@ -959,16 +962,42 @@ mod tests {
                     "boundary::url",
                 ]
             );
+            assert_eq!(
+                full.status_calls[3].args,
+                vec!["test", "--manifest-path", "xtask/Cargo.toml"]
+            );
 
             let mut skip = FakeRunner::default();
             test(Path::new("/repo"), TestScope::SkipUi, &mut skip).unwrap();
             assert_eq!(skip.status_calls.len(), 4);
-            assert!(skip.status_calls[0].args.contains(&"--skip".to_owned()));
+            assert_eq!(
+                skip.status_calls[0].args,
+                vec![
+                    "test",
+                    "--all-features",
+                    "--workspace",
+                    "--",
+                    "--skip",
+                    "compile_fail_guards",
+                ]
+            );
+            assert_eq!(
+                skip.status_calls[1].args,
+                vec![
+                    "test",
+                    "--no-default-features",
+                    "--workspace",
+                    "--",
+                    "--skip",
+                    "compile_fail_guards",
+                ]
+            );
 
             for (scope, step) in [
                 (TestScope::Full, 0),
                 (TestScope::SkipUi, 0),
                 (TestScope::Full, 1),
+                (TestScope::SkipUi, 1),
                 (TestScope::Full, 2),
                 (TestScope::Full, 3),
             ] {
@@ -992,14 +1021,24 @@ mod tests {
         fn invokes_compile_fail_test_target_and_propagates_errors() {
             let mut r = FakeRunner::default();
             ui_tests(Path::new("/repo"), &mut r).unwrap();
+            assert_eq!(r.status_calls.len(), 2);
             assert_eq!(
                 r.status_calls[0].args,
                 vec!["test", "--all-features", "--test", "compile_fail"]
             );
+            assert_eq!(
+                r.status_calls[1].args,
+                vec!["test", "--no-default-features", "--test", "compile_fail"]
+            );
 
-            let mut fail = FakeRunner::default();
-            fail.push_status(Err("ui".to_owned()));
-            assert_eq!(ui_tests(Path::new("/repo"), &mut fail).unwrap_err(), "ui");
+            let mut fail_first = FakeRunner::default();
+            fail_first.push_status(Err("ui-all".to_owned()));
+            assert_eq!(ui_tests(Path::new("/repo"), &mut fail_first).unwrap_err(), "ui-all");
+
+            let mut fail_second = FakeRunner::default();
+            fail_second.push_status(Ok(()));
+            fail_second.push_status(Err("ui-base".to_owned()));
+            assert_eq!(ui_tests(Path::new("/repo"), &mut fail_second).unwrap_err(), "ui-base");
         }
     }
 
@@ -1986,6 +2025,15 @@ mod proptests {
                     let mut r = FakeRunner::default();
                     test(&root, scope, &mut r).unwrap();
                     prop_assert_eq!(r.status_calls.len(), 4);
+                    let expected_skip = matches!(scope, TestScope::SkipUi);
+                    prop_assert_eq!(
+                        r.status_calls[0].args.contains(&"--skip".to_owned()),
+                        expected_skip
+                    );
+                    prop_assert_eq!(
+                        r.status_calls[1].args.contains(&"--skip".to_owned()),
+                        expected_skip
+                    );
                     for step in 0..4 {
                         let mut fail = FakeRunner::default();
                         for _ in 0..step {
@@ -2019,7 +2067,9 @@ mod proptests {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 ui_tests(&root, &mut r).unwrap();
+                prop_assert_eq!(r.status_calls.len(), 2);
                 prop_assert_eq!(&r.status_calls[0].args, &vec!["test", "--all-features", "--test", "compile_fail"]);
+                prop_assert_eq!(&r.status_calls[1].args, &vec!["test", "--no-default-features", "--test", "compile_fail"]);
                 let mut fail = FakeRunner::default();
                 fail.push_status(Err("e".to_owned()));
                 prop_assert!(ui_tests(&root, &mut fail).is_err());

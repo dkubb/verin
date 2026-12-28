@@ -260,15 +260,24 @@ pub fn expand_boundary_domain(
     args: &BoundaryDomainArgs,
     no_proptest: bool,
 ) -> syn::Result<TokenStream> {
-    expand_boundary_domain_with_emit(
-        vis,
-        name,
-        attrs,
-        inner_ty,
-        args,
-        no_proptest,
-        &crate::EmitControls::default(),
-    )
+    let emit = crate::EmitControls {
+        proptest: if no_proptest {
+            crate::ProptestControl::Never
+        } else {
+            crate::ProptestControl::Default
+        },
+        ..crate::EmitControls::default()
+    };
+    expand_boundary_domain_with_emit(vis, name, attrs, inner_ty, args, &emit)
+}
+
+#[derive(Clone, Copy)]
+struct BoundaryHeader<'a> {
+    vis: &'a Visibility,
+    name: &'a Ident,
+    attrs: &'a [Attribute],
+    inner_ty: &'a Type,
+    err_name: &'a Ident,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -278,24 +287,21 @@ pub fn expand_boundary_domain_with_emit(
     attrs: &[Attribute],
     inner_ty: &Type,
     args: &BoundaryDomainArgs,
-    no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> syn::Result<TokenStream> {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
+    let header = BoundaryHeader { vis, name, attrs, inner_ty, err_name: &err_name };
 
     let (body, arb_impl) = match args {
-        BoundaryDomainArgs::Finite => (
-            expand_float_finite(vis, name, attrs, inner_ty, &err_name, emit),
-            emit_float_finite_arbitrary(name),
-        ),
-        BoundaryDomainArgs::HttpUrl => (
-            expand_http_url(vis, name, attrs, inner_ty, &err_name, emit),
-            emit_http_url_arbitrary(name),
-        ),
-        BoundaryDomainArgs::UuidVersion(version) => (
-            expand_uuid_version(vis, name, attrs, inner_ty, &err_name, *version, emit),
-            emit_uuid_arbitrary(name, *version),
-        ),
+        BoundaryDomainArgs::Finite => {
+            (expand_float_finite(header, emit), emit_float_finite_arbitrary(name))
+        }
+        BoundaryDomainArgs::HttpUrl => {
+            (expand_http_url(header, emit), emit_http_url_arbitrary(name))
+        }
+        BoundaryDomainArgs::UuidVersion(version) => {
+            (expand_uuid_version(header, *version, emit), emit_uuid_arbitrary(name, *version))
+        }
         BoundaryDomainArgs::DecimalScaleOnly(ms) => {
             if is_binary_float_type(inner_ty) {
                 return Err(syn::Error::new(
@@ -305,15 +311,7 @@ pub fn expand_boundary_domain_with_emit(
             }
             let max_96 = (1_i128 << 96) - 1;
             (
-                expand_decimal(
-                    vis,
-                    name,
-                    attrs,
-                    inner_ty,
-                    &err_name,
-                    DecimalSpec::ScaleOnly(*ms),
-                    emit,
-                ),
+                expand_decimal(header, DecimalSpec::ScaleOnly(*ms), emit),
                 emit_decimal_arbitrary(name, -max_96, 0, max_96, 0, *ms.as_inner()),
             )
         }
@@ -336,10 +334,7 @@ pub fn expand_boundary_domain_with_emit(
                     ));
                 }
                 (
-                    expand_float_range(
-                        vis, name, attrs, inner_ty, &err_name, min_num, min_den, max_num, max_den,
-                        emit,
-                    ),
+                    expand_float_range(header, (min_num, min_den), (max_num, max_den), emit),
                     emit_float_range_arbitrary(name, min_num, min_den, max_num, max_den),
                 )
             } else if max_scale.is_none()
@@ -358,8 +353,10 @@ pub fn expand_boundary_domain_with_emit(
                 }
                 (
                     expand_float_or_decimal_range(
-                        vis, name, attrs, inner_ty, &err_name, *min, *max, min_num, min_den,
-                        max_num, max_den, emit,
+                        header,
+                        (*min, *max),
+                        ((min_num, min_den), (max_num, max_den)),
+                        emit,
                     ),
                     emit_float_or_decimal_arbitrary(
                         name,
@@ -388,7 +385,7 @@ pub fn expand_boundary_domain_with_emit(
                     None => (DecimalSpec::RangeOnly(*min, *max), verin_core::DECIMAL_MAX_SCALE),
                 };
                 (
-                    expand_decimal(vis, name, attrs, inner_ty, &err_name, spec, emit),
+                    expand_decimal(header, spec, emit),
                     emit_decimal_arbitrary(
                         name,
                         min.mantissa,
@@ -403,15 +400,11 @@ pub fn expand_boundary_domain_with_emit(
     };
 
     let allow_dep = crate::domain_allow(attrs);
-    let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
-    if no_proptest {
-        Ok(body)
-    } else {
-        Ok(quote! {
-            #body
-            #arb_impl
-        })
-    }
+    let arb_impl = crate::wrap_with_attrs(&allow_dep, emit.proptest.apply(name, arb_impl));
+    Ok(quote! {
+        #body
+        #arb_impl
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -428,12 +421,15 @@ fn raw_projection(name: &Ident) -> TokenStream {
 }
 
 fn emit_domain_standard_impls(
-    name: &Ident,
-    inner_ty: &Type,
+    header: BoundaryHeader<'_>,
     pred_ty: &TokenStream,
-    err_name: &Ident,
     allow_dep: &TokenStream,
+    emit: &crate::EmitControls,
 ) -> TokenStream {
+    let BoundaryHeader { name, inner_ty, err_name, .. } = header;
+    let value_flags = emit.value_flags_body(false, None);
+    let manual_serde = crate::wrap_with_attrs(allow_dep, emit.apply_manual_serde_check(name));
+    let manual_schemars = crate::wrap_with_attrs(allow_dep, emit.apply_manual_schemars_check(name));
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -496,7 +492,9 @@ fn emit_domain_standard_impls(
         const _: () = {
             #local_masks
 
-            impl ::verin::Value for #name {}
+            impl ::verin::Value for #name {
+                #value_flags
+            }
 
             impl ::core::convert::AsRef<#raw_ty> for #name {
                 #[inline]
@@ -528,22 +526,20 @@ fn emit_domain_standard_impls(
                 }
             }
         };
+
+        #manual_serde
+        #manual_schemars
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 fn expand_float_range(
-    vis: &Visibility,
-    name: &Ident,
-    attrs: &[Attribute],
-    inner_ty: &Type,
-    err_name: &Ident,
-    min_num: i64,
-    min_den: u64,
-    max_num: i64,
-    max_den: u64,
+    header: BoundaryHeader<'_>,
+    (min_num, min_den): (i64, u64),
+    (max_num, max_den): (i64, u64),
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -560,7 +556,7 @@ fn expand_float_range(
     };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
@@ -684,14 +680,8 @@ fn expand_float_range(
 }
 
 #[allow(clippy::too_many_lines)]
-fn expand_float_finite(
-    vis: &Visibility,
-    name: &Ident,
-    attrs: &[Attribute],
-    inner_ty: &Type,
-    err_name: &Ident,
-    emit: &crate::EmitControls,
-) -> TokenStream {
+fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -703,7 +693,7 @@ fn expand_float_finite(
     let pred_ty = quote! { ::verin::Finite };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
@@ -804,14 +794,11 @@ fn expand_float_finite(
 
 #[allow(clippy::too_many_lines)]
 fn expand_decimal(
-    vis: &Visibility,
-    name: &Ident,
-    attrs: &[Attribute],
-    inner_ty: &Type,
-    err_name: &Ident,
+    header: BoundaryHeader<'_>,
     spec: DecimalSpec,
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -961,7 +948,7 @@ fn expand_decimal(
 
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_decimal_serde(name, inner_ty, &pred_ty)),
@@ -1049,7 +1036,6 @@ fn expand_decimal(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn expand_int_or_decimal_range_with_emit(
     vis: &Visibility,
     name: &Ident,
@@ -1057,35 +1043,30 @@ pub fn expand_int_or_decimal_range_with_emit(
     inner_ty: &Type,
     min: i128,
     max: i128,
-    no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
-    let body = expand_int_or_decimal_range(vis, name, attrs, inner_ty, &err_name, min, max, emit);
+    let header = BoundaryHeader { vis, name, attrs, inner_ty, err_name: &err_name };
+    let body = expand_int_or_decimal_range(header, min, max, emit);
     let allow_dep = crate::domain_allow(attrs);
-    let arb_impl =
-        crate::wrap_with_attrs(&allow_dep, emit_int_or_decimal_arbitrary(name, min, max));
-    if no_proptest {
-        body
-    } else {
-        quote! {
-            #body
-            #arb_impl
-        }
+    let arb_impl = crate::wrap_with_attrs(
+        &allow_dep,
+        emit.proptest.apply(name, emit_int_or_decimal_arbitrary(name, min, max)),
+    );
+    quote! {
+        #body
+        #arb_impl
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 fn expand_int_or_decimal_range(
-    vis: &Visibility,
-    name: &Ident,
-    attrs: &[Attribute],
-    inner_ty: &Type,
-    err_name: &Ident,
+    header: BoundaryHeader<'_>,
     min: i128,
     max: i128,
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -1105,7 +1086,7 @@ fn expand_int_or_decimal_range(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let pred_proj = quote!(<#name as ::verin::DomainType>::Predicate);
-    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
     let wire_impls = emit.apply_wire_injective(emit_delegated_wire_injective(
         name,
         &syn::Generics::default(),
@@ -1220,21 +1201,14 @@ fn expand_int_or_decimal_range(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 fn expand_float_or_decimal_range(
-    vis: &Visibility,
-    name: &Ident,
-    attrs: &[Attribute],
-    inner_ty: &Type,
-    err_name: &Ident,
-    min: DecimalLit,
-    max: DecimalLit,
-    min_num: i64,
-    min_den: u64,
-    max_num: i64,
-    max_den: u64,
+    header: BoundaryHeader<'_>,
+    (min, max): (DecimalLit, DecimalLit),
+    ((min_num, min_den), (max_num, max_den)): ((i64, u64), (i64, u64)),
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -1258,7 +1232,7 @@ fn expand_float_or_decimal_range(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let pred_proj = quote!(<#name as ::verin::DomainType>::Predicate);
-    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
     let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
     let range_serde = quote! { ::verin::__verin_if_range_serde! { #refined_serde } };
     let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(range_serde));
@@ -1337,14 +1311,8 @@ fn expand_float_or_decimal_range(
 }
 
 #[allow(clippy::too_many_lines)]
-fn expand_http_url(
-    vis: &Visibility,
-    name: &Ident,
-    attrs: &[Attribute],
-    inner_ty: &Type,
-    err_name: &Ident,
-    emit: &crate::EmitControls,
-) -> TokenStream {
+fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -1358,7 +1326,7 @@ fn expand_http_url(
     let pred_ty = quote! { ::verin::HttpUrl };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let url_serde = emit.apply_serde(emit_url_serde(name));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #url_serde });
@@ -1386,7 +1354,8 @@ fn expand_http_url(
             HasUserinfo,
             /// URL contained a `#fragment`.
             HasFragment,
-            /// Parsing the URL's own text fails or produces a different URL.
+            /// URL was not in canonical `http://`/`https://` wire form or
+            /// changed when its own text was re-parsed.
             NotCanonical,
         }
 
@@ -1432,7 +1401,7 @@ fn expand_http_url(
                         ),
                         Self::NotCanonical => ::core::fmt::Formatter::write_str(
                             #fmt_var,
-                            "URL must not change when its own text is parsed",
+                            "URL must use canonical http/https wire form and round-trip when re-parsed",
                         ),
                     }
                 }
@@ -1514,14 +1483,11 @@ fn expand_http_url(
 
 #[allow(clippy::too_many_lines)]
 fn expand_uuid_version(
-    vis: &Visibility,
-    name: &Ident,
-    attrs: &[Attribute],
-    inner_ty: &Type,
-    err_name: &Ident,
+    header: BoundaryHeader<'_>,
     version: Rfc9562Version,
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
@@ -1544,7 +1510,7 @@ fn expand_uuid_version(
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(name, inner_ty, &pred_ty, err_name, &allow_dep);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let uuid_serde = emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #uuid_serde });

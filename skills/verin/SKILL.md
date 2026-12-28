@@ -84,8 +84,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         `delay.into_refined().try_weaken().map(RequestTimeout::from_refined)`.
 1. **Finite closed sets:** Use `#[verin::closed_set]` with
     `#[verin(wire = "...")]` on unit enums. Pair with `TotalMap<K, V>` for
-    total, panic-free indexed tables over every variant. Add `no_proptest` when
-    supplying a custom `Arbitrary` impl.
+    total, panic-free indexed tables over every variant. Add `manual_proptest`
+    when supplying a custom `Arbitrary` impl (or `no_proptest` to omit
+    `Arbitrary`).
 1. **Strings & relative paths:** Put ingress canonicalizers inside
     `normalize(...)` (`trim`, `trim_ascii`, `ascii_uppercase`,
     `ascii_lowercase`) and pure checks after (`chars(N)` / `chars(min..=max)`,
@@ -93,8 +94,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `each_char(...)` including `ascii_hexdigit`, `ascii_hexdigit_lower`,
     `ascii_hexdigit_upper`, top-level `printable_line`, `normal_relative_path`,
     `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
-    view (`as_domain_ref()`), `no_proptest` when writing a custom `Arbitrary`
-    impl, and `error_copy` to make the generated error `Copy + Hash`. A custom
+    view (`as_domain_ref()`), `manual_proptest` when writing a custom
+    `Arbitrary` impl (or `no_proptest` to omit `Arbitrary`), and `error_copy`
+    to make the generated error `Copy + Hash`. A custom
     predicate error must implement `Debug`, `Clone`, `PartialEq`, `Eq`, and
     `Display`, plus `Copy` and `Hash` with `error_copy` (`core::error::Error`
     is not required). Declare both the predicate and its error at least as
@@ -123,7 +125,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `distinct`, while the key of `distinct_by` still needs it). `len_entries`
     map keys require `Ord` across all feature sets, and `distinct` vector
     elements require `WireInjective` across all feature sets unless `no_serde`
-    is set.
+    or `manual_serde` is set (a `manual_serde` element inside a default
+    `distinct` vector needs a handwritten `WireInjective` impl).
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
@@ -136,7 +139,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     newtype or inline `#[verin(...)]` constraint (or opt out with
     `no_proptest, no_schemars`), and use owned types (`String`, `Box<str>`,
     `Cow<'static, str>`) instead of borrowed references (`&T` or borrowed
-    domain views; or opt out with `no_proptest, no_serde`). Inline integer
+    domain views; or opt out with `no_proptest, no_serde`, adding `no_schemars`
+    for borrowed domain views). Inline integer
     ranges and `len`, `len_entries`,
     `chars`, and `bytes` require literal bounds; for named constants, define a
     domain with that constraint and use it as the field type. Models composed
@@ -213,7 +217,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     serialization, models with `Option` fields set to `None` cannot round-trip
     through TOML.
     `distinct` vectors require `WireInjective` elements across all Cargo
-    feature sets (unless `no_serde` is set), excluding lossy representations
+    feature sets (unless `no_serde` or `manual_serde` is set; a `manual_serde`
+    element inside a default `distinct` vector needs a handwritten
+    `WireInjective` impl), excluding lossy representations
     such as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an
     `http_url` domain), and arbitrary skipped-field structs at compile time
     (single-layer `Option<T>` works when `T: NonNullWire`).
@@ -240,9 +246,20 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `verin/serde` or `verin/schemars` across crates that do not depend on
     `serde` or `schemars`, annotate `#[verin::domain(...)]`,
     `#[verin::closed_set(...)]`, or `#[verin::model(...)]` with `no_serde`,
-    `no_schemars`, `serde_cfg(feature = "...")`, or
-    `schemars_cfg(feature = "...")` to opt out or gate generated impls on a
-    crate-local feature.
+    `manual_serde`, `no_schemars`, `manual_schemars`,
+    `serde_cfg(feature = "...")`, or `schemars_cfg(feature = "...")` to opt
+    out, supply handwritten `serde`/`schemars` impls, or gate generated impls
+    on a crate-local feature. Types omitting generated `serde` (`no_serde`,
+    inactive `serde_cfg(...)`, or `distinct_by` without `wire_key_preserving`)
+    or `JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed
+    domain views) require matching `no_*`, `manual_*`, or `*_cfg(...)` on any
+    enclosing model or collection; use `manual_serde` / `manual_schemars` on a
+    type with handwritten impls to keep it usable in default models and
+    collections (generic `manual_*` collections clear only their own
+    `VALUE_FLAG_NO_*` bit on behalf of their elements and own any element
+    bounds their handwritten impls need, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out).
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
@@ -259,7 +276,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     accepts both wire forms depending on `serde` features and JSON numbers are
     IEEE-754 binary floats), `format: "uuid"` for RFC 9562
     UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
-    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). For
+    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs; `http_url`
+    decoding requires a lowercase `http://` or `https://` prefix, no trailing
+    ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every
+    accepted wire string satisfies the schema while the schema conservatively
+    over-approximates trailing spaces and control bytes). For
     `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
     characters, while any non-ASCII literal widens the schema pattern to accept
     every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still
@@ -281,7 +302,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     with zero runner rejections; multi-field models with `#[verin::check]`
     filter candidate tuples until cross-field checks pass, and `distinct` /
     `distinct_by` collections perform bounded element retries (use
-    `no_proptest` when supplying a custom `Arbitrary`). Use
+    `manual_proptest` when supplying a custom `Arbitrary` so the type stays
+    usable in default models and collections, or `no_proptest` to omit
+    `Arbitrary`, which requires `no_proptest` or `manual_proptest` on any
+    enclosing model or collection; generic `manual_proptest` collections clear
+    only `VALUE_FLAG_NO_PROPTEST` on behalf of their elements and own any
+    element bounds their handwritten impl needs, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out). Use
     `verin::testing::assert_boundaries::<MyDomain>()` and
     `verin::testing::prop_total(...)` to run the supplied strategy (panicking
     on either a failing check or an aborted/empty strategy).

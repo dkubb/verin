@@ -35,11 +35,11 @@ use crate::serde_emit::{emit_refined_serde, emit_wire_injective};
 use crate::verus_emit::{IntSignedness, emit_numeric_verus, plan_widen_helper_names};
 
 enum DomainKind {
-    Numeric { constraint: NumericConstraint, widens_to: Vec<Type>, no_proptest: bool },
-    Duration { constraint: DurationConstraint, no_proptest: bool },
+    Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
+    Duration { constraint: DurationConstraint },
     String(StrDomainArgs),
     Collection(CollectionDomainArgs),
-    Boundary { args: BoundaryDomainArgs, no_proptest: bool },
+    Boundary { args: BoundaryDomainArgs },
 }
 
 pub(crate) enum NumericConstraint {
@@ -79,7 +79,6 @@ impl Parse for DomainArgs {
         let mut str_norms = Vec::new();
         let mut str_preds = Vec::new();
         let mut borrowed: Option<Ident> = None;
-        let mut no_proptest = false;
         let mut error_copy = false;
         let mut emit = crate::EmitControls::default();
         let mut vec_len: Option<UsizeRange> = None;
@@ -198,9 +197,6 @@ impl Parse for DomainArgs {
                             }
                             let _: Token![=] = input.parse()?;
                             borrowed = Some(input.parse::<Ident>()?);
-                        }
-                        "no_proptest" => {
-                            no_proptest = true;
                         }
                         "error_copy" => {
                             error_copy = true;
@@ -367,7 +363,7 @@ impl Parse for DomainArgs {
                         "`error_copy` is only valid on string `#[verin::domain]` types",
                     ));
                 }
-                DomainKind::Numeric { constraint, widens_to, no_proptest }
+                DomainKind::Numeric { constraint, widens_to }
             }
             (None, Some(constraint), false, None, None, None) => {
                 if !widens_to.is_empty() || error_copy {
@@ -376,7 +372,7 @@ impl Parse for DomainArgs {
                         "unsupported modifier clause on duration `#[verin::domain]`",
                     ));
                 }
-                DomainKind::Duration { constraint, no_proptest }
+                DomainKind::Duration { constraint }
             }
             (None, None, true, None, None, None) => {
                 if !widens_to.is_empty() {
@@ -399,7 +395,6 @@ impl Parse for DomainArgs {
                     first_pred,
                     rest_preds,
                     borrowed,
-                    no_proptest,
                     error_copy,
                 })
             }
@@ -410,7 +405,7 @@ impl Parse for DomainArgs {
                         "unsupported modifier clause on collection `#[verin::domain]`",
                     ));
                 }
-                DomainKind::Collection(CollectionDomainArgs { kind, no_proptest })
+                DomainKind::Collection(CollectionDomainArgs { kind })
             }
             (None, None, false, None, Some(len_entries), None) => {
                 if !widens_to.is_empty() || error_copy {
@@ -421,7 +416,6 @@ impl Parse for DomainArgs {
                 }
                 DomainKind::Collection(CollectionDomainArgs {
                     kind: CollectionKind::Map { len_entries },
-                    no_proptest,
                 })
             }
             (None, None, false, None, None, Some(boundary)) => {
@@ -431,7 +425,7 @@ impl Parse for DomainArgs {
                         "unsupported modifier clause on boundary `#[verin::domain]`",
                     ));
                 }
-                DomainKind::Boundary { args: boundary, no_proptest }
+                DomainKind::Boundary { args: boundary }
             }
             (None, None, false, None, None, None) => {
                 return Err(syn::Error::new(
@@ -497,7 +491,7 @@ fn resolve_boundary_literal_range(
     const_param: Option<&str>,
     inner_ty: &Type,
 ) -> syn::Result<DomainKind> {
-    let DomainKind::Numeric { constraint, widens_to, no_proptest } = &kind else {
+    let DomainKind::Numeric { constraint, widens_to } = &kind else {
         return Ok(kind);
     };
     let label = if is_qualified_decimal_type(inner_ty) {
@@ -522,7 +516,7 @@ fn resolve_boundary_literal_range(
             format!("{label} domains require a closed inclusive range `MIN..=MAX`"),
         ));
     };
-    Ok(DomainKind::Boundary { args: decimal_range(min, max, None)?, no_proptest: *no_proptest })
+    Ok(DomainKind::Boundary { args: decimal_range(min, max, None)? })
 }
 
 fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn::Result<()> {
@@ -737,43 +731,27 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let inner_ty = crate::peel_type_group(&field.ty);
     if is_bare_decimal_type(inner_ty)
         && args.const_param.is_none()
-        && let DomainKind::Numeric {
-            constraint: NumericConstraint::Within { min, max },
-            widens_to,
-            no_proptest,
-        } = &args.kind
+        && let DomainKind::Numeric { constraint: NumericConstraint::Within { min, max }, widens_to } =
+            &args.kind
         && widens_to.is_empty()
         && let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value())
     {
         return Ok(expand_int_or_decimal_range_with_emit(
-            vis,
-            name,
-            attrs,
-            inner_ty,
-            lo,
-            hi,
-            *no_proptest,
-            &args.emit,
+            vis, name, attrs, inner_ty, lo, hi, &args.emit,
         ));
     }
     let kind = resolve_boundary_literal_range(args.kind, args.const_param, inner_ty)?;
 
-    let (raw_constraint, widens_to, no_proptest) = match kind {
+    let (raw_constraint, widens_to) = match kind {
         DomainKind::String(mut str_args) => {
             str_args.resolve_owner(name)?;
             return Ok(expand_string_domain_with_emit(
                 vis, name, attrs, inner_ty, &str_args, &args.emit,
             ));
         }
-        DomainKind::Duration { constraint: dur, no_proptest } => {
+        DomainKind::Duration { constraint: dur } => {
             return Ok(expand_duration_domain_with_emit(
-                vis,
-                name,
-                attrs,
-                inner_ty,
-                &dur,
-                no_proptest,
-                &args.emit,
+                vis, name, attrs, inner_ty, &dur, &args.emit,
             ));
         }
         DomainKind::Collection(coll) => {
@@ -787,20 +765,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 &args.emit,
             ));
         }
-        DomainKind::Boundary { args: boundary, no_proptest } => {
+        DomainKind::Boundary { args: boundary } => {
             return expand_boundary_domain_with_emit(
-                vis,
-                name,
-                attrs,
-                inner_ty,
-                &boundary,
-                no_proptest,
-                &args.emit,
+                vis, name, attrs, inner_ty, &boundary, &args.emit,
             );
         }
-        DomainKind::Numeric { constraint, widens_to, no_proptest } => {
+        DomainKind::Numeric { constraint, widens_to } => {
             constraint.check_owner(name)?;
-            (constraint, widens_to, no_proptest)
+            (constraint, widens_to)
         }
     };
 
@@ -1240,9 +1212,13 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
     let wire_impls = args.emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls = args.emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = args.emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
-    let arb_impls = if no_proptest { TokenStream::new() } else { emit_int_arbitrary(name) };
+    let manual_schemars = args.emit.apply_manual_schemars_check(name);
+    let schema_impls = quote! { #schema_impls #manual_schemars };
+    let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
+    let value_flags = args.emit.value_flags_body(false, None);
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
         Some(0 | 1) => (
             IntSignedness::Unsigned,
@@ -1422,7 +1398,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             const _: () = {
                 #local_masks
 
-                impl ::verin::Value for #name {}
+                impl ::verin::Value for #name {
+                    #value_flags
+                }
 
                 impl ::core::convert::AsRef<#raw_alias> for #name {
                     #[inline]
@@ -1485,7 +1463,7 @@ mod test_support {
     use proc_macro2::{Delimiter, TokenStream, TokenTree};
     use quote::quote;
 
-    use super::{DomainKind, NumericConstraint};
+    use super::{DomainArgs, DomainKind, NumericConstraint};
     use crate::bounds::{IntBound, UsizeBound};
     use crate::domain_boundary::BoundaryDomainArgs;
     use crate::domain_collection::{CollectionKind, VecDistinct};
@@ -1670,9 +1648,10 @@ mod test_support {
         }
     }
 
-    pub(super) fn summarize(kind: &DomainKind) -> String {
-        match kind {
-            DomainKind::Numeric { constraint, widens_to, no_proptest } => {
+    pub(super) fn summarize(args: &DomainArgs) -> String {
+        let no_proptest = args.emit.proptest.skips_emit();
+        match &args.kind {
+            DomainKind::Numeric { constraint, widens_to } => {
                 let c = match constraint {
                     NumericConstraint::AtMost(hi) => format!("AtMost({})", fmt_int(hi)),
                     NumericConstraint::AtLeast(lo) => format!("AtLeast({})", fmt_int(lo)),
@@ -1683,7 +1662,7 @@ mod test_support {
                 };
                 format!("Num:{c}:w={}:np={no_proptest}", widens_to.len())
             }
-            DomainKind::Duration { constraint, no_proptest } => {
+            DomainKind::Duration { constraint } => {
                 let c = match constraint {
                     DurationConstraint::AtMost(hi) => format!("AtMost({})", hi.as_nanos()),
                     DurationConstraint::AtLeast(lo) => format!("AtLeast({})", lo.as_nanos()),
@@ -1696,11 +1675,10 @@ mod test_support {
             DomainKind::String(s) => {
                 let bor = s.borrowed.as_ref().map_or_else(String::new, ToString::to_string);
                 format!(
-                    "Str:n={}:p={}:b={bor}:ec={}:np={}",
+                    "Str:n={}:p={}:b={bor}:ec={}:np={no_proptest}",
                     s.normalizers.len(),
                     1 + s.rest_preds.len(),
                     s.error_copy,
-                    s.no_proptest
                 )
             }
             DomainKind::Collection(c) => {
@@ -1731,9 +1709,9 @@ mod test_support {
                         )
                     }
                 };
-                format!("Col:{k}:np={}", c.no_proptest)
+                format!("Col:{k}:np={no_proptest}")
             }
-            DomainKind::Boundary { args, no_proptest } => {
+            DomainKind::Boundary { args } => {
                 let a = match args {
                     BoundaryDomainArgs::DecimalRange { min, max, max_scale } => format!(
                         "DecRange({},{}:{},{}:ms={:?})",
@@ -1783,7 +1761,7 @@ mod tests {
                 assert_eq!(
                     err.to_string(),
                     concat!(
-                        "duplicate or conflicting `no_serde` / `serde_cfg(...)` ",
+                        "duplicate or conflicting `no_serde` / `manual_serde` / `serde_cfg(...)` ",
                         "clause in `#[verin::domain]`"
                     )
                 );
@@ -1792,7 +1770,7 @@ mod tests {
             #[test]
             #[allow(clippy::too_many_lines)]
             fn parses_all_valid_domain_argument_families() {
-                let parse = |ts| summarize(&syn::parse2::<DomainArgs>(ts).unwrap().kind);
+                let parse = |ts| summarize(&syn::parse2::<DomainArgs>(ts).unwrap());
                 assert_eq!(parse(quote!(..=100)), "Num:AtMost(100):w=0:np=false");
                 assert_eq!(parse(quote!(..=-5)), "Num:AtMost(-5):w=0:np=false");
                 assert_eq!(parse(quote!(0..=100)), "Num:Within(0,100):w=0:np=false");
@@ -1982,6 +1960,22 @@ mod tests {
                     (
                         quote!(normal_relative_path, predicate(AbsoluteRoot)),
                         "duplicate error variant `AbsoluteRoot`",
+                    ),
+                    (
+                        quote!(1..=9, no_proptest, no_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
+                    ),
+                    (
+                        quote!(1..=9, manual_proptest, manual_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
+                    ),
+                    (
+                        quote!(1..=9, no_proptest, manual_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
+                    ),
+                    (
+                        quote!(1..=9, manual_proptest, no_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
                     ),
                     (quote!(len(1..=2), len(2..=4)), "duplicate `len(...)`"),
                     (quote!(len("bad")), ""),
@@ -3128,7 +3122,7 @@ mod proptests {
                         )
                         .unwrap();
                         prop_assert_eq!(
-                            super::super::super::test_support::summarize(&args.kind),
+                            super::super::super::test_support::summarize(&args),
                             format!("Num:Within({name} :: MIN,{name} :: MAX):w=0:np=false")
                         );
                         prop_assert!(args.emit.apply_serde(quote!(())).is_empty());
@@ -3143,7 +3137,7 @@ mod proptests {
                             (
                                 quote!(finite, no_serde, serde_cfg(feature = #name)),
                                 concat!(
-                                    "duplicate or conflicting `no_serde` / `serde_cfg(...)` ",
+                                    "duplicate or conflicting `no_serde` / `manual_serde` / `serde_cfg(...)` ",
                                     "clause in `#[verin::domain]`"
                                 )
                                 .to_owned(),
@@ -3202,7 +3196,7 @@ mod proptests {
 
                     let parse = |ts| {
                         super::super::super::test_support::summarize(
-                            &syn::parse2::<DomainArgs>(ts).unwrap().kind,
+                            &syn::parse2::<DomainArgs>(ts).unwrap(),
                         )
                     };
                     prop_assert_eq!(

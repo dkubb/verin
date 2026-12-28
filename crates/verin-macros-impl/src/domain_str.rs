@@ -127,7 +127,6 @@ pub struct StrDomainArgs {
     pub first_pred: StrPredSpec,
     pub rest_preds: Vec<StrPredSpec>,
     pub borrowed: Option<Ident>,
-    pub no_proptest: bool,
     pub error_copy: bool,
 }
 
@@ -1548,7 +1547,8 @@ pub fn expand_string_domain_with_emit(
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls =
         emit.apply_serde(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
         StrPredSpec::BytesEither(pair) => {
             let pair_lens = [pair.first(), pair.second()];
@@ -1610,6 +1610,8 @@ pub fn expand_string_domain_with_emit(
         Some(lens) => emit_str_discrete_json_schema(name, lens),
         None => emit_domain_json_schema(name),
     });
+    let manual_schemars = emit.apply_manual_schemars_check(name);
+    let schema_impls = quote! { #schema_impls #manual_schemars };
     if combined_charset.is_empty() {
         let message = "combined `each_char` clauses leave an empty character set for a non-empty string domain";
         if plan.empty.is_some() {
@@ -1648,15 +1650,15 @@ pub fn expand_string_domain_with_emit(
     let has_custom = args.predicates().any(|p| matches!(p, StrPredSpec::Custom(_, _)));
     let is_trimmed =
         args.normalizers.iter().any(|n| matches!(n, StrNorm::Trim | StrNorm::TrimAscii));
-    let arb_impls = if args.no_proptest
-        || has_non_ascii_only_each_char
-        || has_unsafe_only_path_charset
-        || has_custom
-    {
-        TokenStream::new()
-    } else {
-        emit_str_arbitrary_from_pred(name, is_trimmed)
+    let implicit_no_proptest =
+        has_non_ascii_only_each_char || has_unsafe_only_path_charset || has_custom;
+    let (arb_impls, omit_proptest) = match emit.proptest {
+        crate::ProptestControl::Manual => (emit.proptest.apply_manual_check(name), false),
+        crate::ProptestControl::Never => (TokenStream::new(), true),
+        crate::ProptestControl::Default if implicit_no_proptest => (TokenStream::new(), true),
+        crate::ProptestControl::Default => (emit_str_arbitrary_from_pred(name, is_trimmed), false),
     };
+    let value_flags = emit.value_flags_body(omit_proptest, None);
 
     let base_schema_expr =
         args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred, name), |acc, pred| {
@@ -1893,7 +1895,8 @@ pub fn expand_string_domain_with_emit(
 
                 impl ::verin::Value for #ref_name<'_> {
                     const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
-                        ::verin::__private::VALUE_FLAG_BORROWED;
+                        ::verin::__private::VALUE_FLAG_BORROWED
+                            | ::verin::__private::VALUE_FLAG_NO_SCHEMARS;
                 }
 
                 impl ::core::convert::AsRef<::core::primitive::str> for #ref_name<'_> {
@@ -2114,7 +2117,9 @@ pub fn expand_string_domain_with_emit(
 
                 impl ::core::error::Error for #err_name {}
 
-                impl ::verin::Value for #name {}
+                impl ::verin::Value for #name {
+                    #value_flags
+                }
             };
 
             const _: () = {
@@ -2233,7 +2238,6 @@ fn check_named_minima(ch: char) {
             StrPredSpec::Bytes(min, UsizeBound::Lit(8)),
         ],
         borrowed: None,
-        no_proptest: false,
         error_copy: false,
     };
     let out = expand_string_domain(
@@ -2884,7 +2888,6 @@ mod tests {
                         StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty.clone())),
                     ],
                     borrowed: Some(format_ident!("CodeRef")),
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -2929,7 +2932,6 @@ mod tests {
                     first_pred: StrPredSpec::NormalRelativePath,
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -2955,7 +2957,6 @@ mod tests {
                         ),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -2988,7 +2989,6 @@ mod tests {
                         ),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3015,7 +3015,6 @@ mod tests {
                         Box::new(syn::parse_quote!(MyPred)),
                     )],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3037,7 +3036,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3058,7 +3056,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::Literal(':'), vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3080,7 +3077,6 @@ mod tests {
                         crate::bounds::DistinctPair::try_new(12, 16).unwrap(),
                     )],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3110,7 +3106,6 @@ mod tests {
                         StrPredSpec::NonEmpty,
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3133,7 +3128,6 @@ mod tests {
                     ),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3150,7 +3144,6 @@ mod tests {
                     first_pred: StrPredSpec::NonEmpty,
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3171,7 +3164,6 @@ mod tests {
                     ),
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3191,7 +3183,10 @@ mod tests {
             #[cfg(feature = "proptest")]
             assert!(either.contains("str_domain_strategy_from_pred :: < Self > (false)"));
 
-            let no_prop = expand_string_domain(
+            let no_prop_emit =
+                crate::EmitControls::parse_attr_options(&quote::quote!(no_proptest), "#[m]")
+                    .unwrap();
+            let no_prop = super::super::expand_string_domain_with_emit(
                 &vis,
                 &name,
                 &[],
@@ -3204,12 +3199,32 @@ mod tests {
                         Box::new(custom_ty),
                     )],
                     borrowed: None,
-                    no_proptest: true,
                     error_copy: true,
                 },
+                &no_prop_emit,
             )
             .to_string();
             assert!(!no_prop.contains("Arbitrary for Code"));
+            let manual_prop_emit =
+                crate::EmitControls::parse_attr_options(&quote::quote!(manual_proptest), "#[m]")
+                    .unwrap();
+            let manual_prop = super::super::expand_string_domain_with_emit(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![],
+                    borrowed: None,
+                    error_copy: false,
+                },
+                &manual_prop_emit,
+            )
+            .to_string();
+            assert!(manual_prop.contains("__verin_if_proptest"));
+            assert!(manual_prop.contains("Arbitrary"));
             assert!(!no_prop.contains("try_new_normalized"));
             assert!(no_prop.contains(
                 "# [:: core :: derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"
@@ -3225,7 +3240,6 @@ mod tests {
                     first_pred: StrPredSpec::NonEmpty,
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3278,7 +3292,6 @@ mod tests {
                         first_pred,
                         rest_preds,
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -3383,7 +3396,6 @@ mod tests {
                         first_pred,
                         rest_preds,
                         borrowed: Some(format_ident!("CodeRef")),
-                        no_proptest: true,
                         error_copy: false,
                     },
                 )
@@ -3408,7 +3420,6 @@ mod tests {
                     first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3429,7 +3440,6 @@ mod tests {
                         vec![CharAtom::Literal('é')],
                     )],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3451,7 +3461,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::Literal('b'), vec![CharAtom::Literal('é')]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3478,7 +3487,6 @@ mod tests {
                     first_pred: StrPredSpec::chars_lit(1, 8),
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3500,7 +3508,6 @@ mod tests {
                     first_pred: StrPredSpec::Custom(format_ident!("MyCheck"), Box::new(custom_ty)),
                     rest_preds: vec![],
                     borrowed: Some(format_ident!("CheckRef")),
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3522,7 +3529,6 @@ mod tests {
                     first_pred: StrPredSpec::chars_lit(1, 8),
                     rest_preds: vec![],
                     borrowed: Some(format_ident!("CheckRef")),
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3543,7 +3549,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::Literal('\n'), vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3561,7 +3566,6 @@ mod tests {
                     first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3577,7 +3581,6 @@ mod tests {
                     first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3595,7 +3598,6 @@ mod tests {
                     first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3611,7 +3613,6 @@ mod tests {
                     first_pred: StrPredSpec::chars_lit(1, 4),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3632,7 +3633,6 @@ mod tests {
                         vec![CharAtom::Literal('é')],
                     )],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3659,7 +3659,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3684,7 +3683,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3708,7 +3706,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3736,7 +3733,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3758,7 +3754,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3775,7 +3770,6 @@ mod tests {
                     first_pred: StrPredSpec::NormalRelativePath,
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('/'), vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3795,7 +3789,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3812,7 +3805,6 @@ mod tests {
                     first_pred: StrPredSpec::NormalRelativePath,
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3841,7 +3833,6 @@ mod tests {
                         first_pred: StrPredSpec::NormalRelativePath,
                         rest_preds: vec![StrPredSpec::EachChar(atom, vec![])],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -3865,7 +3856,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3893,7 +3883,6 @@ mod tests {
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -3936,7 +3925,6 @@ mod tests {
                         ),
                     ],
                     borrowed: Some(format_ident!("TokenRef")),
-                    no_proptest: true,
                     error_copy: false,
                 },
             )
@@ -3967,7 +3955,6 @@ mod tests {
                         first_pred: StrPredSpec::NonEmpty,
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: true,
                         error_copy: false,
                     },
                 )
@@ -3985,7 +3972,6 @@ mod tests {
                     first_pred: StrPredSpec::NonEmpty,
                     rest_preds: vec![],
                     borrowed: Some(format_ident!("TokenRef")),
-                    no_proptest: true,
                     error_copy: false,
                 },
             )
@@ -3999,7 +3985,6 @@ mod tests {
                     first_pred: StrPredSpec::NonEmpty,
                     rest_preds: vec![],
                     borrowed: Some(format_ident!("TokenRef")),
-                    no_proptest: true,
                     error_copy: false,
                 },
                 StrDomainArgs {
@@ -4007,7 +3992,6 @@ mod tests {
                     first_pred: StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: true,
                     error_copy: false,
                 },
                 StrDomainArgs {
@@ -4018,7 +4002,6 @@ mod tests {
                     ),
                     rest_preds: vec![],
                     borrowed: None,
-                    no_proptest: true,
                     error_copy: false,
                 },
             ] {
@@ -4538,7 +4521,6 @@ mod proptests {
                             ),
                         ],
                         borrowed: Some(ref_name),
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4580,7 +4562,6 @@ mod proptests {
                         first_pred: StrPredSpec::NormalRelativePath,
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4607,7 +4588,6 @@ mod proptests {
                             ),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4629,7 +4609,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4654,7 +4633,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4679,7 +4657,6 @@ mod proptests {
                         StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -4710,7 +4687,6 @@ mod proptests {
                         StrPredSpec::NonEmpty,
                     ],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -4733,7 +4709,6 @@ mod proptests {
                     ),
                     rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                     borrowed: None,
-                    no_proptest: false,
                     error_copy: false,
                 },
             )
@@ -4755,7 +4730,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4779,7 +4753,6 @@ mod proptests {
                                 .unwrap(),
                         )],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4796,7 +4769,6 @@ mod proptests {
                         first_pred: StrPredSpec::NonEmpty,
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4817,7 +4789,6 @@ mod proptests {
                         ),
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4835,7 +4806,10 @@ mod proptests {
                 #[cfg(feature = "proptest")]
                 prop_assert!(either.contains(expected_lens_strat));
 
-                let no_prop = expand_string_domain(
+                let no_prop_emit =
+                    crate::EmitControls::parse_attr_options(&quote::quote!(no_proptest), "#[m]")
+                        .unwrap();
+                let no_prop = super::super::expand_string_domain_with_emit(
                     &vis,
                     &name,
                     &[],
@@ -4848,9 +4822,9 @@ mod proptests {
                             Box::new(custom_ty.clone()),
                         )],
                         borrowed: None,
-                        no_proptest: true,
                         error_copy: true,
                     },
+                    &no_prop_emit,
                 )
                 .to_string();
                 prop_assert!(!no_prop.contains("Arbitrary for"));
@@ -4867,7 +4841,6 @@ mod proptests {
                         first_pred: StrPredSpec::NonEmpty,
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4886,7 +4859,6 @@ mod proptests {
                         first_pred: StrPredSpec::NonEmpty,
                         rest_preds: vec![],
                         borrowed: Some(format_ident!("PlainRef{suffix}")),
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4908,7 +4880,6 @@ mod proptests {
                             vec![CharAtom::AsciiDigit],
                         )],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4936,7 +4907,6 @@ mod proptests {
                         first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4953,7 +4923,6 @@ mod proptests {
                         first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![])],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4970,7 +4939,6 @@ mod proptests {
                         first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![])],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -4990,7 +4958,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::Literal('\n'), vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5010,7 +4977,6 @@ mod proptests {
                         ),
                         rest_preds: vec![],
                         borrowed: Some(format_ident!("CustomRef{suffix}")),
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5027,7 +4993,6 @@ mod proptests {
                         first_pred: StrPredSpec::chars_lit(min, max_chars),
                         rest_preds: vec![],
                         borrowed: Some(format_ident!("TrimRef{suffix}")),
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5047,7 +5012,6 @@ mod proptests {
                             vec![CharAtom::Literal('é')],
                         )],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5066,7 +5030,6 @@ mod proptests {
                         first_pred: StrPredSpec::chars_lit(1, 2),
                         rest_preds: vec![StrPredSpec::NonEmpty],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5083,7 +5046,6 @@ mod proptests {
                         first_pred: StrPredSpec::chars_lit(0, 2),
                         rest_preds: vec![StrPredSpec::NonEmpty],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5100,7 +5062,6 @@ mod proptests {
                         first_pred: StrPredSpec::chars_lit(1, 4),
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('é'), vec![])],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5121,7 +5082,6 @@ mod proptests {
                             vec![CharAtom::Literal('é')],
                         )],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5149,7 +5109,6 @@ mod proptests {
                             ),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5187,7 +5146,6 @@ mod proptests {
                             ),
                         ],
                         borrowed: None,
-                        no_proptest: true,
                         error_copy: false,
                     },
                 )
@@ -5215,7 +5173,6 @@ mod proptests {
                             ),
                         ],
                         borrowed: Some(format_ident!("Tok{suffix}Ref")),
-                        no_proptest: true,
                         error_copy: false,
                     },
                 )
@@ -5229,7 +5186,6 @@ mod proptests {
                         first_pred: StrPredSpec::NonEmpty,
                         rest_preds: vec![],
                         borrowed: Some(format_ident!("Tok{suffix}Ref")),
-                        no_proptest: true,
                         error_copy: false,
                     },
                     StrDomainArgs {
@@ -5237,7 +5193,6 @@ mod proptests {
                         first_pred: StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: true,
                         error_copy: false,
                     },
                     StrDomainArgs {
@@ -5248,7 +5203,6 @@ mod proptests {
                         ),
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: true,
                         error_copy: false,
                     },
                 ] {
@@ -5266,7 +5220,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                     StrDomainArgs {
@@ -5279,7 +5232,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                     StrDomainArgs {
@@ -5287,7 +5239,6 @@ mod proptests {
                         first_pred: StrPredSpec::NormalRelativePath,
                         rest_preds: vec![StrPredSpec::EachChar(CharAtom::Literal('/'), vec![])],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 ] {
@@ -5309,7 +5260,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::AsciiUppercase, vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5326,7 +5276,6 @@ mod proptests {
                         first_pred: StrPredSpec::NormalRelativePath,
                         rest_preds: vec![],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5349,7 +5298,6 @@ mod proptests {
                             first_pred: StrPredSpec::NormalRelativePath,
                             rest_preds: vec![StrPredSpec::EachChar(atom, vec![])],
                             borrowed: None,
-                            no_proptest: false,
                             error_copy: false,
                         },
                     )
@@ -5372,7 +5320,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5399,7 +5346,6 @@ mod proptests {
                             StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5433,7 +5379,6 @@ mod proptests {
                             ),
                         ],
                         borrowed: None,
-                        no_proptest: false,
                         error_copy: false,
                     },
                 )
@@ -5537,7 +5482,6 @@ mod proptests {
                             first_pred,
                             rest_preds,
                             borrowed: Some(implied_ref.clone()),
-                            no_proptest: true,
                             error_copy: false,
                         },
                     )

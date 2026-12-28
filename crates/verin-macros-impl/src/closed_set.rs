@@ -12,32 +12,23 @@ use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema}
 use crate::serde_emit::{emit_closed_set_serde, emit_wire_injective};
 use crate::verus_emit::{verus_anon_trait_imports, verus_ext_eq, verus_implies};
 
-fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, bool, crate::EmitControls)> {
+fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, crate::EmitControls)> {
     if attr.is_empty() {
-        return Ok((false, false, crate::EmitControls::default()));
+        return Ok((false, crate::EmitControls::default()));
     }
     let cleaned = crate::parse_util::peel_outer_none_groups(attr.clone());
     syn::parse::Parser::parse2(
         |input: syn::parse::ParseStream<'_>| {
-            let mut no_proptest = false;
             let mut spec_wire_bytes = false;
             let mut controls = crate::EmitControls::default();
             while !input.is_empty() {
                 let ident: syn::Ident = input.parse().map_err(|_| {
                     syn::Error::new(
                         proc_macro2::Span::call_site(),
-                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, `manual_schemars`, or `schemars_cfg(...)`",
                     )
                 })?;
-                if ident == "no_proptest" {
-                    if no_proptest {
-                        return Err(syn::Error::new(
-                            ident.span(),
-                            "duplicate `no_proptest` clause in `#[verin::closed_set]`",
-                        ));
-                    }
-                    no_proptest = true;
-                } else if ident == "spec_wire_bytes" {
+                if ident == "spec_wire_bytes" {
                     if spec_wire_bytes {
                         return Err(syn::Error::new(
                             ident.span(),
@@ -48,14 +39,14 @@ fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, bool, crat
                 } else if !controls.parse_clause(&ident, input, "#[verin::closed_set]")? {
                     return Err(syn::Error::new(
                         ident.span(),
-                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, `manual_schemars`, or `schemars_cfg(...)`",
                     ));
                 }
                 if !input.is_empty() {
                     let _comma: Token![,] = input.parse()?;
                 }
             }
-            Ok((no_proptest, spec_wire_bytes, controls))
+            Ok((spec_wire_bytes, controls))
         },
         cleaned,
     )
@@ -77,7 +68,7 @@ fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, bool, crat
 /// share the same wire name.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let (no_proptest, emit_inherent_spec_wire_bytes, emit) = parse_closed_set_options(attr)?;
+    let (emit_inherent_spec_wire_bytes, emit) = parse_closed_set_options(attr)?;
 
     let mut item_enum: ItemEnum = syn::parse2(item)?;
     crate::ForwardedOperands.visit_item_enum_mut(&mut item_enum);
@@ -242,9 +233,13 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls = emit.apply_serde(emit_closed_set_serde(name, max_wire_bytes));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = emit.apply_schemars(emit_closed_set_json_schema(name));
-    let arb_impls = if no_proptest { TokenStream::new() } else { emit_closed_set_arbitrary(name) };
+    let manual_schemars = emit.apply_manual_schemars_check(name);
+    let schema_impls = quote! { #schema_impls #manual_schemars };
+    let arb_impls = emit.proptest.apply(name, emit_closed_set_arbitrary(name));
+    let value_flags = emit.value_flags_body(false, None);
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();
     let anon_traits = verus_anon_trait_imports();
@@ -507,7 +502,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         #allow_dep
-        impl ::verin::Value for #name {}
+        impl ::verin::Value for #name {
+            #value_flags
+        }
 
         #allow_dep
         #variant_allow

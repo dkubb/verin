@@ -1,0 +1,164 @@
+error[E0277]: `NoSchemarsDom` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:36:1
+   |
+36 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoSchemarsDom` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<NoSchemarsDom, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<NoSchemarsDom, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `DisabledSchemarsDom` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:42:1
+   |
+42 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `DisabledSchemarsDom` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<DisabledSchemarsDom, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<DisabledSchemarsDom, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoSchemarsSet` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:42:1
+   |
+42 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoSchemarsSet` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<NoSchemarsSet, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<NoSchemarsSet, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoSchemarsInner` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:42:1
+   |
+42 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoSchemarsInner` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<NoSchemarsInner, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<NoSchemarsInner, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<NoSchemarsDom>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:42:1
+   |
+42 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Option<NoSchemarsDom>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<Option<NoSchemarsDom>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<Option<NoSchemarsDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoSchemarsDom>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:42:1
+   |
+42 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoSchemarsDom>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<Vec<NoSchemarsDom>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<Vec<NoSchemarsDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoSchemarsDom>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:42:1
+   |
+42 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoSchemarsDom>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<BTreeMap<u8, NoSchemarsDom>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<BTreeMap<u8, NoSchemarsDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `GenericManualSchemaVec<NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:42:1
+   |
+42 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `GenericManualSchemaVec<NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<GenericManualSchemaVec<NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<GenericManualSchemaVec<NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `CodeRef<'static>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:56:1
+   |
+56 | #[verin::model(no_proptest, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `CodeRef<'static>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<CodeRef<'static>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<CodeRef<'static>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoSchemarsDom>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:62:1
+   |
+62 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoSchemarsDom>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<Vec<NoSchemarsDom>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<Vec<NoSchemarsDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoSchemarsDom>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_schemars_no_features.rs:66:1
+   |
+66 | #[verin::domain(len_entries(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoSchemarsDom>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<BTreeMap<u8, NoSchemarsDom>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<BTreeMap<u8, NoSchemarsDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

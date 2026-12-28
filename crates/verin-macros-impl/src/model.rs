@@ -940,7 +940,7 @@ struct ModelField {
 /// constraints, or `#[verin::check(...)]` invariants are invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let (no_proptest, emit) = crate::EmitControls::parse_attr_options(attr, "#[verin::model]")?;
+    let emit = crate::EmitControls::parse_attr_options(attr, "#[verin::model]")?;
 
     let item_struct: ItemStruct = syn::parse2(item)?;
     if !item_struct.generics.params.is_empty() {
@@ -1470,13 +1470,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
     });
     let wrap_impls = |tokens| crate::parse_util::wrap_with_attrs(&allow_dep, tokens);
-    let serde_impls = wrap_impls(emit.apply_serde(emit_model_serde(
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = wrap_impls(quote! {
+        #manual_serde
+    });
+    let generated_serde = wrap_impls(emit.apply_serde(emit_model_serde(
         name,
         &serde_fields,
         has_date_fields,
         is_composite,
         &field_allow,
     )));
+    let serde_impls = quote! { #generated_serde #serde_impls };
     #[cfg(feature = "schemars")]
     let schema_impls = {
         let raw_schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
@@ -1494,15 +1499,20 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let _ = (&schema_fields, &gen_param);
         wrap_impls(emit.apply_schemars(emit_model_json_schema(name, &gen_param, &schema_fields)))
     };
-    let arb_impls = if no_proptest {
-        TokenStream::new()
-    } else {
-        let first_arb = field_arb_spec(&first_field.resolved_ty, first_field.constraint.as_ref());
-        let rest_arb: Vec<ModelArbField> = rest_fields
-            .iter()
-            .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
-            .collect();
-        wrap_impls(emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite))
+    let manual_schemars = wrap_impls(emit.apply_manual_schemars_check(name));
+    let schema_impls = quote! { #schema_impls #manual_schemars };
+    let arb_impls = match emit.proptest {
+        crate::ProptestControl::Default => {
+            let first_arb =
+                field_arb_spec(&first_field.resolved_ty, first_field.constraint.as_ref());
+            let rest_arb: Vec<ModelArbField> = rest_fields
+                .iter()
+                .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
+                .collect();
+            wrap_impls(emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite))
+        }
+        crate::ProptestControl::Never => TokenStream::new(),
+        crate::ProptestControl::Manual => wrap_impls(emit.proptest.apply_manual_check(name)),
     };
 
     let mut arg_names: Vec<&Ident> = arg_idents.iter().collect();
@@ -1512,6 +1522,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let arg_masks =
         if has_hidden_names { TokenStream::new() } else { crate::emit_local_masks(&arg_names) };
 
+    let value_flags = emit.value_flags_body(false, None);
     let field_value_checks: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
@@ -1523,7 +1534,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         | FieldConstraint::DateAtMost(_)
                 )
             );
-            emit.emit_field_check(no_proptest, allow_raw_carrier, &f.resolved_ty)
+            emit.emit_field_check(allow_raw_carrier, &f.resolved_ty)
         })
         .collect();
 
@@ -1544,7 +1555,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             const _: () = {
                 #( #field_value_checks )*
 
-                impl ::verin::Value for #name {}
+                impl ::verin::Value for #name {
+                    #value_flags
+                }
             };
 
             ::verin::__verin_if_not_verus! {
@@ -1948,7 +1961,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
             impl ::core::error::Error for #err_name {}
 
-            impl ::verin::Value for #name {}
+            impl ::verin::Value for #name {
+                #value_flags
+            }
         };
 
         #struct_and_core_impl
@@ -2557,10 +2572,16 @@ mod tests {
                 .unwrap()
                 .to_string();
                 for ty in [quote!(A), quote!(B), quote!(C)] {
-                    let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
-                    let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                    let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_RAW_CARRIER }>>::CHECK;);
+                    let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
+                    let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
+                    let serde = quote!(let () = <() as ::verin::__private::FieldSupportsSerde<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }>>::CHECK;);
+                    let schemars = quote!(let () = <() as ::verin::__private::FieldSupportsSchemars<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }>>::CHECK;);
                     assert!(out.contains(&raw.to_string()));
                     assert!(out.contains(&owned.to_string()));
+                    assert!(out.contains(&proptest.to_string()));
+                    assert!(out.contains(&serde.to_string()));
+                    assert!(out.contains(&schemars.to_string()));
                 }
             }
         }
@@ -2617,6 +2638,23 @@ mod tests {
                 "{item} {field} const _ : () = {{ let () = < () as :: verin :: __private :: NoRawBoundaryCarrier < Old"
             )));
             assert!(!out.contains("# [allow (deprecated)]"));
+        }
+
+        #[test]
+        fn emits_manual_proptest_check() {
+            let out = expand(
+                &quote!(manual_proptest),
+                quote! {
+                    pub struct Record {
+                        #[verin(1..=3)]
+                        n: u8,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(out.contains("__verin_if_proptest"));
+            assert!(out.contains("Arbitrary"));
         }
 
         #[test]
@@ -4265,10 +4303,16 @@ mod proptests {
                         .unwrap()
                         .to_string();
                         for ty in &types {
-                            let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
-                            let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }>>::CHECK;);
+                            let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_RAW_CARRIER }>>::CHECK;);
+                            let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
+                            let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
+                            let serde = quote!(let () = <() as ::verin::__private::FieldSupportsSerde<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }>>::CHECK;);
+                            let schemars = quote!(let () = <() as ::verin::__private::FieldSupportsSchemars<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }>>::CHECK;);
                             prop_assert!(out.contains(&raw.to_string()));
                             prop_assert!(out.contains(&owned.to_string()));
+                            prop_assert!(out.contains(&proptest.to_string()));
+                            prop_assert!(out.contains(&serde.to_string()));
+                            prop_assert!(out.contains(&schemars.to_string()));
                         }
                     }
                     Ok(())

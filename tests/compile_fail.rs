@@ -5,6 +5,24 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
+fn emit_opt_out_fixture_enabled(name: &str) -> bool {
+    let any_emit_feature =
+        cfg!(feature = "serde") || cfg!(feature = "schemars") || cfg!(feature = "proptest");
+    match name {
+        "reject_emit_opt_out_proptest_no_features.rs"
+        | "reject_emit_opt_out_serde_no_features.rs"
+        | "reject_emit_opt_out_schemars_no_features.rs" => !any_emit_feature,
+        "reject_manual_proptest_missing_impl.rs"
+        | "reject_emit_opt_out_proptest_all_features.rs" => cfg!(feature = "proptest"),
+        "reject_manual_serde_missing_impl.rs" | "reject_emit_opt_out_serde_all_features.rs" => {
+            cfg!(feature = "serde")
+        }
+        "reject_manual_schemars_missing_impl.rs"
+        | "reject_emit_opt_out_schemars_all_features.rs" => cfg!(feature = "schemars"),
+        _ => true,
+    }
+}
+
 #[allow(clippy::expect_used)]
 fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
@@ -49,6 +67,9 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
                     | "reject_generic_distinct_model_default.rs"
             ) && !(cfg!(feature = "serde") && cfg!(feature = "proptest"))
             {
+                return None;
+            }
+            if !emit_opt_out_fixture_enabled(name) {
                 return None;
             }
             if name == "reject_model_raw_carriers.rs"

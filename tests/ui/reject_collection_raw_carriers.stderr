@@ -4,15 +4,13 @@ error[E0277]: `Vec<NaiveDate>` contains a raw foreign boundary carrier (`chrono:
 3 | #[verin::domain(len(0..=2))]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
   |
-  = help: the trait `verin::__private::NoRawBoundaryCarrier<Vec<NaiveDate>, 1>` is not implemented for `()`
   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
-help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+help: the trait `NoRawBoundaryCarrier<Vec<NaiveDate>, 1>` is not implemented for `()`
+      but trait `NoRawBoundaryCarrier<Vec<NaiveDate>, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
   |
   | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
-  | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `NaiveDate: verin::__private::schemars::JsonSchema` is not satisfied
@@ -71,15 +69,13 @@ error[E0277]: `BTreeMap<u8, Decimal>` contains a raw foreign boundary carrier (`
 7 | #[verin::domain(len_entries(0..=2))]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
   |
-  = help: the trait `verin::__private::NoRawBoundaryCarrier<BTreeMap<u8, Decimal>, 1>` is not implemented for `()`
   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
-help: `()` implements trait `verin::__private::NoRawBoundaryCarrier<T, FLAGS>`
+help: the trait `NoRawBoundaryCarrier<BTreeMap<u8, Decimal>, 1>` is not implemented for `()`
+      but trait `NoRawBoundaryCarrier<BTreeMap<u8, Decimal>, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
   |
   | impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 0>`
-  | impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin::__private::NoRawBoundaryCarrier<T, 2>`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `Decimal: verin::__private::schemars::JsonSchema` is not satisfied

@@ -146,15 +146,15 @@ pub fn expand_duration_domain(
     constraint: &DurationConstraint,
     no_proptest: bool,
 ) -> TokenStream {
-    expand_duration_domain_with_emit(
-        vis,
-        name,
-        attrs,
-        inner_ty,
-        constraint,
-        no_proptest,
-        &crate::EmitControls::default(),
-    )
+    let emit = crate::EmitControls {
+        proptest: if no_proptest {
+            crate::ProptestControl::Never
+        } else {
+            crate::ProptestControl::Default
+        },
+        ..crate::EmitControls::default()
+    };
+    expand_duration_domain_with_emit(vis, name, attrs, inner_ty, constraint, &emit)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -164,7 +164,6 @@ pub fn expand_duration_domain_with_emit(
     attrs: &[syn::Attribute],
     inner_ty: &syn::Type,
     constraint: &DurationConstraint,
-    no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> TokenStream {
     let attrs = &crate::relax_deprecated_expect(attrs);
@@ -344,18 +343,18 @@ pub fn expand_duration_domain_with_emit(
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls = emit.apply_serde(emit_refined_serde(name, &dur_ty, &pred_ty));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = emit.apply_schemars(emit_duration_json_schema(name));
+    let manual_schemars = emit.apply_manual_schemars_check(name);
+    let schema_impls = quote! { #schema_impls #manual_schemars };
     let (arb_min, arb_max) = match constraint {
         DurationConstraint::InRange(range) => (range.min().as_nanos(), range.max().as_nanos()),
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),
         DurationConstraint::AtMost(max) => (0, max.as_nanos()),
     };
-    let arb_impl = if no_proptest {
-        TokenStream::new()
-    } else {
-        emit_duration_arbitrary(name, arb_min, arb_max)
-    };
+    let arb_impl = emit.proptest.apply(name, emit_duration_arbitrary(name, arb_min, arb_max));
+    let value_flags = emit.value_flags_body(false, None);
 
     let allow_dep = crate::domain_allow(attrs);
     let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
@@ -475,7 +474,9 @@ pub fn expand_duration_domain_with_emit(
                 }
             }
 
-            impl ::verin::Value for #name {}
+            impl ::verin::Value for #name {
+                #value_flags
+            }
 
             impl ::verin::DomainType for #name {
                 type Raw = ::core::time::Duration;

@@ -7530,3 +7530,256 @@ fn total_map_json_schema_and_model_field_match_wire_contract() {
         );
     }
 }
+
+#[cfg(feature = "url-serde")]
+#[test]
+fn http_url_wire_decoding_agrees_with_json_schema() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+    use serde_json::Value;
+    use url::Url;
+
+    #[verin::domain(http_url)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Link(Url);
+
+    let schema = serde_json::to_value(schemars::schema_for!(Link)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    for valid in
+        ["http://h/", "https://example.com/hook", "https://EXAMPLE.COM", "http://example.com/a b"]
+    {
+        let j = Value::from(valid);
+        assert!(serde_json::from_value::<Link>(j.clone()).is_ok(), "Link must accept {valid:?}");
+        assert!(
+            serde_json::from_value::<verin::Refined<Url, verin::HttpUrl>>(j.clone()).is_ok(),
+            "Refined<Url, HttpUrl> must accept {valid:?}"
+        );
+        assert!(validator.is_valid(&j), "schema must accept {valid:?}");
+    }
+
+    // Prefix/leading-garbage inputs are refused by both decoder and `^https?://` schema.
+    for schema_and_decode_rejected in [
+        "HTTP://A",
+        "Https://h/",
+        "http:h",
+        "http:/h",
+        "http:\\\\h",
+        "  http://h",
+        "\thttp://h",
+        "\u{1}http://h",
+    ] {
+        let j = Value::from(schema_and_decode_rejected);
+        assert!(!validator.is_valid(&j), "schema must reject {schema_and_decode_rejected:?}");
+        assert!(
+            serde_json::from_value::<Link>(j.clone()).is_err(),
+            "Link must reject {schema_and_decode_rejected:?}"
+        );
+        assert!(
+            serde_json::from_value::<verin::Refined<Url, verin::HttpUrl>>(j).is_err(),
+            "Refined<Url, HttpUrl> must reject {schema_and_decode_rejected:?}"
+        );
+    }
+
+    // Trailing spaces and ASCII controls satisfy the intentionally conservative
+    // `^https?://` schema pattern, while the decoder strictly rejects them.
+    for decode_only_rejected in [
+        "http://h ",
+        "http://h  ",
+        "http://a\tb/",
+        "http://a\nb/",
+        "http://a\rb/",
+        "http://example.com/a\0b",
+        "http://example.com/a\u{1f}b",
+        "http://example.com/a\x7fb",
+    ] {
+        let j = Value::from(decode_only_rejected);
+        assert!(
+            validator.is_valid(&j),
+            "conservative ^https?:// schema over-accepts {decode_only_rejected:?}"
+        );
+        assert!(
+            serde_json::from_value::<Link>(j.clone()).is_err(),
+            "Link must reject {decode_only_rejected:?}"
+        );
+        assert!(
+            serde_json::from_value::<verin::Refined<Url, verin::HttpUrl>>(j).is_err(),
+            "Refined<Url, HttpUrl> must reject {decode_only_rejected:?}"
+        );
+    }
+
+    let candidate = prop_oneof![
+        proptest::sample::select(vec![
+            "http://",
+            "https://",
+            "HTTP://",
+            "Https://",
+            "http:",
+            "http:/",
+            "http:\\\\",
+            "  http://",
+            "\thttp://",
+            "\u{1}http://",
+        ])
+        .prop_flat_map(|prefix| (
+            Just(prefix),
+            "[a-zA-Z0-9./\\t\\n\\r ]{0,16}",
+            proptest::sample::select(vec!["", " ", "\t", "\n", "\x7f"]),
+        ))
+        .prop_map(|(p, body, tail)| format!("{p}{body}{tail}")),
+        ".{0,32}",
+    ];
+    TestRunner::new(Config { cases: 256, failure_persistence: None, ..Config::default() })
+        .run(&candidate, |raw| {
+            let j = Value::from(raw.as_str());
+            let dom = serde_json::from_value::<Link>(j.clone());
+            let refined = serde_json::from_value::<verin::Refined<Url, verin::HttpUrl>>(j.clone());
+            prop_assert_eq!(dom.is_ok(), refined.is_ok(), "mismatch on {:?}", raw);
+            if dom.is_ok() {
+                prop_assert!(validator.is_valid(&j), "accepted {:?} refused by schema", raw);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn manual_proptest_domains_models_and_collections_sample_inside_default_models() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(1..=9, manual_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct ManualDigit(u8);
+
+    impl proptest::arbitrary::Arbitrary for ManualDigit {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+        fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+            use proptest::strategy::Strategy as _;
+            (1_u8..=9_u8).prop_map(|n| Self::try_new(n).unwrap()).boxed()
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct NotEvenLen;
+    impl core::fmt::Display for NotEvenLen {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("odd")
+        }
+    }
+    struct EvenLen;
+    impl verin::Predicate<str> for EvenLen {
+        type Error = NotEvenLen;
+        fn check(value: &str) -> Result<(), Self::Error> {
+            if value.len().is_multiple_of(2) { Ok(()) } else { Err(NotEvenLen) }
+        }
+    }
+
+    #[verin::domain(non_empty, predicate(EvenLen), manual_proptest, error_copy)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EvenWord(String);
+
+    impl proptest::arbitrary::Arbitrary for EvenWord {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+        fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+            use proptest::strategy::Strategy as _;
+            proptest::strategy::Just(Self::try_new("ab".to_owned()).unwrap()).boxed()
+        }
+    }
+
+    #[verin::domain(len(1..=2), manual_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ManualVec(Vec<ManualDigit>);
+
+    impl proptest::arbitrary::Arbitrary for ManualVec {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+        fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+            use proptest::strategy::Strategy as _;
+            proptest::arbitrary::any::<ManualDigit>()
+                .prop_map(|d| Self::try_new(vec![d]).unwrap())
+                .boxed()
+        }
+    }
+
+    #[verin::domain(len_entries(1..=2), manual_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ManualMap(BTreeMap<ManualDigit, EvenWord>);
+
+    impl proptest::arbitrary::Arbitrary for ManualMap {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+        fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+            use proptest::strategy::Strategy as _;
+            (proptest::arbitrary::any::<ManualDigit>(), proptest::arbitrary::any::<EvenWord>())
+                .prop_map(|(k, v)| Self::try_new(BTreeMap::from([(k, v)])).unwrap())
+                .boxed()
+        }
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Bundle {
+        digit: ManualDigit,
+        word: EvenWord,
+        list: ManualVec,
+        map: ManualMap,
+    }
+
+    prop_total(proptest::prelude::any::<Bundle>(), |b| {
+        assert!((1..=9).contains(b.digit().as_inner()));
+        assert!(b.word().as_str().len().is_multiple_of(2));
+        assert_eq!(b.list().as_inner().len(), 1);
+        assert_eq!(b.map().as_inner().len(), 1);
+    });
+}
+
+#[test]
+fn manual_schemars_domains_and_closed_sets_emit_schemas_inside_default_models() {
+    #[verin::domain(1..=9, manual_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CustomDigit(u8);
+
+    impl schemars::JsonSchema for CustomDigit {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("CustomDigit")
+        }
+
+        fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({ "type": "integer", "minimum": 1, "maximum": 9 })
+        }
+    }
+
+    #[verin::closed_set(manual_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum CustomMode {
+        Fast,
+    }
+
+    impl schemars::JsonSchema for CustomMode {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("CustomMode")
+        }
+
+        fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({ "type": "string", "enum": ["Fast"] })
+        }
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Config {
+        digit: CustomDigit,
+        mode: CustomMode,
+    }
+
+    let schema = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&json!({ "digit": 5, "mode": "Fast" })));
+    assert!(!validator.is_valid(&json!({ "digit": 0, "mode": "Fast" })));
+}

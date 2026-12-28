@@ -1,0 +1,149 @@
+error[E0277]: `NoProptestDom` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:47:1
+   |
+47 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoProptestDom` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<NoProptestDom, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<NoProptestDom, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `CustomPredNoArb` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:53:1
+   |
+53 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `CustomPredNoArb` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<CustomPredNoArb, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<CustomPredNoArb, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoProptestSet` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:53:1
+   |
+53 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoProptestSet` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<NoProptestSet, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<NoProptestSet, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoProptestInner` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:53:1
+   |
+53 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoProptestInner` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<NoProptestInner, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<NoProptestInner, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:53:1
+   |
+53 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Option<NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<Option<NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<Option<NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:53:1
+   |
+53 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<Vec<NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<Vec<NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:53:1
+   |
+53 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<BTreeMap<u8, NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<BTreeMap<u8, NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `GenericManualProptestVec<&'static str>` contains a borrowed reference (`&T` or borrowed domain view) that is not allowed across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:53:1
+   |
+53 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
+   |
+   = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`
+help: the trait `OwnedBoundaryCarrier<GenericManualProptestVec<&'static str>, 2>` is not implemented for `()`
+      but trait `OwnedBoundaryCarrier<GenericManualProptestVec<&'static str>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:67:1
+   |
+67 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<Vec<NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<Vec<NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_no_features.rs:71:1
+   |
+71 | #[verin::domain(len_entries(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<BTreeMap<u8, NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<BTreeMap<u8, NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

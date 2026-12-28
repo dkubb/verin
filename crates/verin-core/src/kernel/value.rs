@@ -63,9 +63,12 @@ use vstd::prelude::*;
 )]
 pub trait Value {
     /// Internal bitmask tracking whether this carrier (or any contained type)
-    /// is a raw foreign boundary carrier (`VALUE_FLAG_RAW_CARRIER`) or a
-    /// borrowed reference (`VALUE_FLAG_BORROWED`). Defaults to `0` so custom
-    /// `Value` implementations remain backwards-compatible.
+    /// is a raw foreign boundary carrier (`VALUE_FLAG_RAW_CARRIER`), a
+    /// borrowed reference (`VALUE_FLAG_BORROWED`), or a macro-generated type
+    /// that omits `proptest::Arbitrary` (`VALUE_FLAG_NO_PROPTEST`), `serde`
+    /// (`VALUE_FLAG_NO_SERDE`), or `schemars::JsonSchema`
+    /// (`VALUE_FLAG_NO_SCHEMARS`). Defaults to `0` so custom `Value`
+    /// implementations remain backwards-compatible.
     #[doc(hidden)]
     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
 }
@@ -100,6 +103,25 @@ pub const VALUE_FLAG_RAW_CARRIER: u8 = 1 << 0;
 #[doc(hidden)]
 pub const VALUE_FLAG_BORROWED: u8 = 1 << 1;
 
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for macro-generated types
+/// that omit `proptest::Arbitrary` (`no_proptest`, custom string predicates,
+/// non-ASCII-only `each_char`, or unsafe-only path charsets).
+#[doc(hidden)]
+pub const VALUE_FLAG_NO_PROPTEST: u8 = 1 << 2;
+
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for macro-generated types
+/// that omit `serde::Serialize`/`serde::Deserialize` (`no_serde`, inactive
+/// `serde_cfg(...)`, or in-memory `distinct_by` without
+/// `wire_key_preserving`).
+#[doc(hidden)]
+pub const VALUE_FLAG_NO_SERDE: u8 = 1 << 3;
+
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for macro-generated types
+/// that omit `schemars::JsonSchema` (`no_schemars`, inactive
+/// `schemars_cfg(...)`, or borrowed string views).
+#[doc(hidden)]
+pub const VALUE_FLAG_NO_SCHEMARS: u8 = 1 << 4;
+
 /// Compile-time guard rejecting raw foreign boundary carriers in unconstrained
 /// `#[verin::model]` fields and collection domains across all feature sets.
 #[doc(hidden)]
@@ -114,7 +136,6 @@ pub trait NoRawBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
 }
 
 impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
-impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
 
 /// Compile-time guard rejecting borrowed references and borrowed domain views
 /// in `#[verin::model]` fields and collection domains across all feature sets.
@@ -122,7 +143,7 @@ impl<T: ?Sized> NoRawBoundaryCarrier<T, VALUE_FLAG_BORROWED> for () {}
 #[diagnostic::on_unimplemented(
     message = "`{T}` contains a borrowed reference (`&T` or borrowed domain view) that is not allowed across all Cargo feature sets",
     label = "use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`",
-    note = "borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`"
+    note = "borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`"
 )]
 pub trait OwnedBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
     /// Zero-cost compile-time assertion anchor.
@@ -130,7 +151,60 @@ pub trait OwnedBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
 }
 
 impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
-impl<T: ?Sized> OwnedBoundaryCarrier<T, VALUE_FLAG_RAW_CARRIER> for () {}
+
+/// Compile-time guard rejecting field or collection-element types that omit
+/// generated `proptest::Arbitrary` (`no_proptest`, custom string predicates,
+/// non-ASCII-only `each_char`, or unsafe-only path charsets) unless the
+/// enclosing model or collection opts out with `no_proptest` or
+/// `manual_proptest`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets",
+    label = "add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `{T}` with `manual_proptest` when supplying a handwritten `Arbitrary` impl",
+    note = "enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled"
+)]
+pub trait FieldSupportsProptest<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+
+/// Compile-time guard rejecting field or collection-element types that omit
+/// generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or
+/// in-memory `distinct_by` without `wire_key_preserving`) unless the enclosing
+/// model or collection opts out with `no_serde`, `manual_serde`, or matching
+/// `serde_cfg(...)`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets",
+    label = "add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `{T}` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls",
+    note = "enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled"
+)]
+pub trait FieldSupportsSerde<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+
+/// Compile-time guard rejecting field or collection-element types that omit
+/// generated `schemars::JsonSchema` (`no_schemars`, inactive
+/// `schemars_cfg(...)`, or borrowed string views) unless the enclosing model
+/// or collection opts out with `no_schemars`, `manual_schemars`, or matching
+/// `schemars_cfg(...)`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets",
+    label = "add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `{T}` with `manual_schemars` when supplying a handwritten `JsonSchema` impl",
+    note = "enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled"
+)]
+pub trait FieldSupportsSchemars<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
 
 macro_rules! impl_value_primitives {
     ($($ty:ty),* $(,)?) => {
@@ -748,8 +822,9 @@ mod tests {
         use alloc::vec::Vec;
 
         use super::super::{
-            NoRawBoundaryCarrier, OwnedBoundaryCarrier, VALUE_FLAG_BORROWED,
-            VALUE_FLAG_RAW_CARRIER, Value,
+            FieldSupportsProptest, FieldSupportsSchemars, FieldSupportsSerde, NoRawBoundaryCarrier,
+            OwnedBoundaryCarrier, VALUE_FLAG_BORROWED, VALUE_FLAG_NO_PROPTEST,
+            VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_RAW_CARRIER, Value,
         };
         use crate::kernel::Refined;
         use crate::primitive::Within;
@@ -770,11 +845,11 @@ mod tests {
             assert_eq!(<Refined<u8, Within<0, 10>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             let () = <() as NoRawBoundaryCarrier<
                 Cow<'static, str>,
-                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS },
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_RAW_CARRIER },
             >>::CHECK;
             let () = <() as OwnedBoundaryCarrier<
                 Cow<'static, str>,
-                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS },
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_BORROWED },
             >>::CHECK;
 
             assert_eq!(<&'static str as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
@@ -824,6 +899,139 @@ mod tests {
             assert_eq!(<uuid::Uuid as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_RAW_CARRIER);
             #[cfg(feature = "url")]
             assert_eq!(<url::Url as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_RAW_CARRIER);
+        }
+
+        #[test]
+        fn clears_only_raw_carrier_flag_on_refined_preserving_arbitrary_bits() {
+            const SENTINEL: u8 = 1 << 7;
+
+            struct Synthetic(u8);
+            impl Value for Synthetic {
+                const __VERIN_BOUNDARY_FLAGS: u8 =
+                    VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | SENTINEL;
+            }
+
+            assert_eq!(Synthetic(1).0, 1);
+            assert_eq!(
+                <Option<Synthetic> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | SENTINEL
+            );
+            assert_eq!(
+                <Refined<Synthetic, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED | SENTINEL
+            );
+        }
+
+        #[test]
+        fn propagates_proptest_opt_out_flag_through_containers_and_refined() {
+            struct OptOutProptest(u8);
+            impl Value for OptOutProptest {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST;
+            }
+
+            assert_eq!(OptOutProptest(1).0, 1);
+            assert_ne!(VALUE_FLAG_NO_PROPTEST, 0);
+            assert_eq!(VALUE_FLAG_NO_PROPTEST & (VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED), 0);
+            let () = <() as FieldSupportsProptest<
+                Cow<'static, str>,
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NO_PROPTEST },
+            >>::CHECK;
+            assert_eq!(
+                <Option<OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
+            );
+            assert_eq!(
+                <Vec<OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
+            );
+            assert_eq!(
+                <BTreeMap<u8, OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
+            );
+            assert_eq!(
+                <Refined<OptOutProptest, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST
+            );
+        }
+
+        #[test]
+        fn propagates_serde_opt_out_flag_through_containers_and_refined() {
+            struct NoSerdeCarrier(u8);
+            impl Value for NoSerdeCarrier {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NO_SERDE;
+            }
+
+            assert_eq!(NoSerdeCarrier(1).0, 1);
+            assert_ne!(VALUE_FLAG_NO_SERDE, 0);
+            assert_eq!(
+                VALUE_FLAG_NO_SERDE
+                    & (VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | VALUE_FLAG_NO_PROPTEST),
+                0
+            );
+            let () = <() as FieldSupportsSerde<
+                Cow<'static, str>,
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NO_SERDE },
+            >>::CHECK;
+            assert_eq!(
+                <Option<NoSerdeCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE
+            );
+            assert_eq!(<Vec<NoSerdeCarrier> as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NO_SERDE);
+            assert_eq!(
+                <BTreeMap<u8, NoSerdeCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE
+            );
+            assert_eq!(
+                <Refined<NoSerdeCarrier, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE
+            );
+            assert_eq!(
+                <(NoSerdeCarrier, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE | VALUE_FLAG_BORROWED
+            );
+        }
+
+        #[test]
+        fn propagates_schemars_opt_out_flag_through_containers_and_refined() {
+            struct NoSchemarsCarrier(u8);
+            impl Value for NoSchemarsCarrier {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NO_SCHEMARS;
+            }
+
+            assert_eq!(NoSchemarsCarrier(1).0, 1);
+            assert_ne!(VALUE_FLAG_NO_SCHEMARS, 0);
+            assert_eq!(
+                VALUE_FLAG_NO_SCHEMARS
+                    & (VALUE_FLAG_RAW_CARRIER
+                        | VALUE_FLAG_BORROWED
+                        | VALUE_FLAG_NO_PROPTEST
+                        | VALUE_FLAG_NO_SERDE),
+                0
+            );
+            let () = <() as FieldSupportsSchemars<
+                Cow<'static, str>,
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NO_SCHEMARS },
+            >>::CHECK;
+            assert_eq!(
+                <Option<NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Vec<NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <BTreeMap<u8, NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<NoSchemarsCarrier, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <(NoSchemarsCarrier, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS | VALUE_FLAG_BORROWED
+            );
         }
     }
 }

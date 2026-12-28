@@ -311,7 +311,10 @@ fn url_domain_macro() {
     assert_eq!(changing.as_str(), "https:///example.com/b");
     let err = Hook::try_new(changing).unwrap_err();
     assert_eq!(err, HookError::NotCanonical);
-    assert_eq!(err.to_string(), "URL must not change when its own text is parsed");
+    assert_eq!(
+        err.to_string(),
+        "URL must use canonical http/https wire form and round-trip when re-parsed"
+    );
     let read: Hook = "https:///example.com/b".parse().unwrap();
     assert_eq!(read.as_inner().as_str(), "https://example.com/b");
 }
