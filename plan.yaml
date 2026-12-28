@@ -3649,6 +3649,20 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-428
+- id: NH-433
+  title: Format serde decode errors with Display and field labels
+  description: Format rule validation errors using Display instead of Debug during serde deserialization, preserve enclosing field labels on carrier type errors across models, TotalMap, Vec, and maps, and include sequence index and escaped bounded map key paths.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-429
+- id: NH-434
+  title: Make TotalMap duplicate and unknown key errors order-independent
+  description: Decode capped TotalMap keys before checking entry-count overflow so repeated or unknown keys after all ClosedSet members have been seen report duplicate-field or unrecognized-wire-value errors instead of map entry count cap errors.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-429
 - id: NH-435
   title: Enforce WireInjective on generic distinct model fields without serde
   description: 'Ensure generic distinct Vec domains used in #[verin::model] fields enforce the same WireInjective requirement across base and serde feature sets so Option<Option<T>> cannot compile under default features and fail under verin/serde.'
