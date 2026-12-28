@@ -3684,3 +3684,24 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-435
+- id: NH-441
+  title: Enforce full-string matching in MatchesRegex predicate
+  description: Require MatchesRegex<P> to match the entire input string rather than any substring (handling alternations cleanly) and document full-string matching semantics.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-436
+- id: NH-442
+  title: Require canonical wire text when decoding NaiveDate constraints
+  description: Reject non-canonical NaiveDate wire strings (unpadded fields, leading/trailing/interior whitespace, or leading plus on 4-digit years) during Serde decoding so every accepted wire string satisfies the emitted JSON Schema.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-436
+- id: NH-443
+  title: 'Support bounded NaiveDate ranges in #[verin::domain]'
+  description: 'Accept date range syntax (lo..=hi, lo.., ..=hi) in #[verin::domain] on NaiveDate reusing DateRangeGate so Option<Day> and Vec<Day> preserve plain RFC 3339 string wire format.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-442

@@ -186,9 +186,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     when strict exact monetary ingress is required), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
     `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
-    (`chrono::NaiveDate`, or ISO date literals in `#[verin::model]`),
-    `RegexPattern` / `MatchesRegex` (`regex` feature), and `NormalizeNfc` /
-    `IsNfc` (`unicode` feature).
+    (`chrono::NaiveDate`, or ISO date ranges `lo..=hi`, `lo..`, `..=hi` in
+    `#[verin::domain]` and `#[verin::model]`),
+    `RegexPattern` / `MatchesRegex` (`regex` feature; requires the leftmost
+    match of `P::regex()` to span `0..value.len()`, so anchor every pattern
+    with `\A(?:...)\z` for overlapping alternations like `a|ab` and lazy
+    quantifiers like `a+?`), and `NormalizeNfc` / `IsNfc` (`unicode` feature).
 
 ## 2. Boundary & Ecosystem Integrations
 
@@ -275,7 +278,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     without numeric bounds for `Decimal` domains (because `rust_decimal`
     accepts both wire forms depending on `serde` features and JSON numbers are
     IEEE-754 binary floats), `format: "uuid"` for RFC 9562
-    UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
+    UUIDs, `format: "date"` for 4-digit RFC 3339 dates (range-constrained
+    `NaiveDate` decoding requires canonical ISO-8601 / RFC 3339 wire text
+    matching `NaiveDate`'s serialization with a 13-byte ingress cap, rejecting
+    lenient whitespace, unpadded months/days, and `+YYYY` forms so every
+    accepted wire string satisfies the schema; bare `NaiveDate` fields keep
+    `chrono`'s lenient parser), and `minLength: 1` /
     `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs; `http_url`
     decoding requires a lowercase `http://` or `https://` prefix, no trailing
     ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every

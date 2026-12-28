@@ -59,7 +59,10 @@ pub use verin_core::{
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
 #[cfg(feature = "chrono")]
-pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
+pub use verin_core::{
+    DateAtLeast, DateAtMost, DateInRange, DateParseError, NAIVE_DATE_MAX_WIRE_LEN,
+    parse_canonical_naive_date, ymd_to_ce_days,
+};
 #[cfg(feature = "serde")]
 pub use verin_core::{
     DeserializeRule, FieldLabel, SerializeRule, StrCap, StrCapPolicy, StrLenCap, WireKeyPreserving,
@@ -107,8 +110,6 @@ pub use verin_macros::verus;
 /// Boundary testing matrices and constructive `proptest` utilities.
 #[cfg(feature = "proptest")]
 pub mod testing {
-    #[cfg(feature = "chrono")]
-    pub use verin_core::boundary::testing::date_range_strategy;
     #[cfg(feature = "decimal")]
     pub use verin_core::boundary::testing::decimal_domain_strategy;
     #[cfg(feature = "url")]
@@ -125,6 +126,8 @@ pub mod testing {
         text_field_strategy, try_assert_boundaries, vec_distinct_by_domain_strategy,
         vec_distinct_domain_strategy, vec_domain_strategy,
     };
+    #[cfg(feature = "chrono")]
+    pub use verin_core::boundary::testing::{date_domain_strategy, date_range_strategy};
 }
 
 // Cargo may unify extra features onto `verin-macros` (for example from a
@@ -306,8 +309,6 @@ pub mod __private {
     pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};
     #[cfg(feature = "url")]
     pub use verin_core::boundary::url::Url;
-    #[cfg(all(feature = "proptest", feature = "chrono"))]
-    pub use verin_core::date_range_strategy;
     #[cfg(all(feature = "proptest", feature = "decimal"))]
     pub use verin_core::decimal_domain_strategy;
     #[cfg(all(feature = "proptest", feature = "url"))]
@@ -332,6 +333,8 @@ pub mod __private {
     pub use verin_core::vstd;
     #[cfg(feature = "verus")]
     pub use verin_core::vstd::prelude::{FnSpec, verus};
+    #[cfg(all(feature = "proptest", feature = "chrono"))]
+    pub use verin_core::{date_domain_strategy, date_range_strategy};
     /// Zero-sized placeholder for Verus `spec_fn(...) -> ...` types in plain
     /// builds without the `verus` feature.
     #[cfg(not(feature = "verus"))]

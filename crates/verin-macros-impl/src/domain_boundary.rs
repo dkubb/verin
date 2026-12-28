@@ -2,24 +2,199 @@
 //! binary floats (`f32`/`f64`), fixed-point decimals (`Decimal`), and hardened
 //! HTTP/HTTPS URLs (`url::Url`).
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
+use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Expr, ExprLit, ExprRange, ExprUnary, Ident, Lit, RangeLimits, Type, UnOp, Visibility,
+    Attribute, Expr, ExprLit, ExprRange, ExprUnary, Ident, Lit, LitInt, RangeLimits, Token, Type,
+    UnOp, Visibility,
 };
 
+use crate::bounds::OrderedRange;
 use crate::schema_emit::{
-    emit_decimal_arbitrary, emit_decimal_json_schema, emit_float_finite_arbitrary,
-    emit_float_json_schema, emit_float_or_decimal_arbitrary, emit_float_or_decimal_json_schema,
-    emit_float_range_arbitrary, emit_http_url_arbitrary, emit_http_url_json_schema,
-    emit_int_or_decimal_arbitrary, emit_int_or_decimal_json_schema, emit_uuid_arbitrary,
-    emit_uuid_json_schema,
+    emit_date_arbitrary, emit_date_json_schema, emit_decimal_arbitrary, emit_decimal_json_schema,
+    emit_float_finite_arbitrary, emit_float_json_schema, emit_float_or_decimal_arbitrary,
+    emit_float_or_decimal_json_schema, emit_float_range_arbitrary, emit_http_url_arbitrary,
+    emit_http_url_json_schema, emit_int_or_decimal_arbitrary, emit_int_or_decimal_json_schema,
+    emit_uuid_arbitrary, emit_uuid_json_schema,
 };
 use crate::serde_emit::{
-    emit_decimal_serde, emit_delegated_wire_injective, emit_refined_serde, emit_url_serde,
-    emit_uuid_serde, emit_wire_injective,
+    emit_date_serde, emit_decimal_serde, emit_delegated_wire_injective, emit_refined_serde,
+    emit_url_serde, emit_uuid_serde, emit_wire_injective,
 };
+
+pub(crate) type NaiveDateCeDays = verin_core::Refined<
+    i32,
+    verin_core::Within<
+        { verin_core::NAIVE_DATE_MIN_CE_DAYS as i128 },
+        { verin_core::NAIVE_DATE_MAX_CE_DAYS as i128 },
+    >,
+>;
+
+/// Parsed `chrono::NaiveDate` range constraint shared between `#[verin::model]`
+/// and `#[verin::domain]`.
+#[derive(Clone, Copy)]
+pub(crate) enum DateRangeConstraint {
+    InRange(OrderedRange<NaiveDateCeDays>),
+    AtLeast(NaiveDateCeDays),
+    AtMost(NaiveDateCeDays),
+}
+
+impl DateRangeConstraint {
+    /// Return inclusive `(min_ce_days, max_ce_days)` bounds for strategy sampling.
+    pub(crate) const fn bounds_ce_days(self) -> (i32, i32) {
+        match self {
+            Self::InRange(range) => (*range.min().as_inner(), *range.max().as_inner()),
+            Self::AtLeast(min) => (*min.as_inner(), verin_core::NAIVE_DATE_MAX_CE_DAYS),
+            Self::AtMost(max) => (verin_core::NAIVE_DATE_MIN_CE_DAYS, *max.as_inner()),
+        }
+    }
+
+    /// Emit the `schemars` helper expression for this date range constraint.
+    pub(crate) fn schema_expr(self) -> TokenStream {
+        match self {
+            Self::InRange(range) if range.min() == range.max() => {
+                let ce_days = *range.min().as_inner();
+                quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+            }
+            Self::AtLeast(min) if *min.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS => {
+                let ce_days = *min.as_inner();
+                quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+            }
+            Self::AtMost(max) if *max.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS => {
+                let ce_days = *max.as_inner();
+                quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+            }
+            Self::InRange(range)
+                if *range.min().as_inner() >= -365 && *range.max().as_inner() <= 3_652_059 =>
+            {
+                quote! { ::verin::__private::date_field_schemars() }
+            }
+            _ => quote! { ::verin::__private::extended_date_field_schemars() },
+        }
+    }
+}
+
+fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
+    let fork = input.fork();
+    let _ = fork.parse::<Token![-]>().is_ok() || fork.parse::<Token![+]>().is_ok();
+    fork.parse::<LitInt>().is_ok()
+        && fork.parse::<Token![-]>().is_ok()
+        && fork.parse::<LitInt>().is_ok()
+}
+
+/// Returns `true` when the next tokens begin a Gregorian date range
+/// (`YYYY-MM-DD..=YYYY-MM-DD`, `YYYY-MM-DD..`, or `..=YYYY-MM-DD`).
+pub(crate) fn looks_like_date_range(input: ParseStream<'_>) -> bool {
+    if looks_like_date_literal(input) {
+        return true;
+    }
+    let fork = input.fork();
+    fork.parse::<Token![..=]>().is_ok() && looks_like_date_literal(&fork)
+}
+
+const fn is_valid_gregorian_ymd(year: i32, month: u32, day: u32) -> bool {
+    if day < 1 {
+        return false;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day <= max_day
+}
+
+fn format_iso_ymd(year: i32, month: u32, day: u32) -> String {
+    if year < 0 {
+        format!("-{:04}-{month:02}-{day:02}", year.unsigned_abs())
+    } else if year > 9999 {
+        format!("+{year:05}-{month:02}-{day:02}")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+}
+
+fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
+    let negative = input.parse::<Token![-]>().is_ok();
+    if !negative {
+        drop(input.parse::<Token![+]>());
+    }
+    let year_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
+    let span = year_lit.span();
+    let year: i32 = if negative {
+        format!("-{}", year_lit.base10_digits())
+            .parse::<i32>()
+            .map_err(|err| syn::Error::new(span, format!("invalid date year: {err}")))?
+    } else {
+        year_lit.base10_parse()?
+    };
+    let _: Token![-] = input.parse()?;
+    let month_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
+    let month: u32 = month_lit.base10_parse()?;
+    let _: Token![-] = input.parse()?;
+    let day_lit: LitInt = input.parse()?;
+    crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
+    let day: u32 = day_lit.base10_parse()?;
+    if !is_valid_gregorian_ymd(year, month, day) {
+        // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.
+        let invalid = if (1..=12).contains(&month) { &day_lit } else { &month_lit };
+        let rendered = format_iso_ymd(year, month, day);
+        return Err(syn::Error::new(
+            invalid.span(),
+            format!("invalid Gregorian date `{rendered}`"),
+        ));
+    }
+    let refined_days = verin_core::ymd_to_ce_days(year, month, day)
+        .and_then(|days| NaiveDateCeDays::const_try_new(days).ok())
+        .ok_or_else(|| {
+            let rendered = format_iso_ymd(year, month, day);
+            syn::Error::new(span, format!("date `{rendered}` is outside chrono::NaiveDate range"))
+        })?;
+    Ok((refined_days, span))
+}
+
+/// Parse a Gregorian date range (`lo..=hi`, `lo..`, or `..=hi`), auto-canonicalizing
+/// endpoints pinned at `NaiveDate::MIN` or `NaiveDate::MAX` to one-sided bounds.
+pub(crate) fn parse_date_range(input: ParseStream<'_>) -> syn::Result<DateRangeConstraint> {
+    if input.parse::<Token![..=]>().is_ok() {
+        let (max_days, _) = parse_date_literal(input)?;
+        return Ok(DateRangeConstraint::AtMost(max_days));
+    }
+    let (min_days, span) = parse_date_literal(input)?;
+    if input.parse::<Token![..=]>().is_ok() {
+        let (max_days, _) = parse_date_literal(input)?;
+        let ordered = OrderedRange::try_new(min_days, max_days).ok_or_else(|| {
+            syn::Error::new(span, "date range minimum must be less than or equal to maximum")
+        })?;
+        if *min_days.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS
+            && *max_days.as_inner() < verin_core::NAIVE_DATE_MAX_CE_DAYS
+        {
+            Ok(DateRangeConstraint::AtMost(max_days))
+        } else if *max_days.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS
+            && *min_days.as_inner() > verin_core::NAIVE_DATE_MIN_CE_DAYS
+        {
+            Ok(DateRangeConstraint::AtLeast(min_days))
+        } else {
+            Ok(DateRangeConstraint::InRange(ordered))
+        }
+    } else if input.parse::<Token![..]>().is_ok() {
+        if !input.is_empty() && !input.peek(Token![,]) {
+            return Err(
+                input.error("use inclusive `..=` date ranges like `2025-01-01..=2035-12-31`")
+            );
+        }
+        Ok(DateRangeConstraint::AtLeast(min_days))
+    } else {
+        Err(input.error("expected `..=` or `..` after date literal"))
+    }
+}
 
 /// Valid RFC 9562 UUID version numbers supported by `#[verin::domain(uuid_v*)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,9 +265,10 @@ pub struct DecimalLit {
     pub span: proc_macro2::Span,
 }
 
-/// Float/decimal range, `http_url`, or RFC 9562 `uuid_v*` specification parsed
-/// from `#[verin::domain]`.
+/// Float/decimal range, `chrono::NaiveDate` range, `http_url`, or RFC 9562
+/// `uuid_v*` specification parsed from `#[verin::domain]`.
 pub enum BoundaryDomainArgs {
+    DateRange(DateRangeConstraint),
     DecimalRange { min: DecimalLit, max: DecimalLit, max_scale: Option<DecimalScale> },
     DecimalScaleOnly(DecimalScale),
     Finite,
@@ -293,6 +469,13 @@ pub fn expand_boundary_domain_with_emit(
     let header = BoundaryHeader { vis, name, attrs, inner_ty, err_name: &err_name };
 
     let (body, arb_impl) = match args {
+        BoundaryDomainArgs::DateRange(constraint) => {
+            let (min_days, max_days) = constraint.bounds_ce_days();
+            (
+                expand_date_range(header, *constraint, emit),
+                emit_date_arbitrary(name, min_days, max_days),
+            )
+        }
         BoundaryDomainArgs::Finite => {
             (expand_float_finite(header, emit), emit_float_finite_arbitrary(name))
         }
@@ -1642,6 +1825,226 @@ fn expand_uuid_version(
     }
 }
 
+struct DateRangeTokens {
+    pred_ty: TokenStream,
+    gate_ty: TokenStream,
+    err_variants: TokenStream,
+    display_arms: TokenStream,
+    map_err: TokenStream,
+}
+
+fn date_range_tokens(
+    header: BoundaryHeader<'_>,
+    constraint: DateRangeConstraint,
+    val_var: &Ident,
+    fmt_var: &Ident,
+    err_var: &Ident,
+) -> DateRangeTokens {
+    let BoundaryHeader { inner_ty, err_name, .. } = header;
+    match constraint {
+        DateRangeConstraint::InRange(range) => {
+            let (min, max) = (*range.min().as_inner(), *range.max().as_inner());
+            DateRangeTokens {
+                pred_ty: quote! { ::verin::DateInRange<#min, #max> },
+                gate_ty: quote! { ::verin::__private::DateRangeGate<#min, #max> },
+                err_variants: quote! {
+                    /// Date fell below the allowed inclusive minimum.
+                    BelowMin {
+                        /// Rejected date.
+                        value: #inner_ty,
+                    },
+                    /// Date exceeded the allowed inclusive maximum.
+                    AboveMax {
+                        /// Rejected date.
+                        value: #inner_ty,
+                    },
+                },
+                display_arms: quote! {
+                    Self::BelowMin { value: #val_var } => {
+                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                    }
+                    Self::AboveMax { value: #val_var } => {
+                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                    }
+                },
+                map_err: quote! {
+                    match #err_var {
+                        ::verin::RangeError::BelowMin { value: #val_var } => {
+                            #err_name::BelowMin { value: #val_var }
+                        }
+                        ::verin::RangeError::AboveMax { value: #val_var } => {
+                            #err_name::AboveMax { value: #val_var }
+                        }
+                    }
+                },
+            }
+        }
+        DateRangeConstraint::AtLeast(min) => {
+            let min = *min.as_inner();
+            DateRangeTokens {
+                pred_ty: quote! { ::verin::DateAtLeast<#min> },
+                gate_ty: quote! { ::verin::__private::DateBoundGate<#min> },
+                err_variants: quote! {
+                    /// Date fell below the allowed inclusive minimum.
+                    BelowMin {
+                        /// Rejected date.
+                        value: #inner_ty,
+                    },
+                },
+                display_arms: quote! {
+                    Self::BelowMin { value: #val_var } => {
+                        ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
+                    }
+                },
+                map_err: quote! {
+                    let ::verin::BelowMin { value: #val_var } = #err_var;
+                    #err_name::BelowMin { value: #val_var }
+                },
+            }
+        }
+        DateRangeConstraint::AtMost(max) => {
+            let max = *max.as_inner();
+            DateRangeTokens {
+                pred_ty: quote! { ::verin::DateAtMost<#max> },
+                gate_ty: quote! { ::verin::__private::DateBoundGate<#max> },
+                err_variants: quote! {
+                    /// Date exceeded the allowed inclusive maximum.
+                    AboveMax {
+                        /// Rejected date.
+                        value: #inner_ty,
+                    },
+                },
+                display_arms: quote! {
+                    Self::AboveMax { value: #val_var } => {
+                        ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
+                    }
+                },
+                map_err: quote! {
+                    let ::verin::AboveMax { value: #val_var } = #err_var;
+                    #err_name::AboveMax { value: #val_var }
+                },
+            }
+        }
+    }
+}
+
+fn expand_date_range(
+    header: BoundaryHeader<'_>,
+    constraint: DateRangeConstraint,
+    emit: &crate::EmitControls,
+) -> TokenStream {
+    let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(name));
+    crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
+    let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
+    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
+    let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
+    let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
+    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
+    let str_var = crate::fresh_hygienic_ident("__verin_s", &reserved);
+    let local_masks =
+        crate::emit_local_masks(&[&raw_var, &refined_var, &val_var, &err_var, &fmt_var, &str_var]);
+    let DateRangeTokens { pred_ty, gate_ty, err_variants, display_arms, map_err } =
+        date_range_tokens(header, constraint, &val_var, &fmt_var, &err_var);
+    let allow_dep = crate::domain_allow(attrs);
+    let raw_ty = raw_projection(name);
+    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
+    let date_serde = emit.apply_serde(emit_date_serde(name, inner_ty, &pred_ty));
+    let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #date_serde });
+    let schema_expr = constraint.schema_expr();
+    let schema_impls = crate::wrap_with_attrs(
+        &allow_dep,
+        emit.apply_schemars(emit_date_json_schema(name, &schema_expr)),
+    );
+    quote! {
+        const _: () = ::verin::__private::force_gate::<#gate_ty>();
+
+        #(#attrs)*
+        #[repr(transparent)]
+        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+
+        /// Domain validation error returned when constructing this date domain type.
+        #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
+        #allow_dep
+        #[allow(clippy::exhaustive_enums)]
+        #vis enum #err_name {
+            #err_variants
+        }
+
+        #allow_dep
+        const _: () = {
+            #local_masks
+
+            impl ::core::fmt::Display for #err_name {
+                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    match self {
+                        #display_arms
+                    }
+                }
+            }
+
+            impl ::core::error::Error for #err_name {}
+
+            #[allow(clippy::same_name_method)]
+            impl #name {
+                /// Validate `raw` against the date range domain invariant.
+                ///
+                /// # Errors
+                ///
+                /// Returns an error variant when `raw` violates the date bounds.
+                #[inline]
+                #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
+                    match ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var) {
+                        ::core::result::Result::Ok(#refined_var) => {
+                            ::core::result::Result::Ok(Self(#refined_var))
+                        }
+                        ::core::result::Result::Err(#err_var) => {
+                            ::core::result::Result::Err({ #map_err })
+                        }
+                    }
+                }
+
+                /// Zero-cost shared borrow of the underlying date.
+                #[inline]
+                #[must_use]
+                #vis const fn as_inner(&self) -> &#raw_ty {
+                    ::verin::Refined::as_inner(&self.0)
+                }
+
+                /// Consume this domain value and return the underlying date.
+                #[inline]
+                #[must_use]
+                #vis fn into_inner(self) -> #raw_ty {
+                    ::verin::Refined::into_inner(self.0)
+                }
+            }
+
+            impl ::core::str::FromStr for #name {
+                type Err = ::verin::ParseError<::verin::DateParseError, #err_name>;
+
+                #[inline]
+                fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
+                    let #raw_var = ::core::result::Result::map_err(
+                        ::verin::parse_canonical_naive_date(#str_var),
+                        ::verin::ParseError::Parse,
+                    )?;
+                    ::core::result::Result::map_err(
+                        Self::try_new(#raw_var),
+                        ::verin::ParseError::Domain,
+                    )
+                }
+            }
+        };
+
+        #standard_impls
+
+        #serde_impls
+        #schema_impls
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -2359,6 +2762,108 @@ mod tests {
                 )
                 .is_ok()
             );
+        }
+    }
+
+    mod date_range_domain {
+        use quote::quote;
+
+        use crate::domain::expand;
+
+        #[test]
+        fn expands_in_range_at_least_at_most_and_singleton_date_domains() {
+            for (attr, expected) in [
+                (
+                    quote!(2025 - 01 - 01..=2025 - 12 - 31),
+                    &[
+                        "DateInRange < 739252i32 , 739616i32 >",
+                        "DateRangeGate < 739252i32 , 739616i32 >",
+                        "parse_canonical_naive_date",
+                        "WireInjective",
+                        "NonNullWire",
+                    ][..],
+                ),
+                (
+                    quote!(2025 - 01 - 01..),
+                    &[
+                        "DateAtLeast < 739252i32 >",
+                        "DateBoundGate < 739252i32 >",
+                        "parse_canonical_naive_date",
+                    ][..],
+                ),
+                (
+                    quote!(..=2025 - 12 - 31),
+                    &[
+                        "DateAtMost < 739616i32 >",
+                        "DateBoundGate < 739616i32 >",
+                        "parse_canonical_naive_date",
+                    ][..],
+                ),
+                (
+                    quote!(2025 - 06 - 15..=2025 - 06 - 15),
+                    &["DateInRange < 739417i32 , 739417i32 >"][..],
+                ),
+            ] {
+                let item = quote!(
+                    pub struct Day(chrono::NaiveDate);
+                );
+                let out = expand(attr, item).unwrap();
+                assert!(
+                    crate::syntax_errors(&out).is_empty(),
+                    "syntax error in date domain expansion"
+                );
+                let text = out.to_string();
+                for needle in expected {
+                    assert!(text.contains(needle), "missing {needle:?} in {text}");
+                }
+            }
+        }
+
+        #[test]
+        fn rejects_duplicate_mixed_and_invalid_date_domain_clauses() {
+            let item = quote!(
+                pub struct Day(chrono::NaiveDate);
+            );
+            for (bad, expected) in [
+                (
+                    quote!(2025 - 12 - 31..=2025 - 01 - 01),
+                    "date range minimum must be less than or equal to maximum",
+                ),
+                (quote!(2025 - 02 - 29..=2025 - 12 - 31), "invalid Gregorian date `2025-02-29`"),
+                (quote!(-0001 - 02 - 29..=2025 - 12 - 31), "invalid Gregorian date `-0001-02-29`"),
+                (quote!(+10001-02-29..=20000-01-01), "invalid Gregorian date `+10001-02-29`"),
+                (
+                    quote!(..=+262143-01-01),
+                    "date `+262143-01-01` is outside chrono::NaiveDate range",
+                ),
+                (
+                    quote!(2025 - 01 - 01..2025 - 12 - 31),
+                    "use inclusive `..=` date ranges like `2025-01-01..=2035-12-31`",
+                ),
+                (
+                    quote!(2025 - 01 - 01..=2025 - 12 - 31, 2026 - 01 - 01..=2026 - 12 - 31),
+                    "duplicate range constraint in `#[verin::domain]`",
+                ),
+                (
+                    quote!(2025 - 01 - 01..=2025 - 12 - 31, http_url),
+                    "cannot mix incompatible boundary clauses in one `#[verin::domain]`",
+                ),
+                (
+                    quote!(2025 - 01 - 01..=2025 - 12 - 31, error_copy),
+                    "unsupported modifier clause on boundary `#[verin::domain]`",
+                ),
+                (
+                    quote!(2025 - 01 - 01..=2025 - 12 - 31, widens_to(u64)),
+                    "unsupported modifier clause on boundary `#[verin::domain]`",
+                ),
+                (
+                    quote!(2025 - 01 - 01..=2025 - 12 - 31, const_param(u32)),
+                    "`const_param` requires a numeric domain",
+                ),
+            ] {
+                let err = expand(bad.clone(), item.clone()).unwrap_err().to_string();
+                assert_eq!(err, expected, "unexpected error for `{bad}`");
+            }
         }
     }
 }

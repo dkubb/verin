@@ -398,15 +398,90 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
     #[cfg(feature = "chrono-serde")]
     {
         use chrono::NaiveDate;
-        use verin::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
-        const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
-        const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
+        use verin::{DateAtLeast, DateAtMost, DateInRange, DateParseError, ymd_to_ce_days};
+        const MIN: i32 = ymd_to_ce_days(1, 1, 1).unwrap();
+        const MAX: i32 = ymd_to_ce_days(9999, 12, 31).unwrap();
+
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct DateEnvelope {
+            #[verin(0001-01-01..=9999-12-31)]
+            day: NaiveDate,
+        }
+
         let _: Refined<NaiveDate, DateInRange<MIN, MAX>> =
-            serde_json::from_str(r#""2026-06-10""#).unwrap();
+            serde_json::from_str(r#""2024-02-29""#).unwrap();
         let _: Refined<NaiveDate, DateAtLeast<MIN>> =
-            serde_json::from_str(r#""2026-06-10""#).unwrap();
+            serde_json::from_str(r#""+10000-01-01""#).unwrap();
         let _: Refined<NaiveDate, DateAtMost<MAX>> =
-            serde_json::from_str(r#""2026-06-10""#).unwrap();
+            serde_json::from_str(r#""-0001-12-31""#).unwrap();
+
+        for (non_canonical, raw_col, labeled_col) in [
+            ("2024-2-28", 11, 18),
+            ("2024-02-8", 11, 18),
+            ("2024-2-8", 10, 17),
+            (" 2024-02-28", 13, 20),
+            ("2024-02-28 ", 13, 20),
+            ("  2024-02-28\t", 16, 23),
+            ("\n2024-02-28", 14, 21),
+            ("2024- 02-28", 13, 20),
+            ("2024 -02-28", 13, 20),
+            ("+2024-02-28", 13, 20),
+            ("02024-02-28", 13, 20),
+            ("2024-02-028", 13, 20),
+            ("-0000-01-01", 13, 20),
+            ("+00000-01-01", 14, 21),
+            ("-00001-01-01", 14, 21),
+            ("2025-02-29", 12, 19),
+            // Exactly 13 UTF-8 bytes (12 chars): passes the 13-byte cap and fails canonical parsing.
+            ("2024-02-28\u{00E9}a", 15, 22),
+        ] {
+            let wire = serde_json::to_string(non_canonical).unwrap();
+            let raw_err = serde_json::from_str::<Refined<NaiveDate, DateInRange<MIN, MAX>>>(&wire)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                raw_err,
+                format!("{DateParseError} at line 1 column {raw_col}"),
+                "unexpected canonical date error for {non_canonical:?}"
+            );
+            let labeled_json = format!(r#"{{"day":{wire}}}"#);
+            let labeled =
+                serde_json::from_str::<DateEnvelope>(&labeled_json).unwrap_err().to_string();
+            assert_eq!(
+                labeled,
+                format!("field `day`: {DateParseError} at line 1 column {labeled_col}"),
+                "unexpected labeled canonical date error for {non_canonical:?}"
+            );
+        }
+
+        for (oversized, raw_col, labeled_col) in [
+            ("2024-02-28T00:00", 18, 25),
+            ("2024-02-28T00:00:00", 21, 28),
+            ("2024-02-28    ", 16, 23),
+            // 14 UTF-8 bytes (12 chars): exceeds the 13-byte ingress cap even though char count <= 13.
+            ("2024-02-28\u{00E9}\u{00E9}", 16, 23),
+        ] {
+            let wire = serde_json::to_string(oversized).unwrap();
+            let raw_err = serde_json::from_str::<Refined<NaiveDate, DateInRange<MIN, MAX>>>(&wire)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                raw_err,
+                format!("string byte length exceeds ingress cap at line 1 column {raw_col}"),
+                "unexpected cap error for {oversized:?}"
+            );
+            let labeled_json = format!(r#"{{"day":{wire}}}"#);
+            let labeled =
+                serde_json::from_str::<DateEnvelope>(&labeled_json).unwrap_err().to_string();
+            assert_eq!(
+                labeled,
+                format!(
+                    "field `day`: string byte length exceeds ingress cap at line 1 column {labeled_col}"
+                ),
+                "unexpected labeled cap error for {oversized:?}"
+            );
+        }
     }
 
     #[cfg(feature = "decimal-serde")]

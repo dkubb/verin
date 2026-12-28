@@ -1,13 +1,16 @@
 //! Implementation of `#[verin::model]` with field constraints and
 //! `#[verin::check(Variant, "message", Self::method)]` cross-field invariants.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Type, Visibility};
 
 use crate::bounds::OrderedRange;
+use crate::domain_boundary::{
+    DateRangeConstraint, NaiveDateCeDays, looks_like_date_range, parse_date_range,
+};
 use crate::domain_collection::{extract_map_kv_types_opt, extract_vec_elem_type_opt};
 use crate::domain_str::parse_usize_range;
 use crate::schema_emit::{
@@ -93,14 +96,6 @@ impl Parse for CheckSpec {
     }
 }
 
-type NaiveDateCeDays = verin_core::Refined<
-    i32,
-    verin_core::Within<
-        { verin_core::NAIVE_DATE_MIN_CE_DAYS as i128 },
-        { verin_core::NAIVE_DATE_MAX_CE_DAYS as i128 },
-    >,
->;
-
 enum FieldConstraint {
     DateRange(OrderedRange<NaiveDateCeDays>),
     DateAtLeast(NaiveDateCeDays),
@@ -113,71 +108,6 @@ enum FieldConstraint {
     NumWithin(OrderedRange<i128>),
     NumAtLeast(i128),
     NumAtMost(i128),
-}
-
-fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
-    let fork = input.fork();
-    let _ = fork.parse::<Token![-]>().is_ok() || fork.parse::<Token![+]>().is_ok();
-    fork.parse::<LitInt>().is_ok()
-        && fork.parse::<Token![-]>().is_ok()
-        && fork.parse::<LitInt>().is_ok()
-}
-
-const fn is_valid_gregorian_ymd(year: i32, month: u32, day: u32) -> bool {
-    if day < 1 {
-        return false;
-    }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    day <= max_day
-}
-
-fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
-    let negative = input.parse::<Token![-]>().is_ok();
-    if !negative {
-        drop(input.parse::<Token![+]>());
-    }
-    let year_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
-    let span = year_lit.span();
-    let year: i32 = if negative {
-        format!("-{}", year_lit.base10_digits())
-            .parse::<i32>()
-            .map_err(|err| syn::Error::new(span, format!("invalid date year: {err}")))?
-    } else {
-        year_lit.base10_parse()?
-    };
-    let _: Token![-] = input.parse()?;
-    let month_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
-    let month: u32 = month_lit.base10_parse()?;
-    let _: Token![-] = input.parse()?;
-    let day_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
-    let day: u32 = day_lit.base10_parse()?;
-    if !is_valid_gregorian_ymd(year, month, day) {
-        // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.
-        let invalid = if (1..=12).contains(&month) { &day_lit } else { &month_lit };
-        return Err(syn::Error::new(
-            invalid.span(),
-            format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"),
-        ));
-    }
-    let refined_days = verin_core::ymd_to_ce_days(year, month, day)
-        .and_then(|days| NaiveDateCeDays::const_try_new(days).ok())
-        .ok_or_else(|| {
-            syn::Error::new(
-                span,
-                format!("date `{year:04}-{month:02}-{day:02}` is outside chrono::NaiveDate range"),
-            )
-        })?;
-    Ok((refined_days, span))
 }
 
 fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<i128> {
@@ -210,44 +140,15 @@ impl Parse for FieldConstraint {
                     ));
                 }
             }
+        } else if looks_like_date_range(input) {
+            match parse_date_range(input)? {
+                DateRangeConstraint::InRange(ordered) => Self::DateRange(ordered),
+                DateRangeConstraint::AtLeast(min_days) => Self::DateAtLeast(min_days),
+                DateRangeConstraint::AtMost(max_days) => Self::DateAtMost(max_days),
+            }
         } else if input.parse::<Token![..=]>().is_ok() {
-            if looks_like_date_literal(input) {
-                let (max_days, _) = parse_date_literal(input)?;
-                Self::DateAtMost(max_days)
-            } else {
-                let max = parse_signed_i128(input)?;
-                Self::NumAtMost(max)
-            }
-        } else if looks_like_date_literal(input) {
-            let (min_days, span) = parse_date_literal(input)?;
-            if input.parse::<Token![..=]>().is_ok() {
-                let (max_days, _) = parse_date_literal(input)?;
-                let ordered = OrderedRange::try_new(min_days, max_days).ok_or_else(|| {
-                    syn::Error::new(
-                        span,
-                        "date range minimum must be less than or equal to maximum",
-                    )
-                })?;
-                if *min_days.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS
-                    && *max_days.as_inner() < verin_core::NAIVE_DATE_MAX_CE_DAYS
-                {
-                    Self::DateAtMost(max_days)
-                } else if *max_days.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS
-                    && *min_days.as_inner() > verin_core::NAIVE_DATE_MIN_CE_DAYS
-                {
-                    Self::DateAtLeast(min_days)
-                } else {
-                    Self::DateRange(ordered)
-                }
-            } else if input.parse::<Token![..]>().is_ok() {
-                if !input.is_empty() && !input.peek(Token![,]) {
-                    return Err(input
-                        .error("use inclusive `..=` date ranges like `2025-01-01..=2035-12-31`"));
-                }
-                Self::DateAtLeast(min_days)
-            } else {
-                return Err(input.error("expected `..=` or `..` after date literal"));
-            }
+            let max = parse_signed_i128(input)?;
+            Self::NumAtMost(max)
         } else {
             let span = input.span();
             let min = parse_signed_i128(input)?;
@@ -572,18 +473,15 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
     };
     let strat_expr = match c {
         FieldConstraint::DateRange(range) => {
-            let min = *range.min().as_inner();
-            let max = *range.max().as_inner();
+            let (min, max) = DateRangeConstraint::InRange(*range).bounds_ce_days();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtLeast(min) => {
-            let min = *min.as_inner();
-            let max = verin_core::NAIVE_DATE_MAX_CE_DAYS;
+            let (min, max) = DateRangeConstraint::AtLeast(*min).bounds_ce_days();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtMost(max) => {
-            let max = *max.as_inner();
-            let min = verin_core::NAIVE_DATE_MIN_CE_DAYS;
+            let (min, max) = DateRangeConstraint::AtMost(*max).bounds_ce_days();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::LenItems(range) => {
@@ -669,35 +567,21 @@ fn field_schema_spec(
         };
     };
     match constraint {
-        FieldConstraint::DateRange(..)
-        | FieldConstraint::DateAtLeast(_)
-        | FieldConstraint::DateAtMost(_) => {
-            let schema_expr = match constraint {
-                FieldConstraint::DateRange(range) if range.min() == range.max() => {
-                    let ce_days = *range.min().as_inner();
-                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
-                }
-                FieldConstraint::DateAtLeast(min)
-                    if *min.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS =>
-                {
-                    let ce_days = *min.as_inner();
-                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
-                }
-                FieldConstraint::DateAtMost(max)
-                    if *max.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS =>
-                {
-                    let ce_days = *max.as_inner();
-                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
-                }
-                FieldConstraint::DateRange(range)
-                    if *range.min().as_inner() >= -365 && *range.max().as_inner() <= 3_652_059 =>
-                {
-                    quote! { ::verin::__private::date_field_schemars() }
-                }
-                _ => quote! { ::verin::__private::extended_date_field_schemars() },
-            };
-            ModelSchemaField { ident, schema_expr, uses_generator: false }
-        }
+        FieldConstraint::DateRange(range) => ModelSchemaField {
+            ident,
+            schema_expr: DateRangeConstraint::InRange(*range).schema_expr(),
+            uses_generator: false,
+        },
+        FieldConstraint::DateAtLeast(min) => ModelSchemaField {
+            ident,
+            schema_expr: DateRangeConstraint::AtLeast(*min).schema_expr(),
+            uses_generator: false,
+        },
+        FieldConstraint::DateAtMost(max) => ModelSchemaField {
+            ident,
+            schema_expr: DateRangeConstraint::AtMost(*max).schema_expr(),
+            uses_generator: false,
+        },
         FieldConstraint::LenItems(range) => {
             let (min, max) = (range.min(), range.max());
             ModelSchemaField {
@@ -2174,15 +2058,17 @@ mod tests {
                         syn::parse_str::<FieldConstraint>(&bound).unwrap();
                     }
                 }
-                for (date, category) in [
-                    ("-0100-02-29", "invalid Gregorian date"),
-                    ("-6000004-02-29", "outside chrono::NaiveDate range"),
-                    ("-262144-12-31", "outside chrono::NaiveDate range"),
-                    ("+262143-01-01", "outside chrono::NaiveDate range"),
+                for (date, expected) in [
+                    ("-0100-02-29", "invalid Gregorian date `-0100-02-29`"),
+                    ("2025-02-29", "invalid Gregorian date `2025-02-29`"),
+                    ("+10001-02-29", "invalid Gregorian date `+10001-02-29`"),
+                    ("-6000004-02-29", "date `-6000004-02-29` is outside chrono::NaiveDate range"),
+                    ("-262144-12-31", "date `-262144-12-31` is outside chrono::NaiveDate range"),
+                    ("+262143-01-01", "date `+262143-01-01` is outside chrono::NaiveDate range"),
                 ] {
                     for bound in [format!("{date}.."), format!("..={date}")] {
                         let error = syn::parse_str::<FieldConstraint>(&bound).err().unwrap();
-                        assert!(error.to_string().contains(category));
+                        assert_eq!(error.to_string(), expected);
                     }
                 }
             }

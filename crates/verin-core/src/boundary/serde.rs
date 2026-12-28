@@ -47,7 +47,9 @@ use crate::primitive::{
 };
 
 #[cfg(feature = "chrono-serde")]
-use crate::boundary::date::{DateAtLeast, DateAtMost, DateInRange};
+use crate::boundary::date::{
+    DateAtLeast, DateAtMost, DateInRange, NAIVE_DATE_MAX_WIRE_LEN, parse_canonical_naive_date,
+};
 #[cfg(feature = "decimal-serde")]
 use crate::boundary::decimal::{DecimalInRange, DecimalMaxScale};
 #[cfg(feature = "regex")]
@@ -1711,40 +1713,112 @@ impl<
 }
 
 #[cfg(feature = "chrono-serde")]
+fn deserialize_canonical_naive_date<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+) -> Result<chrono::NaiveDate, D::Error> {
+    struct CanonicalNaiveDateVisitor<'a>(FieldLabel<'a>);
+
+    impl Visitor<'_> for CanonicalNaiveDateVisitor<'_> {
+        type Value = chrono::NaiveDate;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a canonical ISO-8601 date string")
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            check_str_cap(StrCap::Bytes(NAIVE_DATE_MAX_WIRE_LEN), v)
+                .map_err(|msg| self.0.format_err(msg))?;
+            parse_canonical_naive_date(v).map_err(|err| self.0.format_err(err))
+        }
+    }
+
+    prefix_structural_err(deserializer.deserialize_str(CanonicalNaiveDateVisitor(label)), label)
+}
+
+#[cfg(feature = "chrono-serde")]
 impl<'de, const MIN_DAYS: i32, const MAX_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate>
     for DateInRange<MIN_DAYS, MAX_DAYS>
 {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN);
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<chrono::NaiveDate, D::Error> {
-        chrono::NaiveDate::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<chrono::NaiveDate, D::Error> {
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<chrono::NaiveDate, D::Error> {
+        deserialize_canonical_naive_date(deserializer, label)
     }
 }
 
 #[cfg(feature = "chrono-serde")]
 impl<'de, const MIN_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateAtLeast<MIN_DAYS> {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN);
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<chrono::NaiveDate, D::Error> {
-        chrono::NaiveDate::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<chrono::NaiveDate, D::Error> {
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<chrono::NaiveDate, D::Error> {
+        deserialize_canonical_naive_date(deserializer, label)
     }
 }
 
 #[cfg(feature = "chrono-serde")]
 impl<'de, const MAX_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateAtMost<MAX_DAYS> {
-    const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+    const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN);
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<chrono::NaiveDate, D::Error> {
-        chrono::NaiveDate::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<chrono::NaiveDate, D::Error> {
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<chrono::NaiveDate, D::Error> {
+        deserialize_canonical_naive_date(deserializer, label)
     }
 }
 
@@ -5801,25 +5875,65 @@ mod tests {
                         use ::chrono::NaiveDate;
                         use serde::de::IntoDeserializer;
 
-                        use super::super::super::super::super::super::DeserializeRule;
                         use super::super::super::super::super::super::test_support::TestErr;
-                        use crate::boundary::date::{DateInRange, ymd_to_ce_days};
+                        use super::super::super::super::super::super::{
+                            CapPolicy, DeserializeRule, FieldLabel,
+                        };
+                        use crate::boundary::date::{
+                            DateInRange, DateParseError, NAIVE_DATE_MAX_WIRE_LEN, ymd_to_ce_days,
+                        };
 
                         const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
                         const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
 
                         #[test]
                         fn deserializes_raw_naive_date() {
+                            assert_eq!(
+                                <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::CAP_POLICY,
+                                CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN)
+                            );
                             let d = <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
                                 IntoDeserializer::<TestErr>::into_deserializer("2026-06-10"),
                             )
                             .unwrap();
                             assert_eq!(d, NaiveDate::from_ymd_opt(2026, 6, 10).unwrap());
-                            assert!(
-                                <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer("bad-date")
-                                )
-                                .is_err()
+                            let err = <DateInRange<MIN, MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer("2026-6-10"),
+                            )
+                            .unwrap_err();
+                            assert_eq!(err.0, alloc::format!("{DateParseError}"));
+                            let labeled = <DateInRange<MIN, MAX> as DeserializeRule<
+                                '_,
+                                NaiveDate,
+                            >>::deserialize_raw_labeled(
+                                IntoDeserializer::<TestErr>::into_deserializer(" 2026-06-10"),
+                                Some("day"),
+                            )
+                            .unwrap_err();
+                            assert_eq!(labeled.0, alloc::format!("field `day`: {DateParseError}"));
+                            let capped = <DateInRange<MIN, MAX> as DeserializeRule<
+                                '_,
+                                NaiveDate,
+                            >>::deserialize_raw_field_label(
+                                IntoDeserializer::<TestErr>::into_deserializer("2026-06-10T00:00"),
+                                FieldLabel::from_opt(Some("day")),
+                            )
+                            .unwrap_err();
+                            assert_eq!(
+                                capped.0,
+                                "field `day`: string byte length exceeds ingress cap"
+                            );
+                            let wrong_ty = <DateInRange<MIN, MAX> as DeserializeRule<
+                                '_,
+                                NaiveDate,
+                            >>::deserialize_raw_field_label(
+                                IntoDeserializer::<TestErr>::into_deserializer(42_u32),
+                                FieldLabel::from_opt(Some("day")),
+                            )
+                            .unwrap_err();
+                            assert_eq!(
+                                wrong_ty.0,
+                                "field `day`: invalid type: integer `42`, expected a canonical ISO-8601 date string"
                             );
                         }
                     }
@@ -5837,25 +5951,39 @@ mod tests {
                         use ::chrono::NaiveDate;
                         use serde::de::IntoDeserializer;
 
-                        use super::super::super::super::super::super::DeserializeRule;
                         use super::super::super::super::super::super::test_support::TestErr;
-                        use crate::boundary::date::{DateAtLeast, ymd_to_ce_days};
+                        use super::super::super::super::super::super::{
+                            CapPolicy, DeserializeRule, FieldLabel,
+                        };
+                        use crate::boundary::date::{
+                            DateAtLeast, DateParseError, NAIVE_DATE_MAX_WIRE_LEN, ymd_to_ce_days,
+                        };
 
                         const MIN: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
 
                         #[test]
                         fn deserializes_raw_naive_date() {
+                            assert_eq!(
+                                <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::CAP_POLICY,
+                                CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN)
+                            );
                             let d = <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
                                 IntoDeserializer::<TestErr>::into_deserializer("2026-06-10"),
                             )
                             .unwrap();
                             assert_eq!(d, NaiveDate::from_ymd_opt(2026, 6, 10).unwrap());
-                            assert!(
-                                <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer("bad-date")
-                                )
-                                .is_err()
-                            );
+                            let err = <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw_labeled(
+                                IntoDeserializer::<TestErr>::into_deserializer("+2026-06-10"),
+                                Some("start"),
+                            )
+                            .unwrap_err();
+                            assert_eq!(err.0, alloc::format!("field `start`: {DateParseError}"));
+                            let ok_fl = <DateAtLeast<MIN> as DeserializeRule<'_, NaiveDate>>::deserialize_raw_field_label(
+                                IntoDeserializer::<TestErr>::into_deserializer("+10000-01-01"),
+                                FieldLabel::from_opt(Some("start")),
+                            )
+                            .unwrap();
+                            assert_eq!(ok_fl, NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap());
                         }
                     }
                 }
@@ -5872,25 +6000,39 @@ mod tests {
                         use ::chrono::NaiveDate;
                         use serde::de::IntoDeserializer;
 
-                        use super::super::super::super::super::super::DeserializeRule;
                         use super::super::super::super::super::super::test_support::TestErr;
-                        use crate::boundary::date::{DateAtMost, ymd_to_ce_days};
+                        use super::super::super::super::super::super::{
+                            CapPolicy, DeserializeRule, FieldLabel,
+                        };
+                        use crate::boundary::date::{
+                            DateAtMost, DateParseError, NAIVE_DATE_MAX_WIRE_LEN, ymd_to_ce_days,
+                        };
 
                         const MAX: i32 = ymd_to_ce_days(2035, 12, 31).unwrap();
 
                         #[test]
                         fn deserializes_raw_naive_date() {
+                            assert_eq!(
+                                <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::CAP_POLICY,
+                                CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN)
+                            );
                             let d = <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
                                 IntoDeserializer::<TestErr>::into_deserializer("2026-06-10"),
                             )
                             .unwrap();
                             assert_eq!(d, NaiveDate::from_ymd_opt(2026, 6, 10).unwrap());
-                            assert!(
-                                <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer("bad-date")
-                                )
-                                .is_err()
-                            );
+                            let err = <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw_labeled(
+                                IntoDeserializer::<TestErr>::into_deserializer("2026- 06-10"),
+                                Some("end"),
+                            )
+                            .unwrap_err();
+                            assert_eq!(err.0, alloc::format!("field `end`: {DateParseError}"));
+                            let ok_fl = <DateAtMost<MAX> as DeserializeRule<'_, NaiveDate>>::deserialize_raw_field_label(
+                                IntoDeserializer::<TestErr>::into_deserializer("-0001-12-31"),
+                                FieldLabel::from_opt(Some("end")),
+                            )
+                            .unwrap();
+                            assert_eq!(ok_fl, NaiveDate::from_ymd_opt(-1, 12, 31).unwrap());
                         }
                     }
                 }
