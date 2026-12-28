@@ -30,7 +30,9 @@ use serde::ser::{Serialize, Serializer};
 
 pub use crate::boundary::field_label::FieldLabel;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
-use crate::boundary::labeled_de::deserialize_with_label;
+use crate::boundary::labeled_de::{
+    deserialize_seed_capturing_key, deserialize_with_label, is_structural_data_msg,
+};
 pub use crate::boundary::wire::{NonNullWire, WireInjective};
 use crate::composition::{And, Or};
 use crate::kernel::{Normalize, Predicate, Refined, Value};
@@ -415,6 +417,27 @@ fn check_str_cap(policy: StrCap, s: &str) -> Result<(), &'static str> {
     }
 }
 
+/// Attach `label` to a structural Serde data error (`invalid type`,
+/// `invalid value`, `invalid length`, `unknown variant`) while preserving
+/// native syntax, EOF, I/O, and already-labeled errors untouched.
+#[doc(hidden)]
+#[inline]
+pub fn prefix_structural_err<T, E: de::Error>(
+    res: Result<T, E>,
+    label: FieldLabel<'_>,
+) -> Result<T, E> {
+    match res {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            if matches!(label, FieldLabel::None) {
+                return Err(err);
+            }
+            let msg = alloc::format!("{err}");
+            if is_structural_data_msg(&msg) { Err(label.format_err(msg)) } else { Err(err) }
+        }
+    }
+}
+
 /// Deserialize a raw string enforcing `policy` ([`StrCap::Bytes`] or
 /// [`StrCap::Chars`]) before heap-allocating borrowed slices, attaching `label`
 /// to ingress cap errors while preserving native underlying Serde errors.
@@ -469,7 +492,10 @@ where
         }
     }
 
-    deserializer.deserialize_string(CappedStringVisitor { policy, label })
+    prefix_structural_err(
+        deserializer.deserialize_string(CappedStringVisitor { policy, label }),
+        label,
+    )
 }
 
 /// Deserialize a raw string enforcing `policy` ([`StrCap::Bytes`] or
@@ -505,6 +531,37 @@ impl<'de> DeserializeSeed<'de> for PastCap<'_> {
     }
 }
 
+/// Copyable element seed that can deserialize at an element-specific
+/// [`FieldLabel`] (such as an indexed sequence slot).
+#[doc(hidden)]
+pub trait LabeledSeed<'de>: Copy {
+    /// Deserialized item type.
+    type Value;
+
+    /// Deserialize one item with `label` attached to domain, cap, and carrier
+    /// type errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde` error if decoding fails or violates an invariant.
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error>;
+}
+
+struct AtLabel<'a, S>(S, FieldLabel<'a>);
+
+impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for AtLabel<'_, S> {
+    type Value = S::Value;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        self.0.deserialize_at(deserializer, self.1)
+    }
+}
+
 /// Stream-deserialize a `Vec<S::Value>` using item seed `seed`, aborting on
 /// item `max + 1` without decoding tail elements and capping speculative
 /// pre-allocation.
@@ -521,7 +578,7 @@ pub fn deserialize_capped_vec_with_seed<'de, S, D>(
     seed: S,
 ) -> Result<Vec<S::Value>, D::Error>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     struct CappedVecVisitor<'a, S> {
@@ -530,7 +587,7 @@ where
         seed: S,
     }
 
-    impl<'de, S: Copy + DeserializeSeed<'de>> Visitor<'de> for CappedVecVisitor<'_, S> {
+    impl<'de, S: LabeledSeed<'de>> Visitor<'de> for CappedVecVisitor<'_, S> {
         type Value = Vec<S::Value>;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -541,7 +598,7 @@ where
             let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
             let mut out = Vec::with_capacity(cap);
             while out.len() < self.max {
-                match seq.next_element_seed(self.seed)? {
+                match seq.next_element_seed(AtLabel(self.seed, self.label.index(out.len())))? {
                     Some(item) => out.push(item),
                     None => return Ok(out),
                 }
@@ -551,7 +608,10 @@ where
         }
     }
 
-    deserializer.deserialize_seq(CappedVecVisitor { max, label, seed })
+    prefix_structural_err(
+        deserializer.deserialize_seq(CappedVecVisitor { max, label, seed }),
+        label,
+    )
 }
 
 /// Stream-deserialize an uncapped `Vec<S::Value>` using item seed `seed`.
@@ -563,15 +623,16 @@ where
 #[doc(hidden)]
 pub fn deserialize_vec_with_seed<'de, S, D>(
     deserializer: D,
+    label: FieldLabel<'_>,
     seed: S,
 ) -> Result<Vec<S::Value>, D::Error>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
-    struct VecSeedVisitor<S>(S);
+    struct VecSeedVisitor<'a, S>(FieldLabel<'a>, S);
 
-    impl<'de, S: Copy + DeserializeSeed<'de>> Visitor<'de> for VecSeedVisitor<S> {
+    impl<'de, S: LabeledSeed<'de>> Visitor<'de> for VecSeedVisitor<'_, S> {
         type Value = Vec<S::Value>;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -581,14 +642,16 @@ where
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let cap = seq.size_hint().unwrap_or(0).min(64);
             let mut out = Vec::with_capacity(cap);
-            while let Some(item) = seq.next_element_seed(self.0)? {
+            while let Some(item) =
+                seq.next_element_seed(AtLabel(self.1, self.0.index(out.len())))?
+            {
                 out.push(item);
             }
             Ok(out)
         }
     }
 
-    deserializer.deserialize_seq(VecSeedVisitor(seed))
+    prefix_structural_err(deserializer.deserialize_seq(VecSeedVisitor(label, seed)), label)
 }
 
 /// Stream-deserialize a `Vec<S::Value>` according to `policy` (`SeqItems(max)`
@@ -605,14 +668,14 @@ pub fn deserialize_vec_with_policy_and_seed<'de, S, D>(
     seed: S,
 ) -> Result<Vec<S::Value>, D::Error>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     match policy {
         CapPolicy::SeqItems(max) => {
             deserialize_capped_vec_with_seed(deserializer, max, label, seed)
         }
-        _ => deserialize_vec_with_seed(deserializer, seed),
+        _ => deserialize_vec_with_seed(deserializer, label, seed),
     }
 }
 
@@ -648,6 +711,28 @@ where
     deserialize_capped_vec_with_label(deserializer, max, FieldLabel::None)
 }
 
+#[inline]
+fn entry_value_label<'k>(label: &'k FieldLabel<'k>, key: Option<&'k str>) -> FieldLabel<'k> {
+    match key {
+        Some(key) => label.key(key),
+        None => *label,
+    }
+}
+
+struct KeyCaptureSeed<'a, KS> {
+    seed: KS,
+    captured: &'a mut Option<String>,
+}
+
+impl<'de, KS: DeserializeSeed<'de>> DeserializeSeed<'de> for KeyCaptureSeed<'_, KS> {
+    type Value = KS::Value;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserialize_seed_capturing_key(deserializer, self.seed, self.captured)
+    }
+}
+
 /// Stream-deserialize a `BTreeMap<KS::Value, VS::Value>` using key/value seeds,
 /// aborting on entry `max + 1` without decoding tail entries and rejecting
 /// duplicate keys immediately.
@@ -667,7 +752,7 @@ pub fn deserialize_capped_map_with_seeds<'de, KS, VS, D>(
 where
     KS: Copy + DeserializeSeed<'de>,
     KS::Value: Ord,
-    VS: Copy + DeserializeSeed<'de>,
+    VS: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     struct CappedMapVisitor<'a, KS, VS> {
@@ -681,7 +766,7 @@ where
     where
         KS: Copy + DeserializeSeed<'de>,
         KS::Value: Ord,
-        VS: Copy + DeserializeSeed<'de>,
+        VS: LabeledSeed<'de>,
     {
         type Value = BTreeMap<KS::Value, VS::Value>;
 
@@ -694,13 +779,18 @@ where
             let mut out = BTreeMap::new();
             let mut seen = 0usize;
             while seen < self.max {
-                match map.next_key_seed(self.key_seed)? {
+                let mut captured = None;
+                match map.next_key_seed(KeyCaptureSeed {
+                    seed: self.key_seed,
+                    captured: &mut captured,
+                })? {
                     Some(k) => match out.entry(k) {
                         Entry::Occupied(_) => {
                             return Err(self.label.format_err("duplicate map key"));
                         }
                         Entry::Vacant(slot) => {
-                            let v = map.next_value_seed(self.val_seed)?;
+                            let val_label = entry_value_label(&self.label, captured.as_deref());
+                            let v = map.next_value_seed(AtLabel(self.val_seed, val_label))?;
                             slot.insert(v);
                             seen += 1;
                         }
@@ -713,7 +803,10 @@ where
         }
     }
 
-    deserializer.deserialize_map(CappedMapVisitor { max, label, key_seed, val_seed })
+    prefix_structural_err(
+        deserializer.deserialize_map(CappedMapVisitor { max, label, key_seed, val_seed }),
+        label,
+    )
 }
 
 /// Stream-deserialize a `BTreeMap<KS::Value, VS::Value>` according to `policy`
@@ -734,19 +827,19 @@ pub fn deserialize_map_with_policy_and_seeds<'de, KS, VS, D>(
 where
     KS: Copy + DeserializeSeed<'de>,
     KS::Value: Ord,
-    VS: Copy + DeserializeSeed<'de>,
+    VS: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     if let CapPolicy::MapEntries(max) = policy {
         deserialize_capped_map_with_seeds(deserializer, max, label, key_seed, val_seed)
     } else {
-        struct MapSeedVisitor<KS, VS>(KS, VS);
+        struct MapSeedVisitor<'a, KS, VS>(FieldLabel<'a>, KS, VS);
 
-        impl<'de, KS, VS> Visitor<'de> for MapSeedVisitor<KS, VS>
+        impl<'de, KS, VS> Visitor<'de> for MapSeedVisitor<'_, KS, VS>
         where
             KS: Copy + DeserializeSeed<'de>,
             KS::Value: Ord,
-            VS: Copy + DeserializeSeed<'de>,
+            VS: LabeledSeed<'de>,
         {
             type Value = BTreeMap<KS::Value, VS::Value>;
 
@@ -756,15 +849,24 @@ where
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut out = BTreeMap::new();
-                while let Some(k) = map.next_key_seed(self.0)? {
-                    let v = map.next_value_seed(self.1)?;
+                loop {
+                    let mut captured = None;
+                    let Some(k) = map
+                        .next_key_seed(KeyCaptureSeed { seed: self.1, captured: &mut captured })?
+                    else {
+                        return Ok(out);
+                    };
+                    let val_label = entry_value_label(&self.0, captured.as_deref());
+                    let v = map.next_value_seed(AtLabel(self.2, val_label))?;
                     out.insert(k, v);
                 }
-                Ok(out)
             }
         }
 
-        deserializer.deserialize_map(MapSeedVisitor(key_seed, val_seed))
+        prefix_structural_err(
+            deserializer.deserialize_map(MapSeedVisitor(label, key_seed, val_seed)),
+            label,
+        )
     }
 }
 
@@ -1901,7 +2003,7 @@ impl<'de, T: Value + Ord + WireInjective + Deserialize<'de>> DeserializeRule<'de
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -1909,7 +2011,7 @@ impl<'de, T: Value + Ord + WireInjective + Deserialize<'de>> DeserializeRule<'de
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, label)
+        deserialize_vec_with_seed(deserializer, label, LabeledItemSeed::<T, Plain>::new(label))
     }
 }
 
@@ -1928,7 +2030,7 @@ impl<'de, T: Value + Deserialize<'de>, C: WireKeyPreserving<T>> DeserializeRule<
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -1936,7 +2038,7 @@ impl<'de, T: Value + Deserialize<'de>, C: WireKeyPreserving<T>> DeserializeRule<
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, label)
+        deserialize_vec_with_seed(deserializer, label, LabeledItemSeed::<T, Plain>::new(label))
     }
 }
 
@@ -2084,7 +2186,7 @@ impl<'de, T, P> Deserialize<'de> for Refined<T, P>
 where
     T: Value,
     P: DeserializeRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     #[inline]
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2113,15 +2215,16 @@ impl<'de, T, P> DeserializeLabeled<'de> for Refined<T, P>
 where
     T: Value,
     P: DeserializeRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        let raw = P::deserialize_raw_field_label(deserializer, label)?;
-        Self::try_new(raw).map_err(|err| label.format_err(format_args!("{err:?}")))
+        let raw =
+            prefix_structural_err(P::deserialize_raw_field_label(deserializer, label), label)?;
+        Self::try_new(raw).map_err(|err| label.format_err(err))
     }
 }
 
@@ -2166,6 +2269,19 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeSeed<'de> for LabeledItemSeed<'
     }
 }
 
+impl<'de, T: DeserializeLabeled<'de>> LabeledSeed<'de> for LabeledItemSeed<'_, T> {
+    type Value = T;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        T::deserialize_labeled(deserializer, label)
+    }
+}
+
 macro_rules! impl_deserialize_labeled_leaf {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -2173,9 +2289,9 @@ macro_rules! impl_deserialize_labeled_leaf {
                 #[inline]
                 fn deserialize_labeled<D: Deserializer<'de>>(
                     deserializer: D,
-                    _label: FieldLabel<'_>,
+                    label: FieldLabel<'_>,
                 ) -> Result<Self, D::Error> {
-                    <Self as Deserialize<'de>>::deserialize(deserializer)
+                    prefix_structural_err(<Self as Deserialize<'de>>::deserialize(deserializer), label)
                 }
             }
         )*
@@ -2238,14 +2354,14 @@ impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
-        _label: FieldLabel<'_>,
+        label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        Self::deserialize(deserializer)
+        prefix_structural_err(Self::deserialize(deserializer), label)
     }
 }
 
 #[cfg(feature = "decimal-serde")]
-impl_deserialize_labeled_leaf!(rust_decimal::Decimal);
+impl_deserialize_labeled_wrapped!(rust_decimal::Decimal);
 #[cfg(feature = "url-serde")]
 impl_deserialize_labeled_wrapped!(url::Url);
 #[cfg(feature = "uuid-serde")]
@@ -2281,7 +2397,10 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Option<T> {
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        deserializer.deserialize_option(OptionVisitor(LabeledItemSeed::<T>::new(label)))
+        prefix_structural_err(
+            deserializer.deserialize_option(OptionVisitor(LabeledItemSeed::<T>::new(label))),
+            label,
+        )
     }
 }
 
@@ -2324,7 +2443,7 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Vec<T> {
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        deserialize_vec_with_seed(deserializer, LabeledItemSeed::<T>::new(label))
+        deserialize_vec_with_seed(deserializer, label, LabeledItemSeed::<T>::new(label))
     }
 }
 
@@ -2345,14 +2464,18 @@ impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut out = BTreeSet::new();
-                while let Some(item) = seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))? {
+                let mut idx = 0usize;
+                while let Some(item) =
+                    seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(idx)))?
+                {
                     out.insert(item);
+                    idx += 1;
                 }
                 Ok(out)
             }
         }
 
-        deserializer.deserialize_seq(SetVisitor(label, PhantomData))
+        prefix_structural_err(deserializer.deserialize_seq(SetVisitor(label, PhantomData)), label)
     }
 }
 
@@ -2406,7 +2529,7 @@ fn deserialize_total_map_with_seed<'de, K, VS, D>(
 ) -> Result<TotalMap<K, VS::Value>, D::Error>
 where
     K: ClosedSet,
-    VS: Copy + DeserializeSeed<'de>,
+    VS: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     struct TotalMapVisitor<'a, K, VS> {
@@ -2415,9 +2538,7 @@ where
         _key: PhantomData<fn() -> K>,
     }
 
-    impl<'de, K: ClosedSet, VS: Copy + DeserializeSeed<'de>> Visitor<'de>
-        for TotalMapVisitor<'_, K, VS>
-    {
+    impl<'de, K: ClosedSet, VS: LabeledSeed<'de>> Visitor<'de> for TotalMapVisitor<'_, K, VS> {
         type Value = TotalMap<K, VS::Value>;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -2427,26 +2548,16 @@ where
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let max_key_bytes = max_closed_set_key_bytes::<K>();
             let mut slots: Vec<Option<VS::Value>> = (0..K::COUNT).map(|_| None).collect();
-            let mut filled = 0usize;
-            while filled < K::COUNT {
-                match map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))? {
-                    Some(key) => {
-                        let idx = key.index();
-                        if slots[idx].is_some() {
-                            return Err(self.label.duplicate_field(key.as_str()));
-                        }
-                        let value = map.next_value_seed(self.val_seed)?;
-                        slots[idx] = Some(value);
-                        filled += 1;
-                    }
-                    None => break,
+            while let Some(key) =
+                map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))?
+            {
+                let idx = key.index();
+                if slots[idx].is_some() {
+                    return Err(self.label.duplicate_field(key.as_str()));
                 }
-            }
-            if filled == K::COUNT {
-                map.next_key_seed(PastCap {
-                    label: self.label,
-                    error: "map entry count exceeds ingress cap",
-                })?;
+                let value =
+                    map.next_value_seed(AtLabel(self.val_seed, self.label.key(key.as_str())))?;
+                slots[idx] = Some(value);
             }
             let mut values = Vec::with_capacity(K::COUNT);
             for (&member, slot) in K::members().iter().zip(slots) {
@@ -2459,7 +2570,10 @@ where
         }
     }
 
-    deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData })
+    prefix_structural_err(
+        deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData }),
+        label,
+    )
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -2506,7 +2620,7 @@ fn deserialize_total_map_with_seed<'de, K, VS, D>(
 ) -> Result<TotalMap<K, VS::Value>, D::Error>
 where
     K: ClosedSet + VerusClosedSet,
-    VS: Copy + DeserializeSeed<'de>,
+    VS: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     struct TotalMapVisitor<'a, K, VS> {
@@ -2515,7 +2629,7 @@ where
         _key: PhantomData<fn() -> K>,
     }
 
-    impl<'de, K: ClosedSet + VerusClosedSet, VS: Copy + DeserializeSeed<'de>> Visitor<'de>
+    impl<'de, K: ClosedSet + VerusClosedSet, VS: LabeledSeed<'de>> Visitor<'de>
         for TotalMapVisitor<'_, K, VS>
     {
         type Value = TotalMap<K, VS::Value>;
@@ -2528,25 +2642,17 @@ where
             let max_key_bytes = max_closed_set_key_bytes::<K>();
             let mut seen = alloc::vec![false; K::COUNT];
             let mut pairs = Vec::with_capacity(K::COUNT);
-            while pairs.len() < K::COUNT {
-                match map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))? {
-                    Some(key) => {
-                        let idx = key.index();
-                        if seen[idx] {
-                            return Err(self.label.duplicate_field(key.as_str()));
-                        }
-                        let value = map.next_value_seed(self.val_seed)?;
-                        seen[idx] = true;
-                        pairs.push((key, value));
-                    }
-                    None => break,
+            while let Some(key) =
+                map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))?
+            {
+                let idx = key.index();
+                if seen[idx] {
+                    return Err(self.label.duplicate_field(key.as_str()));
                 }
-            }
-            if pairs.len() == K::COUNT {
-                map.next_key_seed(PastCap {
-                    label: self.label,
-                    error: "map entry count exceeds ingress cap",
-                })?;
+                let value =
+                    map.next_value_seed(AtLabel(self.val_seed, self.label.key(key.as_str())))?;
+                seen[idx] = true;
+                pairs.push((key, value));
             }
             for &member in K::members() {
                 if !seen[member.index()] {
@@ -2557,7 +2663,10 @@ where
         }
     }
 
-    deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData })
+    prefix_structural_err(
+        deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData }),
+        label,
+    )
 }
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
@@ -2639,7 +2748,8 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
             {
                 let mut items = [const { None }; N];
                 for (i, slot) in items.iter_mut().enumerate() {
-                    let Some(item) = seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))?
+                    let Some(item) =
+                        seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(i)))?
                     else {
                         return Err(de::Error::invalid_length(i, &self));
                     };
@@ -2657,7 +2767,9 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
                 ARRAY_BUFFERS.with(|n| n.set(n.get() + 1));
                 let mut out = Vec::with_capacity(N.min(64));
                 while out.len() < N {
-                    match seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))? {
+                    match seq
+                        .next_element_seed(LabeledItemSeed::<T>::new(self.0.index(out.len())))?
+                    {
                         Some(item) => out.push(item),
                         None => break,
                     }
@@ -2666,7 +2778,10 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
             }
         }
 
-        deserializer.deserialize_tuple(N, ArrayVisitor::<T, N>(label, PhantomData))
+        prefix_structural_err(
+            deserializer.deserialize_tuple(N, ArrayVisitor::<T, N>(label, PhantomData)),
+            label,
+        )
     }
 }
 
@@ -2742,7 +2857,11 @@ macro_rules! impl_tuple_readers {
                 deserializer: De,
                 label: FieldLabel<'_>,
             ) -> Result<Self, De::Error> {
-                TupleSeeds(($(LabeledItemSeed::<$ty>::new(label),)+)).deserialize(deserializer)
+                prefix_structural_err(
+                    TupleSeeds(($(LabeledItemSeed::<$ty>::new(label.index($idx)),)+))
+                        .deserialize(deserializer),
+                    label,
+                )
             }
         }
     };
@@ -2842,8 +2961,11 @@ impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> DeserializeLab
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        ResultSeeds(LabeledItemSeed::<T>::new(label), LabeledItemSeed::<E>::new(label))
-            .deserialize(deserializer)
+        prefix_structural_err(
+            ResultSeeds(LabeledItemSeed::<T>::new(label), LabeledItemSeed::<E>::new(label))
+                .deserialize(deserializer),
+            label,
+        )
     }
 }
 
@@ -2876,6 +2998,19 @@ impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for LabeledItemSeed<'_, T, P
     #[inline]
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
         deserialize_with_label(deserializer, self.label)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> LabeledSeed<'de> for LabeledItemSeed<'_, T, Plain> {
+    type Value = T;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_with_label(deserializer, label)
     }
 }
 
@@ -3032,7 +3167,7 @@ impl<'de, T, P> DeserializeSeed<'de> for RefinedFieldSeed<T, P>
 where
     T: Value,
     P: DeserializeRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = T;
 
@@ -3112,13 +3247,13 @@ impl<'de, T, P> DeserializeSeed<'de> for LabeledRefinedFieldSeed<'_, T, P>
 where
     T: Value,
     P: FieldRule<'de, T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = T;
 
     #[inline]
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        let raw = P::read_field(deserializer, self.label)?;
+        let raw = prefix_structural_err(P::read_field(deserializer, self.label), self.label)?;
         check_field::<_, P, _>(raw, self.label).map(Refined::into_inner)
     }
 }
@@ -3143,10 +3278,10 @@ impl<'a, P, S> RefinedSeqSeed<'a, P, S> {
 
 impl<'de, P, S> DeserializeSeed<'de> for RefinedSeqSeed<'_, P, S>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     Vec<S::Value>: Value,
     P: DeserializeRule<'de, Vec<S::Value>>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = Vec<S::Value>;
 
@@ -3185,10 +3320,10 @@ impl<'de, P, K, V> DeserializeSeed<'de> for RefinedMapSeed<'_, P, K, V>
 where
     K: Copy + DeserializeSeed<'de>,
     K::Value: Ord,
-    V: Copy + DeserializeSeed<'de>,
+    V: LabeledSeed<'de>,
     BTreeMap<K::Value, V::Value>: Value,
     P: DeserializeRule<'de, BTreeMap<K::Value, V::Value>>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
 {
     type Value = BTreeMap<K::Value, V::Value>;
 
@@ -3209,10 +3344,10 @@ fn check_field<T, P, E>(raw: T, label: FieldLabel<'_>) -> Result<Refined<T, P>, 
 where
     T: Value,
     P: Predicate<T>,
-    P::Error: fmt::Debug,
+    P::Error: fmt::Display,
     E: de::Error,
 {
-    Refined::<T, P>::try_new(raw).map_err(|err| label.format_err(format_args!("{err:?}")))
+    Refined::<T, P>::try_new(raw).map_err(|err| label.format_err(err))
 }
 
 #[cfg(test)]
@@ -6493,7 +6628,7 @@ mod tests {
             type Port = Refined<u8, AtLeast<1>>;
 
             const LABEL: FieldLabel<'static> = FieldLabel::Single("ports");
-            const BELOW: Option<&str> = Some("field `ports`: BelowMin { value: 0 }");
+            const BELOW: Option<&str> = Some("field `ports`: value 0 is below the allowed minimum");
 
             #[test]
             fn selects_reader_for_borrowed_field_type() {
@@ -6541,11 +6676,11 @@ mod tests {
                 assert_eq!(error(json!([1, 2])), None);
                 assert_eq!(
                     error(json!([1, 0])).as_deref(),
-                    Some("field `ports`: BelowMin { value: 0 }")
+                    Some("field `ports`: index 1: value 0 is below the allowed minimum")
                 );
                 assert_eq!(
                     error(json!([1])).as_deref(),
-                    Some("field `ports`: LenError { actual: 1 }")
+                    Some("field `ports`: collection length 1 is out of allowed range")
                 );
                 let over_cap = error(json!([1, 2, 3, 4]));
                 assert!(over_cap.is_some());
@@ -6574,12 +6709,17 @@ mod tests {
                 let error = |json| read_json(seed(), json).err();
 
                 assert_eq!(error(json!({"1": 1, "2": 2})), None);
-                for bad in [json!({"0": 1, "2": 2}), json!({"1": 0, "2": 2})] {
-                    assert_eq!(error(bad).as_deref(), Some("field `ports`: BelowMin { value: 0 }"));
-                }
+                assert_eq!(
+                    error(json!({"0": 1, "2": 2})).as_deref(),
+                    Some("field `ports`: value 0 is below the allowed minimum")
+                );
+                assert_eq!(
+                    error(json!({"1": 0, "2": 2})).as_deref(),
+                    Some("field `ports`: key `1`: value 0 is below the allowed minimum")
+                );
                 assert_eq!(
                     error(json!({"1": 1})).as_deref(),
-                    Some("field `ports`: LenError { actual: 1 }")
+                    Some("field `ports`: collection length 1 is out of allowed range")
                 );
                 let over_cap = error(json!({"1": 1, "2": 2, "3": 3, "4": 4}));
                 assert!(over_cap.is_some());
@@ -6780,7 +6920,7 @@ mod tests {
             type Wrapped = Option<Box<Vec<CustomValMap>>>;
             type DeepPlainToPort = BTreeMap<Port, BTreeMap<PlainWrap, CustomValMap>>;
             let label = FieldLabel::Single("routes");
-            let expected = "field `routes`: BelowMin { value: 0 }";
+            let expected = "field `routes`: value 0 is below the allowed minimum";
 
             // Single-level mixed maps: custom key + labeled value, and labeled key + custom value.
             let pair = || MapDeserializer::<_, TestErr>::new([(0u8, 0u8)].into_iter());
@@ -6837,7 +6977,10 @@ mod tests {
             let boxed_key_err = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()[()](label)
                 .deserialize(serde_json::json!({"k": 0}))
                 .unwrap_err();
-            assert_eq!(alloc::format!("{boxed_key_err}"), expected);
+            assert_eq!(
+                alloc::format!("{boxed_key_err}"),
+                "field `routes`: key `k`: value 0 is below the allowed minimum"
+            );
             let boxed_key_ok = SpecDispatch::<Box<BTreeMap<Box<str>, Port>>>::new()[()](label)
                 .deserialize(serde_json::json!({"k": 5}))
                 .unwrap();
@@ -6854,7 +6997,10 @@ mod tests {
                 .deserialize(serde_json::json!({"a": [{"2": {"0": 3}}]}))
                 .unwrap_err();
 
-            assert_eq!(alloc::format!("{err}"), "field `groups`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{err}"),
+                "field `groups`: value 0 is below the allowed minimum"
+            );
         }
 
         #[test]
@@ -6875,19 +7021,25 @@ mod tests {
             let err = SpecDispatch::<Groups>::new()[()](FieldLabel::Single("groups"))
                 .deserialize(serde_json::json!({"a": {"1": [{"0": 3}]}}))
                 .unwrap_err();
-            assert_eq!(alloc::format!("{err}"), "field `groups`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{err}"),
+                "field `groups`: value 0 is below the allowed minimum"
+            );
 
             let deep_err = SpecDispatch::<DeepAlternating>::new()[()](FieldLabel::Single("deep"))
                 .deserialize(serde_json::json!({"1": {"2": {"3": {"0": 4}}}}))
                 .unwrap_err();
-            assert_eq!(alloc::format!("{deep_err}"), "field `deep`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{deep_err}"),
+                "field `deep`: value 0 is below the allowed minimum"
+            );
 
-            let syntax_err = SpecDispatch::<Groups>::new()[()](FieldLabel::Single("groups"))
+            let type_err = SpecDispatch::<Groups>::new()[()](FieldLabel::Single("groups"))
                 .deserialize(serde_json::json!({"a": {"1": [{"2": "not-a-u8"}]}}))
                 .unwrap_err();
             assert!(
-                !alloc::format!("{syntax_err}").starts_with("field `groups`:"),
-                "native Serde type error should not gain a field prefix: {syntax_err}"
+                alloc::format!("{type_err}").starts_with("field `groups`: invalid type:"),
+                "carrier type error should carry field prefix: {type_err}"
             );
 
             // Uncapped `Distinct` and `DistinctBy` labeled raw readers also propagate field labels.
@@ -6897,21 +7049,30 @@ mod tests {
                     Some("ports"),
                 )
                 .unwrap_err();
-            assert_eq!(alloc::format!("{distinct_err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{distinct_err}"),
+                "field `ports`: index 0: value 0 is below the allowed minimum"
+            );
             let by_err =
                 <crate::DistinctBy<KeyPass> as DeserializeRule<'_, Vec<Port>>>::deserialize_raw_labeled(
                     serde_json::json!([0]),
                     Some("ports"),
                 )
                 .unwrap_err();
-            assert_eq!(alloc::format!("{by_err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{by_err}"),
+                "field `ports`: index 0: value 0 is below the allowed minimum"
+            );
             let by_field_err =
                 <crate::DistinctBy<KeyPass> as DeserializeRule<'_, Vec<Port>>>::deserialize_raw_field_label(
                     serde_json::json!([0]),
                     FieldLabel::Single("ports"),
                 )
                 .unwrap_err();
-            assert_eq!(alloc::format!("{by_field_err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{by_field_err}"),
+                "field `ports`: index 0: value 0 is below the allowed minimum"
+            );
             assert!(<KeyPass as crate::DistinctChecker<Port>>::check_distinct(&[]).is_ok());
         }
 
@@ -6927,7 +7088,10 @@ mod tests {
                     alloc::format!("{}", err.unwrap_err())
                 });
 
-            assert_eq!(errors, ["field `routes`: BelowMin { value: 0 }"; 2].map(String::from));
+            assert_eq!(
+                errors,
+                ["field `routes`: value 0 is below the allowed minimum"; 2].map(String::from)
+            );
         }
 
         #[test]
@@ -6939,7 +7103,10 @@ mod tests {
                 .deserialize(serde_json::json!([1, 1, 1, 1, 0]))
                 .unwrap_err();
 
-            assert_eq!(alloc::format!("{err}"), "field `ports`: BelowMin { value: 0 }");
+            assert_eq!(
+                alloc::format!("{err}"),
+                "field `ports`: index 4: value 0 is below the allowed minimum"
+            );
         }
 
         #[test]
@@ -6997,7 +7164,10 @@ mod tests {
 
             assert_eq!(
                 errors.map(|err| alloc::format!("{err}")),
-                ["field `pick`: BelowMin { value: 0 }", "field `pick`: BelowMin { value: 0 }"]
+                [
+                    "field `pick`: value 0 is below the allowed minimum",
+                    "field `pick`: value 0 is below the allowed minimum"
+                ]
             );
         }
 
@@ -7017,7 +7187,10 @@ mod tests {
 
             assert_eq!(
                 errors.map(|err| alloc::format!("{err}")),
-                ["field `pairs`: BelowMin { value: 0 }", "field `pairs`: BelowMin { value: 0 }"]
+                [
+                    "field `pairs`: value 0 is below the allowed minimum",
+                    "field `pairs`: value 0 is below the allowed minimum"
+                ]
             );
         }
 
@@ -7742,7 +7915,7 @@ mod tests {
                     SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8].into_iter()),
                     CapPolicy::SeqItems(2),
                     root,
-                    PhantomData::<u8>,
+                    LabeledItemSeed::<u8>::new(root),
                 )
                 .unwrap(),
                 alloc::vec![1u8]
@@ -7752,7 +7925,7 @@ mod tests {
                     SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8].into_iter()),
                     CapPolicy::Uncapped,
                     root,
-                    PhantomData::<u8>,
+                    LabeledItemSeed::<u8>::new(root),
                 )
                 .unwrap(),
                 alloc::vec![1u8, 2u8]
@@ -7763,7 +7936,19 @@ mod tests {
                     CapPolicy::MapEntries(2),
                     root,
                     PhantomData::<String>,
-                    PhantomData::<u8>,
+                    LabeledItemSeed::<u8>::new(root),
+                )
+                .unwrap()
+                .len(),
+                1
+            );
+            assert_eq!(
+                deserialize_map_with_policy_and_seeds(
+                    MapDeserializer::<_, TestErr>::new([((), 1u8)].into_iter()),
+                    CapPolicy::MapEntries(2),
+                    root,
+                    PhantomData::<()>,
+                    LabeledItemSeed::<u8>::new(root),
                 )
                 .unwrap()
                 .len(),
@@ -7775,7 +7960,19 @@ mod tests {
                     CapPolicy::Uncapped,
                     root,
                     PhantomData::<String>,
-                    PhantomData::<u8>,
+                    LabeledItemSeed::<u8>::new(root),
+                )
+                .unwrap()
+                .len(),
+                1
+            );
+            assert_eq!(
+                deserialize_map_with_policy_and_seeds(
+                    MapDeserializer::<_, TestErr>::new([((), 1u8)].into_iter()),
+                    CapPolicy::Uncapped,
+                    root,
+                    PhantomData::<()>,
+                    LabeledItemSeed::<u8>::new(root),
                 )
                 .unwrap()
                 .len(),
@@ -10629,8 +10826,9 @@ mod proptests {
 
                 TestRunner::new(config)
                     .run(&(0_u8..=2), |raw| {
-                        let error = (raw == 0)
-                            .then(|| String::from("field `ports`: BelowMin { value: 0 }"));
+                        let error = (raw == 0).then(|| {
+                            String::from("field `ports`: value 0 is below the allowed minimum")
+                        });
                         let whole = SpecDispatch::of_field(own::<Port>());
                         let item = SpecDispatch::of_field(own::<Vec<Port>>()).elem();
                         let key = SpecDispatch::of_field(own::<BTreeMap<Port, u8>>()).key();
@@ -10824,11 +11022,17 @@ mod proptests {
                 .unwrap_err();
             assert!(dup.to_string().contains("duplicate field `economy`"));
 
-            let excess = serde_json::from_str::<TotalMap<Tier, u32>>(
+            let late_unknown = serde_json::from_str::<TotalMap<Tier, u32>>(
                 r#"{"economy":1,"business":2,"extra":3}"#,
             )
             .unwrap_err();
-            assert!(excess.to_string().contains("map entry count exceeds ingress cap"));
+            assert!(late_unknown.to_string().contains("unrecognized closed-set wire value"));
+
+            let late_dup = serde_json::from_str::<TotalMap<Tier, u32>>(
+                r#"{"economy":1,"business":2,"economy":"bad"}"#,
+            )
+            .unwrap_err();
+            assert!(late_dup.to_string().contains("duplicate field `economy`"));
 
             let unknown =
                 serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"first":1,"business":2}"#)

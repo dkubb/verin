@@ -4420,10 +4420,18 @@ mod serde_imported_reader_isolation {
             ids[place] = 0;
             let input = envelope(ids, &["A"], 1);
 
-            let expected = read::<reference::Envelope>(&input);
+            let expected = read::<reference::Envelope>(&input).unwrap_err();
+            let cause = expected.trim_end_matches(" at line 1 column 1");
+            let actual = read_in_every_scope(&input);
+            let first = actual[0].clone();
 
-            assert!(expected.is_err(), "{input}");
-            assert_eq!(read_in_every_scope(&input), [(); 8].map(|()| expected.clone()), "{input}");
+            assert!(
+                first.as_ref().is_err_and(|err| {
+                    err.starts_with("field `row`: field `") && err.ends_with(cause)
+                }),
+                "{input}: {first:?}"
+            );
+            assert_eq!(actual, [(); 8].map(|()| first.clone()), "{input}");
         }
     }
 
@@ -4461,9 +4469,21 @@ mod serde_imported_reader_isolation {
                 let names = [upper.as_str(), &name];
                 let input = envelope(ids, &names[..=usize::from(both)], count);
                 let expected = read::<reference::Envelope>(&input);
+                let actual = read_in_every_scope(&input);
+                let first = actual[0].clone();
 
                 prop_assert_eq!(expected.is_ok(), !ids.contains(&0));
-                prop_assert_eq!(read_in_every_scope(&input), [(); 8].map(|()| expected.clone()));
+                match &expected {
+                    Ok(ok) => prop_assert_eq!(&first, &Ok(ok.clone())),
+                    Err(ref_err) => {
+                        let cause = ref_err.trim_end_matches(" at line 1 column 1");
+                        let matched = first.as_ref().is_err_and(|err| {
+                            err.starts_with("field `row`: field `") && err.ends_with(cause)
+                        });
+                        prop_assert!(matched, "{first:?} vs {ref_err}");
+                    }
+                }
+                prop_assert_eq!(actual, [(); 8].map(|()| first.clone()));
                 Ok(())
             })
             .unwrap();

@@ -2348,7 +2348,10 @@ fn aliased_map_values_keep_the_enclosing_model_path() {
     let ok: RouteConfig = serde_json::from_value(make_json(3)).unwrap();
     assert_eq!(serde_json::to_value(ok).unwrap(), make_json(3));
     let err = serde_json::from_value::<RouteConfig>(make_json(0)).unwrap_err();
-    assert_eq!(err.to_string(), "field `groups`: field `port`: BelowMin { value: 0 }");
+    assert_eq!(
+        err.to_string(),
+        "field `groups`: field `port`: value 0 is below the allowed minimum"
+    );
 }
 
 #[cfg(feature = "serde")]
@@ -2445,18 +2448,32 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
 
     // Nominal Pair: JSON and compact sequence (MessagePack-style) identify BOTH `from` and `to`.
     let e_from = serde_json::from_str::<Pair>(r#"{"from":0,"to":1}"#).unwrap_err().to_string();
-    assert!(e_from.contains("field `from`: ") && e_from.contains("BelowMin"), "{e_from}");
+    assert!(
+        e_from.contains("field `from`: ")
+            && e_from.contains("value 0 is below the allowed minimum"),
+        "{e_from}"
+    );
     assert!(!e_from.contains("field `to`: "), "{e_from}");
 
     let e_to = serde_json::from_str::<Pair>(r#"{"from":1,"to":0}"#).unwrap_err().to_string();
-    assert!(e_to.contains("field `to`: ") && e_to.contains("BelowMin"), "{e_to}");
+    assert!(
+        e_to.contains("field `to`: ") && e_to.contains("value 0 is below the allowed minimum"),
+        "{e_to}"
+    );
     assert!(!e_to.contains("field `from`: "), "{e_to}");
 
     let seq_from = from_compact::<Pair>("[0, 1]").unwrap_err().to_string();
-    assert!(seq_from.contains("field `from`: ") && seq_from.contains("BelowMin"), "{seq_from}");
+    assert!(
+        seq_from.contains("field `from`: ")
+            && seq_from.contains("value 0 is below the allowed minimum"),
+        "{seq_from}"
+    );
     assert!(!seq_from.contains("field `to`: "), "{seq_from}");
     let seq_to = from_compact::<Pair>("[1, 0]").unwrap_err().to_string();
-    assert!(seq_to.contains("field `to`: ") && seq_to.contains("BelowMin"), "{seq_to}");
+    assert!(
+        seq_to.contains("field `to`: ") && seq_to.contains("value 0 is below the allowed minimum"),
+        "{seq_to}"
+    );
     assert!(!seq_to.contains("field `from`: "), "{seq_to}");
     assert_eq!(
         from_compact::<Pair>("[1, 2]").unwrap(),
@@ -2466,7 +2483,11 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
     // CheckedPair: field failure carries field label; cross-field failure carries check message.
     let chk_from =
         serde_json::from_str::<CheckedPair>(r#"{"from":0,"to":1}"#).unwrap_err().to_string();
-    assert!(chk_from.contains("field `from`: ") && chk_from.contains("BelowMin"), "{chk_from}");
+    assert!(
+        chk_from.contains("field `from`: ")
+            && chk_from.contains("value 0 is below the allowed minimum"),
+        "{chk_from}"
+    );
     let chk_cross =
         serde_json::from_str::<CheckedPair>(r#"{"from":3,"to":1}"#).unwrap_err().to_string();
     assert!(chk_cross.contains("from must precede to"), "{chk_cross}");
@@ -2485,12 +2506,12 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
     for (needle_label, needle_cause, json) in [
         (
             "field `left`: field `to`: ",
-            "BelowMin",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(r#""left":{"from":1,"to":2}"#, r#""left":{"from":1,"to":0}"#),
         ),
         (
             "field `right`: field `to`: ",
-            "BelowMin",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(r#""right":{"from":3,"to":4}"#, r#""right":{"from":3,"to":0}"#),
         ),
         (
@@ -2500,14 +2521,22 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         ),
         (
             "field `route`: field `from`: ",
-            "BelowMin",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(r#""route":{"from":2,"to":3}"#, r#""route":{"from":0,"to":3}"#),
         ),
-        ("field `boxed`: ", "BelowMin", valid_outer.replace(r#""boxed":7"#, r#""boxed":0"#)),
-        ("field `list`: ", "BelowMin", valid_outer.replace(r#""list":[1,2]"#, r#""list":[1,0]"#)),
         (
-            "field `by_key`: field `from`: ",
-            "BelowMin",
+            "field `boxed`: ",
+            "value 0 is below the allowed minimum",
+            valid_outer.replace(r#""boxed":7"#, r#""boxed":0"#),
+        ),
+        (
+            "field `list`: ",
+            "value 0 is below the allowed minimum",
+            valid_outer.replace(r#""list":[1,2]"#, r#""list":[1,0]"#),
+        ),
+        (
+            "field `by_key`: key `k`: field `from`: ",
+            "value 0 is below the allowed minimum",
             valid_outer.replace(
                 r#""by_key":{"k":{"from":1,"to":2}}"#,
                 r#""by_key":{"k":{"from":0,"to":2}}"#,
@@ -2736,7 +2765,10 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             let mut bad_val = base_json.clone();
             bad_val[field]["aa"] = 0.into();
             let err = serde_json::from_value::<ContainerHost>(bad_val).unwrap_err();
-            assert_eq!(err.to_string(), format!("field `{field}`: BelowMin {{ value: 0 }}"));
+            assert_eq!(
+                err.to_string(),
+                format!("field `{field}`: key `aa`: value 0 is below the allowed minimum")
+            );
         }
         check_labeled_err(
             base_json.clone(),
@@ -2793,7 +2825,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             let err = serde_json::from_value::<ContainerHost>(bad_prio).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                format!("field `{parent}`: field `priority`: BelowMin {{ value: 0 }}")
+                format!("field `{parent}`: field `priority`: value 0 is below the allowed minimum")
             );
         }
 
@@ -2837,7 +2869,9 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
                     let err = CompactPair::deserialize(make_compact(bad_rows)).unwrap_err();
                     assert_eq!(
                         err.to_string(),
-                        format!("field `{parent}`: field `{field}`: BelowMin {{ value: 0 }}")
+                        format!(
+                            "field `{parent}`: field `{field}`: value 0 is below the allowed minimum"
+                        )
                     );
                 }
             }
@@ -3177,9 +3211,16 @@ mod deserialize {
 
     fn cause(bad: u8) -> String {
         if bad == 0 {
-            "BelowMin { value: 0 }".to_owned()
+            "value 0 is below the allowed minimum".to_owned()
         } else {
-            format!("AboveMax {{ value: {bad} }}")
+            format!("value {bad} exceeds the allowed maximum")
+        }
+    }
+
+    fn expected_path(field: &str, target: Target, bad: u8) -> String {
+        match target {
+            Target::Slot { pos, .. } => format!("field `{field}`: index {pos}: {}", cause(bad)),
+            Target::Arm { .. } => format!("field `{field}`: {}", cause(bad)),
         }
     }
 
@@ -3198,8 +3239,7 @@ mod deserialize {
                 let mut doc = document(3, "k", true);
                 let field = corrupt(&mut doc, target, bad);
                 let found = error(doc);
-                (found != format!("field `{field}`: {}", cause(bad)))
-                    .then_some((kind, target, bad, found))
+                (found != expected_path(&field, target, bad)).then_some((kind, target, bad, found))
             })
             .collect();
 
@@ -3224,8 +3264,8 @@ mod deserialize {
         assert_eq!(
             errors,
             [
-                "field `cells`: field `socket`: BelowMin { value: 0 }",
-                "field `pick`: field `socket`: BelowMin { value: 0 }",
+                "field `cells`: index 2: field `socket`: value 0 is below the allowed minimum",
+                "field `pick`: field `socket`: value 0 is below the allowed minimum",
             ]
         );
     }
@@ -3266,7 +3306,7 @@ mod deserialize {
 
                 let error = ERRORS[kind](doc);
 
-                prop_assert_eq!(error, format!("field `{field}`: {}", cause(bad)));
+                prop_assert_eq!(error, expected_path(&field, target, bad));
                 Ok(())
             })
             .unwrap();
@@ -3504,38 +3544,45 @@ mod deserialize {
 
         fn items(good: u8, bad: u8, key: &str) {
             let reason = format!("field `socket`: {}", cause(bad));
+            let keyed = format!("key `{key}`: {reason}");
+            let ok_only = format!("key `ok`: {reason}");
+            let ok_keyed = format!("key `ok`: {keyed}");
+            let indexed = format!("index 0: {reason}");
+            let indexed_keyed = format!("index 0: {keyed}");
+            let double_indexed = format!("index 0: {indexed}");
+            let ok_indexed = format!("key `ok`: {indexed}");
             let row = json!({"socket": good});
             let invalid = json!({"socket": bad});
             let map = json!({key: row});
             let wrong = json!({key: invalid});
-            check::<Direct>(&map, &wrong, &reason);
-            check::<Inline>(&map, &wrong, &reason);
-            check::<Nominal>(&map, &wrong, &reason);
-            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<DefaultMap>(&map, &wrong, &reason);
-            check::<ExplicitMap>(&map, &wrong, &reason);
-            check::<CheckedMap>(&map, &wrong, &reason);
-            check::<OptionalMap>(&map, &wrong, &reason);
-            check::<TextKeys>(&map, &wrong, &reason);
-            check::<Tables>(&json!([map]), &json!([wrong]), &reason);
-            check::<PlainInner>(&json!([map]), &json!([wrong]), &reason);
-            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<CodeToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<TextToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<ListOfText>(&json!([map]), &json!([wrong]), &reason);
+            check::<Direct>(&map, &wrong, &keyed);
+            check::<Inline>(&map, &wrong, &keyed);
+            check::<Nominal>(&map, &wrong, &keyed);
+            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_only);
+            check::<DefaultMap>(&map, &wrong, &keyed);
+            check::<ExplicitMap>(&map, &wrong, &keyed);
+            check::<CheckedMap>(&map, &wrong, &keyed);
+            check::<OptionalMap>(&map, &wrong, &keyed);
+            check::<TextKeys>(&map, &wrong, &keyed);
+            check::<Tables>(&json!([map]), &json!([wrong]), &indexed_keyed);
+            check::<PlainInner>(&json!([map]), &json!([wrong]), &indexed_keyed);
+            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_keyed);
+            check::<CodeToText>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_only);
+            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_keyed);
+            check::<TextToText>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_only);
+            check::<ListOfText>(&json!([map]), &json!([wrong]), &indexed);
             let seq = json!([row]);
             let wrong = json!([invalid]);
-            check::<DefaultVec>(&seq, &wrong, &reason);
-            check::<ExplicitVec>(&seq, &wrong, &reason);
-            check::<CheckedVec>(&seq, &wrong, &reason);
-            check::<OptionalVec>(&seq, &wrong, &reason);
-            check::<Batches>(&json!([seq]), &json!([wrong]), &reason);
-            check::<Lists>(&json!([seq]), &json!([wrong]), &reason);
-            check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
-            check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
-            check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
-            check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
+            check::<DefaultVec>(&seq, &wrong, &indexed);
+            check::<ExplicitVec>(&seq, &wrong, &indexed);
+            check::<CheckedVec>(&seq, &wrong, &indexed);
+            check::<OptionalVec>(&seq, &wrong, &indexed);
+            check::<Batches>(&json!([seq]), &json!([wrong]), &double_indexed);
+            check::<Lists>(&json!([seq]), &json!([wrong]), &double_indexed);
+            check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
+            check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
+            check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
+            check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
         }
 
         const CAP: &str = "string byte length exceeds ingress cap";
@@ -3546,30 +3593,32 @@ mod deserialize {
             } else {
                 format!("unrecognized closed-set wire value {key:?}")
             };
+            let ok_reason = format!("key `ok`: {reason}");
+            let indexed = format!("index 0: {reason}");
             let map = json!({"ok": {"socket": 1}});
             let wrong = json!({key: {"socket": 0}});
             check::<Direct>(&map, &wrong, &reason);
             check::<Inline>(&map, &wrong, &reason);
             check::<Nominal>(&map, &wrong, &reason);
-            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_reason);
             check::<DefaultMap>(&map, &wrong, &reason);
             check::<ExplicitMap>(&map, &wrong, &reason);
             check::<CheckedMap>(&map, &wrong, &reason);
             check::<OptionalMap>(&map, &wrong, &reason);
-            check::<Tables>(&json!([map]), &json!([wrong]), &reason);
-            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<Tables>(&json!([map]), &json!([wrong]), &indexed);
+            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_reason);
             check::<MapLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
             check::<PlainLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
-            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_reason);
             let text = json!({"no": "x"});
             let wrong = json!({key: "x"});
             check::<PlainValues>(&text, &wrong, &reason);
             check::<TextValues>(&text, &wrong, &reason);
-            check::<PlainLeaf>(&json!([text]), &json!([wrong]), &reason);
-            check::<CodeToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
-            check::<TextToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
-            check::<ListOfCode>(&json!([text]), &json!([wrong]), &reason);
-            check::<Unique>(&json!(["ok"]), &json!([key]), &reason);
+            check::<PlainLeaf>(&json!([text]), &json!([wrong]), &indexed);
+            check::<CodeToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &ok_reason);
+            check::<TextToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &ok_reason);
+            check::<ListOfCode>(&json!([text]), &json!([wrong]), &indexed);
+            check::<Unique>(&json!(["ok"]), &json!([key]), &indexed);
         }
 
         mod tests {
@@ -3588,8 +3637,16 @@ mod deserialize {
                     for key in ["x".repeat(65), "é".repeat(33)] {
                         let bad = json!({key: 1});
                         let row = json!({"socket": 1});
-                        check::<CheckedVec>(&json!([row]), &json!([bad]), CAP);
-                        check::<CheckedMap>(&json!({"ok": row}), &json!({"ok": bad}), CAP);
+                        check::<CheckedVec>(
+                            &json!([row]),
+                            &json!([bad]),
+                            &format!("index 0: {CAP}"),
+                        );
+                        check::<CheckedMap>(
+                            &json!({"ok": row}),
+                            &json!({"ok": bad}),
+                            &format!("key `ok`: {CAP}"),
+                        );
                     }
                 }
 
@@ -3630,7 +3687,7 @@ mod deserialize {
                             assert_eq!(
                                 error.to_string(),
                                 format!(
-                                    "field `{side}`: field `id`: invalid length {len}, expected a 16-byte RFC 9562 UUID"
+                                    "field `{side}`: index 0: field `id`: invalid length {len}, expected a 16-byte RFC 9562 UUID"
                                 )
                             );
                         }
@@ -3640,7 +3697,7 @@ mod deserialize {
                 #[test]
                 fn short_checked_collection_names_its_field() {
                     let row = json!({"socket": 1});
-                    let reason = "LenError { actual: 0 }";
+                    let reason = "collection length 0 is out of allowed range";
                     check::<CheckedMap>(&json!({"ok": row}), &json!({}), reason);
                     check::<CheckedVec>(&json!([row]), &json!([]), reason);
                 }
@@ -3656,8 +3713,8 @@ mod deserialize {
 
                 #[test]
                 fn custom_item_rule_receives_field_label() {
-                    check::<PlainRule>(&json!([2]), &json!([3]), "odd");
-                    check::<CheckedRule>(&json!([2]), &json!([3]), "odd");
+                    check::<PlainRule>(&json!([2]), &json!([3]), "index 0: odd");
+                    check::<CheckedRule>(&json!([2]), &json!([3]), "index 0: odd");
                 }
 
                 #[test]
@@ -5192,19 +5249,25 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
         by_plain: BTreeMap<String, InnerModel>,
     }
 
-    // 1. Two-level mixed map `BTreeMap<String, BTreeMap<Port, u8>>` keeps `field `simple`:`.
+    // 1. Two-level mixed map `BTreeMap<String, BTreeMap<Port, u8>>` keeps `field `simple`: key `a`:`.
     let err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{"a":{"0":1}},"deep":{},"by_plain":{}}"#,
     )
     .unwrap_err();
-    assert_eq!(err.to_string(), "field `simple`: BelowMin { value: 0 } at line 1 column 19");
+    assert_eq!(
+        err.to_string(),
+        "field `simple`: key `a`: value 0 is below the allowed minimum at line 1 column 19"
+    );
 
     // 2. Reported failing shape: plain map -> refined map -> Option -> Box -> Vec -> refined map -> third-party struct.
     let deep_key_err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{},"deep":{"a":{"1":[{"0":{"port":2}}]}},"by_plain":{}}"#,
     )
     .unwrap_err();
-    assert_eq!(deep_key_err.to_string(), "field `deep`: BelowMin { value: 0 } at line 1 column 35");
+    assert_eq!(
+        deep_key_err.to_string(),
+        "field `deep`: value 0 is below the allowed minimum at line 1 column 35"
+    );
 
     let deep_struct_err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{},"deep":{"a":{"1":[{"2":{"port":0}}]}},"by_plain":{}}"#,
@@ -5212,7 +5275,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     .unwrap_err();
     assert_eq!(
         deep_struct_err.to_string(),
-        "field `deep`: BelowMin { value: 0 } at line 1 column 50"
+        "field `deep`: value 0 is below the allowed minimum at line 1 column 50"
     );
 
     // 3. Nested `#[verin::model]` inside a plain-keyed map composes outer and inner field labels.
@@ -5222,7 +5285,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     .unwrap_err();
     assert_eq!(
         nested_model_val_err.to_string(),
-        "field `by_plain`: field `port`: BelowMin { value: 0 } at line 1 column 49"
+        "field `by_plain`: key `k`: field `port`: value 0 is below the allowed minimum at line 1 column 49"
     );
 
     let nested_model_missing_err =
@@ -5230,10 +5293,10 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
             .unwrap_err();
     assert_eq!(
         nested_model_missing_err.to_string(),
-        "field `by_plain`: missing field `port` at line 1 column 41"
+        "field `by_plain`: key `k`: missing field `port` at line 1 column 41"
     );
 
-    // 4. Native Serde syntax, EOF, and structural type errors stay unprefixed with exact category.
+    // 4. Native Serde syntax and EOF errors stay unprefixed; carrier type errors keep labels.
     let syntax_err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{"a":{"1":!}},"deep":{},"by_plain":{}}"#,
     )
@@ -5250,7 +5313,8 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     )
     .unwrap_err();
     assert_eq!(type_err.classify(), Category::Data);
-    assert!(!type_err.to_string().contains("field `simple`"));
+    let want = "field `simple`: key `a`: key `1`: invalid type:";
+    assert!(type_err.to_string().starts_with(want), "{type_err}");
 
     // 5. Valid deeply nested payload succeeds.
     let ok = serde_json::from_str::<NestedMapsModel>(
@@ -5380,7 +5444,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     .unwrap_err();
     assert_eq!(
         nested_structural_err.to_string(),
-        "invalid value: integer `256`, expected u8 at line 1 column 36"
+        "field `wrapper`: field `leaf`: invalid value: integer `256`, expected u8 at line 1 column 37"
     );
 
     let nested_type_err = serde_json::from_str::<Outer>(
@@ -5389,7 +5453,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     .unwrap_err();
     assert_eq!(
         nested_type_err.to_string(),
-        "invalid type: string \"bad\", expected u8 at line 1 column 38"
+        "field `wrapper`: field `leaf`: invalid type: string \"bad\", expected u8 at line 1 column 38"
     );
 
     // Domain error below two nested models still composes both field labels.
@@ -5399,7 +5463,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     .unwrap_err();
     assert_eq!(
         nested_domain_err.to_string(),
-        "field `wrapper`: field `port`: BelowMin { value: 0 } at line 1 column 46"
+        "field `wrapper`: field `port`: value 0 is below the allowed minimum at line 1 column 46"
     );
 }
 
@@ -5467,7 +5531,7 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
     .unwrap_err();
     assert_eq!(
         nested_len_err.to_string(),
-        "invalid length 1, expected a tuple of size 2 at line 1 column 39"
+        "field `wrapper`: field `leaf`: invalid length 1, expected a tuple of size 2 at line 1 column 39"
     );
 
     let nested_variant_err = serde_json::from_str::<OuterDetail>(
@@ -5476,7 +5540,7 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
     .unwrap_err();
     assert_eq!(
         nested_variant_err.to_string(),
-        "unknown variant `Z`, expected `A` at line 1 column 52"
+        "field `wrapper`: field `leaf`: unknown variant `Z`, expected `A` at line 1 column 53"
     );
 }
 
@@ -5577,18 +5641,13 @@ fn labeled_adapter_keeps_first_native_error() {
 
     let seq_err =
         serde_json::from_str::<KeepFirstSeqModel>(r#"{"payload":[256,257],"port":1}"#).unwrap_err();
-    assert_eq!(
-        seq_err.to_string(),
-        "invalid value: integer `256`, expected u8 at line 1 column 15"
-    );
+    let expected = "field `payload`: invalid value: integer `256`, expected u8";
+    assert!(seq_err.to_string().starts_with(expected), "{seq_err}");
 
     let map_err =
         serde_json::from_str::<KeepFirstMapModel>(r#"{"payload":{"a":256,"b":257},"port":1}"#)
             .unwrap_err();
-    assert_eq!(
-        map_err.to_string(),
-        "invalid value: integer `256`, expected u8 at line 1 column 19"
-    );
+    assert!(map_err.to_string().starts_with(expected), "{map_err}");
 }
 
 #[cfg(feature = "serde")]
@@ -5692,11 +5751,11 @@ fn recursive_model_deserialization_handles_deep_nesting() {
     assert_eq!(
         leaf_domain_err.to_string(),
         format!(
-            "{expected_prefix}field `port`: BelowMin {{ value: 0 }} at line 1 column {expected_domain_col}"
+            "{expected_prefix}field `port`: value 0 is below the allowed minimum at line 1 column {expected_domain_col}"
         )
     );
 
-    // Leaf structural error across 55 nested labeled boundaries stays unprefixed.
+    // Leaf structural error across 55 nested labeled boundaries preserves the full field path.
     let leaf_structural_json = build_json("70000");
     let leaf_structural_err = serde_json::from_str::<RecPlain>(&leaf_structural_json).unwrap_err();
     let expected_struct_col =
@@ -5704,7 +5763,7 @@ fn recursive_model_deserialization_handles_deep_nesting() {
     assert_eq!(
         leaf_structural_err.to_string(),
         format!(
-            "invalid value: integer `70000`, expected u16 at line 1 column {expected_struct_col}"
+            "{expected_prefix}field `port`: invalid value: integer `70000`, expected u16 at line 1 column {expected_struct_col}"
         )
     );
 }
@@ -5752,7 +5811,7 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         let nested =
             serde_json::from_str::<NestedUrl>(r#"{"items":[null,"x"]}"#).unwrap_err().to_string();
         assert!(
-            nested.starts_with("field `items`: relative URL without a base"),
+            nested.starts_with("field `items`: index 1: relative URL without a base"),
             "unexpected nested url err: {nested}"
         );
     }
@@ -5792,8 +5851,8 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         let err =
             serde_json::from_str::<DirectDecimal>(r#"{"item":"bad"}"#).unwrap_err().to_string();
         assert!(
-            !err.starts_with("field `item`: "),
-            "structural decimal error must stay unprefixed: {err}"
+            err.starts_with("field `item`: "),
+            "decimal decode error must carry field label: {err}"
         );
     }
 }
@@ -5889,12 +5948,22 @@ fn model_with_total_map_serde_round_trips_and_enforces_strict_keys() {
     .to_string();
     assert!(unknown.contains("field `raw`: unrecognized closed-set wire value"), "{unknown}");
 
-    let excess = serde_json::from_str::<Fares>(
+    let late_unknown = serde_json::from_str::<Fares>(
         r#"{"raw":{"economy":100,"business":400,"extra":1},"prices":{"economy":100,"business":400},"optional":null}"#,
     )
     .unwrap_err()
     .to_string();
-    assert!(excess.contains("field `raw`: map entry count exceeds ingress cap"), "{excess}");
+    assert!(
+        late_unknown.contains("field `raw`: unrecognized closed-set wire value"),
+        "{late_unknown}"
+    );
+
+    let late_dup = serde_json::from_str::<Fares>(
+        r#"{"raw":{"economy":100,"business":400,"economy":"bad"},"prices":{"economy":100,"business":400},"optional":null}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(late_dup.contains("field `raw`: duplicate field `economy`"), "{late_dup}");
 
     let invalid_val = serde_json::from_str::<Fares>(
         r#"{"raw":{"economy":100,"business":400},"prices":{"economy":0,"business":400},"optional":null}"#,
@@ -6066,4 +6135,152 @@ fn generic_distinct_domains_honor_wire_injective_and_opt_outs_across_features() 
 
     let cfg_on = CfgOnModel::new(GenDistinctCfgOn::try_new(vec![1, 2]).unwrap());
     assert_eq!(cfg_on.items().as_inner(), &[1, 2]);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn serde_rule_errors_format_with_display_across_domains() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(3..=200, no_proptest, no_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Num(u8);
+
+    #[verin::domain(len(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConcreteSeq(Vec<Num>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConcreteMap(BTreeMap<String, Num>);
+
+    #[verin::domain(len(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericSeq<T>(Vec<T>);
+
+    #[verin::domain(len_entries(1..=2), no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericMap<K: Ord, V>(BTreeMap<K, V>);
+
+    assert_eq!(
+        serde_json::from_str::<Num>("1").unwrap_err().to_string(),
+        "value 1 is below the allowed minimum"
+    );
+    assert_eq!(
+        serde_json::from_str::<Num>("201").unwrap_err().to_string(),
+        "value 201 exceeds the allowed maximum"
+    );
+    assert_eq!(
+        serde_json::from_str::<ConcreteSeq>("[]").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
+    assert_eq!(
+        serde_json::from_str::<ConcreteMap>("{}").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
+    assert_eq!(
+        serde_json::from_str::<GenericSeq<u8>>("[]").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
+    assert_eq!(
+        serde_json::from_str::<GenericMap<String, u8>>("{}").unwrap_err().to_string(),
+        "collection length 0 is out of allowed range"
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn carrier_type_errors_preserve_nested_model_and_container_field_labels() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(3..=200, no_proptest, no_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Num(u8);
+
+    #[verin::closed_set(no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Tier {
+        #[verin(wire = "economy")]
+        Economy,
+        #[verin(wire = "business")]
+        Business,
+        #[verin(wire = "first-class")]
+        First,
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Inner {
+        #[verin(0..=3)]
+        q: u8,
+        k: Num,
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Outer {
+        i: Inner,
+        t: verin::TotalMap<Tier, Num>,
+        v: Vec<Num>,
+        m: BTreeMap<String, Num>,
+        plain: u8,
+        pair: (u8, Num),
+    }
+
+    let valid = r#"{"i":{"q":0,"k":3},"t":{"economy":3,"business":3,"first-class":3},"v":[3],"m":{"a":3},"plain":1,"pair":[1,3]}"#;
+    assert!(serde_json::from_str::<Outer>(valid).is_ok());
+
+    for (expected, json) in [
+        (
+            "field `i`: field `k`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""k":3"#, r#""k":300"#),
+        ),
+        (
+            "field `i`: field `q`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""q":0"#, r#""q":300"#),
+        ),
+        (
+            "field `t`: key `first-class`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""first-class":3"#, r#""first-class":300"#),
+        ),
+        (
+            "field `v`: index 0: invalid value: integer `300`, expected u8",
+            valid.replace(r#""v":[3]"#, r#""v":[300]"#),
+        ),
+        (
+            "field `m`: key `a`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""m":{"a":3}"#, r#""m":{"a":300}"#),
+        ),
+        (
+            "field `plain`: invalid type: string \"bad\", expected u8",
+            valid.replace(r#""plain":1"#, r#""plain":"bad""#),
+        ),
+        (
+            "field `pair`: invalid length 1, expected a tuple of size 2",
+            valid.replace(r#""pair":[1,3]"#, r#""pair":[1]"#),
+        ),
+        (
+            "field `i`: invalid type: integer `42`, expected struct `Inner`",
+            valid.replace(r#""i":{"q":0,"k":3}"#, r#""i":42"#),
+        ),
+    ] {
+        let err = serde_json::from_str::<Outer>(&json).unwrap_err();
+        assert_eq!(err.classify(), serde_json::error::Category::Data);
+        assert!(err.to_string().starts_with(expected), "expected `{expected}`, got `{err}`");
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn expected_numeric_key_preserves_syntax_category() {
+    use std::collections::BTreeMap;
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct NumericKeys {
+        m: BTreeMap<u8, u8>,
+    }
+
+    let err = serde_json::from_str::<NumericKeys>(r#"{"m":{"abc":1}}"#).unwrap_err();
+    assert!(err.is_syntax(), "expected Category::Syntax, got {:?}: {err}", err.classify());
 }

@@ -1,6 +1,6 @@
 //! Field-path labels prefixed onto Verin's Serde validation errors.
 
-use core::fmt::{self, Display, Formatter};
+use core::fmt::{self, Display, Formatter, Write as _};
 
 use serde::de::value::Error as Native;
 use serde::de::{self, Error as _};
@@ -17,6 +17,10 @@ pub enum FieldLabel<'a> {
     Single(&'static str),
     /// Nested field label under an enclosing model field path.
     Nested(&'a FieldLabel<'a>, &'static str),
+    /// Sequence or tuple element index under an enclosing path.
+    Index(&'a FieldLabel<'a>, usize),
+    /// Map entry key under an enclosing path.
+    Key(&'a FieldLabel<'a>, &'a str),
 }
 
 impl<'a> FieldLabel<'a> {
@@ -36,8 +40,24 @@ impl<'a> FieldLabel<'a> {
     pub const fn child(&'a self, field: &'static str) -> Self {
         match self {
             Self::None => Self::Single(field),
-            Self::Single(_) | Self::Nested(_, _) => Self::Nested(self, field),
+            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
+                Self::Nested(self, field)
+            }
         }
+    }
+
+    /// Extend `self` with a sequence or tuple element index.
+    #[must_use]
+    #[inline]
+    pub const fn index(&'a self, idx: usize) -> Self {
+        Self::Index(self, idx)
+    }
+
+    /// Extend `self` with a map entry key.
+    #[must_use]
+    #[inline]
+    pub const fn key(&'a self, key: &'a str) -> Self {
+        Self::Key(self, key)
     }
 
     /// Return the innermost field name, if any.
@@ -47,6 +67,7 @@ impl<'a> FieldLabel<'a> {
         match self {
             Self::None => None,
             Self::Single(field) | Self::Nested(_, field) => Some(field),
+            Self::Index(parent, _) | Self::Key(parent, _) => parent.leaf(),
         }
     }
 
@@ -55,7 +76,9 @@ impl<'a> FieldLabel<'a> {
     pub fn format_err<E: de::Error>(self, err: impl Display) -> E {
         match self {
             Self::None => E::custom(err),
-            Self::Single(_) | Self::Nested(_, _) => E::custom(format_args!("{self}{err}")),
+            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
+                E::custom(format_args!("{self}{err}"))
+            }
         }
     }
 
@@ -65,7 +88,9 @@ impl<'a> FieldLabel<'a> {
     pub fn missing_field<E: de::Error>(self, field: &'static str) -> E {
         match self {
             Self::None => E::missing_field(field),
-            Self::Single(_) | Self::Nested(_, _) => self.format_err(Native::missing_field(field)),
+            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
+                self.format_err(Native::missing_field(field))
+            }
         }
     }
 
@@ -75,7 +100,9 @@ impl<'a> FieldLabel<'a> {
     pub fn duplicate_field<E: de::Error>(self, field: &'static str) -> E {
         match self {
             Self::None => E::duplicate_field(field),
-            Self::Single(_) | Self::Nested(_, _) => self.format_err(Native::duplicate_field(field)),
+            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
+                self.format_err(Native::duplicate_field(field))
+            }
         }
     }
 
@@ -85,10 +112,23 @@ impl<'a> FieldLabel<'a> {
     pub fn unknown_field<E: de::Error>(self, field: &str, expected: &'static [&'static str]) -> E {
         match self {
             Self::None => E::unknown_field(field, expected),
-            Self::Single(_) | Self::Nested(_, _) => {
+            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
                 self.format_err(Native::unknown_field(field, expected))
             }
         }
+    }
+}
+
+struct EscapedKey<'a>(&'a str);
+
+impl Display for EscapedKey<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.0.chars().try_for_each(|ch| match ch {
+            '\\' => f.write_str("\\\\"),
+            '`' => f.write_str("\\`"),
+            c if c.is_control() => Display::fmt(&c.escape_debug(), f),
+            c => f.write_char(c),
+        })
     }
 }
 
@@ -98,6 +138,8 @@ impl Display for FieldLabel<'_> {
             Self::None => Ok(()),
             Self::Single(field) => write!(f, "field `{field}`: "),
             Self::Nested(parent, field) => write!(f, "{parent}field `{field}`: "),
+            Self::Index(parent, idx) => write!(f, "{parent}index {idx}: "),
+            Self::Key(parent, key) => write!(f, "{parent}key `{}`: ", EscapedKey(key)),
         }
     }
 }
@@ -119,14 +161,18 @@ mod tests {
             use super::super::super::FieldLabel;
 
             #[test]
-            fn extends_none_single_and_nested_labels() {
+            fn extends_none_single_nested_and_indexed_labels() {
                 let root = FieldLabel::None;
                 let first = root.child("outer");
                 assert_eq!(first, FieldLabel::Single("outer"));
                 let second = first.child("inner");
                 assert_eq!(second, FieldLabel::Nested(&first, "inner"));
-                let third = second.child("leaf");
-                assert_eq!(third, FieldLabel::Nested(&second, "leaf"));
+                let indexed = second.index(2);
+                assert_eq!(indexed, FieldLabel::Index(&second, 2));
+                let keyed = indexed.key("k");
+                assert_eq!(keyed, FieldLabel::Key(&indexed, "k"));
+                let third = keyed.child("leaf");
+                assert_eq!(third, FieldLabel::Nested(&keyed, "leaf"));
             }
         }
 
@@ -138,9 +184,15 @@ mod tests {
                 let root = FieldLabel::None;
                 let first = root.child("outer");
                 let second = first.child("inner");
+                let indexed = second.index(3);
+                let keyed = indexed.key("a");
                 assert_eq!(root.leaf(), None);
+                assert_eq!(root.index(0).leaf(), None);
+                assert_eq!(root.key("a").leaf(), None);
                 assert_eq!(first.leaf(), Some("outer"));
                 assert_eq!(second.leaf(), Some("inner"));
+                assert_eq!(indexed.leaf(), Some("inner"));
+                assert_eq!(keyed.leaf(), Some("inner"));
             }
         }
 
@@ -157,6 +209,10 @@ mod tests {
                 let parent = FieldLabel::Single("a");
                 let nested: TestErr = parent.child("b").format_err("boom");
                 assert_eq!(nested.0, "field `a`: field `b`: boom");
+                let indexed: TestErr = parent.index(1).format_err("boom");
+                assert_eq!(indexed.0, "field `a`: index 1: boom");
+                let keyed: TestErr = parent.key("k").format_err("boom");
+                assert_eq!(keyed.0, "field `a`: key `k`: boom");
             }
         }
 
@@ -172,6 +228,8 @@ mod tests {
                     (FieldLabel::None, ""),
                     (outer, "field `a`: "),
                     (outer.child("b"), "field `a`: field `b`: "),
+                    (outer.index(2), "field `a`: index 2: "),
+                    (outer.key("k"), "field `a`: key `k`: "),
                 ] {
                     let missing: TestErr = label.missing_field("x");
                     let duplicate: TestErr = label.duplicate_field("x");
@@ -194,13 +252,30 @@ mod tests {
                 use super::super::super::super::FieldLabel;
 
                 #[test]
-                fn formats_none_single_and_nested_paths() {
+                fn formats_none_single_nested_and_indexed_paths() {
                     let root = FieldLabel::None;
                     let first = root.child("outer");
                     let second = first.child("inner");
+                    let indexed = second.index(4);
+                    let keyed = indexed.key("k");
                     assert_eq!(format!("{root}"), "");
                     assert_eq!(format!("{first}"), "field `outer`: ");
                     assert_eq!(format!("{second}"), "field `outer`: field `inner`: ");
+                    assert_eq!(format!("{indexed}"), "field `outer`: field `inner`: index 4: ");
+                    assert_eq!(
+                        format!("{keyed}"),
+                        "field `outer`: field `inner`: index 4: key `k`: "
+                    );
+                    assert_eq!(format!("{}", root.index(0)), "index 0: ");
+                    assert_eq!(format!("{}", root.key("k")), "key `k`: ");
+                    assert_eq!(format!("{}", root.key("first-class")), "key `first-class`: ");
+                    assert_eq!(
+                        format!("{}", first.key("a`b\nc\rd\t")),
+                        "field `outer`: key `a\\`b\\nc\\rd\\t`: "
+                    );
+                    assert_eq!(format!("{}", root.key(r"a\")), r"key `a\\`: ");
+                    assert_eq!(format!("{}", root.key(r"a\`b")), r"key `a\\\`b`: ");
+                    assert_eq!(format!("{}", root.key(r"a\nb")), r"key `a\\nb`: ");
                 }
             }
         }

@@ -132,6 +132,37 @@ impl<'a> RefinedReader<'a> {
 }
 
 #[cfg(feature = "serde")]
+fn emit_copy_labeled_seed(
+    seed_ident: &Ident,
+    val_ty: &Ident,
+    de_ty: &Ident,
+    deserializer: &Ident,
+    label_var: &Ident,
+    dispatch_var: &Ident,
+) -> TokenStream {
+    quote! {
+        #[::core::derive(::core::clone::Clone, ::core::marker::Copy)]
+        struct #seed_ident;
+        impl<'de> ::verin::__private::LabeledSeed<'de> for #seed_ident {
+            type Value = #val_ty;
+
+            #[inline]
+            fn deserialize_at<#de_ty: ::verin::__private::serde::Deserializer<'de>>(
+                self,
+                #deserializer: #de_ty,
+                #label_var: ::verin::__private::FieldLabel<'_>,
+            ) -> ::core::result::Result<Self::Value, #de_ty::Error> {
+                let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #val_ty>::new();
+                ::verin::__private::serde::de::DeserializeSeed::deserialize(
+                    #dispatch_var[()](#label_var),
+                    #deserializer,
+                )
+            }
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
 fn emit_copy_dispatch_seed(
     seed_ident: &Ident,
     val_ty: &Ident,
@@ -233,11 +264,12 @@ pub(crate) fn emit_refined_serde_with_generics(
             RefinedReader::Sequence(_) => {
                 let elem_alias = crate::fresh_hygienic_ident("__VerinSerdeElem", &reserved);
                 let elem_seed = crate::fresh_hygienic_ident("__VerinElemSeed", &reserved);
-                let seed_def = emit_copy_dispatch_seed(
+                let seed_def = emit_copy_labeled_seed(
                     &elem_seed,
                     &elem_alias,
                     &item_de_ty,
                     &deserializer,
+                    &label_var,
                     &dispatch_var,
                 );
                 quote! {
@@ -250,7 +282,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                             <Self as ::verin::DomainType>::Raw,
                         >>::CAP_POLICY,
                         #label_var,
-                        #elem_seed(#label_var),
+                        #elem_seed,
                     )?;
                     ::core::result::Result::map_err(
                         ::core::result::Result::map(
@@ -261,10 +293,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                             Self,
                         ),
                         |#err_var| {
-                            ::verin::__private::FieldLabel::format_err(
-                                #label_var,
-                                ::core::format_args!("{:?}", #err_var),
-                            )
+                            ::verin::__private::FieldLabel::format_err(#label_var, #err_var)
                         },
                     )
                 }
@@ -281,11 +310,12 @@ pub(crate) fn emit_refined_serde_with_generics(
                     &deserializer,
                     &dispatch_var,
                 );
-                let v_seed_def = emit_copy_dispatch_seed(
+                let v_seed_def = emit_copy_labeled_seed(
                     &v_seed,
                     &v_alias,
                     &item_de_ty,
                     &deserializer,
+                    &label_var,
                     &dispatch_var,
                 );
                 quote! {
@@ -301,7 +331,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                         >>::CAP_POLICY,
                         #label_var,
                         #k_seed(#label_var),
-                        #v_seed(#label_var),
+                        #v_seed,
                     )?;
                     ::core::result::Result::map_err(
                         ::core::result::Result::map(
@@ -312,10 +342,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                             Self,
                         ),
                         |#err_var| {
-                            ::verin::__private::FieldLabel::format_err(
-                                #label_var,
-                                ::core::format_args!("{:?}", #err_var),
-                            )
+                            ::verin::__private::FieldLabel::format_err(#label_var, #err_var)
                         },
                     )
                 }
@@ -836,7 +863,9 @@ pub fn emit_model_serde(
                         let slots = (0..width).map(proc_macro2::Literal::usize_unsuffixed);
                         quote! {
                             ::verin::__private::TupleSeeds((
-                                #(#dispatch::tuple_elem::<#slots>(&#field)[()](#label),)*
+                                #(#dispatch::tuple_elem::<#slots>(&#field)[()](
+                                    ::verin::__private::FieldLabel::index(&#label, #slots),
+                                ),)*
                             ))
                         }
                     }
@@ -893,7 +922,13 @@ pub fn emit_model_serde(
                         );
                     }
                     #local = ::core::option::Option::Some(
-                        ::verin::__private::serde::de::MapAccess::next_value_seed(&mut #map, #seed)?,
+                        ::verin::__private::prefix_structural_err(
+                            ::verin::__private::serde::de::MapAccess::next_value_seed(
+                                &mut #map,
+                                #seed,
+                            ),
+                            ::verin::__private::FieldLabel::child(&self.label, #key),
+                        )?,
                     );
                 }
             }
@@ -916,11 +951,15 @@ pub fn emit_model_serde(
     let seq_reads: Vec<TokenStream> = fields
         .iter()
         .enumerate()
-        .map(|(idx, _)| {
+        .map(|(idx, f)| {
             let local = &local_idents[idx];
+            let key = crate::unraw_ident(f.ident);
             let seed = &seeds[idx];
             quote! {
-                let #local = match ::verin::__private::serde::de::SeqAccess::next_element_seed(&mut #seq, #seed)? {
+                let #local = match ::verin::__private::prefix_structural_err(
+                    ::verin::__private::serde::de::SeqAccess::next_element_seed(&mut #seq, #seed),
+                    ::verin::__private::FieldLabel::child(&self.label, #key),
+                )? {
                     ::core::option::Option::Some(#val_var) => #val_var,
                     ::core::option::Option::None => {
                         return ::core::result::Result::Err(
@@ -1094,11 +1133,14 @@ pub fn emit_model_serde(
 
                         let #hr_var =
                             ::verin::__private::serde::Deserializer::is_human_readable(&#deserializer);
-                        ::verin::__private::serde::Deserializer::deserialize_struct(
-                            #deserializer,
-                            #struct_name_str,
-                            #fields_const,
-                            #visitor { human_readable: #hr_var, label: #label_var },
+                        ::verin::__private::prefix_structural_err(
+                            ::verin::__private::serde::Deserializer::deserialize_struct(
+                                #deserializer,
+                                #struct_name_str,
+                                #fields_const,
+                                #visitor { human_readable: #hr_var, label: #label_var },
+                            ),
+                            #label_var,
                         )
                     }
                 }
@@ -1207,7 +1249,8 @@ mod test_support {
     const ELEM_SEED: &str = "::verin::__private::SpecDispatch::tuple_elem::<POS>(\
         &::verin::__private::SpecDispatch::<'de,_>::of_field(\
         |__verin_model:&Picks|&__verin_model.FIELD))[()](\
-        ::verin::__private::FieldLabel::child(&self.label,\"FIELD\")),";
+        ::verin::__private::FieldLabel::index(\
+        &::verin::__private::FieldLabel::child(&self.label,\"FIELD\"),POS),),";
 
     /// Expands a model with `before` plain fields followed by a tuple field of
     /// `width` elements, returning `(observed, expected)` `TupleSeeds` entries

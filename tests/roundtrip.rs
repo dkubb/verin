@@ -852,7 +852,9 @@ mod decimal_zero {
                     let prices = serde_json::from_str::<Pair>(&pair_wire);
                     let model = serde_json::from_str::<Debit>(&debit_wire);
                     if cents == 0 {
-                        assert!(prices.unwrap_err().to_string().contains("DuplicateError"));
+                        assert!(
+                            prices.unwrap_err().to_string().contains("duplicate entry at index 1")
+                        );
                         assert!(
                             model
                                 .unwrap_err()
@@ -2533,7 +2535,10 @@ mod constrained_maps {
                     };
                     assert_eq!(READS.get(), 0);
                     let error = result.unwrap_err().to_string();
-                    assert!(error.starts_with("field `id`: BelowMin"), "{error}");
+                    assert!(
+                        error.starts_with("field `id`: value 0 is below the allowed minimum"),
+                        "{error}"
+                    );
                 }
             }
 
@@ -2888,7 +2893,7 @@ mod nested_field_errors {
                     };
                     starts(root.to_string(), "");
                     starts(nested.to_string(), "field `evening`: ");
-                    starts(deep.to_string(), "field `days`: field `evening`: ");
+                    starts(deep.to_string(), "field `days`: index 0: field `evening`: ");
                 }
             }
         }
