@@ -216,6 +216,37 @@ impl EmitControls {
         self.serde.apply_cfg(tokens)
     }
 
+    /// Emit `const __VERIN_BOUNDARY_FLAGS: u8 = ...;` for a generated type's
+    /// `impl ::verin::Value`, recording omitted capabilities, clearing bits
+    /// replaced by `manual_*` on generic containers, and combining with
+    /// optional `base_flags`.
+    pub(crate) fn value_flags_body(
+        &self,
+        extra_omit_proptest: bool,
+        base_flags: Option<proc_macro2::TokenStream>,
+    ) -> proc_macro2::TokenStream {
+        let mut parts: Vec<proc_macro2::TokenStream> = Vec::new();
+        if let Some(base) = base_flags {
+            if matches!(self.proptest, ProptestControl::Manual) {
+                parts.push(quote::quote! {
+                    ((#base) & !::verin::__private::VALUE_FLAG_NO_PROPTEST)
+                });
+            } else {
+                parts.push(base);
+            }
+        }
+        if extra_omit_proptest || matches!(self.proptest, ProptestControl::Never) {
+            parts.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_PROPTEST));
+        }
+        if parts.is_empty() {
+            proc_macro2::TokenStream::new()
+        } else {
+            quote::quote! {
+                const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 = #(#parts)|*;
+            }
+        }
+    }
+
     /// Emit compile-time `Value` and feature-additivity checks for a model
     /// field or non-generic collection carrier.
     pub(crate) fn emit_field_check(
@@ -245,7 +276,13 @@ impl EmitControls {
             #check_owned
         };
         if !self.proptest.skips_emit() {
-            return check_both;
+            return quote::quote! {
+                #check_both
+                let () = <() as ::verin::__private::FieldSupportsProptest<
+                    #ty,
+                    { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }
+                >>::CHECK;
+            };
         }
         match (&self.schemars, &self.serde) {
             (EmitControl::Default, EmitControl::Default) => check_both,
@@ -723,11 +760,13 @@ mod tests {
             let both_default = default_ec.emit_field_check(false, &ty).to_string();
             assert!(both_default.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_default.contains("OwnedBoundaryCarrier < MyField"));
+            assert!(both_default.contains("FieldSupportsProptest < MyField"));
             let no_prop_ec =
                 EmitControls::parse_attr_options(&quote!(no_proptest), "#[m]").unwrap();
             let both_no_prop = no_prop_ec.emit_field_check(false, &ty).to_string();
             assert!(both_no_prop.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("OwnedBoundaryCarrier < MyField"));
+            assert!(!both_no_prop.contains("FieldSupportsProptest"));
             assert!(
                 never_ec
                     .emit_field_check(false, &ty)
@@ -784,6 +823,31 @@ mod tests {
             assert!(
                 no_prop_ec.proptest.apply(&quote::format_ident!("MyDom"), quote!(body)).is_empty()
             );
+        }
+
+        #[test]
+        fn emits_value_flags_for_proptest_controls() {
+            let default_ec = EmitControls::default();
+            assert!(default_ec.value_flags_body(false, None).is_empty());
+            assert!(
+                default_ec
+                    .value_flags_body(true, Some(quote!(BASE)))
+                    .to_string()
+                    .contains("BASE | :: verin :: __private :: VALUE_FLAG_NO_PROPTEST")
+            );
+            let no_prop_ec =
+                EmitControls::parse_attr_options(&quote!(no_proptest), "#[m]").unwrap();
+            assert!(
+                no_prop_ec
+                    .value_flags_body(false, None)
+                    .to_string()
+                    .contains("VALUE_FLAG_NO_PROPTEST")
+            );
+            let manual_prop_ec =
+                EmitControls::parse_attr_options(&quote!(manual_proptest), "#[m]").unwrap();
+            assert!(manual_prop_ec.value_flags_body(false, None).is_empty());
+            let masked = manual_prop_ec.value_flags_body(false, Some(quote!(BASE))).to_string();
+            assert!(masked.contains("(BASE) & ! :: verin :: __private :: VALUE_FLAG_NO_PROPTEST"));
         }
     }
 }

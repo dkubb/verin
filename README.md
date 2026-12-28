@@ -136,11 +136,20 @@ Reach for the smallest tool that expresses your invariant:
     no_schemars`), borrowed references (`&T` and borrowed views) require an
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
     opting out with `no_proptest, no_serde`), `len_entries` map keys require
-    `Ord`, and `distinct` vector elements require `WireInjective` even without
-    `serde` (unless `no_serde` is set). Per-type
-    `no_serde`, `no_schemars`, `serde_cfg(...)`, and `schemars_cfg(...)`
-    controls isolate workspace feature unification across `domain`,
-    `closed_set`, and `model`.
+    `Ord`, `distinct` vector elements require `WireInjective` even without
+    `serde` (unless `no_serde` is set), and fields or elements omitting
+    generated `proptest::Arbitrary` (via `no_proptest`, custom string
+    predicates, non-ASCII-only `each_char`, or unsafe-only path charsets)
+    require `no_proptest` or `manual_proptest` on the enclosing model or
+    collection (use `manual_proptest` on a type with a handwritten `Arbitrary`
+    impl; generic `manual_proptest` collections clear only
+    `VALUE_FLAG_NO_PROPTEST` on behalf of their elements and own any element
+    bounds their handwritten impl needs, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out).
+    Per-type `no_serde`, `no_schemars`, `serde_cfg(...)`, and
+    `schemars_cfg(...)` controls isolate workspace feature unification across
+    `domain`, `closed_set`, and `model`.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),

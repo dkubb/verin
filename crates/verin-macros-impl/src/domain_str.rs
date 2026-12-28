@@ -1649,12 +1649,13 @@ pub fn expand_string_domain_with_emit(
         args.normalizers.iter().any(|n| matches!(n, StrNorm::Trim | StrNorm::TrimAscii));
     let implicit_no_proptest =
         has_non_ascii_only_each_char || has_unsafe_only_path_charset || has_custom;
-    let arb_impls = match emit.proptest {
-        crate::ProptestControl::Manual => emit.proptest.apply_manual_check(name),
-        crate::ProptestControl::Never => TokenStream::new(),
-        crate::ProptestControl::Default if implicit_no_proptest => TokenStream::new(),
-        crate::ProptestControl::Default => emit_str_arbitrary_from_pred(name, is_trimmed),
+    let (arb_impls, omit_proptest) = match emit.proptest {
+        crate::ProptestControl::Manual => (emit.proptest.apply_manual_check(name), false),
+        crate::ProptestControl::Never => (TokenStream::new(), true),
+        crate::ProptestControl::Default if implicit_no_proptest => (TokenStream::new(), true),
+        crate::ProptestControl::Default => (emit_str_arbitrary_from_pred(name, is_trimmed), false),
     };
+    let value_flags = emit.value_flags_body(omit_proptest, None);
 
     let base_schema_expr =
         args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred, name), |acc, pred| {
@@ -2112,7 +2113,9 @@ pub fn expand_string_domain_with_emit(
 
                 impl ::core::error::Error for #err_name {}
 
-                impl ::verin::Value for #name {}
+                impl ::verin::Value for #name {
+                    #value_flags
+                }
             };
 
             const _: () = {

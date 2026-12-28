@@ -1515,6 +1515,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let arg_masks =
         if has_hidden_names { TokenStream::new() } else { crate::emit_local_masks(&arg_names) };
 
+    let value_flags = emit.value_flags_body(false, None);
     let field_value_checks: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
@@ -1547,7 +1548,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             const _: () = {
                 #( #field_value_checks )*
 
-                impl ::verin::Value for #name {}
+                impl ::verin::Value for #name {
+                    #value_flags
+                }
             };
 
             ::verin::__verin_if_not_verus! {
@@ -1951,7 +1954,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
             impl ::core::error::Error for #err_name {}
 
-            impl ::verin::Value for #name {}
+            impl ::verin::Value for #name {
+                #value_flags
+            }
         };
 
         #struct_and_core_impl
@@ -2562,8 +2567,10 @@ mod tests {
                 for ty in [quote!(A), quote!(B), quote!(C)] {
                     let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_RAW_CARRIER }>>::CHECK;);
                     let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
+                    let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
                     assert!(out.contains(&raw.to_string()));
                     assert!(out.contains(&owned.to_string()));
+                    assert!(out.contains(&proptest.to_string()));
                 }
             }
         }
@@ -4287,8 +4294,10 @@ mod proptests {
                         for ty in &types {
                             let raw = quote!(let () = <() as ::verin::__private::NoRawBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_RAW_CARRIER }>>::CHECK;);
                             let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
+                            let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
                             prop_assert!(out.contains(&raw.to_string()));
                             prop_assert!(out.contains(&owned.to_string()));
+                            prop_assert!(out.contains(&proptest.to_string()));
                         }
                     }
                     Ok(())

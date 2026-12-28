@@ -82,13 +82,45 @@ impl proptest::arbitrary::Arbitrary for ManualList {
     }
 }
 
+#[verin::domain(1..=9, no_proptest)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NoProptestDigit(u8);
+
 #[verin::domain(len(1..=2), manual_proptest)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericManualList<T>(Vec<T>);
 
+#[cfg(feature = "proptest")]
+impl proptest::arbitrary::Arbitrary for GenericManualList<NoProptestDigit> {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+        (1_u8..=9_u8)
+            .prop_map(|n| Self::try_new(vec![NoProptestDigit::try_new(n).unwrap()]).unwrap())
+            .boxed()
+    }
+}
+
 #[verin::domain(len_entries(1..=2), manual_proptest)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericManualMap<K, V>(BTreeMap<K, V>);
+
+#[cfg(feature = "proptest")]
+impl proptest::arbitrary::Arbitrary for GenericManualMap<u8, NoProptestDigit> {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+        (1_u8..=9_u8)
+            .prop_map(|n| {
+                Self::try_new(BTreeMap::from([(n, NoProptestDigit::try_new(n).unwrap())])).unwrap()
+            })
+            .boxed()
+    }
+}
 
 #[verin::model]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +129,8 @@ pub struct DefaultModelWithManualFields {
     word: EvenWord,
     mode: ManualMode,
     list: ManualList,
+    generic_list: GenericManualList<NoProptestDigit>,
+    generic_map: GenericManualMap<u8, NoProptestDigit>,
     #[verin(len(1..=2))]
     words: Vec<EvenWord>,
     #[verin(len_entries(1..=2))]

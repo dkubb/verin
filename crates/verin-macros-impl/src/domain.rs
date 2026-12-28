@@ -1215,6 +1215,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
     let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
+    let value_flags = args.emit.value_flags_body(false, None);
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
         Some(0 | 1) => (
             IntSignedness::Unsigned,
@@ -1394,7 +1395,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             const _: () = {
                 #local_masks
 
-                impl ::verin::Value for #name {}
+                impl ::verin::Value for #name {
+                    #value_flags
+                }
 
                 impl ::core::convert::AsRef<#raw_alias> for #name {
                     #[inline]

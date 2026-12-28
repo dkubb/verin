@@ -6028,14 +6028,46 @@ fn borrowed_string_views_and_generic_collections_propagate_boundary_flags() {
         <TagRef<'static> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
         verin::__private::VALUE_FLAG_BORROWED
     );
-    assert_eq!(<GenericList<Tag> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <GenericList<Tag> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_PROPTEST
+    );
     assert_eq!(
         <GenericList<&'static str> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
-        verin::__private::VALUE_FLAG_BORROWED
+        verin::__private::VALUE_FLAG_BORROWED | verin::__private::VALUE_FLAG_NO_PROPTEST
     );
-    assert_eq!(<GenericMap<u8, Tag> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <GenericMap<u8, Tag> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_PROPTEST
+    );
     assert_eq!(
         <GenericMap<u8, &'static str> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_BORROWED | verin::__private::VALUE_FLAG_NO_PROPTEST
+    );
+
+    #[verin::domain(1..=9, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NoPropDigit(u8);
+
+    #[verin::domain(len(0..=2), manual_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualProptestList<T>(Vec<T>);
+
+    #[verin::domain(len_entries(0..=2), manual_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualProptestMap<K, V>(std::collections::BTreeMap<K, V>);
+
+    assert_eq!(<GenericManualProptestList<NoPropDigit> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <GenericManualProptestMap<u8, NoPropDigit> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        0
+    );
+    assert_eq!(
+        <GenericManualProptestList<&'static str> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_BORROWED
+    );
+    assert_eq!(
+        <GenericManualProptestMap<u8, &'static str> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
         verin::__private::VALUE_FLAG_BORROWED
     );
 
@@ -6045,6 +6077,10 @@ fn borrowed_string_views_and_generic_collections_propagate_boundary_flags() {
         label: &'static str,
     }
     assert_eq!(*BorrowedOptOut::new("ok").label(), "ok");
+    assert_eq!(
+        <BorrowedOptOut as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_PROPTEST
+    );
 }
 
 #[test]

@@ -22,7 +22,7 @@ pub use traits::{
 pub use value::Value;
 #[doc(hidden)]
 pub use value::{
-    AssertValue, CheckValueFields, CheckedModelSeal, ModelCheck, ModelSeal, NoRawBoundaryCarrier,
-    OwnedBoundaryCarrier, SelfRefModelSeal, VALUE_FLAG_BORROWED, VALUE_FLAG_RAW_CARRIER,
-    field_needs_drop, validate_candidate,
+    AssertValue, CheckValueFields, CheckedModelSeal, FieldSupportsProptest, ModelCheck, ModelSeal,
+    NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal, VALUE_FLAG_BORROWED,
+    VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_RAW_CARRIER, field_needs_drop, validate_candidate,
 };

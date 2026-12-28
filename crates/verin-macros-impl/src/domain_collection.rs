@@ -404,14 +404,12 @@ pub fn expand_collection_domain_with_emit(
                 let check = emit.emit_field_check(false, &raw_ty);
                 crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
             };
-            let value_impl_body = if is_generic {
-                quote! {
-                    const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
-                        <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS;
-                }
-            } else {
-                TokenStream::new()
-            };
+            let value_impl_body = emit.value_flags_body(
+                false,
+                is_generic.then(|| {
+                    quote! { <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
+                }),
+            );
             quote! {
                 #allow_dep
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
@@ -1057,14 +1055,12 @@ fn expand_vec_domain(
         let check = emit.emit_field_check(false, &raw_ty);
         crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
     };
-    let vec_value_impl_body = if is_generic {
-        quote! {
-            const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
-                <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS;
-        }
-    } else {
-        TokenStream::new()
-    };
+    let vec_value_impl_body = emit.value_flags_body(
+        false,
+        is_generic.then(|| {
+            quote! { <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
+        }),
+    );
     let (value_impl, domain_where) = match (
         is_generic && matches!(raw_distinct, Some(VecDistinct::Ord)),
         &emit.serde,

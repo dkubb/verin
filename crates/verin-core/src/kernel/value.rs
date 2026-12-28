@@ -63,9 +63,10 @@ use vstd::prelude::*;
 )]
 pub trait Value {
     /// Internal bitmask tracking whether this carrier (or any contained type)
-    /// is a raw foreign boundary carrier (`VALUE_FLAG_RAW_CARRIER`) or a
-    /// borrowed reference (`VALUE_FLAG_BORROWED`). Defaults to `0` so custom
-    /// `Value` implementations remain backwards-compatible.
+    /// is a raw foreign boundary carrier (`VALUE_FLAG_RAW_CARRIER`), a
+    /// borrowed reference (`VALUE_FLAG_BORROWED`), or a macro-generated type
+    /// that omits `proptest::Arbitrary` (`VALUE_FLAG_NO_PROPTEST`). Defaults
+    /// to `0` so custom `Value` implementations remain backwards-compatible.
     #[doc(hidden)]
     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
 }
@@ -100,6 +101,12 @@ pub const VALUE_FLAG_RAW_CARRIER: u8 = 1 << 0;
 #[doc(hidden)]
 pub const VALUE_FLAG_BORROWED: u8 = 1 << 1;
 
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for macro-generated types
+/// that omit `proptest::Arbitrary` (`no_proptest`, custom string predicates,
+/// non-ASCII-only `each_char`, or unsafe-only path charsets).
+#[doc(hidden)]
+pub const VALUE_FLAG_NO_PROPTEST: u8 = 1 << 2;
+
 /// Compile-time guard rejecting raw foreign boundary carriers in unconstrained
 /// `#[verin::model]` fields and collection domains across all feature sets.
 #[doc(hidden)]
@@ -129,6 +136,24 @@ pub trait OwnedBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
 }
 
 impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
+
+/// Compile-time guard rejecting field or collection-element types that omit
+/// generated `proptest::Arbitrary` (`no_proptest`, custom string predicates,
+/// non-ASCII-only `each_char`, or unsafe-only path charsets) unless the
+/// enclosing model or collection opts out with `no_proptest` or
+/// `manual_proptest`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets",
+    label = "add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `{T}` with `manual_proptest` when supplying a handwritten `Arbitrary` impl",
+    note = "enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled"
+)]
+pub trait FieldSupportsProptest<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
 
 macro_rules! impl_value_primitives {
     ($($ty:ty),* $(,)?) => {
@@ -746,8 +771,8 @@ mod tests {
         use alloc::vec::Vec;
 
         use super::super::{
-            NoRawBoundaryCarrier, OwnedBoundaryCarrier, VALUE_FLAG_BORROWED,
-            VALUE_FLAG_RAW_CARRIER, Value,
+            FieldSupportsProptest, NoRawBoundaryCarrier, OwnedBoundaryCarrier, VALUE_FLAG_BORROWED,
+            VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_RAW_CARRIER, Value,
         };
         use crate::kernel::Refined;
         use crate::primitive::Within;
@@ -842,6 +867,38 @@ mod tests {
             assert_eq!(
                 <Refined<Synthetic, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_BORROWED | SENTINEL
+            );
+        }
+
+        #[test]
+        fn propagates_proptest_opt_out_flag_through_containers_and_refined() {
+            struct OptOutProptest(u8);
+            impl Value for OptOutProptest {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST;
+            }
+
+            assert_eq!(OptOutProptest(1).0, 1);
+            assert_ne!(VALUE_FLAG_NO_PROPTEST, 0);
+            assert_eq!(VALUE_FLAG_NO_PROPTEST & (VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED), 0);
+            let () = <() as FieldSupportsProptest<
+                Cow<'static, str>,
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NO_PROPTEST },
+            >>::CHECK;
+            assert_eq!(
+                <Option<OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
+            );
+            assert_eq!(
+                <Vec<OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
+            );
+            assert_eq!(
+                <BTreeMap<u8, OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
+            );
+            assert_eq!(
+                <Refined<OptOutProptest, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST
             );
         }
     }

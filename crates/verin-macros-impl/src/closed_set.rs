@@ -236,6 +236,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = emit.apply_schemars(emit_closed_set_json_schema(name));
     let arb_impls = emit.proptest.apply(name, emit_closed_set_arbitrary(name));
+    let value_flags = emit.value_flags_body(false, None);
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();
     let anon_traits = verus_anon_trait_imports();
@@ -498,7 +499,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         #allow_dep
-        impl ::verin::Value for #name {}
+        impl ::verin::Value for #name {
+            #value_flags
+        }
 
         #allow_dep
         #variant_allow

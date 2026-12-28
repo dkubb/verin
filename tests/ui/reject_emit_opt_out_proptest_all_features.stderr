@@ -1,0 +1,200 @@
+error[E0277]: `NoProptestDom` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+ --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:7:1
+  |
+7 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoProptestDom` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+  |
+  = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<NoProptestDom, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<NoProptestDom, 0>` is implemented for it
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<NoProptestDom>`, but its trait bounds were not satisfied
+ --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:7:1
+  |
+3 | #[verin::domain(1..=9, no_proptest)]
+  | ------------------------------------ doesn't satisfy `_: Arbitrary`
+...
+7 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ method cannot be called on `verin::__private::ModelField<NoProptestDom>` due to unsatisfied trait bounds
+  |
+  = note: the following trait bounds were not satisfied:
+          `NoProptestDom: verin::__private::proptest::arbitrary::Arbitrary`
+note: the trait `verin::__private::proptest::arbitrary::Arbitrary` must be implemented
+ --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
+  |
+  | pub trait Arbitrary: Sized + fmt::Debug {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoProptestDom: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:10:8
+   |
+10 |     p: NoProptestDom,
+   |        ^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `NoProptestDom`
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+             ()
+             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
+             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+note: required by a bound in `verin::__private::proptest::arbitrary::any`
+  --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
+   |
+   | pub fn any<A: Arbitrary>() -> StrategyFor<A> {
+   |               ^^^^^^^^^ required by this bound in `any`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoProptestDom: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+ --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:7:1
+  |
+7 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `NoProptestDom`
+ --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:3:1
+  |
+3 | #[verin::domain(1..=9, no_proptest)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+            ()
+            (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
+            (SyncSender<A>, std::sync::mpsc::Receiver<A>)
+            (T0, T1)
+            (T0, T1, T2)
+            (T0, T1, T2, T3)
+            (T0, T1, T2, T3, T4)
+            (T0, T1, T2, T3, T4, T5)
+          and $N others
+  = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:13:1
+   |
+13 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Option<NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<Option<NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<Option<NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:13:1
+   |
+13 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<BTreeMap<u8, NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<BTreeMap<u8, NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<Option<NoProptestDom>>`, but its trait bounds were not satisfied
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:13:1
+   |
+ 3 | #[verin::domain(1..=9, no_proptest)]
+   | ------------------------------------ doesn't satisfy `_: Arbitrary`
+...
+13 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `NoProptestDom: verin::__private::proptest::arbitrary::Arbitrary`
+note: the trait `verin::__private::proptest::arbitrary::Arbitrary` must be implemented
+  --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
+   |
+   | pub trait Arbitrary: Sized + fmt::Debug {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoProptestDom: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:13:1
+   |
+13 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `NoProptestDom`
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+             ()
+             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
+             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+   = note: required for `Option<NoProptestDom>` to implement `verin::__private::proptest::arbitrary::Arbitrary`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoProptestDom>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:21:1
+   |
+21 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoProptestDom>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<Vec<NoProptestDom>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<Vec<NoProptestDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoProptestDom: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:21:1
+   |
+21 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `NoProptestDom`
+  --> tests/ui/reject_emit_opt_out_proptest_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+             ()
+             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
+             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+note: required by a bound in `vec_domain_strategy`
+  --> crates/verin-core/src/boundary/testing.rs
+   |
+   | pub fn vec_domain_strategy<D, T>(min_len: usize, max_len: usize) -> BoxedStrategy<D>
+...
+   |     T: Arbitrary + core::fmt::Debug + 'static,
+   |        ^^^^^^^^^ required by this bound in `vec_domain_strategy`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
