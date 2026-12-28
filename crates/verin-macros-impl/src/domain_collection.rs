@@ -291,10 +291,8 @@ pub fn expand_collection_domain_with_emit(
                 &min_rt,
                 &max_rt,
             ));
-            let arb_impl = if emit.proptest.skips_emit() {
-                TokenStream::new()
-            } else {
-                emit_map_arbitrary(
+            let arb_impl = match emit.proptest {
+                crate::ProptestControl::Default => emit_map_arbitrary(
                     name,
                     generics,
                     &struct_extra,
@@ -302,7 +300,10 @@ pub fn expand_collection_domain_with_emit(
                     &val_ty,
                     &min_rt,
                     &max_rt,
-                )
+                ),
+                crate::ProptestControl::Never => TokenStream::new(),
+                crate::ProptestControl::Manual if is_generic => TokenStream::new(),
+                crate::ProptestControl::Manual => emit.proptest.apply_manual_check(name),
             };
             let allow_dep = crate::domain_allow(attrs);
             let lt = &generics.lt_token;
@@ -902,37 +903,40 @@ fn expand_vec_domain(
         schema_max.as_ref(),
         schema_unique,
     ));
-    let arb_impl = if emit.proptest.skips_emit() {
-        TokenStream::new()
-    } else {
-        let (arb_min, arb_max, distinct_mode) = match spec {
-            VecSpec::Len(min, max, distinct) => (
-                min.runtime_usize_expr(name),
-                max.runtime_usize_expr(name),
-                match distinct {
-                    Some(VecDistinct::Ord) => VecDistinctMode::DistinctOrd,
-                    Some(VecDistinct::By { key_fn, .. }) => VecDistinctMode::DistinctBy(key_fn),
-                    None => VecDistinctMode::Unrestricted,
-                },
-            ),
-            VecSpec::DistinctOnly(d) => (
-                quote!(0usize),
-                quote!(16usize),
-                match d {
-                    VecDistinct::Ord => VecDistinctMode::DistinctOrd,
-                    VecDistinct::By { key_fn, .. } => VecDistinctMode::DistinctBy(key_fn),
-                },
-            ),
-        };
-        emit_vec_arbitrary(
-            name,
-            generics,
-            &struct_extra,
-            elem_ty,
-            &arb_min,
-            &arb_max,
-            distinct_mode,
-        )
+    let arb_impl = match emit.proptest {
+        crate::ProptestControl::Default => {
+            let (arb_min, arb_max, distinct_mode) = match spec {
+                VecSpec::Len(min, max, distinct) => (
+                    min.runtime_usize_expr(name),
+                    max.runtime_usize_expr(name),
+                    match distinct {
+                        Some(VecDistinct::Ord) => VecDistinctMode::DistinctOrd,
+                        Some(VecDistinct::By { key_fn, .. }) => VecDistinctMode::DistinctBy(key_fn),
+                        None => VecDistinctMode::Unrestricted,
+                    },
+                ),
+                VecSpec::DistinctOnly(d) => (
+                    quote!(0usize),
+                    quote!(16usize),
+                    match d {
+                        VecDistinct::Ord => VecDistinctMode::DistinctOrd,
+                        VecDistinct::By { key_fn, .. } => VecDistinctMode::DistinctBy(key_fn),
+                    },
+                ),
+            };
+            emit_vec_arbitrary(
+                name,
+                generics,
+                &struct_extra,
+                elem_ty,
+                &arb_min,
+                &arb_max,
+                distinct_mode,
+            )
+        }
+        crate::ProptestControl::Never => TokenStream::new(),
+        crate::ProptestControl::Manual if is_generic => TokenStream::new(),
+        crate::ProptestControl::Manual => emit.proptest.apply_manual_check(name),
     };
 
     let verus_kind = verus_elem_ty.and_then(|v_elem| match spec {
@@ -1747,6 +1751,59 @@ mod tests {
             )
             .to_string();
             assert!(gen_vec_distinct_by.contains("DistinctBy"));
+
+            let manual_prop_emit =
+                crate::EmitControls::parse_attr_options(&quote::quote!(manual_proptest), "#[m]")
+                    .unwrap();
+            let concrete_manual_vec = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
+                },
+                &manual_prop_emit,
+            )
+            .to_string();
+            assert!(concrete_manual_vec.contains("__verin_if_proptest"));
+            assert!(concrete_manual_vec.contains("Arbitrary"));
+            let generic_manual_vec = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
+                },
+                &manual_prop_emit,
+            )
+            .to_string();
+            assert!(!generic_manual_vec.contains("Arbitrary"));
+            let concrete_manual_map = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &manual_prop_emit,
+            )
+            .to_string();
+            assert!(concrete_manual_map.contains("__verin_if_proptest"));
+            let generic_manual_map = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_kv,
+                &attrs,
+                &gen_kv_map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &manual_prop_emit,
+            )
+            .to_string();
+            assert!(!generic_manual_map.contains("Arbitrary"));
 
             let gen_int_map_out = expand_collection_domain(
                 &vis,

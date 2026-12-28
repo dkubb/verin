@@ -93,8 +93,9 @@ Reach for the smallest tool that expresses your invariant:
 1. **Normalized pure strings & paths:** `normalize(...)` + `chars(...)` /
     `bytes(N)` / `bytes(A | B)` / `bytes(min..=max)` / `each_char(...)`
     (including `ascii_hexdigit`, `ascii_hexdigit_lower`, `ascii_hexdigit_upper`)
-    / `printable_line` / `normal_relative_path`, with optional `borrowed = FooRef`,
-    `no_proptest`, and `error_copy`. Checks run in order: a positive literal
+    / `printable_line` / `normal_relative_path`, with optional
+    `borrowed = FooRef`, `no_proptest`, `manual_proptest`, and `error_copy`.
+    Checks run in order: a positive literal
     length before a path check drops `Empty`, and `chars(1), bytes(1..=4)` drops
     `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
     views omit `NotNormalized` whenever the macro proves the checks imply

@@ -84,8 +84,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         `delay.into_refined().try_weaken().map(RequestTimeout::from_refined)`.
 1. **Finite closed sets:** Use `#[verin::closed_set]` with
     `#[verin(wire = "...")]` on unit enums. Pair with `TotalMap<K, V>` for
-    total, panic-free indexed tables over every variant. Add `no_proptest` when
-    supplying a custom `Arbitrary` impl.
+    total, panic-free indexed tables over every variant. Add `manual_proptest`
+    when supplying a custom `Arbitrary` impl (or `no_proptest` to omit
+    `Arbitrary`).
 1. **Strings & relative paths:** Put ingress canonicalizers inside
     `normalize(...)` (`trim`, `trim_ascii`, `ascii_uppercase`,
     `ascii_lowercase`) and pure checks after (`chars(N)` / `chars(min..=max)`,
@@ -93,8 +94,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `each_char(...)` including `ascii_hexdigit`, `ascii_hexdigit_lower`,
     `ascii_hexdigit_upper`, top-level `printable_line`, `normal_relative_path`,
     `predicate(Custom)`). Add `borrowed = NameRef` for a zero-`unsafe` borrowed
-    view (`as_domain_ref()`), `no_proptest` when writing a custom `Arbitrary`
-    impl, and `error_copy` to make the generated error `Copy + Hash`. A custom
+    view (`as_domain_ref()`), `manual_proptest` when writing a custom
+    `Arbitrary` impl (or `no_proptest` to omit `Arbitrary`), and `error_copy`
+    to make the generated error `Copy + Hash`. A custom
     predicate error must implement `Debug`, `Clone`, `PartialEq`, `Eq`, and
     `Display`, plus `Copy` and `Hash` with `error_copy` (`core::error::Error`
     is not required). Declare both the predicate and its error at least as
@@ -285,7 +287,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     with zero runner rejections; multi-field models with `#[verin::check]`
     filter candidate tuples until cross-field checks pass, and `distinct` /
     `distinct_by` collections perform bounded element retries (use
-    `no_proptest` when supplying a custom `Arbitrary`). Use
+    `manual_proptest` when supplying a custom `Arbitrary`, or `no_proptest` to
+    omit `Arbitrary`). Use
     `verin::testing::assert_boundaries::<MyDomain>()` and
     `verin::testing::prop_total(...)` to run the supplied strategy (panicking
     on either a failing check or an aborted/empty strategy).

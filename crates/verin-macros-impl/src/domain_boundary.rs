@@ -400,15 +400,11 @@ pub fn expand_boundary_domain_with_emit(
     };
 
     let allow_dep = crate::domain_allow(attrs);
-    let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
-    if emit.proptest.skips_emit() {
-        Ok(body)
-    } else {
-        Ok(quote! {
-            #body
-            #arb_impl
-        })
-    }
+    let arb_impl = crate::wrap_with_attrs(&allow_dep, emit.proptest.apply(name, arb_impl));
+    Ok(quote! {
+        #body
+        #arb_impl
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1044,15 +1040,13 @@ pub fn expand_int_or_decimal_range_with_emit(
     let header = BoundaryHeader { vis, name, attrs, inner_ty, err_name: &err_name };
     let body = expand_int_or_decimal_range(header, min, max, emit);
     let allow_dep = crate::domain_allow(attrs);
-    let arb_impl =
-        crate::wrap_with_attrs(&allow_dep, emit_int_or_decimal_arbitrary(name, min, max));
-    if emit.proptest.skips_emit() {
-        body
-    } else {
-        quote! {
-            #body
-            #arb_impl
-        }
+    let arb_impl = crate::wrap_with_attrs(
+        &allow_dep,
+        emit.proptest.apply(name, emit_int_or_decimal_arbitrary(name, min, max)),
+    );
+    quote! {
+        #body
+        #arb_impl
     }
 }
 

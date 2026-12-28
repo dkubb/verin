@@ -25,7 +25,7 @@ fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, crate::Emi
                 let ident: syn::Ident = input.parse().map_err(|_| {
                     syn::Error::new(
                         proc_macro2::Span::call_site(),
-                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
                     )
                 })?;
                 if ident == "spec_wire_bytes" {
@@ -39,7 +39,7 @@ fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, crate::Emi
                 } else if !controls.parse_clause(&ident, input, "#[verin::closed_set]")? {
                     return Err(syn::Error::new(
                         ident.span(),
-                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
                     ));
                 }
                 if !input.is_empty() {
@@ -235,11 +235,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let serde_impls = emit.apply_serde(emit_closed_set_serde(name, max_wire_bytes));
     let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = emit.apply_schemars(emit_closed_set_json_schema(name));
-    let arb_impls = if emit.proptest.skips_emit() {
-        TokenStream::new()
-    } else {
-        emit_closed_set_arbitrary(name)
-    };
+    let arb_impls = emit.proptest.apply(name, emit_closed_set_arbitrary(name));
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();
     let anon_traits = verus_anon_trait_imports();

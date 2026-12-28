@@ -1494,15 +1494,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let _ = (&schema_fields, &gen_param);
         wrap_impls(emit.apply_schemars(emit_model_json_schema(name, &gen_param, &schema_fields)))
     };
-    let arb_impls = if emit.proptest.skips_emit() {
-        TokenStream::new()
-    } else {
-        let first_arb = field_arb_spec(&first_field.resolved_ty, first_field.constraint.as_ref());
-        let rest_arb: Vec<ModelArbField> = rest_fields
-            .iter()
-            .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
-            .collect();
-        wrap_impls(emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite))
+    let arb_impls = match emit.proptest {
+        crate::ProptestControl::Default => {
+            let first_arb =
+                field_arb_spec(&first_field.resolved_ty, first_field.constraint.as_ref());
+            let rest_arb: Vec<ModelArbField> = rest_fields
+                .iter()
+                .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
+                .collect();
+            wrap_impls(emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite))
+        }
+        crate::ProptestControl::Never => TokenStream::new(),
+        crate::ProptestControl::Manual => wrap_impls(emit.proptest.apply_manual_check(name)),
     };
 
     let mut arg_names: Vec<&Ident> = arg_idents.iter().collect();
@@ -2617,6 +2620,23 @@ mod tests {
                 "{item} {field} const _ : () = {{ let () = < () as :: verin :: __private :: NoRawBoundaryCarrier < Old"
             )));
             assert!(!out.contains("# [allow (deprecated)]"));
+        }
+
+        #[test]
+        fn emits_manual_proptest_check() {
+            let out = expand(
+                &quote!(manual_proptest),
+                quote! {
+                    pub struct Record {
+                        #[verin(1..=3)]
+                        n: u8,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(out.contains("__verin_if_proptest"));
+            assert!(out.contains("Arbitrary"));
         }
 
         #[test]

@@ -1649,10 +1649,11 @@ pub fn expand_string_domain_with_emit(
         args.normalizers.iter().any(|n| matches!(n, StrNorm::Trim | StrNorm::TrimAscii));
     let implicit_no_proptest =
         has_non_ascii_only_each_char || has_unsafe_only_path_charset || has_custom;
-    let arb_impls = if emit.proptest.skips_emit() || implicit_no_proptest {
-        TokenStream::new()
-    } else {
-        emit_str_arbitrary_from_pred(name, is_trimmed)
+    let arb_impls = match emit.proptest {
+        crate::ProptestControl::Manual => emit.proptest.apply_manual_check(name),
+        crate::ProptestControl::Never => TokenStream::new(),
+        crate::ProptestControl::Default if implicit_no_proptest => TokenStream::new(),
+        crate::ProptestControl::Default => emit_str_arbitrary_from_pred(name, is_trimmed),
     };
 
     let base_schema_expr =
@@ -3197,6 +3198,26 @@ mod tests {
             )
             .to_string();
             assert!(!no_prop.contains("Arbitrary for Code"));
+            let manual_prop_emit =
+                crate::EmitControls::parse_attr_options(&quote::quote!(manual_proptest), "#[m]")
+                    .unwrap();
+            let manual_prop = super::super::expand_string_domain_with_emit(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::NonEmpty,
+                    rest_preds: vec![],
+                    borrowed: None,
+                    error_copy: false,
+                },
+                &manual_prop_emit,
+            )
+            .to_string();
+            assert!(manual_prop.contains("__verin_if_proptest"));
+            assert!(manual_prop.contains("Arbitrary"));
             assert!(!no_prop.contains("try_new_normalized"));
             assert!(no_prop.contains(
                 "# [:: core :: derive (:: core :: fmt :: Debug , :: core :: clone :: Clone , :: core :: marker :: Copy , :: core :: cmp :: PartialEq , :: core :: cmp :: Eq , :: core :: hash :: Hash)] # [allow (clippy :: exhaustive_enums)] pub enum CodeError"

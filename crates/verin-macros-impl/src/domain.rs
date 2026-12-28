@@ -1214,8 +1214,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let serde_impls = args.emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty));
     let serde_impls = quote! { #wire_impls #serde_impls };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
-    let arb_impls =
-        if args.emit.proptest.skips_emit() { TokenStream::new() } else { emit_int_arbitrary(name) };
+    let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
         Some(0 | 1) => (
             IntSignedness::Unsigned,
@@ -1956,7 +1955,22 @@ mod tests {
                         quote!(normal_relative_path, predicate(AbsoluteRoot)),
                         "duplicate error variant `AbsoluteRoot`",
                     ),
-                    (quote!(1..=9, no_proptest, no_proptest), "duplicate `no_proptest`"),
+                    (
+                        quote!(1..=9, no_proptest, no_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
+                    ),
+                    (
+                        quote!(1..=9, manual_proptest, manual_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
+                    ),
+                    (
+                        quote!(1..=9, no_proptest, manual_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
+                    ),
+                    (
+                        quote!(1..=9, manual_proptest, no_proptest),
+                        "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `#[verin::domain]`",
+                    ),
                     (quote!(len(1..=2), len(2..=4)), "duplicate `len(...)`"),
                     (quote!(len("bad")), ""),
                     (

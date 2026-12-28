@@ -51,6 +51,9 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             {
                 return None;
             }
+            if name == "reject_manual_proptest_missing_impl.rs" && !cfg!(feature = "proptest") {
+                return None;
+            }
             if name == "reject_model_raw_carriers.rs"
                 && !(cfg!(feature = "chrono")
                     && cfg!(feature = "decimal")

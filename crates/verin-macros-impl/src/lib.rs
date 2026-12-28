@@ -128,11 +128,47 @@ pub(crate) enum ProptestControl {
     Default,
     /// Omit generated `Arbitrary`.
     Never,
+    /// Omit macro-generated `Arbitrary` because the caller supplies a
+    /// handwritten impl; verifies `Arbitrary` on non-generic declarations
+    /// when `verin/proptest` is enabled.
+    Manual,
 }
 
 impl ProptestControl {
     pub(crate) const fn skips_emit(self) -> bool {
         !matches!(self, Self::Default)
+    }
+
+    pub(crate) fn apply_manual_check(self, name: &syn::Ident) -> proc_macro2::TokenStream {
+        if matches!(self, Self::Manual) {
+            let check = crate::hygienic_ident("__verin_assert_manual_proptest");
+            quote::quote! {
+                ::verin::__verin_if_proptest! {
+                    const _: () = {
+                        fn #check()
+                        where
+                            #name: ::verin::__private::proptest::arbitrary::Arbitrary,
+                        {
+                        }
+                        let _ = #check;
+                    };
+                }
+            }
+        } else {
+            proc_macro2::TokenStream::new()
+        }
+    }
+
+    pub(crate) fn apply(
+        self,
+        name: &syn::Ident,
+        tokens: proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
+        match self {
+            Self::Default => tokens,
+            Self::Never => proc_macro2::TokenStream::new(),
+            Self::Manual => self.apply_manual_check(name),
+        }
     }
 }
 
@@ -297,10 +333,24 @@ impl EmitControls {
                 if !matches!(self.proptest, ProptestControl::Default) {
                     return Err(syn::Error::new(
                         ident.span(),
-                        format!("duplicate `no_proptest` clause in `{macro_name}`"),
+                        format!(
+                            "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `{macro_name}`"
+                        ),
                     ));
                 }
                 self.proptest = ProptestControl::Never;
+                Ok(true)
+            }
+            "manual_proptest" => {
+                if !matches!(self.proptest, ProptestControl::Default) {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!(
+                            "duplicate or conflicting `no_proptest` / `manual_proptest` clause in `{macro_name}`"
+                        ),
+                    ));
+                }
+                self.proptest = ProptestControl::Manual;
                 Ok(true)
             }
             _ => Ok(false),
@@ -323,7 +373,7 @@ impl EmitControls {
                         syn::Error::new(
                             proc_macro2::Span::call_site(),
                             format!(
-                                "`{macro_name}` only accepts optional `no_proptest`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`"
+                                "`{macro_name}` only accepts optional `no_proptest`, `manual_proptest`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`"
                             ),
                         )
                     })?;
@@ -331,7 +381,7 @@ impl EmitControls {
                         return Err(syn::Error::new(
                             ident.span(),
                             format!(
-                                "unrecognized `{macro_name}` argument `{ident}`; expected `no_proptest`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`"
+                                "unrecognized `{macro_name}` argument `{ident}`; expected `no_proptest`, `manual_proptest`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`"
                             ),
                         ));
                     }
@@ -617,6 +667,9 @@ mod tests {
                 quote!(serde_cfg(true, false)),
                 quote!(unknown),
                 quote!(no_proptest, no_proptest),
+                quote!(manual_proptest, manual_proptest),
+                quote!(no_proptest, manual_proptest),
+                quote!(manual_proptest, no_proptest),
                 quote!(no_serde, no_serde),
                 quote!(no_serde, serde_cfg(test)),
                 quote!(serde_cfg(test), no_serde),
@@ -705,6 +758,32 @@ mod tests {
             assert!(cfg_check.contains("NoRawBoundaryCarrier < MyField"));
             assert!(cfg_check.contains("OwnedBoundaryCarrier < MyField"));
             assert!(cfg_check.contains("# [cfg (feature = \"wire\")]"));
+
+            let manual_prop = EmitControls::parse_attr_options(
+                &quote!(manual_proptest, no_serde, no_schemars),
+                "#[m]",
+            )
+            .unwrap();
+            assert!(manual_prop.proptest.skips_emit());
+            assert!(
+                manual_prop
+                    .emit_field_check(false, &ty)
+                    .to_string()
+                    .contains("AssertValue > :: CHECK ;")
+            );
+            let check = manual_prop.proptest.apply(&quote::format_ident!("MyDom"), quote!(body));
+            assert!(check.to_string().contains("__verin_if_proptest"));
+            assert!(check.to_string().contains("Arbitrary"));
+            assert!(
+                default_ec.proptest.apply_manual_check(&quote::format_ident!("MyDom")).is_empty()
+            );
+            assert_eq!(
+                default_ec.proptest.apply(&quote::format_ident!("MyDom"), quote!(body)).to_string(),
+                "body"
+            );
+            assert!(
+                no_prop_ec.proptest.apply(&quote::format_ident!("MyDom"), quote!(body)).is_empty()
+            );
         }
     }
 }

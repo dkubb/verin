@@ -350,11 +350,7 @@ pub fn expand_duration_domain_with_emit(
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),
         DurationConstraint::AtMost(max) => (0, max.as_nanos()),
     };
-    let arb_impl = if emit.proptest.skips_emit() {
-        TokenStream::new()
-    } else {
-        emit_duration_arbitrary(name, arb_min, arb_max)
-    };
+    let arb_impl = emit.proptest.apply(name, emit_duration_arbitrary(name, arb_min, arb_max));
 
     let allow_dep = crate::domain_allow(attrs);
     let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);

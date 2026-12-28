@@ -93,8 +93,9 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// strategy for such cycles, and for a field `Vec<Self>` without a length
 /// limit, whose own strategy builds its child at once.
 /// Handwritten calls to `bounded_vec_strategy` keep their usual length sampling.
-/// For selective checks, use `#[verin::model(no_proptest)]` and implement
-/// `Arbitrary` with a strategy that maps known inputs through `try_new`.
+/// For selective checks, use `#[verin::model(manual_proptest)]` (or
+/// `no_proptest` when omitting `Arbitrary`) and implement `Arbitrary` with a
+/// strategy that maps known inputs through `try_new`.
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::model::expand(&attr.into(), item.into())
