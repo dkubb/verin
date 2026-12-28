@@ -3670,3 +3670,17 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-431
+- id: NH-436
+  title: Align http_url wire decoding with JSON Schema
+  description: Reject non-canonical http_url wire strings (non-lowercase scheme prefixes, trailing ASCII spaces, and ASCII control bytes) during parse_http_url and Serde decoding so every decoded value satisfies the emitted JSON Schema pattern.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-424
+- id: NH-437
+  title: Enforce feature-additive emit-control compatibility on model fields
+  description: Add manual_proptest, manual_serde, and manual_schemars emit controls and propagate per-capability omission flags through Value::__VERIN_BOUNDARY_FLAGS so model and collection emit-control mismatches fail consistently across all Cargo feature sets.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-435
