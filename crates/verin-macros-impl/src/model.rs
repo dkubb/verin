@@ -940,7 +940,7 @@ struct ModelField {
 /// constraints, or `#[verin::check(...)]` invariants are invalid.
 #[allow(clippy::too_many_lines)]
 pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let (no_proptest, emit) = crate::EmitControls::parse_attr_options(attr, "#[verin::model]")?;
+    let emit = crate::EmitControls::parse_attr_options(attr, "#[verin::model]")?;
 
     let item_struct: ItemStruct = syn::parse2(item)?;
     if !item_struct.generics.params.is_empty() {
@@ -1494,7 +1494,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         let _ = (&schema_fields, &gen_param);
         wrap_impls(emit.apply_schemars(emit_model_json_schema(name, &gen_param, &schema_fields)))
     };
-    let arb_impls = if no_proptest {
+    let arb_impls = if emit.proptest.skips_emit() {
         TokenStream::new()
     } else {
         let first_arb = field_arb_spec(&first_field.resolved_ty, first_field.constraint.as_ref());
@@ -1523,7 +1523,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         | FieldConstraint::DateAtMost(_)
                 )
             );
-            emit.emit_field_check(no_proptest, allow_raw_carrier, &f.resolved_ty)
+            emit.emit_field_check(allow_raw_carrier, &f.resolved_ty)
         })
         .collect();
 

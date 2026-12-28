@@ -62,7 +62,6 @@ fn error_impls(err_name: &Ident, arms: &[TokenStream]) -> TokenStream {
 /// Collection-domain specification parsed from `#[verin::domain(...)]`.
 pub struct CollectionDomainArgs {
     pub kind: CollectionKind,
-    pub no_proptest: bool,
 }
 
 pub enum CollectionKind {
@@ -158,7 +157,7 @@ fn check_collection_limits(name: &syn::Ident) {
             CollectionKind::Map { len_entries: len.clone() },
             CollectionKind::VecLen { len, distinct: None },
         ] {
-            let args = CollectionDomainArgs { kind, no_proptest: true };
+            let args = CollectionDomainArgs { kind };
             for (params, diagnostic) in [
                 (syn::parse_quote!(<T = u8>), generic_error),
                 (syn::Generics::default(), plain_error),
@@ -292,7 +291,7 @@ pub fn expand_collection_domain_with_emit(
                 &min_rt,
                 &max_rt,
             ));
-            let arb_impl = if args.no_proptest {
+            let arb_impl = if emit.proptest.skips_emit() {
                 TokenStream::new()
             } else {
                 emit_map_arbitrary(
@@ -401,7 +400,7 @@ pub fn expand_collection_domain_with_emit(
                 TokenStream::new()
             } else {
                 let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
-                let check = emit.emit_field_check(args.no_proptest, false, &raw_ty);
+                let check = emit.emit_field_check(false, &raw_ty);
                 crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
             };
             let value_impl_body = if is_generic {
@@ -527,7 +526,6 @@ pub fn expand_collection_domain_with_emit(
             inner_ty,
             &err_name,
             VecSpec::Len(len.min(), len.max(), distinct.as_ref()),
-            args.no_proptest,
             emit,
         ),
         CollectionKind::VecDistinctOnly(distinct) => expand_vec_domain(
@@ -538,7 +536,6 @@ pub fn expand_collection_domain_with_emit(
             inner_ty,
             &err_name,
             VecSpec::DistinctOnly(distinct),
-            args.no_proptest,
             emit,
         ),
     }
@@ -660,7 +657,6 @@ fn expand_vec_domain(
     inner_ty: &Type,
     err_name: &Ident,
     spec: VecSpec<'_>,
-    no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> TokenStream {
     let mut reserved = std::collections::BTreeSet::new();
@@ -906,7 +902,7 @@ fn expand_vec_domain(
         schema_max.as_ref(),
         schema_unique,
     ));
-    let arb_impl = if no_proptest {
+    let arb_impl = if emit.proptest.skips_emit() {
         TokenStream::new()
     } else {
         let (arb_min, arb_max, distinct_mode) = match spec {
@@ -1054,7 +1050,7 @@ fn expand_vec_domain(
         TokenStream::new()
     } else {
         let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
-        let check = emit.emit_field_check(no_proptest, false, &raw_ty);
+        let check = emit.emit_field_check(false, &raw_ty);
         crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
     };
     let vec_value_impl_body = if is_generic {
@@ -1360,10 +1356,7 @@ mod tests {
                 &no_gen,
                 &attrs,
                 &scalar_map_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: r(1, 8) },
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 8) } },
             )
             .to_string();
             assert!(scalar_map_out.contains(":: verin :: __private :: verus !"));
@@ -1376,10 +1369,7 @@ mod tests {
                 &no_gen,
                 &attrs,
                 &map_bad_val_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: r(0, 8) },
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(0, 8) } },
             )
             .to_string();
             assert!(!map_bad_val_out.contains(":: verin :: __private :: verus !"));
@@ -1390,25 +1380,23 @@ mod tests {
                 &no_gen,
                 &attrs,
                 &map_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: r(0, 8) },
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(0, 8) } },
             )
             .to_string();
             assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
             assert!(!map_out.contains(":: verin :: __private :: verus !"));
 
-            let map_no_prop = expand_collection_domain(
+            let no_prop_emit =
+                crate::EmitControls::parse_attr_options(&quote::quote!(no_proptest), "#[m]")
+                    .unwrap();
+            let map_no_prop = super::super::expand_collection_domain_with_emit(
                 &vis,
                 &name,
                 &no_gen,
                 &attrs,
                 &map_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: r(0, 8) },
-                    no_proptest: true,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(0, 8) } },
+                &no_prop_emit,
             )
             .to_string();
             assert!(!map_no_prop.contains("Arbitrary"));
@@ -1419,10 +1407,7 @@ mod tests {
                 &no_gen,
                 &attrs,
                 &alias_map_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: r(0, 8) },
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(0, 8) } },
             )
             .to_string();
             assert!(map_alias.contains("LenEntries"));
@@ -1441,7 +1426,6 @@ mod tests {
                             wire_key_preserving: false,
                         }),
                     },
-                    no_proptest: true,
                 },
             )
             .to_string();
@@ -1455,7 +1439,7 @@ mod tests {
                 assert!(map_alias.contains("Arbitrary"));
             }
 
-            let len_empty_ok = expand_collection_domain(
+            let len_empty_ok = super::super::expand_collection_domain_with_emit(
                 &vis,
                 &name,
                 &no_gen,
@@ -1463,8 +1447,8 @@ mod tests {
                 &vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(0, 10), distinct: None },
-                    no_proptest: true,
                 },
+                &no_prop_emit,
             )
             .to_string();
             assert!(len_empty_ok.contains("LenItems < 0usize , 10usize >"));
@@ -1479,7 +1463,6 @@ mod tests {
                 &vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 5), distinct: Some(VecDistinct::Ord) },
-                    no_proptest: false,
                 },
             )
             .to_string();
@@ -1488,7 +1471,7 @@ mod tests {
             assert!(len_distinct_ord.contains("pub fn last"));
             assert!(len_distinct_ord.contains("__verin_assert_wire_elem"));
 
-            let (_, no_serde_emit) =
+            let no_serde_emit =
                 crate::EmitControls::parse_attr_options(&quote::quote!(no_serde), "#[m]").unwrap();
             let no_serde_distinct = super::super::expand_collection_domain_with_emit(
                 &vis,
@@ -1498,7 +1481,6 @@ mod tests {
                 &vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 5), distinct: Some(VecDistinct::Ord) },
-                    no_proptest: true,
                 },
                 &no_serde_emit,
             )
@@ -1518,7 +1500,6 @@ mod tests {
                             len: r(0, cap),
                             distinct: Some(VecDistinct::Ord),
                         },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -1540,7 +1521,6 @@ mod tests {
                             wire_key_preserving: false,
                         }),
                     },
-                    no_proptest: false,
                 },
             )
             .to_string();
@@ -1563,7 +1543,6 @@ mod tests {
                             wire_key_preserving: true,
                         }),
                     },
-                    no_proptest: false,
                 },
             )
             .to_string();
@@ -1580,10 +1559,7 @@ mod tests {
                 &no_gen,
                 &attrs,
                 &vec_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord) },
             )
             .to_string();
             assert!(distinct_only_ord.contains(":: verin :: Distinct"));
@@ -1600,7 +1576,6 @@ mod tests {
                         key_fn: key_fn.clone(),
                         wire_key_preserving: false,
                     }),
-                    no_proptest: false,
                 },
             )
             .to_string();
@@ -1615,7 +1590,6 @@ mod tests {
                 &qual_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
-                    no_proptest: true,
                 },
             )
             .to_string();
@@ -1629,7 +1603,6 @@ mod tests {
                 &str_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 4), distinct: Some(VecDistinct::Ord) },
-                    no_proptest: true,
                 },
             )
             .to_string();
@@ -1641,10 +1614,7 @@ mod tests {
                 &no_gen,
                 &attrs,
                 &str_vec_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
-                    no_proptest: true,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord) },
             )
             .to_string();
             assert!(!str_vec_distinct_only.contains(":: verin :: __private :: verus !"));
@@ -1667,7 +1637,6 @@ mod tests {
                 &gen_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(0, 256), distinct: None },
-                    no_proptest: false,
                 },
             )
             .to_string();
@@ -1685,7 +1654,6 @@ mod tests {
                 &gen_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 8), distinct: Some(VecDistinct::Ord) },
-                    no_proptest: false,
                 },
             )
             .to_string();
@@ -1703,7 +1671,6 @@ mod tests {
                 &gen_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(0, 1), distinct: Some(VecDistinct::Ord) },
-                    no_proptest: true,
                 },
             )
             .to_string();
@@ -1719,7 +1686,6 @@ mod tests {
                 &gen_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 8), distinct: Some(VecDistinct::Ord) },
-                    no_proptest: true,
                 },
                 &no_serde_emit,
             )
@@ -1728,7 +1694,7 @@ mod tests {
                 !gen_vec_ord_no_serde.contains("SeqCarrier > :: Elem : :: verin :: WireInjective")
             );
 
-            let (_, cfg_serde_emit) = crate::EmitControls::parse_attr_options(
+            let cfg_serde_emit = crate::EmitControls::parse_attr_options(
                 &quote::quote!(serde_cfg(feature = "wire")),
                 "#[m]",
             )
@@ -1741,7 +1707,6 @@ mod tests {
                 &gen_vec_ty,
                 &CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 8), distinct: Some(VecDistinct::Ord) },
-                    no_proptest: true,
                 },
                 &cfg_serde_emit,
             )
@@ -1759,10 +1724,7 @@ mod tests {
                 &gen_item,
                 &attrs,
                 &gen_vec_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord) },
             )
             .to_string();
             assert!(
@@ -1781,7 +1743,6 @@ mod tests {
                         key_fn,
                         wire_key_preserving: true,
                     }),
-                    no_proptest: false,
                 },
             )
             .to_string();
@@ -1793,10 +1754,7 @@ mod tests {
                 &gen_item,
                 &attrs,
                 &gen_int_map_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: r(0, 16) },
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(0, 16) } },
             )
             .to_string();
             assert!(gen_int_map_out.contains(":: verin :: __private :: verus !"));
@@ -1810,10 +1768,7 @@ mod tests {
                 &gen_kv,
                 &attrs,
                 &gen_kv_map_ty,
-                &CollectionDomainArgs {
-                    kind: CollectionKind::Map { len_entries: r(0, 8) },
-                    no_proptest: false,
-                },
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(0, 8) } },
             )
             .to_string();
             assert!(gen_kv_map_out.contains("struct Items < K , V >"));
@@ -1834,7 +1789,6 @@ mod tests {
                     .unwrap(),
                     distinct: None,
                 },
-                no_proptest: false,
             };
             let alias_ty: syn::Type = syn::parse_quote!(Octets);
             let rendered =
@@ -2029,13 +1983,15 @@ mod proptests {
                     &map_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::Map { len_entries: range.clone() },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
                 prop_assert!(m.contains("LenEntries"));
 
-                let m_no_prop = expand_collection_domain(
+                let no_prop_emit =
+                    crate::EmitControls::parse_attr_options(&quote::quote!(no_proptest), "#[m]")
+                        .unwrap();
+                let m_no_prop = super::super::expand_collection_domain_with_emit(
                     &vis,
                     &name,
                     &no_gen,
@@ -2043,8 +1999,8 @@ mod proptests {
                     &map_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::Map { len_entries: range.clone() },
-                        no_proptest: true,
                     },
+                    &no_prop_emit,
                 )
                 .to_string();
                 prop_assert!(!m_no_prop.contains("Arbitrary"));
@@ -2057,7 +2013,6 @@ mod proptests {
                     &alias_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::Map { len_entries: range.clone() },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2070,7 +2025,7 @@ mod proptests {
                     prop_assert!(m_alias.contains("Arbitrary"));
                 }
 
-                let v_plain = expand_collection_domain(
+                let v_plain = super::super::expand_collection_domain_with_emit(
                     &vis,
                     &name,
                     &no_gen,
@@ -2078,8 +2033,8 @@ mod proptests {
                     &vec_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecLen { len: range.clone(), distinct: None },
-                        no_proptest: true,
                     },
+                    &no_prop_emit,
                 )
                 .to_string();
                 prop_assert_eq!(v_plain.contains("pub fn first"), min >= 1);
@@ -2096,7 +2051,6 @@ mod proptests {
                             len: r(min.max(1), max.max(1)),
                             distinct: Some(VecDistinct::Ord),
                         },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2116,7 +2070,6 @@ mod proptests {
                                 wire_key_preserving: false,
                             }),
                         },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2143,7 +2096,6 @@ mod proptests {
                                 wire_key_preserving: true,
                             }),
                         },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2167,7 +2119,6 @@ mod proptests {
                     &vec_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord),
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2184,7 +2135,6 @@ mod proptests {
                             key_fn: key_fn.clone(),
                             wire_key_preserving: false,
                         }),
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2212,7 +2162,7 @@ mod proptests {
                         &no_gen,
                         &[],
                         &ty,
-                        &CollectionDomainArgs { kind, no_proptest: true },
+                        &CollectionDomainArgs { kind },
                     )
                     .to_string();
                     prop_assert!(!out.contains("__verin_if_not_verus"));
@@ -2220,7 +2170,6 @@ mod proptests {
 
                 let alias_args = CollectionDomainArgs {
                     kind: CollectionKind::VecLen { len: r(1, 4), distinct: None },
-                    no_proptest: false,
                 };
                 let alias_ty: syn::Type = syn::parse_quote!(Octets);
                 let alias_out =
@@ -2240,7 +2189,6 @@ mod proptests {
                     &gen_vec_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::VecLen { len: range.clone(), distinct: None },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2258,7 +2206,6 @@ mod proptests {
                             len: r(min, max.max(2)),
                             distinct: Some(VecDistinct::Ord),
                         },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2275,7 +2222,6 @@ mod proptests {
                             key_fn,
                             wire_key_preserving: true,
                         }),
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2290,7 +2236,6 @@ mod proptests {
                     &gen_int_map_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::Map { len_entries: range.clone() },
-                        no_proptest: false,
                     },
                 )
                 .to_string();
@@ -2308,7 +2253,6 @@ mod proptests {
                     &gen_kv_map_ty,
                     &CollectionDomainArgs {
                         kind: CollectionKind::Map { len_entries: range.clone() },
-                        no_proptest: false,
                     },
                 )
                 .to_string();

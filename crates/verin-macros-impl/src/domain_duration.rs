@@ -146,15 +146,15 @@ pub fn expand_duration_domain(
     constraint: &DurationConstraint,
     no_proptest: bool,
 ) -> TokenStream {
-    expand_duration_domain_with_emit(
-        vis,
-        name,
-        attrs,
-        inner_ty,
-        constraint,
-        no_proptest,
-        &crate::EmitControls::default(),
-    )
+    let emit = crate::EmitControls {
+        proptest: if no_proptest {
+            crate::ProptestControl::Never
+        } else {
+            crate::ProptestControl::Default
+        },
+        ..crate::EmitControls::default()
+    };
+    expand_duration_domain_with_emit(vis, name, attrs, inner_ty, constraint, &emit)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -164,7 +164,6 @@ pub fn expand_duration_domain_with_emit(
     attrs: &[syn::Attribute],
     inner_ty: &syn::Type,
     constraint: &DurationConstraint,
-    no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> TokenStream {
     let attrs = &crate::relax_deprecated_expect(attrs);
@@ -351,7 +350,7 @@ pub fn expand_duration_domain_with_emit(
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),
         DurationConstraint::AtMost(max) => (0, max.as_nanos()),
     };
-    let arb_impl = if no_proptest {
+    let arb_impl = if emit.proptest.skips_emit() {
         TokenStream::new()
     } else {
         emit_duration_arbitrary(name, arb_min, arb_max)

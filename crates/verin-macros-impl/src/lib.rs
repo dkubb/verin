@@ -120,11 +120,29 @@ impl EmitControl {
     }
 }
 
-/// Per-type `serde` and `schemars` emission controls parsed from macro attributes.
+/// Per-type emission policy for optional `proptest::Arbitrary` impls.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ProptestControl {
+    /// Emit `Arbitrary` whenever `verin/proptest` is enabled.
+    #[default]
+    Default,
+    /// Omit generated `Arbitrary`.
+    Never,
+}
+
+impl ProptestControl {
+    pub(crate) const fn skips_emit(self) -> bool {
+        !matches!(self, Self::Default)
+    }
+}
+
+/// Per-type `serde`, `schemars`, and `proptest` emission controls parsed from
+/// macro attributes.
 #[derive(Clone, Default)]
 pub(crate) struct EmitControls {
     pub(crate) serde: EmitControl,
     pub(crate) schemars: EmitControl,
+    pub(crate) proptest: ProptestControl,
 }
 
 fn parse_cfg_predicate(
@@ -166,7 +184,6 @@ impl EmitControls {
     /// field or non-generic collection carrier.
     pub(crate) fn emit_field_check(
         &self,
-        no_proptest: bool,
         allow_raw_carrier: bool,
         ty: &proc_macro2::TokenStream,
     ) -> proc_macro2::TokenStream {
@@ -191,7 +208,7 @@ impl EmitControls {
             #check_raw
             #check_owned
         };
-        if !no_proptest {
+        if !self.proptest.skips_emit() {
             return check_both;
         }
         match (&self.schemars, &self.serde) {
@@ -276,6 +293,16 @@ impl EmitControls {
                 self.schemars = EmitControl::Cfg(parse_cfg_predicate(input, "schemars_cfg")?);
                 Ok(true)
             }
+            "no_proptest" => {
+                if !matches!(self.proptest, ProptestControl::Default) {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!("duplicate `no_proptest` clause in `{macro_name}`"),
+                    ));
+                }
+                self.proptest = ProptestControl::Never;
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -283,14 +310,13 @@ impl EmitControls {
     pub(crate) fn parse_attr_options(
         attr: &proc_macro2::TokenStream,
         macro_name: &str,
-    ) -> syn::Result<(bool, Self)> {
+    ) -> syn::Result<Self> {
         if attr.is_empty() {
-            return Ok((false, Self::default()));
+            return Ok(Self::default());
         }
         let cleaned = peel_outer_none_groups(attr.clone());
         syn::parse::Parser::parse2(
             |input: syn::parse::ParseStream<'_>| {
-                let mut no_proptest = false;
                 let mut controls = Self::default();
                 while !input.is_empty() {
                     let ident: syn::Ident = input.parse().map_err(|_| {
@@ -301,15 +327,7 @@ impl EmitControls {
                             ),
                         )
                     })?;
-                    if ident == "no_proptest" {
-                        if no_proptest {
-                            return Err(syn::Error::new(
-                                ident.span(),
-                                format!("duplicate `no_proptest` clause in `{macro_name}`"),
-                            ));
-                        }
-                        no_proptest = true;
-                    } else if !controls.parse_clause(&ident, input, macro_name)? {
+                    if !controls.parse_clause(&ident, input, macro_name)? {
                         return Err(syn::Error::new(
                             ident.span(),
                             format!(
@@ -321,7 +339,7 @@ impl EmitControls {
                         let _: syn::Token![,] = input.parse()?;
                     }
                 }
-                Ok((no_proptest, controls))
+                Ok(controls)
             },
             cleaned,
         )
@@ -490,7 +508,11 @@ mod tests {
             let body = quote!(
                 const X: u8 = 1;
             );
-            let controls = |serde: EmitControl| EmitControls { schemars: serde.clone(), serde };
+            let controls = |serde: EmitControl| EmitControls {
+                schemars: serde.clone(),
+                serde,
+                proptest: crate::ProptestControl::Default,
+            };
             let both = |controls: EmitControls, tokens: &proc_macro2::TokenStream| {
                 let serde = controls.apply_serde(tokens.clone()).to_string();
                 [serde, controls.apply_schemars(tokens.clone()).to_string()]
@@ -537,30 +559,30 @@ mod tests {
 
         #[test]
         fn parses_valid_options_and_rejects_conflicts_or_bad_syntax() {
-            let (np, ec) = EmitControls::parse_attr_options(&quote!(), "#[m]").unwrap();
-            assert!(!np);
+            let ec = EmitControls::parse_attr_options(&quote!(), "#[m]").unwrap();
+            assert!(!ec.proptest.skips_emit());
             assert!(matches!(ec.serde, EmitControl::Default));
             assert!(matches!(ec.schemars, EmitControl::Default));
 
-            let (np, ec) = EmitControls::parse_attr_options(
+            let ec = EmitControls::parse_attr_options(
                 &quote!(no_proptest, no_serde, schemars_cfg(feature = "schema"),),
                 "#[m]",
             )
             .unwrap();
-            assert!(np);
+            assert!(ec.proptest.skips_emit());
             assert!(matches!(ec.serde, EmitControl::Never));
             assert!(matches!(ec.schemars, EmitControl::Cfg(_)));
 
-            let (np, ec) = EmitControls::parse_attr_options(
+            let ec = EmitControls::parse_attr_options(
                 &quote!(serde_cfg(all(feature = "serde", not(test))), no_schemars),
                 "#[m]",
             )
             .unwrap();
-            assert!(!np);
+            assert!(!ec.proptest.skips_emit());
             assert!(matches!(ec.serde, EmitControl::Cfg(_)));
             assert!(matches!(ec.schemars, EmitControl::Never));
 
-            let (_, ec) = EmitControls::parse_attr_options(
+            let ec = EmitControls::parse_attr_options(
                 &quote!(serde_cfg(true), schemars_cfg(false)),
                 "#[m]",
             )
@@ -625,13 +647,15 @@ mod tests {
             assert!(default_ec.apply_wire_injective(empty.clone()).is_empty());
             assert_eq!(default_ec.apply_wire_injective(body.clone()).to_string(), body.to_string());
 
-            let (_, never_ec) =
-                EmitControls::parse_attr_options(&quote!(no_serde), "#[m]").unwrap();
+            let never_ec =
+                EmitControls::parse_attr_options(&quote!(no_proptest, no_serde), "#[m]").unwrap();
             assert!(never_ec.apply_wire_injective(body.clone()).is_empty());
 
-            let (_, cfg_ec) =
-                EmitControls::parse_attr_options(&quote!(serde_cfg(feature = "wire")), "#[m]")
-                    .unwrap();
+            let cfg_ec = EmitControls::parse_attr_options(
+                &quote!(no_proptest, serde_cfg(feature = "wire")),
+                "#[m]",
+            )
+            .unwrap();
             let rendered = cfg_ec.apply_wire_injective(body).to_string();
             assert!(rendered.contains("# [cfg (feature = \"wire\")]"));
             assert!(rendered.contains("const X : u8 = 0 ;"));
@@ -639,39 +663,45 @@ mod tests {
             let ty = quote!(MyField);
             assert!(
                 default_ec
-                    .emit_field_check(false, true, &ty)
+                    .emit_field_check(true, &ty)
                     .to_string()
                     .contains("AssertValue > :: CHECK ;")
             );
-            let both_default = default_ec.emit_field_check(false, false, &ty).to_string();
+            let both_default = default_ec.emit_field_check(false, &ty).to_string();
             assert!(both_default.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_default.contains("OwnedBoundaryCarrier < MyField"));
-            let both_no_prop = default_ec.emit_field_check(true, false, &ty).to_string();
+            let no_prop_ec =
+                EmitControls::parse_attr_options(&quote!(no_proptest), "#[m]").unwrap();
+            let both_no_prop = no_prop_ec.emit_field_check(false, &ty).to_string();
             assert!(both_no_prop.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("OwnedBoundaryCarrier < MyField"));
             assert!(
                 never_ec
-                    .emit_field_check(true, false, &ty)
+                    .emit_field_check(false, &ty)
                     .to_string()
                     .contains("NoRawBoundaryCarrier < MyField")
             );
-            let (_, no_schema_ec) =
-                EmitControls::parse_attr_options(&quote!(no_schemars), "#[m]").unwrap();
+            let no_schema_ec =
+                EmitControls::parse_attr_options(&quote!(no_proptest, no_schemars), "#[m]")
+                    .unwrap();
             assert!(
                 no_schema_ec
-                    .emit_field_check(true, false, &ty)
+                    .emit_field_check(false, &ty)
                     .to_string()
                     .contains("OwnedBoundaryCarrier < MyField")
             );
-            let (_, neither_ec) =
-                EmitControls::parse_attr_options(&quote!(no_serde, no_schemars), "#[m]").unwrap();
+            let neither_ec = EmitControls::parse_attr_options(
+                &quote!(no_proptest, no_serde, no_schemars),
+                "#[m]",
+            )
+            .unwrap();
             assert!(
                 neither_ec
-                    .emit_field_check(true, false, &ty)
+                    .emit_field_check(false, &ty)
                     .to_string()
                     .contains("AssertValue > :: CHECK ;")
             );
-            let cfg_check = cfg_ec.emit_field_check(true, false, &ty).to_string();
+            let cfg_check = cfg_ec.emit_field_check(false, &ty).to_string();
             assert!(cfg_check.contains("NoRawBoundaryCarrier < MyField"));
             assert!(cfg_check.contains("OwnedBoundaryCarrier < MyField"));
             assert!(cfg_check.contains("# [cfg (feature = \"wire\")]"));
@@ -723,9 +753,8 @@ mod proptests {
                 } else {
                     quote!(no_serde, schemars_cfg(feature = #feat))
                 };
-                let (parsed_np, ec) =
-                    EmitControls::parse_attr_options(&attr, "#[m]").unwrap();
-                prop_assert_eq!(parsed_np, no_proptest);
+                let ec = EmitControls::parse_attr_options(&attr, "#[m]").unwrap();
+                prop_assert_eq!(ec.proptest.skips_emit(), no_proptest);
                 let marker = format_ident!("M{suffix}");
                 let body = quote!(const #marker: u8 = 0;);
                 if no_proptest {

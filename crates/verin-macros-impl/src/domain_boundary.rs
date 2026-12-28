@@ -260,15 +260,15 @@ pub fn expand_boundary_domain(
     args: &BoundaryDomainArgs,
     no_proptest: bool,
 ) -> syn::Result<TokenStream> {
-    expand_boundary_domain_with_emit(
-        vis,
-        name,
-        attrs,
-        inner_ty,
-        args,
-        no_proptest,
-        &crate::EmitControls::default(),
-    )
+    let emit = crate::EmitControls {
+        proptest: if no_proptest {
+            crate::ProptestControl::Never
+        } else {
+            crate::ProptestControl::Default
+        },
+        ..crate::EmitControls::default()
+    };
+    expand_boundary_domain_with_emit(vis, name, attrs, inner_ty, args, &emit)
 }
 
 #[derive(Clone, Copy)]
@@ -287,7 +287,6 @@ pub fn expand_boundary_domain_with_emit(
     attrs: &[Attribute],
     inner_ty: &Type,
     args: &BoundaryDomainArgs,
-    no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> syn::Result<TokenStream> {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
@@ -402,7 +401,7 @@ pub fn expand_boundary_domain_with_emit(
 
     let allow_dep = crate::domain_allow(attrs);
     let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
-    if no_proptest {
+    if emit.proptest.skips_emit() {
         Ok(body)
     } else {
         Ok(quote! {
@@ -1032,7 +1031,6 @@ fn expand_decimal(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn expand_int_or_decimal_range_with_emit(
     vis: &Visibility,
     name: &Ident,
@@ -1040,7 +1038,6 @@ pub fn expand_int_or_decimal_range_with_emit(
     inner_ty: &Type,
     min: i128,
     max: i128,
-    no_proptest: bool,
     emit: &crate::EmitControls,
 ) -> TokenStream {
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
@@ -1049,7 +1046,7 @@ pub fn expand_int_or_decimal_range_with_emit(
     let allow_dep = crate::domain_allow(attrs);
     let arb_impl =
         crate::wrap_with_attrs(&allow_dep, emit_int_or_decimal_arbitrary(name, min, max));
-    if no_proptest {
+    if emit.proptest.skips_emit() {
         body
     } else {
         quote! {
