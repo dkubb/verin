@@ -11,6 +11,7 @@ use syn::{
     UnOp, Visibility,
 };
 
+use crate::bounds::OrderedRange;
 use crate::schema_emit::{
     emit_decimal_arbitrary, emit_decimal_json_schema, emit_float_finite_arbitrary,
     emit_float_json_schema, emit_float_or_decimal_arbitrary, emit_float_or_decimal_json_schema,
@@ -31,12 +32,66 @@ pub(crate) type NaiveDateCeDays = verin_core::Refined<
     >,
 >;
 
-pub(crate) fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
+/// Parsed `chrono::NaiveDate` range constraint shared between `#[verin::model]`
+/// and `#[verin::domain]`.
+#[derive(Clone, Copy)]
+pub(crate) enum DateRangeConstraint {
+    InRange(OrderedRange<NaiveDateCeDays>),
+    AtLeast(NaiveDateCeDays),
+    AtMost(NaiveDateCeDays),
+}
+
+impl DateRangeConstraint {
+    /// Return inclusive `(min_ce_days, max_ce_days)` bounds for strategy sampling.
+    pub(crate) const fn bounds_ce_days(self) -> (i32, i32) {
+        match self {
+            Self::InRange(range) => (*range.min().as_inner(), *range.max().as_inner()),
+            Self::AtLeast(min) => (*min.as_inner(), verin_core::NAIVE_DATE_MAX_CE_DAYS),
+            Self::AtMost(max) => (verin_core::NAIVE_DATE_MIN_CE_DAYS, *max.as_inner()),
+        }
+    }
+
+    /// Emit the `schemars` helper expression for this date range constraint.
+    pub(crate) fn schema_expr(self) -> TokenStream {
+        match self {
+            Self::InRange(range) if range.min() == range.max() => {
+                let ce_days = *range.min().as_inner();
+                quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+            }
+            Self::AtLeast(min) if *min.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS => {
+                let ce_days = *min.as_inner();
+                quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+            }
+            Self::AtMost(max) if *max.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS => {
+                let ce_days = *max.as_inner();
+                quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
+            }
+            Self::InRange(range)
+                if *range.min().as_inner() >= -365 && *range.max().as_inner() <= 3_652_059 =>
+            {
+                quote! { ::verin::__private::date_field_schemars() }
+            }
+            _ => quote! { ::verin::__private::extended_date_field_schemars() },
+        }
+    }
+}
+
+fn looks_like_date_literal(input: ParseStream<'_>) -> bool {
     let fork = input.fork();
     let _ = fork.parse::<Token![-]>().is_ok() || fork.parse::<Token![+]>().is_ok();
     fork.parse::<LitInt>().is_ok()
         && fork.parse::<Token![-]>().is_ok()
         && fork.parse::<LitInt>().is_ok()
+}
+
+/// Returns `true` when the next tokens begin a Gregorian date range
+/// (`YYYY-MM-DD..=YYYY-MM-DD`, `YYYY-MM-DD..`, or `..=YYYY-MM-DD`).
+pub(crate) fn looks_like_date_range(input: ParseStream<'_>) -> bool {
+    if looks_like_date_literal(input) {
+        return true;
+    }
+    let fork = input.fork();
+    fork.parse::<Token![..=]>().is_ok() && looks_like_date_literal(&fork)
 }
 
 const fn is_valid_gregorian_ymd(year: i32, month: u32, day: u32) -> bool {
@@ -64,7 +119,7 @@ fn format_iso_ymd(year: i32, month: u32, day: u32) -> String {
     }
 }
 
-pub(crate) fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
+fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
     let negative = input.parse::<Token![-]>().is_ok();
     if !negative {
         drop(input.parse::<Token![+]>());
@@ -103,6 +158,42 @@ pub(crate) fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDa
             syn::Error::new(span, format!("date `{rendered}` is outside chrono::NaiveDate range"))
         })?;
     Ok((refined_days, span))
+}
+
+/// Parse a Gregorian date range (`lo..=hi`, `lo..`, or `..=hi`), auto-canonicalizing
+/// endpoints pinned at `NaiveDate::MIN` or `NaiveDate::MAX` to one-sided bounds.
+pub(crate) fn parse_date_range(input: ParseStream<'_>) -> syn::Result<DateRangeConstraint> {
+    if input.parse::<Token![..=]>().is_ok() {
+        let (max_days, _) = parse_date_literal(input)?;
+        return Ok(DateRangeConstraint::AtMost(max_days));
+    }
+    let (min_days, span) = parse_date_literal(input)?;
+    if input.parse::<Token![..=]>().is_ok() {
+        let (max_days, _) = parse_date_literal(input)?;
+        let ordered = OrderedRange::try_new(min_days, max_days).ok_or_else(|| {
+            syn::Error::new(span, "date range minimum must be less than or equal to maximum")
+        })?;
+        if *min_days.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS
+            && *max_days.as_inner() < verin_core::NAIVE_DATE_MAX_CE_DAYS
+        {
+            Ok(DateRangeConstraint::AtMost(max_days))
+        } else if *max_days.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS
+            && *min_days.as_inner() > verin_core::NAIVE_DATE_MIN_CE_DAYS
+        {
+            Ok(DateRangeConstraint::AtLeast(min_days))
+        } else {
+            Ok(DateRangeConstraint::InRange(ordered))
+        }
+    } else if input.parse::<Token![..]>().is_ok() {
+        if !input.is_empty() && !input.peek(Token![,]) {
+            return Err(
+                input.error("use inclusive `..=` date ranges like `2025-01-01..=2035-12-31`")
+            );
+        }
+        Ok(DateRangeConstraint::AtLeast(min_days))
+    } else {
+        Err(input.error("expected `..=` or `..` after date literal"))
+    }
 }
 
 /// Valid RFC 9562 UUID version numbers supported by `#[verin::domain(uuid_v*)]`.

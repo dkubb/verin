@@ -8,7 +8,9 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Fields, Ident, ItemStruct, LitInt, LitStr, Token, Type, Visibility};
 
 use crate::bounds::OrderedRange;
-use crate::domain_boundary::{NaiveDateCeDays, looks_like_date_literal, parse_date_literal};
+use crate::domain_boundary::{
+    DateRangeConstraint, NaiveDateCeDays, looks_like_date_range, parse_date_range,
+};
 use crate::domain_collection::{extract_map_kv_types_opt, extract_vec_elem_type_opt};
 use crate::domain_str::parse_usize_range;
 use crate::schema_emit::{
@@ -138,44 +140,15 @@ impl Parse for FieldConstraint {
                     ));
                 }
             }
+        } else if looks_like_date_range(input) {
+            match parse_date_range(input)? {
+                DateRangeConstraint::InRange(ordered) => Self::DateRange(ordered),
+                DateRangeConstraint::AtLeast(min_days) => Self::DateAtLeast(min_days),
+                DateRangeConstraint::AtMost(max_days) => Self::DateAtMost(max_days),
+            }
         } else if input.parse::<Token![..=]>().is_ok() {
-            if looks_like_date_literal(input) {
-                let (max_days, _) = parse_date_literal(input)?;
-                Self::DateAtMost(max_days)
-            } else {
-                let max = parse_signed_i128(input)?;
-                Self::NumAtMost(max)
-            }
-        } else if looks_like_date_literal(input) {
-            let (min_days, span) = parse_date_literal(input)?;
-            if input.parse::<Token![..=]>().is_ok() {
-                let (max_days, _) = parse_date_literal(input)?;
-                let ordered = OrderedRange::try_new(min_days, max_days).ok_or_else(|| {
-                    syn::Error::new(
-                        span,
-                        "date range minimum must be less than or equal to maximum",
-                    )
-                })?;
-                if *min_days.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS
-                    && *max_days.as_inner() < verin_core::NAIVE_DATE_MAX_CE_DAYS
-                {
-                    Self::DateAtMost(max_days)
-                } else if *max_days.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS
-                    && *min_days.as_inner() > verin_core::NAIVE_DATE_MIN_CE_DAYS
-                {
-                    Self::DateAtLeast(min_days)
-                } else {
-                    Self::DateRange(ordered)
-                }
-            } else if input.parse::<Token![..]>().is_ok() {
-                if !input.is_empty() && !input.peek(Token![,]) {
-                    return Err(input
-                        .error("use inclusive `..=` date ranges like `2025-01-01..=2035-12-31`"));
-                }
-                Self::DateAtLeast(min_days)
-            } else {
-                return Err(input.error("expected `..=` or `..` after date literal"));
-            }
+            let max = parse_signed_i128(input)?;
+            Self::NumAtMost(max)
         } else {
             let span = input.span();
             let min = parse_signed_i128(input)?;
@@ -500,18 +473,15 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
     };
     let strat_expr = match c {
         FieldConstraint::DateRange(range) => {
-            let min = *range.min().as_inner();
-            let max = *range.max().as_inner();
+            let (min, max) = DateRangeConstraint::InRange(*range).bounds_ce_days();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtLeast(min) => {
-            let min = *min.as_inner();
-            let max = verin_core::NAIVE_DATE_MAX_CE_DAYS;
+            let (min, max) = DateRangeConstraint::AtLeast(*min).bounds_ce_days();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::DateAtMost(max) => {
-            let max = *max.as_inner();
-            let min = verin_core::NAIVE_DATE_MIN_CE_DAYS;
+            let (min, max) = DateRangeConstraint::AtMost(*max).bounds_ce_days();
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::LenItems(range) => {
@@ -597,35 +567,21 @@ fn field_schema_spec(
         };
     };
     match constraint {
-        FieldConstraint::DateRange(..)
-        | FieldConstraint::DateAtLeast(_)
-        | FieldConstraint::DateAtMost(_) => {
-            let schema_expr = match constraint {
-                FieldConstraint::DateRange(range) if range.min() == range.max() => {
-                    let ce_days = *range.min().as_inner();
-                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
-                }
-                FieldConstraint::DateAtLeast(min)
-                    if *min.as_inner() == verin_core::NAIVE_DATE_MAX_CE_DAYS =>
-                {
-                    let ce_days = *min.as_inner();
-                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
-                }
-                FieldConstraint::DateAtMost(max)
-                    if *max.as_inner() == verin_core::NAIVE_DATE_MIN_CE_DAYS =>
-                {
-                    let ce_days = *max.as_inner();
-                    quote! { ::verin::__private::singleton_date_field_schemars(#ce_days) }
-                }
-                FieldConstraint::DateRange(range)
-                    if *range.min().as_inner() >= -365 && *range.max().as_inner() <= 3_652_059 =>
-                {
-                    quote! { ::verin::__private::date_field_schemars() }
-                }
-                _ => quote! { ::verin::__private::extended_date_field_schemars() },
-            };
-            ModelSchemaField { ident, schema_expr, uses_generator: false }
-        }
+        FieldConstraint::DateRange(range) => ModelSchemaField {
+            ident,
+            schema_expr: DateRangeConstraint::InRange(*range).schema_expr(),
+            uses_generator: false,
+        },
+        FieldConstraint::DateAtLeast(min) => ModelSchemaField {
+            ident,
+            schema_expr: DateRangeConstraint::AtLeast(*min).schema_expr(),
+            uses_generator: false,
+        },
+        FieldConstraint::DateAtMost(max) => ModelSchemaField {
+            ident,
+            schema_expr: DateRangeConstraint::AtMost(*max).schema_expr(),
+            uses_generator: false,
+        },
         FieldConstraint::LenItems(range) => {
             let (min, max) = (range.min(), range.max());
             ModelSchemaField {
