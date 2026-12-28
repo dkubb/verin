@@ -2427,26 +2427,15 @@ where
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let max_key_bytes = max_closed_set_key_bytes::<K>();
             let mut slots: Vec<Option<VS::Value>> = (0..K::COUNT).map(|_| None).collect();
-            let mut filled = 0usize;
-            while filled < K::COUNT {
-                match map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))? {
-                    Some(key) => {
-                        let idx = key.index();
-                        if slots[idx].is_some() {
-                            return Err(self.label.duplicate_field(key.as_str()));
-                        }
-                        let value = map.next_value_seed(self.val_seed)?;
-                        slots[idx] = Some(value);
-                        filled += 1;
-                    }
-                    None => break,
+            while let Some(key) =
+                map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))?
+            {
+                let idx = key.index();
+                if slots[idx].is_some() {
+                    return Err(self.label.duplicate_field(key.as_str()));
                 }
-            }
-            if filled == K::COUNT {
-                map.next_key_seed(PastCap {
-                    label: self.label,
-                    error: "map entry count exceeds ingress cap",
-                })?;
+                let value = map.next_value_seed(self.val_seed)?;
+                slots[idx] = Some(value);
             }
             let mut values = Vec::with_capacity(K::COUNT);
             for (&member, slot) in K::members().iter().zip(slots) {
@@ -2528,25 +2517,16 @@ where
             let max_key_bytes = max_closed_set_key_bytes::<K>();
             let mut seen = alloc::vec![false; K::COUNT];
             let mut pairs = Vec::with_capacity(K::COUNT);
-            while pairs.len() < K::COUNT {
-                match map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))? {
-                    Some(key) => {
-                        let idx = key.index();
-                        if seen[idx] {
-                            return Err(self.label.duplicate_field(key.as_str()));
-                        }
-                        let value = map.next_value_seed(self.val_seed)?;
-                        seen[idx] = true;
-                        pairs.push((key, value));
-                    }
-                    None => break,
+            while let Some(key) =
+                map.next_key_seed(ClosedSetKeySeed::<K>::new(max_key_bytes, self.label))?
+            {
+                let idx = key.index();
+                if seen[idx] {
+                    return Err(self.label.duplicate_field(key.as_str()));
                 }
-            }
-            if pairs.len() == K::COUNT {
-                map.next_key_seed(PastCap {
-                    label: self.label,
-                    error: "map entry count exceeds ingress cap",
-                })?;
+                let value = map.next_value_seed(self.val_seed)?;
+                seen[idx] = true;
+                pairs.push((key, value));
             }
             for &member in K::members() {
                 if !seen[member.index()] {
@@ -10824,11 +10804,17 @@ mod proptests {
                 .unwrap_err();
             assert!(dup.to_string().contains("duplicate field `economy`"));
 
-            let excess = serde_json::from_str::<TotalMap<Tier, u32>>(
+            let late_unknown = serde_json::from_str::<TotalMap<Tier, u32>>(
                 r#"{"economy":1,"business":2,"extra":3}"#,
             )
             .unwrap_err();
-            assert!(excess.to_string().contains("map entry count exceeds ingress cap"));
+            assert!(late_unknown.to_string().contains("unrecognized closed-set wire value"));
+
+            let late_dup = serde_json::from_str::<TotalMap<Tier, u32>>(
+                r#"{"economy":1,"business":2,"economy":"bad"}"#,
+            )
+            .unwrap_err();
+            assert!(late_dup.to_string().contains("duplicate field `economy`"));
 
             let unknown =
                 serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"first":1,"business":2}"#)

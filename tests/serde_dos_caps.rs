@@ -1071,9 +1071,14 @@ mod text_as_bytes {
         let long_err = read_row::<verin::TotalMap<Mode, u8>>(&[(&long_key, 1)]).unwrap_err();
         assert_eq!(long_err, "string byte length exceeds ingress cap");
 
-        let excess_err =
+        let late_dup_err =
             read_row::<verin::TotalMap<Mode, u8>>(&[("fast", 1), ("safe", 2), ("fast", 3)])
                 .unwrap_err();
-        assert_eq!(excess_err, "map entry count exceeds ingress cap");
+        assert_eq!(late_dup_err, "duplicate field `fast`");
+
+        let late_unknown_err =
+            read_row::<verin::TotalMap<Mode, u8>>(&[("fast", 1), ("safe", 2), ("extra", 3)])
+                .unwrap_err();
+        assert_eq!(late_unknown_err, "unrecognized closed-set wire value \"extra\"");
     }
 }

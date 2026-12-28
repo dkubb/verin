@@ -5889,12 +5889,22 @@ fn model_with_total_map_serde_round_trips_and_enforces_strict_keys() {
     .to_string();
     assert!(unknown.contains("field `raw`: unrecognized closed-set wire value"), "{unknown}");
 
-    let excess = serde_json::from_str::<Fares>(
+    let late_unknown = serde_json::from_str::<Fares>(
         r#"{"raw":{"economy":100,"business":400,"extra":1},"prices":{"economy":100,"business":400},"optional":null}"#,
     )
     .unwrap_err()
     .to_string();
-    assert!(excess.contains("field `raw`: map entry count exceeds ingress cap"), "{excess}");
+    assert!(
+        late_unknown.contains("field `raw`: unrecognized closed-set wire value"),
+        "{late_unknown}"
+    );
+
+    let late_dup = serde_json::from_str::<Fares>(
+        r#"{"raw":{"economy":100,"business":400,"economy":"bad"},"prices":{"economy":100,"business":400},"optional":null}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(late_dup.contains("field `raw`: duplicate field `economy`"), "{late_dup}");
 
     let invalid_val = serde_json::from_str::<Fares>(
         r#"{"raw":{"economy":100,"business":400},"prices":{"economy":0,"business":400},"optional":null}"#,
