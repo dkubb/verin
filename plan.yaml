@@ -3649,3 +3649,10 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-428
+- id: NH-435
+  title: Enforce WireInjective on generic distinct model fields without serde
+  description: 'Ensure generic distinct Vec domains used in #[verin::model] fields enforce the same WireInjective requirement across base and serde feature sets so Option<Option<T>> cannot compile under default features and fail under verin/serde.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-431
