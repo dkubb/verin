@@ -6079,6 +6079,85 @@ fn borrowed_string_views_and_generic_collections_propagate_boundary_flags() {
     assert_eq!(*BorrowedOptOut::new("ok").label(), "ok");
     assert_eq!(
         <BorrowedOptOut as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_PROPTEST | verin::__private::VALUE_FLAG_NO_SERDE
+    );
+}
+
+#[test]
+fn serde_opt_out_and_manual_generic_collections_propagate_boundary_flags() {
+    #[verin::domain(1..=9, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NoPropDigit(u8);
+
+    #[verin::domain(1..=9, no_serde)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct NoSerdeDom(u8);
+
+    #[verin::domain(1..=9, no_proptest, no_serde)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NoPropOrSerdeDom(u8);
+
+    #[verin::domain(1..=9, serde_cfg(false))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DisabledSerdeDom(u8);
+
+    #[verin::domain(1..=9, serde_cfg(true))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct EnabledSerdeDom(u8);
+
+    fn key_byte(v: &u8) -> &u8 {
+        v
+    }
+
+    #[verin::domain(len(0..=2), distinct_by(key_byte))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InMemoryDistinct(Vec<u8>);
+
+    #[verin::domain(len(0..=2), manual_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualProptestList<T>(Vec<T>);
+
+    #[verin::domain(len_entries(0..=2), manual_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualProptestMap<K, V>(std::collections::BTreeMap<K, V>);
+
+    #[verin::domain(len(0..=2), manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualSerdeList<T>(Vec<T>);
+
+    #[verin::domain(len_entries(0..=2), manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualSerdeMap<K, V>(std::collections::BTreeMap<K, V>);
+
+    assert_eq!(
+        <NoSerdeDom as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SERDE
+    );
+    assert_eq!(
+        <DisabledSerdeDom as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SERDE
+    );
+    assert_eq!(<EnabledSerdeDom as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <InMemoryDistinct as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SERDE
+    );
+    assert_eq!(<GenericManualSerdeList<NoSerdeDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(<GenericManualSerdeMap<u8, NoSerdeDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <GenericManualSerdeList<NoPropDigit> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_PROPTEST
+    );
+    assert_eq!(
+        <GenericManualProptestMap<NoSerdeDom, NoPropDigit> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SERDE
+    );
+    assert_eq!(
+        <GenericManualProptestList<NoPropOrSerdeDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SERDE
+    );
+    assert_eq!(
+        <GenericManualSerdeList<NoPropOrSerdeDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
         verin::__private::VALUE_FLAG_NO_PROPTEST
     );
 }

@@ -1052,14 +1052,21 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
+    let effective_emit = if emit_serde || matches!(emit.serde, crate::EmitControl::Manual) {
+        emit.clone()
+    } else {
+        let mut adjusted = emit.clone();
+        adjusted.serde = crate::EmitControl::Never;
+        adjusted
+    };
     let vec_field_check = if is_generic {
         TokenStream::new()
     } else {
         let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
-        let check = emit.emit_field_check(false, &raw_ty);
+        let check = effective_emit.emit_field_check(false, &raw_ty);
         crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
     };
-    let vec_value_impl_body = emit.value_flags_body(
+    let vec_value_impl_body = effective_emit.value_flags_body(
         false,
         is_generic.then(|| {
             quote! { <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
@@ -1530,6 +1537,7 @@ mod tests {
             .to_string();
             assert!(len_distinct_by.contains("DistinctBy"));
             assert!(len_distinct_by.contains("check_distinct_by"));
+            assert!(len_distinct_by.contains("VALUE_FLAG_NO_SERDE"));
             assert!(!len_distinct_by.contains("WireKeyPreserving"));
             assert!(!len_distinct_by.contains("Serialize for"));
 
@@ -1828,6 +1836,7 @@ mod tests {
             .to_string();
             assert!(concrete_manual_serde_vec.contains("__verin_if_serde"));
             assert!(concrete_manual_serde_vec.contains("Serialize"));
+            assert!(!concrete_manual_serde_vec.contains("VALUE_FLAG_NO_SERDE"));
             let generic_manual_serde_vec = super::super::expand_collection_domain_with_emit(
                 &vis,
                 &name,

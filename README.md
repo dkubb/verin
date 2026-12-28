@@ -148,7 +148,16 @@ Reach for the smallest tool that expresses your invariant:
     `VALUE_FLAG_NO_PROPTEST` on behalf of their elements and own any element
     bounds their handwritten impl needs, while raw foreign carriers and
     borrowed elements still require a concrete collection or enclosing
-    opt-out).
+    opt-out),
+    and fields or elements omitting generated `serde` impls (via `no_serde`, an
+    inactive `serde_cfg(...)`, or in-memory `distinct_by` without
+    `wire_key_preserving`) require `no_serde`, `manual_serde`, or matching
+    `serde_cfg(...)` on the enclosing model or collection (use `manual_serde`
+    on a type with handwritten `Serialize`/`Deserialize` impls; generic
+    `manual_serde` collections clear only `VALUE_FLAG_NO_SERDE` on behalf of
+    their elements and own any element bounds their handwritten impls need,
+    while raw foreign carriers and borrowed elements still require a concrete
+    collection or enclosing opt-out).
     Per-type `no_serde`, `manual_serde`, `no_schemars`, `serde_cfg(...)`, and
     `schemars_cfg(...)` controls isolate workspace feature unification across
     `domain`, `closed_set`, and `model`.

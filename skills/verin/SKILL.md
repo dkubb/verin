@@ -247,7 +247,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `#[verin::closed_set(...)]`, or `#[verin::model(...)]` with `no_serde`,
     `manual_serde`, `no_schemars`, `serde_cfg(feature = "...")`, or
     `schemars_cfg(feature = "...")` to opt out, supply handwritten `serde`
-    impls, or gate generated impls on a crate-local feature.
+    impls, or gate generated impls on a crate-local feature. Types omitting
+    generated `serde` (`no_serde`, inactive `serde_cfg(...)`, or `distinct_by`
+    without `wire_key_preserving`) require `no_serde`, `manual_serde`, or
+    matching `serde_cfg(...)` on any enclosing model or collection; use
+    `manual_serde` on a type with handwritten impls to keep it usable in
+    default models and collections (generic `manual_serde` collections clear
+    only `VALUE_FLAG_NO_SERDE` on behalf of their elements and own any element
+    bounds their handwritten impls need, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out).
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`

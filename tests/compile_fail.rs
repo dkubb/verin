@@ -68,6 +68,16 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             {
                 return None;
             }
+            if name == "reject_emit_opt_out_serde_no_features.rs"
+                && (cfg!(feature = "serde")
+                    || cfg!(feature = "schemars")
+                    || cfg!(feature = "proptest"))
+            {
+                return None;
+            }
+            if name == "reject_emit_opt_out_serde_all_features.rs" && !cfg!(feature = "serde") {
+                return None;
+            }
             if name == "reject_model_raw_carriers.rs"
                 && !(cfg!(feature = "chrono")
                     && cfg!(feature = "decimal")

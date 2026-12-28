@@ -1,0 +1,498 @@
+error[E0277]: `NoSerdeDom` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:11:1
+   |
+11 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `NoSerdeDom` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<NoSerdeDom, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<NoSerdeDom, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Serialize` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:11:1
+   |
+11 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:11:1
+   |
+11 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, NoSerdeDom, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:11:1
+   |
+11 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, NoSerdeDom, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `DisabledSerdeDom` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `DisabledSerdeDom` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<DisabledSerdeDom, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<DisabledSerdeDom, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Option<NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Option<NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Option<NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<u8, NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<BTreeMap<u8, NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<BTreeMap<u8, NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `DisabledSerdeDom: serde::Serialize` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `DisabledSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:7:1
+   |
+ 7 | #[verin::domain(1..=9, serde_cfg(false))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `DisabledSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Serialize` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+   = note: required for `Option<NoSerdeDom>` to implement `verin::__private::serde::Serialize`
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `DisabledSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `DisabledSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:7:1
+   |
+ 7 | #[verin::domain(1..=9, serde_cfg(false))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `DisabledSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, DisabledSerdeDom, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `Option<NoSerdeDom>` to implement `verin::__private::serde::Deserialize<'_>`
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, Option<NoSerdeDom>, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `DisabledSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `DisabledSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:7:1
+   |
+ 7 | #[verin::domain(1..=9, serde_cfg(false))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `DisabledSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, DisabledSerdeDom, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `Option<NoSerdeDom>` to implement `verin::__private::serde::Deserialize<'_>`
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, Option<NoSerdeDom>, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<NoSerdeDom>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:26:1
+   |
+26 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<NoSerdeDom>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Vec<NoSerdeDom>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Vec<NoSerdeDom>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Serialize` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:26:1
+   |
+26 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+   = note: required for `Vec<NoSerdeDom>` to implement `verin::__private::serde::Serialize`
+   = note: 1 redundant requirement hidden
+   = note: required for `Refined<Vec<NoSerdeDom>, LenItems<0, 2>>` to implement `verin::__private::serde::Serialize`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:26:1
+   |
+26 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `LenItems<0, 2>` to implement `DeserializeRule<'de, Vec<NoSerdeDom>>`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:26:1
+   |
+26 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | |
+   | unsatisfied trait bound
+   | required by a bound introduced by this call
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, NoSerdeDom, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:26:1
+   |
+26 | #[verin::domain(len(0..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_emit_opt_out_serde_all_features.rs:3:1
+   |
+ 3 | #[verin::domain(1..=9, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `NoSerdeDom` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, NoSerdeDom, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

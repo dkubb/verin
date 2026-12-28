@@ -87,6 +87,26 @@ pub(crate) enum EmitControl {
 }
 
 impl EmitControl {
+    pub(crate) fn flag_expr(
+        &self,
+        flag: proc_macro2::TokenStream,
+    ) -> Option<proc_macro2::TokenStream> {
+        match self {
+            Self::Default | Self::Manual => None,
+            Self::Never => Some(flag),
+            Self::Cfg(meta) => {
+                let flag_const = crate::hygienic_ident("__verin_emit_flag");
+                Some(quote::quote! {{
+                    #[cfg(#meta)]
+                    const #flag_const: ::core::primitive::u8 = 0;
+                    #[cfg(not(#meta))]
+                    const #flag_const: ::core::primitive::u8 = #flag;
+                    #flag_const
+                }})
+            }
+        }
+    }
+
     pub(crate) fn apply_cfg(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         if tokens.is_empty() {
             return tokens;
@@ -254,16 +274,26 @@ impl EmitControls {
     ) -> proc_macro2::TokenStream {
         let mut parts: Vec<proc_macro2::TokenStream> = Vec::new();
         if let Some(base) = base_flags {
+            let mut clear_bits: Vec<proc_macro2::TokenStream> = Vec::new();
             if matches!(self.proptest, ProptestControl::Manual) {
-                parts.push(quote::quote! {
-                    ((#base) & !::verin::__private::VALUE_FLAG_NO_PROPTEST)
-                });
-            } else {
+                clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_PROPTEST));
+            }
+            if matches!(self.serde, EmitControl::Manual) {
+                clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_SERDE));
+            }
+            if clear_bits.is_empty() {
                 parts.push(base);
+            } else {
+                parts.push(quote::quote! { ((#base) & !(#(#clear_bits)|*)) });
             }
         }
         if extra_omit_proptest || matches!(self.proptest, ProptestControl::Never) {
             parts.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_PROPTEST));
+        }
+        if let Some(serde_flag) =
+            self.serde.flag_expr(quote::quote!(::verin::__private::VALUE_FLAG_NO_SERDE))
+        {
+            parts.push(serde_flag);
         }
         if parts.is_empty() {
             proc_macro2::TokenStream::new()
@@ -298,23 +328,35 @@ impl EmitControls {
                 { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }
             >>::CHECK;
         };
-        let check_both = quote::quote! {
-            #check_raw
-            #check_owned
+        let check_serde = quote::quote! {
+            let () = <() as ::verin::__private::FieldSupportsSerde<
+                #ty,
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }
+            >>::CHECK;
         };
         if !self.proptest.skips_emit() {
+            let serde_check = self.serde.apply_cfg(check_serde);
             return quote::quote! {
-                #check_both
+                #check_raw
+                #check_owned
                 let () = <() as ::verin::__private::FieldSupportsProptest<
                     #ty,
                     { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }
                 >>::CHECK;
+                #serde_check
             };
         }
+        let owned_and_serde = quote::quote! {
+            #check_owned
+            #check_serde
+        };
         match (&self.schemars, &self.serde) {
-            (EmitControl::Default, EmitControl::Default) => check_both,
+            (EmitControl::Default, EmitControl::Default) => quote::quote! {
+                #check_raw
+                #owned_and_serde
+            },
             (EmitControl::Default, EmitControl::Never | EmitControl::Manual) => check_raw,
-            (EmitControl::Never | EmitControl::Manual, EmitControl::Default) => check_owned,
+            (EmitControl::Never | EmitControl::Manual, EmitControl::Default) => owned_and_serde,
             (
                 EmitControl::Never | EmitControl::Manual,
                 EmitControl::Never | EmitControl::Manual,
@@ -323,11 +365,11 @@ impl EmitControls {
             },
             _ => {
                 let raw_check = self.schemars.apply_cfg(check_raw);
-                let owned_check = self.serde.apply_cfg(check_owned);
+                let serde_check = self.serde.apply_cfg(owned_and_serde);
                 quote::quote! {
                     let () = <#ty as ::verin::__private::AssertValue>::CHECK;
                     #raw_check
-                    #owned_check
+                    #serde_check
                 }
             }
         }
@@ -816,11 +858,13 @@ mod tests {
             assert!(both_default.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_default.contains("OwnedBoundaryCarrier < MyField"));
             assert!(both_default.contains("FieldSupportsProptest < MyField"));
+            assert!(both_default.contains("FieldSupportsSerde < MyField"));
             let no_prop_ec =
                 EmitControls::parse_attr_options(&quote!(no_proptest), "#[m]").unwrap();
             let both_no_prop = no_prop_ec.emit_field_check(false, &ty).to_string();
             assert!(both_no_prop.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("OwnedBoundaryCarrier < MyField"));
+            assert!(both_no_prop.contains("FieldSupportsSerde < MyField"));
             assert!(!both_no_prop.contains("FieldSupportsProptest"));
             assert!(
                 never_ec
@@ -902,11 +946,34 @@ mod tests {
                 EmitControls::parse_attr_options(&quote!(manual_proptest), "#[m]").unwrap();
             assert!(manual_prop_ec.value_flags_body(false, None).is_empty());
             let masked = manual_prop_ec.value_flags_body(false, Some(quote!(BASE))).to_string();
-            assert!(masked.contains("(BASE) & ! :: verin :: __private :: VALUE_FLAG_NO_PROPTEST"));
+            assert!(
+                masked.contains("(BASE) & ! (:: verin :: __private :: VALUE_FLAG_NO_PROPTEST)")
+            );
+
+            let no_serde_ec = EmitControls::parse_attr_options(&quote!(no_serde), "#[m]").unwrap();
+            assert!(
+                no_serde_ec
+                    .value_flags_body(false, None)
+                    .to_string()
+                    .contains("VALUE_FLAG_NO_SERDE")
+            );
+            let cfg_serde_ec =
+                EmitControls::parse_attr_options(&quote!(serde_cfg(feature = "w")), "#[m]")
+                    .unwrap();
+            let cfg_serde_flags = cfg_serde_ec.value_flags_body(false, None).to_string();
+            assert!(cfg_serde_flags.contains("# [cfg (feature = \"w\")]"));
+            assert!(cfg_serde_flags.contains("# [cfg (not (feature = \"w\"))]"));
+            assert!(cfg_serde_flags.contains("VALUE_FLAG_NO_SERDE"));
 
             let manual_serde_ec =
                 EmitControls::parse_attr_options(&quote!(no_proptest, manual_serde), "#[m]")
                     .unwrap();
+            assert!(
+                manual_serde_ec
+                    .value_flags_body(false, Some(quote!(BASE)))
+                    .to_string()
+                    .contains("(BASE) & ! (:: verin :: __private :: VALUE_FLAG_NO_SERDE)")
+            );
             assert!(
                 manual_serde_ec
                     .apply_wire_injective(quote!(
@@ -932,6 +999,7 @@ mod tests {
                 manual_serde_ec.emit_field_check(false, &quote!(MyField)).to_string();
             assert!(manual_serde_field.contains("NoRawBoundaryCarrier < MyField"));
             assert!(!manual_serde_field.contains("OwnedBoundaryCarrier"));
+            assert!(!manual_serde_field.contains("FieldSupportsSerde"));
         }
     }
 }
