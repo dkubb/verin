@@ -1645,6 +1645,16 @@ fn classify_domain_serde_data(core: &str) -> Option<SerdeErrorCause> {
     None
 }
 
+fn strip_error_path_prefix(mut core: &str) -> &str {
+    while let Some(rest) = core.strip_prefix("field `")
+        && let Some((name, tail)) = rest.split_once("`: ")
+        && !name.is_empty()
+    {
+        core = tail;
+    }
+    core
+}
+
 /// Classify a `serde_json::Error` using anchored prefixes and structured payloads
 /// so arbitrary string payloads cannot spoof error categories.
 #[must_use]
@@ -1656,7 +1666,7 @@ pub fn classify_serde_error(err: &serde_json::Error) -> SerdeErrorCause {
         serde_json::error::Category::Data => {}
     }
     let msg = err.to_string();
-    let core = strip_serde_json_location(&msg);
+    let core = strip_error_path_prefix(strip_serde_json_location(&msg));
     classify_standard_serde_data(core)
         .or_else(|| classify_domain_serde_data(core))
         .unwrap_or_else(|| SerdeErrorCause::OtherData(core.to_owned()))

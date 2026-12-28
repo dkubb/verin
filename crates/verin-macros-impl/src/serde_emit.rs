@@ -887,7 +887,13 @@ pub fn emit_model_serde(
                         );
                     }
                     #local = ::core::option::Option::Some(
-                        ::verin::__private::serde::de::MapAccess::next_value_seed(&mut #map, #seed)?,
+                        ::verin::__private::prefix_structural_err(
+                            ::verin::__private::serde::de::MapAccess::next_value_seed(
+                                &mut #map,
+                                #seed,
+                            ),
+                            ::verin::__private::FieldLabel::child(&self.label, #key),
+                        )?,
                     );
                 }
             }
@@ -910,11 +916,15 @@ pub fn emit_model_serde(
     let seq_reads: Vec<TokenStream> = fields
         .iter()
         .enumerate()
-        .map(|(idx, _)| {
+        .map(|(idx, f)| {
             let local = &local_idents[idx];
+            let key = crate::unraw_ident(f.ident);
             let seed = &seeds[idx];
             quote! {
-                let #local = match ::verin::__private::serde::de::SeqAccess::next_element_seed(&mut #seq, #seed)? {
+                let #local = match ::verin::__private::prefix_structural_err(
+                    ::verin::__private::serde::de::SeqAccess::next_element_seed(&mut #seq, #seed),
+                    ::verin::__private::FieldLabel::child(&self.label, #key),
+                )? {
                     ::core::option::Option::Some(#val_var) => #val_var,
                     ::core::option::Option::None => {
                         return ::core::result::Result::Err(
@@ -1088,11 +1098,14 @@ pub fn emit_model_serde(
 
                         let #hr_var =
                             ::verin::__private::serde::Deserializer::is_human_readable(&#deserializer);
-                        ::verin::__private::serde::Deserializer::deserialize_struct(
-                            #deserializer,
-                            #struct_name_str,
-                            #fields_const,
-                            #visitor { human_readable: #hr_var, label: #label_var },
+                        ::verin::__private::prefix_structural_err(
+                            ::verin::__private::serde::Deserializer::deserialize_struct(
+                                #deserializer,
+                                #struct_name_str,
+                                #fields_const,
+                                #visitor { human_readable: #hr_var, label: #label_var },
+                            ),
+                            #label_var,
                         )
                     }
                 }

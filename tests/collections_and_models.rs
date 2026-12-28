@@ -5273,7 +5273,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
         "field `by_plain`: missing field `port` at line 1 column 41"
     );
 
-    // 4. Native Serde syntax, EOF, and structural type errors stay unprefixed with exact category.
+    // 4. Native Serde syntax and EOF errors stay unprefixed; carrier type errors keep labels.
     let syntax_err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{"a":{"1":!}},"deep":{},"by_plain":{}}"#,
     )
@@ -5290,7 +5290,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     )
     .unwrap_err();
     assert_eq!(type_err.classify(), Category::Data);
-    assert!(!type_err.to_string().contains("field `simple`"));
+    assert!(type_err.to_string().starts_with("field `simple`: invalid type:"), "{type_err}");
 
     // 5. Valid deeply nested payload succeeds.
     let ok = serde_json::from_str::<NestedMapsModel>(
@@ -5420,7 +5420,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     .unwrap_err();
     assert_eq!(
         nested_structural_err.to_string(),
-        "invalid value: integer `256`, expected u8 at line 1 column 36"
+        "field `wrapper`: field `leaf`: invalid value: integer `256`, expected u8 at line 1 column 37"
     );
 
     let nested_type_err = serde_json::from_str::<Outer>(
@@ -5429,7 +5429,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     .unwrap_err();
     assert_eq!(
         nested_type_err.to_string(),
-        "invalid type: string \"bad\", expected u8 at line 1 column 38"
+        "field `wrapper`: field `leaf`: invalid type: string \"bad\", expected u8 at line 1 column 38"
     );
 
     // Domain error below two nested models still composes both field labels.
@@ -5507,7 +5507,7 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
     .unwrap_err();
     assert_eq!(
         nested_len_err.to_string(),
-        "invalid length 1, expected a tuple of size 2 at line 1 column 39"
+        "field `wrapper`: field `leaf`: invalid length 1, expected a tuple of size 2 at line 1 column 39"
     );
 
     let nested_variant_err = serde_json::from_str::<OuterDetail>(
@@ -5516,7 +5516,7 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
     .unwrap_err();
     assert_eq!(
         nested_variant_err.to_string(),
-        "unknown variant `Z`, expected `A` at line 1 column 52"
+        "field `wrapper`: field `leaf`: unknown variant `Z`, expected `A` at line 1 column 53"
     );
 }
 
@@ -5617,18 +5617,13 @@ fn labeled_adapter_keeps_first_native_error() {
 
     let seq_err =
         serde_json::from_str::<KeepFirstSeqModel>(r#"{"payload":[256,257],"port":1}"#).unwrap_err();
-    assert_eq!(
-        seq_err.to_string(),
-        "invalid value: integer `256`, expected u8 at line 1 column 15"
-    );
+    let expected = "field `payload`: invalid value: integer `256`, expected u8";
+    assert!(seq_err.to_string().starts_with(expected), "{seq_err}");
 
     let map_err =
         serde_json::from_str::<KeepFirstMapModel>(r#"{"payload":{"a":256,"b":257},"port":1}"#)
             .unwrap_err();
-    assert_eq!(
-        map_err.to_string(),
-        "invalid value: integer `256`, expected u8 at line 1 column 19"
-    );
+    assert!(map_err.to_string().starts_with(expected), "{map_err}");
 }
 
 #[cfg(feature = "serde")]
@@ -5736,7 +5731,7 @@ fn recursive_model_deserialization_handles_deep_nesting() {
         )
     );
 
-    // Leaf structural error across 55 nested labeled boundaries stays unprefixed.
+    // Leaf structural error across 55 nested labeled boundaries preserves the full field path.
     let leaf_structural_json = build_json("70000");
     let leaf_structural_err = serde_json::from_str::<RecPlain>(&leaf_structural_json).unwrap_err();
     let expected_struct_col =
@@ -5744,7 +5739,7 @@ fn recursive_model_deserialization_handles_deep_nesting() {
     assert_eq!(
         leaf_structural_err.to_string(),
         format!(
-            "invalid value: integer `70000`, expected u16 at line 1 column {expected_struct_col}"
+            "{expected_prefix}field `port`: invalid value: integer `70000`, expected u16 at line 1 column {expected_struct_col}"
         )
     );
 }
@@ -5832,8 +5827,8 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         let err =
             serde_json::from_str::<DirectDecimal>(r#"{"item":"bad"}"#).unwrap_err().to_string();
         assert!(
-            !err.starts_with("field `item`: "),
-            "structural decimal error must stay unprefixed: {err}"
+            err.starts_with("field `item`: "),
+            "decimal decode error must carry field label: {err}"
         );
     }
 }
@@ -6167,4 +6162,101 @@ fn serde_rule_errors_format_with_display_across_domains() {
         serde_json::from_str::<GenericMap<String, u8>>("{}").unwrap_err().to_string(),
         "collection length 0 is out of allowed range"
     );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn carrier_type_errors_preserve_nested_model_and_container_field_labels() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(3..=200, no_proptest, no_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Num(u8);
+
+    #[verin::closed_set(no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Tier {
+        #[verin(wire = "economy")]
+        Economy,
+        #[verin(wire = "business")]
+        Business,
+        #[verin(wire = "first-class")]
+        First,
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Inner {
+        #[verin(0..=3)]
+        q: u8,
+        k: Num,
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Outer {
+        i: Inner,
+        t: verin::TotalMap<Tier, Num>,
+        v: Vec<Num>,
+        m: BTreeMap<String, Num>,
+        plain: u8,
+        pair: (u8, Num),
+    }
+
+    let valid = r#"{"i":{"q":0,"k":3},"t":{"economy":3,"business":3,"first-class":3},"v":[3],"m":{"a":3},"plain":1,"pair":[1,3]}"#;
+    assert!(serde_json::from_str::<Outer>(valid).is_ok());
+
+    for (expected, json) in [
+        (
+            "field `i`: field `k`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""k":3"#, r#""k":300"#),
+        ),
+        (
+            "field `i`: field `q`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""q":0"#, r#""q":300"#),
+        ),
+        (
+            "field `t`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""first-class":3"#, r#""first-class":300"#),
+        ),
+        (
+            "field `v`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""v":[3]"#, r#""v":[300]"#),
+        ),
+        (
+            "field `m`: invalid value: integer `300`, expected u8",
+            valid.replace(r#""m":{"a":3}"#, r#""m":{"a":300}"#),
+        ),
+        (
+            "field `plain`: invalid type: string \"bad\", expected u8",
+            valid.replace(r#""plain":1"#, r#""plain":"bad""#),
+        ),
+        (
+            "field `pair`: invalid length 1, expected a tuple of size 2",
+            valid.replace(r#""pair":[1,3]"#, r#""pair":[1]"#),
+        ),
+        (
+            "field `i`: invalid type: integer `42`, expected struct `Inner`",
+            valid.replace(r#""i":{"q":0,"k":3}"#, r#""i":42"#),
+        ),
+    ] {
+        let err = serde_json::from_str::<Outer>(&json).unwrap_err();
+        assert_eq!(err.classify(), serde_json::error::Category::Data);
+        assert!(err.to_string().starts_with(expected), "expected `{expected}`, got `{err}`");
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn expected_numeric_key_preserves_syntax_category() {
+    use std::collections::BTreeMap;
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct NumericKeys {
+        m: BTreeMap<u8, u8>,
+    }
+
+    let err = serde_json::from_str::<NumericKeys>(r#"{"m":{"abc":1}}"#).unwrap_err();
+    assert!(err.is_syntax(), "expected Category::Syntax, got {:?}: {err}", err.classify());
 }

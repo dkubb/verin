@@ -343,7 +343,7 @@ pub mod __private {
         deserialize_capped_string_with_label, deserialize_capped_vec,
         deserialize_capped_vec_with_seed, deserialize_map_with_policy_and_seeds,
         deserialize_normalized_str, deserialize_vec_with_policy_and_seed,
-        deserialize_vec_with_seed,
+        deserialize_vec_with_seed, prefix_structural_err,
     };
     #[cfg(feature = "chrono")]
     pub use verin_core::{DateBoundGate, DateRangeGate};
