@@ -310,11 +310,12 @@ pub(crate) fn emit_refined_serde_with_generics(
                     &deserializer,
                     &dispatch_var,
                 );
-                let v_seed_def = emit_copy_dispatch_seed(
+                let v_seed_def = emit_copy_labeled_seed(
                     &v_seed,
                     &v_alias,
                     &item_de_ty,
                     &deserializer,
+                    &label_var,
                     &dispatch_var,
                 );
                 quote! {
@@ -330,7 +331,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                         >>::CAP_POLICY,
                         #label_var,
                         #k_seed(#label_var),
-                        #v_seed(#label_var),
+                        #v_seed,
                     )?;
                     ::core::result::Result::map_err(
                         ::core::result::Result::map(

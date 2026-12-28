@@ -2535,7 +2535,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             valid_outer.replace(r#""list":[1,2]"#, r#""list":[1,0]"#),
         ),
         (
-            "field `by_key`: field `from`: ",
+            "field `by_key`: key `k`: field `from`: ",
             "value 0 is below the allowed minimum",
             valid_outer.replace(
                 r#""by_key":{"k":{"from":1,"to":2}}"#,
@@ -2767,7 +2767,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
             let err = serde_json::from_value::<ContainerHost>(bad_val).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                format!("field `{field}`: value 0 is below the allowed minimum")
+                format!("field `{field}`: key `aa`: value 0 is below the allowed minimum")
             );
         }
         check_labeled_err(
@@ -3544,27 +3544,32 @@ mod deserialize {
 
         fn items(good: u8, bad: u8, key: &str) {
             let reason = format!("field `socket`: {}", cause(bad));
+            let keyed = format!("key `{key}`: {reason}");
+            let ok_only = format!("key `ok`: {reason}");
+            let ok_keyed = format!("key `ok`: {keyed}");
             let indexed = format!("index 0: {reason}");
+            let indexed_keyed = format!("index 0: {keyed}");
             let double_indexed = format!("index 0: {indexed}");
+            let ok_indexed = format!("key `ok`: {indexed}");
             let row = json!({"socket": good});
             let invalid = json!({"socket": bad});
             let map = json!({key: row});
             let wrong = json!({key: invalid});
-            check::<Direct>(&map, &wrong, &reason);
-            check::<Inline>(&map, &wrong, &reason);
-            check::<Nominal>(&map, &wrong, &reason);
-            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<DefaultMap>(&map, &wrong, &reason);
-            check::<ExplicitMap>(&map, &wrong, &reason);
-            check::<CheckedMap>(&map, &wrong, &reason);
-            check::<OptionalMap>(&map, &wrong, &reason);
-            check::<TextKeys>(&map, &wrong, &reason);
-            check::<Tables>(&json!([map]), &json!([wrong]), &indexed);
-            check::<PlainInner>(&json!([map]), &json!([wrong]), &indexed);
-            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<CodeToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<TextToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<Direct>(&map, &wrong, &keyed);
+            check::<Inline>(&map, &wrong, &keyed);
+            check::<Nominal>(&map, &wrong, &keyed);
+            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_only);
+            check::<DefaultMap>(&map, &wrong, &keyed);
+            check::<ExplicitMap>(&map, &wrong, &keyed);
+            check::<CheckedMap>(&map, &wrong, &keyed);
+            check::<OptionalMap>(&map, &wrong, &keyed);
+            check::<TextKeys>(&map, &wrong, &keyed);
+            check::<Tables>(&json!([map]), &json!([wrong]), &indexed_keyed);
+            check::<PlainInner>(&json!([map]), &json!([wrong]), &indexed_keyed);
+            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_keyed);
+            check::<CodeToText>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_only);
+            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_keyed);
+            check::<TextToText>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_only);
             check::<ListOfText>(&json!([map]), &json!([wrong]), &indexed);
             let seq = json!([row]);
             let wrong = json!([invalid]);
@@ -3574,9 +3579,9 @@ mod deserialize {
             check::<OptionalVec>(&seq, &wrong, &indexed);
             check::<Batches>(&json!([seq]), &json!([wrong]), &double_indexed);
             check::<Lists>(&json!([seq]), &json!([wrong]), &double_indexed);
-            check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
-            check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
-            check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
+            check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
+            check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
+            check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
             check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
         }
 
@@ -3588,29 +3593,30 @@ mod deserialize {
             } else {
                 format!("unrecognized closed-set wire value {key:?}")
             };
+            let ok_reason = format!("key `ok`: {reason}");
             let indexed = format!("index 0: {reason}");
             let map = json!({"ok": {"socket": 1}});
             let wrong = json!({key: {"socket": 0}});
             check::<Direct>(&map, &wrong, &reason);
             check::<Inline>(&map, &wrong, &reason);
             check::<Nominal>(&map, &wrong, &reason);
-            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<Nested>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_reason);
             check::<DefaultMap>(&map, &wrong, &reason);
             check::<ExplicitMap>(&map, &wrong, &reason);
             check::<CheckedMap>(&map, &wrong, &reason);
             check::<OptionalMap>(&map, &wrong, &reason);
             check::<Tables>(&json!([map]), &json!([wrong]), &indexed);
-            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_reason);
             check::<MapLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
             check::<PlainLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
-            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
+            check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &ok_reason);
             let text = json!({"no": "x"});
             let wrong = json!({key: "x"});
             check::<PlainValues>(&text, &wrong, &reason);
             check::<TextValues>(&text, &wrong, &reason);
             check::<PlainLeaf>(&json!([text]), &json!([wrong]), &indexed);
-            check::<CodeToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
-            check::<TextToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
+            check::<CodeToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &ok_reason);
+            check::<TextToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &ok_reason);
             check::<ListOfCode>(&json!([text]), &json!([wrong]), &indexed);
             check::<Unique>(&json!(["ok"]), &json!([key]), &indexed);
         }
@@ -3636,7 +3642,11 @@ mod deserialize {
                             &json!([bad]),
                             &format!("index 0: {CAP}"),
                         );
-                        check::<CheckedMap>(&json!({"ok": row}), &json!({"ok": bad}), CAP);
+                        check::<CheckedMap>(
+                            &json!({"ok": row}),
+                            &json!({"ok": bad}),
+                            &format!("key `ok`: {CAP}"),
+                        );
                     }
                 }
 
@@ -5239,14 +5249,14 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
         by_plain: BTreeMap<String, InnerModel>,
     }
 
-    // 1. Two-level mixed map `BTreeMap<String, BTreeMap<Port, u8>>` keeps `field `simple`:`.
+    // 1. Two-level mixed map `BTreeMap<String, BTreeMap<Port, u8>>` keeps `field `simple`: key `a`:`.
     let err = serde_json::from_str::<NestedMapsModel>(
         r#"{"simple":{"a":{"0":1}},"deep":{},"by_plain":{}}"#,
     )
     .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "field `simple`: value 0 is below the allowed minimum at line 1 column 19"
+        "field `simple`: key `a`: value 0 is below the allowed minimum at line 1 column 19"
     );
 
     // 2. Reported failing shape: plain map -> refined map -> Option -> Box -> Vec -> refined map -> third-party struct.
@@ -5275,7 +5285,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     .unwrap_err();
     assert_eq!(
         nested_model_val_err.to_string(),
-        "field `by_plain`: field `port`: value 0 is below the allowed minimum at line 1 column 49"
+        "field `by_plain`: key `k`: field `port`: value 0 is below the allowed minimum at line 1 column 49"
     );
 
     let nested_model_missing_err =
@@ -5283,7 +5293,7 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
             .unwrap_err();
     assert_eq!(
         nested_model_missing_err.to_string(),
-        "field `by_plain`: missing field `port` at line 1 column 41"
+        "field `by_plain`: key `k`: missing field `port` at line 1 column 41"
     );
 
     // 4. Native Serde syntax and EOF errors stay unprefixed; carrier type errors keep labels.
@@ -5303,7 +5313,8 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
     )
     .unwrap_err();
     assert_eq!(type_err.classify(), Category::Data);
-    assert!(type_err.to_string().starts_with("field `simple`: invalid type:"), "{type_err}");
+    let want = "field `simple`: key `a`: key `1`: invalid type:";
+    assert!(type_err.to_string().starts_with(want), "{type_err}");
 
     // 5. Valid deeply nested payload succeeds.
     let ok = serde_json::from_str::<NestedMapsModel>(
@@ -6229,7 +6240,7 @@ fn carrier_type_errors_preserve_nested_model_and_container_field_labels() {
             valid.replace(r#""q":0"#, r#""q":300"#),
         ),
         (
-            "field `t`: invalid value: integer `300`, expected u8",
+            "field `t`: key `first-class`: invalid value: integer `300`, expected u8",
             valid.replace(r#""first-class":3"#, r#""first-class":300"#),
         ),
         (
@@ -6237,7 +6248,7 @@ fn carrier_type_errors_preserve_nested_model_and_container_field_labels() {
             valid.replace(r#""v":[3]"#, r#""v":[300]"#),
         ),
         (
-            "field `m`: invalid value: integer `300`, expected u8",
+            "field `m`: key `a`: invalid value: integer `300`, expected u8",
             valid.replace(r#""m":{"a":3}"#, r#""m":{"a":300}"#),
         ),
         (

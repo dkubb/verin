@@ -141,7 +141,7 @@ impl<'de, T: Deserialize<'de>, D: Deserializer<'de>> LabelRunner for LabeledRun<
 
     fn run_wrapped(&mut self) {
         if let Some(deserializer) = self.de.take() {
-            let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+            let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
             let res = T::deserialize(LabeledDeserializer { inner: &mut slot });
             self.out = Some(slot.finish_result(res, self.label));
         }
@@ -167,10 +167,144 @@ where
 {
     match label {
         FieldLabel::None => T::deserialize(deserializer),
-        FieldLabel::Single(_) | FieldLabel::Nested(_, _) | FieldLabel::Index(_, _) => {
+        FieldLabel::Single(_)
+        | FieldLabel::Nested(_, _)
+        | FieldLabel::Index(_, _)
+        | FieldLabel::Key(_, _) => {
             let mut runner = LabeledRun { de: Some(deserializer), label, out: None };
             dispatch_labeled(is_erased_error::<D::Error>(), &mut runner);
             take_runner_output(runner.out)
+        }
+    }
+}
+
+/// Deserialize a map key with `seed` while capturing any top-level scalar or
+/// newtype-wrapped scalar wire representation into `captured` without adding
+/// polymorphic recursion.
+#[inline]
+pub(crate) fn deserialize_seed_capturing_key<'de, S, D>(
+    deserializer: D,
+    seed: S,
+    captured: &mut Option<String>,
+) -> Result<S::Value, D::Error>
+where
+    S: DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: Some(captured) };
+    let res = seed.deserialize(LabeledDeserializer { inner: &mut slot });
+    slot.finish_result(res, FieldLabel::None)
+}
+
+/// Maximum UTF-8 byte length of a captured map key in Serde error paths.
+const MAX_KEY_LABEL_BYTES: usize = 64;
+/// Prefix budget leaving room for `"..."` when truncating a long key label.
+const TRUNCATED_KEY_PREFIX_BYTES: usize = MAX_KEY_LABEL_BYTES - 3;
+
+/// Stack-only scalar key snapshot taken before moving `VisitVal` into the
+/// target visitor. Borrowed strings and byte slices copy only the slice
+/// reference (zero allocation, zero UTF-8 scan before the visitor accepts the
+/// key); owned buffers snapshot at most [`MAX_KEY_LABEL_BYTES`] bytes onto the
+/// stack and only materialize a `String` if the key visitor succeeds.
+enum KeySnapshot<'a, 'de> {
+    None,
+    Bool(bool),
+    Signed(i128),
+    Unsigned(u128),
+    Char(char),
+    Str(&'a str),
+    BorrowedStr(&'de str),
+    Bytes(&'a [u8]),
+    BorrowedBytes(&'de [u8]),
+    Owned { buf: [u8; MAX_KEY_LABEL_BYTES], len: usize, truncated: bool },
+}
+
+fn bounded_str_prefix(s: &str) -> (&str, bool) {
+    if s.len() <= MAX_KEY_LABEL_BYTES {
+        (s, false)
+    } else {
+        (&s[..s.floor_char_boundary(TRUNCATED_KEY_PREFIX_BYTES)], true)
+    }
+}
+
+fn bounded_utf8_prefix(bytes: &[u8]) -> Option<(&str, bool)> {
+    if bytes.len() <= MAX_KEY_LABEL_BYTES {
+        return core::str::from_utf8(bytes).ok().map(|text| (text, false));
+    }
+    let head = &bytes[..TRUNCATED_KEY_PREFIX_BYTES];
+    match core::str::from_utf8(head) {
+        Ok(text) => Some((text, true)),
+        Err(err) if err.error_len().is_none() => {
+            core::str::from_utf8(&head[..err.valid_up_to()]).ok().map(|text| (text, true))
+        }
+        Err(_) => None,
+    }
+}
+
+fn snapshot_owned(text: &str, truncated: bool) -> KeySnapshot<'static, 'static> {
+    let mut buf = [0u8; MAX_KEY_LABEL_BYTES];
+    let len = text.len();
+    buf[..len].copy_from_slice(text.as_bytes());
+    KeySnapshot::Owned { buf, len, truncated }
+}
+
+fn format_key_label(text: &str, truncated: bool) -> String {
+    if truncated {
+        let mut out = String::with_capacity(text.len() + 3);
+        out.push_str(text);
+        out.push_str("...");
+        out
+    } else {
+        String::from(text)
+    }
+}
+
+fn snapshot_scalar_key<'a, 'de>(val: &VisitVal<'a, 'de>) -> KeySnapshot<'a, 'de> {
+    match val {
+        VisitVal::Bool(v) => KeySnapshot::Bool(*v),
+        VisitVal::I8(v) => KeySnapshot::Signed(i128::from(*v)),
+        VisitVal::I16(v) => KeySnapshot::Signed(i128::from(*v)),
+        VisitVal::I32(v) => KeySnapshot::Signed(i128::from(*v)),
+        VisitVal::I64(v) => KeySnapshot::Signed(i128::from(*v)),
+        VisitVal::I128(v) => KeySnapshot::Signed(*v),
+        VisitVal::U8(v) => KeySnapshot::Unsigned(u128::from(*v)),
+        VisitVal::U16(v) => KeySnapshot::Unsigned(u128::from(*v)),
+        VisitVal::U32(v) => KeySnapshot::Unsigned(u128::from(*v)),
+        VisitVal::U64(v) => KeySnapshot::Unsigned(u128::from(*v)),
+        VisitVal::U128(v) => KeySnapshot::Unsigned(*v),
+        VisitVal::Char(v) => KeySnapshot::Char(*v),
+        VisitVal::Str(v) => KeySnapshot::Str(v),
+        VisitVal::BorrowedStr(v) => KeySnapshot::BorrowedStr(v),
+        VisitVal::Bytes(v) => KeySnapshot::Bytes(v),
+        VisitVal::BorrowedBytes(v) => KeySnapshot::BorrowedBytes(v),
+        VisitVal::String(v) => {
+            let (text, truncated) = bounded_str_prefix(v);
+            snapshot_owned(text, truncated)
+        }
+        VisitVal::ByteBuf(v) => bounded_utf8_prefix(v)
+            .map_or(KeySnapshot::None, |(text, truncated)| snapshot_owned(text, truncated)),
+        _ => KeySnapshot::None,
+    }
+}
+
+impl<'a> KeySnapshot<'a, 'a> {
+    fn into_label(self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Bool(v) => Some(format!("{v}")),
+            Self::Signed(v) => Some(format!("{v}")),
+            Self::Unsigned(v) => Some(format!("{v}")),
+            Self::Char(v) => Some(format!("{v}")),
+            Self::Str(v) | Self::BorrowedStr(v) => {
+                let (text, truncated) = bounded_str_prefix(v);
+                Some(format_key_label(text, truncated))
+            }
+            Self::Bytes(v) | Self::BorrowedBytes(v) => {
+                bounded_utf8_prefix(v).map(|(text, truncated)| format_key_label(text, truncated))
+            }
+            Self::Owned { buf, len, truncated } => {
+                core::str::from_utf8(&buf[..len]).ok().map(|text| format_key_label(text, truncated))
+            }
         }
     }
 }
@@ -550,12 +684,13 @@ trait ErasedEnum<'de>: ErasedVariant<'de> {
     fn variant_seed(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<(), ErasedError>;
 }
 
-struct DeSlot<'de, D: Deserializer<'de>> {
+struct DeSlot<'k, 'de, D: Deserializer<'de>> {
     de: Option<D>,
     errs: Vec<Option<D::Error>>,
+    key_out: Option<&'k mut Option<String>>,
 }
 
-impl<'de, D: Deserializer<'de>> DeSlot<'de, D> {
+impl<'de, D: Deserializer<'de>> DeSlot<'_, 'de, D> {
     #[inline]
     fn finish_result<T>(
         &mut self,
@@ -569,13 +704,13 @@ impl<'de, D: Deserializer<'de>> DeSlot<'de, D> {
     }
 }
 
-impl<'de, D: Deserializer<'de>> ErasedDe<'de> for DeSlot<'de, D> {
+impl<'de, D: Deserializer<'de>> ErasedDe<'de> for DeSlot<'_, 'de, D> {
     fn run(&mut self, req: DeReq, visitor: &mut dyn ErasedVisitor<'de>) -> Result<(), ErasedError> {
         let Some(de) = self.de.take() else {
             return Err(ErasedError::Internal("deserializer already consumed"));
         };
         let mut erased = None;
-        let adapter = VisitorAdapter { visitor, erased: &mut erased };
+        let adapter = VisitorAdapter { visitor, erased: &mut erased, key_out: self.key_out.take() };
         let res = match req {
             DeReq::Any => de.deserialize_any(adapter),
             DeReq::Bool => de.deserialize_bool(adapter),
@@ -708,7 +843,7 @@ impl<'de> DeserializeSeed<'de> for SeedAdapter<'_, 'de> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
         let res = self.seed.run(&mut slot);
         finish_inner(res, &mut slot.errs, self.erased, self.tag)
     }
@@ -717,12 +852,21 @@ impl<'de> DeserializeSeed<'de> for SeedAdapter<'_, 'de> {
 struct VisitorAdapter<'a, 'de> {
     visitor: &'a mut dyn ErasedVisitor<'de>,
     erased: &'a mut Option<ErasedError>,
+    key_out: Option<&'a mut Option<String>>,
 }
 
 impl<'de> VisitorAdapter<'_, 'de> {
     #[inline]
     fn finish_direct<E: de::Error>(self, val: VisitVal<'_, 'de>) -> Result<(), E> {
-        finish_inner(self.visitor.visit(val), &mut [], self.erased, TAG_PRIMARY)
+        let snap =
+            if self.key_out.is_some() { snapshot_scalar_key(&val) } else { KeySnapshot::None };
+        let res = self.visitor.visit(val);
+        if res.is_ok()
+            && let Some(slot) = self.key_out
+        {
+            *slot = snap.into_label();
+        }
+        finish_inner(res, &mut [], self.erased, TAG_PRIMARY)
     }
 }
 
@@ -774,7 +918,7 @@ impl<'de> Visitor<'de> for VisitorAdapter<'_, 'de> {
 
     #[inline]
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
         let res = self.visitor.visit(VisitVal::Some(&mut slot));
         finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
     }
@@ -786,7 +930,7 @@ impl<'de> Visitor<'de> for VisitorAdapter<'_, 'de> {
 
     #[inline]
     fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: self.key_out };
         let res = self.visitor.visit(VisitVal::NewtypeStruct(&mut slot));
         finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
     }
@@ -889,12 +1033,12 @@ impl<'de, A: EnumAccess<'de>> ErasedVariant<'de> for EnumSlot<'de, A> {
                 erased: &mut erased,
                 tag: TAG_PRIMARY,
             }),
-            VariantReq::Tuple(len, visitor) => {
-                variant.tuple_variant(len, VisitorAdapter { visitor, erased: &mut erased })
-            }
-            VariantReq::Struct(fields, visitor) => {
-                variant.struct_variant(fields, VisitorAdapter { visitor, erased: &mut erased })
-            }
+            VariantReq::Tuple(len, visitor) => variant
+                .tuple_variant(len, VisitorAdapter { visitor, erased: &mut erased, key_out: None }),
+            VariantReq::Struct(fields, visitor) => variant.struct_variant(
+                fields,
+                VisitorAdapter { visitor, erased: &mut erased, key_out: None },
+            ),
         };
         finish_erased(res, &mut self.errs, erased, None)
     }
@@ -1204,10 +1348,11 @@ mod tests {
         use super::super::{
             CustomTag, DeReq, DeSlot, EnumSlot, ErasedDe as _, ErasedEnum as _, ErasedError,
             ErasedMap as _, ErasedProbe, ErasedSeed, ErasedVariant as _, ErasedVisitor as _,
-            LabelRunner as _, LabeledDeserializer, LabeledRun, MapSlot, SeedSlot, TAG_PRIMARY,
-            TAG_SECONDARY, VariantReq, VisitVal, VisitorAdapter, VisitorSlot,
-            deserialize_with_label, find_custom_tag, finish_erased, finish_inner, has_erased_probe,
-            is_custom_erased, is_erased_error_by_name, probe_erased, store_and_erase, take_pair,
+            LabelRunner as _, LabeledDeserializer, LabeledRun, MAX_KEY_LABEL_BYTES, MapSlot,
+            SeedSlot, TAG_PRIMARY, TAG_SECONDARY, VariantReq, VisitVal, VisitorAdapter,
+            VisitorSlot, deserialize_seed_capturing_key, deserialize_with_label, find_custom_tag,
+            finish_erased, finish_inner, has_erased_probe, is_custom_erased,
+            is_erased_error_by_name, probe_erased, snapshot_scalar_key, store_and_erase, take_pair,
             take_runner_output, take_slot,
         };
         use crate::boundary::field_label::FieldLabel;
@@ -1793,7 +1938,7 @@ mod tests {
             f: impl FnOnce(LabeledDeserializer<'_, '_>) -> Result<&'static str, ErasedError>,
         ) -> Result<&'static str, TestErr> {
             let label = FieldLabel::Single("x");
-            let mut slot = DeSlot { de: Some(de), errs: Vec::new() };
+            let mut slot = DeSlot { de: Some(de), errs: Vec::new(), key_out: None };
             let res = f(LabeledDeserializer { inner: &mut slot });
             slot.finish_result(res, label)
         }
@@ -1810,7 +1955,7 @@ mod tests {
         fn forwards_scalar_deserializer_and_visitor_paths() {
             assert!(
                 LabeledDeserializer {
-                    inner: &mut DeSlot { de: Some(ProbeDe::OK), errs: Vec::new() }
+                    inner: &mut DeSlot { de: Some(ProbeDe::OK), errs: Vec::new(), key_out: None }
                 }
                 .is_human_readable()
             );
@@ -1819,11 +1964,15 @@ mod tests {
                     inner: &mut DeSlot {
                         de: Some(ProbeDe { human: false, ..ProbeDe::OK }),
                         errs: Vec::new(),
+                        key_out: None,
                     }
                 }
                 .is_human_readable()
             );
-            assert!(DeSlot::<'_, ProbeDe> { de: None, errs: Vec::new() }.is_human_readable());
+            assert!(
+                DeSlot::<'_, '_, ProbeDe> { de: None, errs: Vec::new(), key_out: None }
+                    .is_human_readable()
+            );
 
             assert_eq!(
                 drive_de(ProbeDe::OK, |d| d.deserialize_any(SinkVisitor::OK)).unwrap(),
@@ -2052,7 +2201,11 @@ mod tests {
             assert_eq!(
                 format!(
                     "{}",
-                    DisplayExpecting(VisitorAdapter { visitor: &mut vslot, erased: &mut erased })
+                    DisplayExpecting(VisitorAdapter {
+                        visitor: &mut vslot,
+                        erased: &mut erased,
+                        key_out: None,
+                    })
                 ),
                 "sink"
             );
@@ -2063,13 +2216,15 @@ mod tests {
                     DisplayExpecting(VisitorAdapter {
                         visitor: &mut empty_vslot,
                         erased: &mut erased,
+                        key_out: None,
                     })
                 ),
                 "consumed visitor"
             );
             assert!(empty_vslot.visit(VisitVal::Unit).is_err());
 
-            let mut empty_de: DeSlot<'_, ProbeDe> = DeSlot { de: None, errs: Vec::new() };
+            let mut empty_de: DeSlot<'_, '_, ProbeDe> =
+                DeSlot { de: None, errs: Vec::new(), key_out: None };
             assert!(empty_de.run(DeReq::Unit, &mut vslot).is_err());
             let mut empty_seed = SeedSlot::<PhantomData<u8>> { seed: None, out: None };
             assert!(empty_seed.run(&mut empty_de).is_err());
@@ -2523,6 +2678,125 @@ mod tests {
             )
             .unwrap();
             assert_eq!(ok["a"][&Port::try_new(1).unwrap()].as_deref().unwrap().len(), 1);
+        }
+
+        #[test]
+        fn captures_scalar_and_newtype_keys_while_skipping_non_scalar_keys() {
+            struct NewtypeKey(String);
+            impl<'de> Deserialize<'de> for NewtypeKey {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    struct V;
+                    impl<'de> Visitor<'de> for V {
+                        type Value = NewtypeKey;
+                        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                            f.write_str("newtype")
+                        }
+                        fn visit_newtype_struct<D: Deserializer<'de>>(
+                            self,
+                            d: D,
+                        ) -> Result<Self::Value, D::Error> {
+                            String::deserialize(d).map(NewtypeKey)
+                        }
+                    }
+                    d.deserialize_newtype_struct("NewtypeKey", V)
+                }
+            }
+
+            let mut cap = None;
+            let got = deserialize_seed_capturing_key(
+                serde_json::json!("abc"),
+                PhantomData::<NewtypeKey>,
+                &mut cap,
+            )
+            .unwrap();
+            assert_eq!(got.0, "abc");
+            assert_eq!(cap.as_deref(), Some("abc"));
+
+            let mut cap = None;
+            let err = deserialize_seed_capturing_key(
+                serde::de::IntoDeserializer::<TestErr>::into_deserializer(1u8),
+                PhantomData::<NewtypeKey>,
+                &mut cap,
+            )
+            .err()
+            .unwrap();
+            assert!(err.0.contains("newtype"), "{err}");
+
+            let mut cap = None;
+            let vec_val =
+                deserialize_seed_capturing_key(ProbeDe::OK, PhantomData::<Vec<u8>>, &mut cap)
+                    .unwrap();
+            assert_eq!(vec_val, alloc::vec![1]);
+            assert_eq!(cap, None);
+        }
+
+        #[test]
+        fn rejects_and_bounds_captured_scalar_keys() {
+            type ShortKey = Refined<String, crate::StrRule<crate::LenBytes<1, 4>>>;
+
+            // Rejected keys must never commit a captured label.
+            let oversized = "a".repeat(256);
+            let mut cap = None;
+            let err = deserialize_seed_capturing_key(
+                serde::de::value::StrDeserializer::<TestErr>::new(&oversized),
+                PhantomData::<ShortKey>,
+                &mut cap,
+            )
+            .unwrap_err();
+            assert_eq!(err.0, "string byte length exceeds ingress cap");
+            assert_eq!(cap, None);
+
+            let mut cap = None;
+            let err = deserialize_seed_capturing_key(
+                serde::de::value::BytesDeserializer::<TestErr>::new(oversized.as_bytes()),
+                PhantomData::<ShortKey>,
+                &mut cap,
+            )
+            .unwrap_err();
+            assert_eq!(err.0, "string byte length exceeds ingress cap");
+            assert_eq!(cap, None);
+
+            let long_ascii = "a".repeat(80);
+            let want_ascii = format!("{}...", "a".repeat(61));
+            let long_utf8 = "é".repeat(40);
+            let want_utf8 = format!("{}...", "é".repeat(30));
+            let long_invalid = alloc::vec![0xffu8; 80];
+
+            let scalar_cases: [(VisitVal<'_, '_>, Option<&str>); 26] = [
+                (VisitVal::Bool(true), Some("true")),
+                (VisitVal::I8(-1), Some("-1")),
+                (VisitVal::I16(-2), Some("-2")),
+                (VisitVal::I32(-3), Some("-3")),
+                (VisitVal::I64(-4), Some("-4")),
+                (VisitVal::I128(-5), Some("-5")),
+                (VisitVal::U8(1), Some("1")),
+                (VisitVal::U16(2), Some("2")),
+                (VisitVal::U32(3), Some("3")),
+                (VisitVal::U64(4), Some("4")),
+                (VisitVal::U128(5), Some("5")),
+                (VisitVal::Char('z'), Some("z")),
+                (VisitVal::Str("s"), Some("s")),
+                (VisitVal::BorrowedStr("bs"), Some("bs")),
+                (VisitVal::Str(&long_ascii), Some(want_ascii.as_str())),
+                (VisitVal::BorrowedStr(&long_utf8), Some(want_utf8.as_str())),
+                (VisitVal::String(String::from("own")), Some("own")),
+                (VisitVal::String(long_utf8.clone()), Some(want_utf8.as_str())),
+                (VisitVal::Bytes(b"utf8"), Some("utf8")),
+                (VisitVal::Bytes(long_ascii.as_bytes()), Some(want_ascii.as_str())),
+                (VisitVal::BorrowedBytes(long_utf8.as_bytes()), Some(want_utf8.as_str())),
+                (VisitVal::BorrowedBytes(b"\xff"), None),
+                (VisitVal::Bytes(&long_invalid), None),
+                (VisitVal::ByteBuf(alloc::vec![b'o', b'k']), Some("ok")),
+                (VisitVal::ByteBuf(long_invalid.clone()), None),
+                (VisitVal::Unit, None),
+            ];
+            for (val, expected) in scalar_cases {
+                let got = snapshot_scalar_key(&val).into_label();
+                assert_eq!(got.as_deref(), expected);
+                if let Some(label) = got {
+                    assert!(label.len() <= MAX_KEY_LABEL_BYTES);
+                }
+            }
         }
     }
 }

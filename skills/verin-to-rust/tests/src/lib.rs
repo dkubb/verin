@@ -1645,6 +1645,23 @@ fn classify_domain_serde_data(core: &str) -> Option<SerdeErrorCause> {
     None
 }
 
+fn strip_escaped_backtick_prefix<'a>(core: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = core.strip_prefix(prefix)?;
+    let mut escaped = false;
+    for (idx, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == '`' {
+            return rest[idx + 1..].strip_prefix(": ");
+        }
+    }
+    None
+}
+
 fn strip_error_path_prefix(mut core: &str) -> &str {
     loop {
         if let Some(rest) = core.strip_prefix("field `")
@@ -1659,6 +1676,10 @@ fn strip_error_path_prefix(mut core: &str) -> &str {
             && !digits.is_empty()
             && digits.bytes().all(|b| b.is_ascii_digit())
         {
+            core = tail;
+            continue;
+        }
+        if let Some(tail) = strip_escaped_backtick_prefix(core, "key `") {
             core = tail;
             continue;
         }

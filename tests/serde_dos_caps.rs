@@ -1081,4 +1081,109 @@ mod text_as_bytes {
                 .unwrap_err();
         assert_eq!(late_unknown_err, "unrecognized closed-set wire value \"extra\"");
     }
+
+    #[test]
+    fn map_key_capture_preserves_ingress_caps_bounds_length_and_escapes_keys() {
+        #[verin::domain(bytes(1..=4), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+        struct ShortKey(String);
+
+        #[verin::domain(1..=10, no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct Small(u8);
+
+        #[verin::closed_set(no_proptest)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum ClosedKey {
+            #[verin(wire = "economy")]
+            Economy,
+            #[verin(wire = "business")]
+            Business,
+        }
+
+        #[verin::model(no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct BoxedMaps {
+            capped: BTreeMap<ShortKey, u8>,
+            closed: BTreeMap<ClosedKey, u8>,
+            open: BTreeMap<String, Small>,
+        }
+
+        // Oversized borrowed string and byte keys in capped and closed-set maps reject at
+        // ingress before decoding any value.
+        let huge = "x".repeat(100_000);
+        let capped_str_err =
+            serde_json::from_str::<BTreeMap<ShortKey, u8>>(&format!(r#"{{"{huge}":1}}"#))
+                .unwrap_err()
+                .to_string();
+        assert!(capped_str_err.starts_with("string byte length exceeds ingress cap"));
+
+        let capped_bytes_err = read_row::<BTreeMap<ShortKey, u8>>(&[(&huge, 1)]).unwrap_err();
+        assert_eq!(capped_bytes_err, "string byte length exceeds ingress cap");
+
+        let closed_bytes_err = read_row::<BTreeMap<ClosedKey, u8>>(&[(&huge, 1)]).unwrap_err();
+        assert_eq!(closed_bytes_err, "string byte length exceeds ingress cap");
+
+        let model_capped_err = serde_json::from_str::<BoxedMaps>(&format!(
+            r#"{{"capped":{{"{huge}":1}},"closed":{{}},"open":{{}}}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(model_capped_err.starts_with("field `capped`: string byte length exceeds ingress"));
+
+        // Huge uncapped String keys truncate cleanly at <= 64 bytes on a UTF-8 boundary.
+        let long_ascii = "a".repeat(4096);
+        let ascii_err = serde_json::from_str::<BoxedMaps>(&format!(
+            r#"{{"capped":{{}},"closed":{{}},"open":{{"{long_ascii}":0}}}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        let expected_ascii = format!(
+            "field `open`: key `{}...`: value 0 is below the allowed minimum",
+            "a".repeat(61)
+        );
+        assert!(ascii_err.starts_with(&expected_ascii), "unexpected error: {ascii_err}");
+
+        let long_utf8 = "é".repeat(40);
+        let utf8_err = serde_json::from_str::<BoxedMaps>(&format!(
+            r#"{{"capped":{{}},"closed":{{}},"open":{{"{long_utf8}":0}}}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        let expected_utf8 = format!(
+            "field `open`: key `{}...`: value 0 is below the allowed minimum",
+            "é".repeat(30)
+        );
+        assert!(utf8_err.starts_with(&expected_utf8), "unexpected error: {utf8_err}");
+
+        // Hostile keys with backslashes, backticks, or control characters are escaped
+        // injectively in error labels.
+        let hostile_err =
+            serde_json::from_str::<BoxedMaps>(r#"{"capped":{},"closed":{},"open":{"a`b\nc":0}}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            hostile_err
+                .starts_with("field `open`: key `a\\`b\\nc`: value 0 is below the allowed minimum"),
+            "unexpected error: {hostile_err}"
+        );
+        let trailing_bs_err =
+            serde_json::from_str::<BoxedMaps>(r#"{"capped":{},"closed":{},"open":{"a\\":0}}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            trailing_bs_err
+                .starts_with(r"field `open`: key `a\\`: value 0 is below the allowed minimum"),
+            "unexpected error: {trailing_bs_err}"
+        );
+        let bs_tick_err =
+            serde_json::from_str::<BoxedMaps>(r#"{"capped":{},"closed":{},"open":{"a\\`b":0}}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            bs_tick_err
+                .starts_with(r"field `open`: key `a\\\`b`: value 0 is below the allowed minimum"),
+            "unexpected error: {bs_tick_err}"
+        );
+    }
 }
