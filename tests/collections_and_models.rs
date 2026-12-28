@@ -5977,3 +5977,93 @@ fn borrowed_string_views_and_generic_collections_propagate_boundary_flags() {
     }
     assert_eq!(*BorrowedOptOut::new("ok").label(), "ok");
 }
+
+#[test]
+#[allow(clippy::option_option)]
+fn generic_distinct_domains_honor_wire_injective_and_opt_outs_across_features() {
+    #[verin::domain(len(0..=3), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenDistinct<T>(Vec<T>);
+
+    #[verin::domain(len(0..=1), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenDistinctSingle<T>(Vec<T>);
+
+    #[verin::domain(distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenDistinctUnbounded<T>(Vec<T>);
+
+    #[verin::domain(len(0..=3), distinct, no_serde, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenDistinctNoSerde<T>(Vec<T>);
+
+    #[verin::domain(len(0..=3), distinct, serde_cfg(false), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenDistinctCfgOff<T>(Vec<T>);
+
+    #[verin::domain(len(0..=3), distinct, serde_cfg(true), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenDistinctCfgOn<T>(Vec<T>);
+
+    // In-memory `try_new` / `try_from` over non-wire-injective types still compiles
+    // across all Cargo feature sets.
+    let raw_nested = vec![None, Some(None), Some(Some(7_u8))];
+    let in_mem = GenDistinct::try_new(raw_nested.clone()).unwrap();
+    assert_eq!(in_mem.as_inner(), &raw_nested);
+    assert_eq!(GenDistinct::try_from(raw_nested).unwrap(), in_mem);
+    assert!(GenDistinct::try_new(vec![Some(None::<u8>), Some(None)]).is_err());
+
+    let single = GenDistinctSingle::try_new(vec![Some(None::<u8>)]).unwrap();
+    assert_eq!(single.as_inner().len(), 1);
+    let unbounded = GenDistinctUnbounded::try_new(vec![None, Some(None::<u8>)]).unwrap();
+    assert_eq!(unbounded.as_inner().len(), 2);
+
+    // Wire-injective instantiations work in default models and nested containers.
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct WireModel {
+        direct: GenDistinct<u8>,
+        optional: Option<GenDistinct<Option<u8>>>,
+        list: Vec<GenDistinctSingle<u8>>,
+        map: BTreeMap<u8, GenDistinctUnbounded<u8>>,
+    }
+
+    let model = WireModel::new(
+        GenDistinct::try_new(vec![1, 2]).unwrap(),
+        Some(GenDistinct::try_new(vec![None, Some(3)]).unwrap()),
+        vec![GenDistinctSingle::try_new(vec![4]).unwrap()],
+        BTreeMap::from([(1, GenDistinctUnbounded::try_new(vec![5, 6]).unwrap())]),
+    );
+    assert_eq!(model.direct().as_inner(), &[1, 2]);
+    assert_eq!(model.list().len(), 1);
+
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_string(&model).unwrap();
+        assert_eq!(serde_json::from_str::<WireModel>(&json).unwrap(), model);
+    }
+
+    // Opting out with `no_serde` or disabled `serde_cfg` allows non-wire-injective
+    // elements inside `no_serde` models across all feature sets.
+    #[verin::model(no_serde, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InMemoryModel {
+        direct: GenDistinctNoSerde<Option<Option<u8>>>,
+        nested: Option<Vec<GenDistinctCfgOff<Option<Option<u8>>>>>,
+    }
+
+    let mem_model = InMemoryModel::new(
+        GenDistinctNoSerde::try_new(vec![None, Some(None)]).unwrap(),
+        Some(vec![GenDistinctCfgOff::try_new(vec![None, Some(None)]).unwrap()]),
+    );
+    assert_eq!(mem_model.direct().as_inner().len(), 2);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CfgOnModel {
+        items: GenDistinctCfgOn<u8>,
+    }
+
+    let cfg_on = CfgOnModel::new(GenDistinctCfgOn::try_new(vec![1, 2]).unwrap());
+    assert_eq!(cfg_on.items().as_inner(), &[1, 2]);
+}
