@@ -2447,10 +2447,30 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
     assert!(default_validator.is_valid(&valid));
     assert!(validator.is_valid(&valid));
     for field in ["bounded", "extended", "past", "future"] {
-        for malformed in ["x", "2025-02-29", "2024-13-01", "2024-00-00", ""] {
+        for malformed in [
+            "x",
+            "2025-02-29",
+            "2024-13-01",
+            "2024-00-00",
+            "",
+            "2024-2-28",
+            "2024-02-8",
+            " 2024-02-28",
+            "2024-02-28 ",
+            "  2024-02-28\t",
+            "\n2024-02-28",
+            "2024- 02-28",
+            "2024 -02-28",
+            "+2024-02-28",
+            "02024-02-28",
+            "2024-02-28T00:00",
+        ] {
             let mut candidate = valid.clone();
             candidate[field] = serde_json::json!(malformed);
-            assert!(serde_json::from_value::<Period>(candidate.clone()).is_err());
+            assert!(
+                serde_json::from_value::<Period>(candidate.clone()).is_err(),
+                "expected decode rejection for {field}={malformed:?}"
+            );
             assert!(
                 !validator.is_valid(&candidate),
                 "strict schema accepted malformed date {malformed:?} in `{field}`: {schema}"

@@ -656,7 +656,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     without numeric bounds for `Decimal` domains (because `rust_decimal`
     accepts both wire forms depending on `serde` features and JSON numbers are
     IEEE-754 binary floats), `format: "uuid"` for RFC 9562
-    UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
+    UUIDs, `format: "date"` for 4-digit RFC 3339 dates (range-constrained
+    `NaiveDate` decoding requires canonical ISO-8601 / RFC 3339 wire text
+    matching `NaiveDate`'s serialization with a 13-byte ingress cap, rejecting
+    lenient whitespace, unpadded months/days, and `+YYYY` forms so every
+    accepted wire string satisfies the schema; bare `NaiveDate` fields keep
+    `chrono`'s lenient parser), and `minLength: 1` /
     `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs; `http_url`
     decoding requires a lowercase `http://` or `https://` prefix, no trailing
     ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every
