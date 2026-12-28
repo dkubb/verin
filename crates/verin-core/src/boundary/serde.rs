@@ -55,7 +55,10 @@ use crate::boundary::pattern::{MatchesRegex, RegexPattern};
 #[cfg(feature = "unicode")]
 use crate::boundary::unicode::IsNfc;
 #[cfg(feature = "url-serde")]
-use crate::boundary::url::{HTTP_URL_MAX_LEN, HttpUrl};
+use crate::boundary::url::{
+    HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, check_parts as check_http_url_parts,
+    is_valid_http_url_wire,
+};
 #[cfg(feature = "uuid-serde")]
 use uuid::Uuid;
 
@@ -1774,6 +1777,10 @@ impl<'de, const MAX_SCALE: u32> DeserializeRule<'de, rust_decimal::Decimal>
     }
 }
 
+/// Enforces the 2,048-byte URL cap and raw-wire lexical canonicality when
+/// `HttpUrl`'s own `DeserializeRule` is selected (in a composed `And<L, R>`,
+/// the tighter declared cap wins, equal caps select the left reader, and only
+/// the selected reader performs raw decoding).
 #[cfg(feature = "url-serde")]
 impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
     const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(HTTP_URL_MAX_LEN);
@@ -1801,7 +1808,13 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
             StrCap::Bytes(HTTP_URL_MAX_LEN),
             label,
         )?;
-        url::Url::parse(&raw).map_err(|err| label.format_err(err))
+        let parsed =
+            url::Url::parse(&raw).map_err(|_| label.format_err(HttpUrlError::InvalidUrl))?;
+        check_http_url_parts(&parsed).map_err(|err| label.format_err(err))?;
+        if !is_valid_http_url_wire(&raw) {
+            return Err(label.format_err(HttpUrlError::NotCanonical));
+        }
+        Ok(parsed)
     }
 }
 
@@ -5967,7 +5980,7 @@ mod tests {
 
                         use super::super::super::super::super::super::DeserializeRule;
                         use super::super::super::super::super::super::test_support::TestErr;
-                        use crate::boundary::url::HttpUrl;
+                        use crate::boundary::url::{HttpUrl, HttpUrlError};
 
                         #[test]
                         fn enforces_url_cap_and_http_scheme_validation() {
@@ -5979,22 +5992,54 @@ mod tests {
                             .unwrap();
                             assert_eq!(u.host_str(), Some("example.com"));
 
-                            assert!(
-                                <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(
-                                        "not a valid url"
-                                    )
+                            for (input, expected) in [
+                                ("not a valid url", HttpUrlError::InvalidUrl),
+                                ("ftp://example.com/file", HttpUrlError::UnsupportedScheme),
+                                ("https://user:pass@example.com/", HttpUrlError::HasUserinfo),
+                                ("https://example.com/#frag", HttpUrlError::HasFragment),
+                            ] {
+                                let err = <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(input),
                                 )
-                                .is_err()
-                            );
+                                .unwrap_err();
+                                assert_eq!(
+                                    err.0,
+                                    format!("{expected}"),
+                                    "unexpected error for {input:?}"
+                                );
+                            }
+
+                            for non_canonical in [
+                                "HTTP://A",
+                                "Https://h/",
+                                "http:h",
+                                "http:/h",
+                                "http:\\\\h",
+                                "  http://h",
+                                "\thttp://h",
+                                "http://h  ",
+                                "\u{1}http://h",
+                                "http://a\tb/",
+                                "http://a\nb/",
+                                "http://example.com/a\x7fb",
+                            ] {
+                                let err = <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(non_canonical),
+                                )
+                                .unwrap_err();
+                                assert_eq!(
+                                    err.0,
+                                    format!("{}", HttpUrlError::NotCanonical),
+                                    "expected NotCanonical for {non_canonical:?}"
+                                );
+                            }
 
                             let huge = format!("https://example.com/{}", "a".repeat(2_100));
-                            assert!(
-                                <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(huge.as_str())
-                                )
-                                .is_err()
-                            );
+                            let err = <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                IntoDeserializer::<TestErr>::into_deserializer(huge.as_str()),
+                            )
+                            .unwrap_err();
+                            assert_eq!(err.0, "string byte length exceeds ingress cap");
                         }
                     }
                 }
@@ -8081,25 +8126,33 @@ mod tests {
 
             #[cfg(feature = "url-serde")]
             {
+                use crate::boundary::url::HttpUrlError;
+
                 let long_url = alloc::format!("https://example.com/{}", "a".repeat(2029));
-                assert!(
+                assert_eq!(
                     <crate::HttpUrl as DeserializeRule<'_, url::Url>>::deserialize_raw_labeled(
                         IntoDeserializer::<TestErr>::into_deserializer(long_url.as_str()),
                         Some("hook"),
                     )
                     .unwrap_err()
-                    .0
-                    .contains("field `hook`: ")
+                    .0,
+                    "field `hook`: string byte length exceeds ingress cap"
                 );
-                assert!(
-                    <crate::HttpUrl as DeserializeRule<'_, url::Url>>::deserialize_raw_labeled(
-                        IntoDeserializer::<TestErr>::into_deserializer("not a url"),
-                        Some("hook"),
-                    )
-                    .unwrap_err()
-                    .0
-                    .contains("field `hook`: ")
-                );
+                for (input, expected) in [
+                    ("not a url", HttpUrlError::InvalidUrl),
+                    ("ftp://example.com/file", HttpUrlError::UnsupportedScheme),
+                    ("https://user@example.com/", HttpUrlError::HasUserinfo),
+                    ("https://example.com/#frag", HttpUrlError::HasFragment),
+                    ("HTTP://A", HttpUrlError::NotCanonical),
+                ] {
+                    let err =
+                        <crate::HttpUrl as DeserializeRule<'_, url::Url>>::deserialize_raw_labeled(
+                            IntoDeserializer::<TestErr>::into_deserializer(input),
+                            Some("hook"),
+                        )
+                        .unwrap_err();
+                    assert_eq!(err.0, alloc::format!("field `hook`: {expected}"));
+                }
             }
 
             #[cfg(feature = "uuid-serde")]
@@ -9790,7 +9843,7 @@ mod proptests {
 
                         use super::super::super::super::super::super::DeserializeRule;
                         use super::super::super::super::super::super::test_support::TestErr;
-                        use crate::boundary::url::HttpUrl;
+                        use crate::boundary::url::{HttpUrl, HttpUrlError};
 
                         proptest! {
                             #![proptest_config(proptest::test_runner::Config {
@@ -9809,17 +9862,29 @@ mod proptests {
                                 prop_assert_eq!(parsed.host_str(), Some("example.com"));
 
                                 let bad_url = format!("not-a-url/{slug}");
-                                prop_assert!(
+                                prop_assert_eq!(
                                     <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
                                         IntoDeserializer::<TestErr>::into_deserializer(bad_url.as_str()),
-                                    ).is_err()
+                                    ).unwrap_err().0,
+                                    format!("{}", HttpUrlError::InvalidUrl)
+                                );
+
+                                let upper_scheme = format!("HTTPS://example.com/{slug}");
+                                prop_assert_eq!(
+                                    <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
+                                        IntoDeserializer::<TestErr>::into_deserializer(
+                                            upper_scheme.as_str()
+                                        ),
+                                    ).unwrap_err().0,
+                                    format!("{}", HttpUrlError::NotCanonical)
                                 );
 
                                 let huge = format!("https://example.com/{}", "a".repeat(2_050 + path_len));
-                                prop_assert!(
+                                prop_assert_eq!(
                                     <HttpUrl as DeserializeRule<'_, Url>>::deserialize_raw(
                                         IntoDeserializer::<TestErr>::into_deserializer(huge.as_str()),
-                                    ).is_err()
+                                    ).unwrap_err().0,
+                                    "string byte length exceeds ingress cap"
                                 );
                             }
                         }

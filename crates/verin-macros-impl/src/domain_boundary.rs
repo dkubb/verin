@@ -1351,7 +1351,8 @@ fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> To
             HasUserinfo,
             /// URL contained a `#fragment`.
             HasFragment,
-            /// Parsing the URL's own text fails or produces a different URL.
+            /// URL was not in canonical `http://`/`https://` wire form or
+            /// changed when its own text was re-parsed.
             NotCanonical,
         }
 
@@ -1397,7 +1398,7 @@ fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> To
                         ),
                         Self::NotCanonical => ::core::fmt::Formatter::write_str(
                             #fmt_var,
-                            "URL must not change when its own text is parsed",
+                            "URL must use canonical http/https wire form and round-trip when re-parsed",
                         ),
                     }
                 }

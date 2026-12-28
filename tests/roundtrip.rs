@@ -973,11 +973,13 @@ fn http_url_text_and_json_round_trips() {
         assert_json_wire_bidirectional::<Webhook>(&wire);
     }
 
-    // Semantically equivalent non-canonical URL wire normalizes via `url::Url` once.
-    let from_upper: Webhook = serde_json::from_str(r#""HTTPS://EXAMPLE.COM""#).unwrap();
-    let canonical = serde_json::to_string(&from_upper).unwrap();
+    // Uppercase schemes violate the `^https?://` wire schema and are rejected,
+    // while lowercase `https://` with an uppercase host normalizes once via `url::Url`.
+    assert!(serde_json::from_str::<Webhook>(r#""HTTPS://EXAMPLE.COM""#).is_err());
+    let from_upper_host: Webhook = serde_json::from_str(r#""https://EXAMPLE.COM""#).unwrap();
+    let canonical = serde_json::to_string(&from_upper_host).unwrap();
     assert_eq!(canonical, r#""https://example.com/""#);
-    assert_eq!(serde_json::from_str::<Webhook>(&canonical).unwrap(), from_upper);
+    assert_eq!(serde_json::from_str::<Webhook>(&canonical).unwrap(), from_upper_host);
 }
 
 #[cfg(feature = "uuid-serde")]

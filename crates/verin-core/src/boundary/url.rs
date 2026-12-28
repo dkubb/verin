@@ -36,7 +36,8 @@ pub enum HttpUrlError {
     HasUserinfo,
     /// URL contained a fragment (`#...`).
     HasFragment,
-    /// Re-parsing the URL's own text fails or produces a different URL.
+    /// URL was not in canonical `http://`/`https://` wire form or changed when
+    /// its own text was re-parsed.
     NotCanonical,
 }
 
@@ -92,7 +93,8 @@ mod verus_url {
             HasUserinfo,
             /// URL contained a fragment (`#...`).
             HasFragment,
-            /// Re-parsing the URL's own text fails or produces a different URL.
+            /// URL was not in canonical `http://`/`https://` wire form or changed
+            /// when its own text was re-parsed.
             NotCanonical,
         }
 
@@ -165,7 +167,9 @@ impl Display for HttpUrlError {
             Self::UnsupportedScheme => f.write_str("URL scheme must be `http` or `https`"),
             Self::HasUserinfo => f.write_str("URL must not contain embedded credentials"),
             Self::HasFragment => f.write_str("URL must not contain a `#fragment`"),
-            Self::NotCanonical => f.write_str("URL must not change when its own text is parsed"),
+            Self::NotCanonical => f.write_str(
+                "URL must use canonical http/https wire form and round-trip when re-parsed",
+            ),
         }
     }
 }
@@ -180,10 +184,16 @@ impl Error for HttpUrlError {}
 /// example, removing the host of `file://server/example.org/b` and changing
 /// the scheme to `http` leaves `http:///example.org/b`, which parses back as
 /// `http://example.org/b`). Parse [`Url::as_str`] to normalize first.
+///
+/// Raw-wire lexical enforcement (lowercase `http://`/`https://` prefix, no
+/// trailing ASCII space, and no ASCII control bytes) runs when `HttpUrl`'s own
+/// `DeserializeRule` is selected; in a composed `And<L, R>`, the tighter
+/// declared cap wins (equal caps select the left reader) and only the selected
+/// reader performs raw decoding.
 pub struct HttpUrl;
 
 #[inline]
-fn check_parts(url: &Url) -> Result<(), HttpUrlError> {
+pub(crate) fn check_parts(url: &Url) -> Result<(), HttpUrlError> {
     check_http_url_parts(
         url.as_str().len(),
         url.scheme().as_bytes(),
@@ -206,9 +216,21 @@ impl Predicate<Url> for HttpUrl {
     }
 }
 
+/// Returns `true` when raw wire text starts with exact lowercase `http://` or
+/// `https://`, has no trailing ASCII space, and contains no ASCII control bytes
+/// (`0x00..=0x1F`, `0x7F`).
+#[inline]
+pub(crate) fn is_valid_http_url_wire(raw: &str) -> bool {
+    let has_prefix = raw.starts_with("http://") || raw.starts_with("https://");
+    let bytes = raw.as_bytes();
+    has_prefix && bytes[bytes.len() - 1] != b' ' && !bytes.iter().any(|&b| b <= 0x1F || b == 0x7F)
+}
+
 /// Parse and validate a raw `&str` as an [`HttpUrl`], enforcing the
 /// [`HTTP_URL_MAX_LEN`] cap **both before and after** `Url::parse` so
-/// percent-encoding or punycode expansion cannot bypass the cap.
+/// percent-encoding or punycode expansion cannot bypass the cap, and
+/// requiring an exact lowercase `http://` or `https://` prefix with no
+/// trailing ASCII space or ASCII control bytes (`0x00..=0x1F`, `0x7F`).
 ///
 /// # Errors
 ///
@@ -220,7 +242,11 @@ pub fn parse_http_url(raw: &str) -> Result<Refined<Url, HttpUrl>, HttpUrlError> 
         return Err(HttpUrlError::TooLong { actual: raw.len() });
     }
     let parsed = Url::parse(raw).map_err(|_| HttpUrlError::InvalidUrl)?;
-    Refined::<Url, HttpUrl>::try_new(parsed)
+    let refined = Refined::<Url, HttpUrl>::try_new(parsed)?;
+    if !is_valid_http_url_wire(raw) {
+        return Err(HttpUrlError::NotCanonical);
+    }
+    Ok(refined)
 }
 
 #[cfg(test)]
@@ -254,7 +280,7 @@ mod tests {
                     );
                     assert_eq!(
                         format!("{}", HttpUrlError::NotCanonical),
-                        "URL must not change when its own text is parsed"
+                        "URL must use canonical http/https wire form and round-trip when re-parsed"
                     );
                 }
             }
@@ -463,6 +489,37 @@ mod tests {
                 parse_http_url("https://example.com/hook#frag"),
                 Err(HttpUrlError::HasFragment)
             );
+            // Boundary checks around ASCII control/space thresholds:
+            // interior 0x20 (space), 0x7E ('~'), and non-ASCII UTF-8 bytes
+            // (>= 0x80) are accepted; 0x00, 0x1F, trailing 0x20, and 0x7F
+            // (DEL) are rejected.
+            assert!(parse_http_url("http://example.com/a b").is_ok());
+            assert!(parse_http_url("http://example.com/a~b").is_ok());
+            assert!(parse_http_url("https://example.com/café").is_ok());
+            for non_canonical in [
+                "HTTP://A",
+                "Https://h/",
+                "http:h",
+                "http:/h",
+                "http:\\\\h",
+                "  http://h",
+                "\thttp://h",
+                "http://h ",
+                "http://h  ",
+                "\u{1}http://h",
+                "http://a\tb/",
+                "http://a\nb/",
+                "http://a\rb/",
+                "http://example.com/a\0b",
+                "http://example.com/a\u{1f}b",
+                "http://example.com/a\x7fb",
+            ] {
+                assert_eq!(
+                    parse_http_url(non_canonical),
+                    Err(HttpUrlError::NotCanonical),
+                    "expected NotCanonical for {non_canonical:?}"
+                );
+            }
         }
     }
 }
@@ -512,7 +569,7 @@ mod proptests {
                         );
                         prop_assert_eq!(
                             format!("{}", HttpUrlError::NotCanonical),
-                            "URL must not change when its own text is parsed"
+                            "URL must use canonical http/https wire form and round-trip when re-parsed"
                         );
                     }
                 }
@@ -813,6 +870,26 @@ mod proptests {
                         parse_http_url(&format!("https://example.com/{path}#f")),
                         Err(HttpUrlError::HasFragment)
                     );
+                    for non_canonical in [
+                        format!("HTTP://example.com/{path}"),
+                        format!("Https://example.com/{path}"),
+                        format!("http:example.com/{path}"),
+                        format!("http:/example.com/{path}"),
+                        format!("http:\\\\example.com/{path}"),
+                        format!("  http://example.com/{path}"),
+                        format!("http://example.com/{path} "),
+                        format!("\u{1}http://example.com/{path}"),
+                        format!("http://example.com/{path}\t"),
+                        format!("http://example.com/{path}\n"),
+                        format!("http://example.com/{path}\0"),
+                        format!("http://example.com/{path}\u{1f}"),
+                        format!("http://example.com/{path}\x7f"),
+                    ] {
+                        prop_assert_eq!(
+                            parse_http_url(&non_canonical),
+                            Err(HttpUrlError::NotCanonical)
+                        );
+                    }
                     Ok(())
                 },
             )

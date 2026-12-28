@@ -421,13 +421,75 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
     #[cfg(feature = "url-serde")]
     {
         use url::Url;
-        use verin::HttpUrl;
+        use verin::{HttpUrl, HttpUrlError};
+
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct HookUrl(Url);
+
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct HookModel {
+            endpoint: HookUrl,
+        }
+
         let url_val: Refined<Url, HttpUrl> =
             serde_json::from_str(r#""https://example.com/hook""#).unwrap();
         assert_eq!(url_val.as_inner().host_str(), Some("example.com"));
-        assert!(serde_json::from_str::<Refined<Url, HttpUrl>>(r#""ftp://example.com""#).is_err());
+        for (input, expected) in [
+            (r#""not a valid url""#, HttpUrlError::InvalidUrl),
+            (r#""ftp://example.com""#, HttpUrlError::UnsupportedScheme),
+            (r#""https://user:pass@example.com/""#, HttpUrlError::HasUserinfo),
+            (r#""https://example.com/#frag""#, HttpUrlError::HasFragment),
+        ] {
+            let err = serde_json::from_str::<Refined<Url, HttpUrl>>(input).unwrap_err().to_string();
+            assert!(err.contains(&expected.to_string()), "unexpected error {err:?} for {input}");
+            let labeled_json = format!(r#"{{"endpoint":{input}}}"#);
+            let labeled = serde_json::from_str::<HookModel>(&labeled_json).unwrap_err().to_string();
+            assert!(
+                labeled.contains(&format!("field `endpoint`: {expected}")),
+                "unexpected labeled error {labeled:?} for {input}"
+            );
+        }
+        for non_canonical in [
+            r#""HTTP://A""#,
+            r#""Https://h/""#,
+            r#""http:h""#,
+            r#""http:/h""#,
+            r#""http:\\\\h""#,
+            r#""  http://h""#,
+            r#""\thttp://h""#,
+            r#""http://h  ""#,
+            r#""\u0001http://h""#,
+            r#""http://a\tb/""#,
+            r#""http://a\nb/""#,
+        ] {
+            let err = serde_json::from_str::<Refined<Url, HttpUrl>>(non_canonical)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&HttpUrlError::NotCanonical.to_string()),
+                "expected NotCanonical error for {non_canonical}, got {err:?}"
+            );
+            let labeled_json = format!(r#"{{"endpoint":{non_canonical}}}"#);
+            let labeled = serde_json::from_str::<HookModel>(&labeled_json).unwrap_err().to_string();
+            assert!(
+                labeled.contains(&format!("field `endpoint`: {}", HttpUrlError::NotCanonical)),
+                "expected labeled NotCanonical for {non_canonical}, got {labeled:?}"
+            );
+        }
         let huge_url = format!(r#""https://example.com/{}""#, "a".repeat(2_100));
-        assert!(serde_json::from_str::<Refined<Url, HttpUrl>>(&huge_url).is_err());
+        let err = serde_json::from_str::<Refined<Url, HttpUrl>>(&huge_url).unwrap_err().to_string();
+        assert!(
+            err.contains("string byte length exceeds ingress cap"),
+            "unexpected cap error {err:?}"
+        );
+        let labeled_huge = format!(r#"{{"endpoint":{huge_url}}}"#);
+        let labeled = serde_json::from_str::<HookModel>(&labeled_huge).unwrap_err().to_string();
+        assert!(
+            labeled.contains("field `endpoint`: string byte length exceeds ingress cap"),
+            "unexpected labeled cap error {labeled:?}"
+        );
     }
 }
 

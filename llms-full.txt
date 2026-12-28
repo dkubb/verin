@@ -607,7 +607,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     accepts both wire forms depending on `serde` features and JSON numbers are
     IEEE-754 binary floats), `format: "uuid"` for RFC 9562
     UUIDs, `format: "date"` for 4-digit RFC 3339 dates, and `minLength: 1` /
-    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs). For
+    `maxLength: 2048` / `pattern: "^https?://"` for HTTP URLs; `http_url`
+    decoding requires a lowercase `http://` or `https://` prefix, no trailing
+    ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every
+    accepted wire string satisfies the schema while the schema conservatively
+    over-approximates trailing spaces and control bytes). For
     `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
     characters, while any non-ASCII literal widens the schema pattern to accept
     every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still
