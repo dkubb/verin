@@ -65,8 +65,9 @@ pub trait Value {
     /// Internal bitmask tracking whether this carrier (or any contained type)
     /// is a raw foreign boundary carrier (`VALUE_FLAG_RAW_CARRIER`), a
     /// borrowed reference (`VALUE_FLAG_BORROWED`), or a macro-generated type
-    /// that omits `proptest::Arbitrary` (`VALUE_FLAG_NO_PROPTEST`) or `serde`
-    /// (`VALUE_FLAG_NO_SERDE`). Defaults to `0` so custom `Value`
+    /// that omits `proptest::Arbitrary` (`VALUE_FLAG_NO_PROPTEST`), `serde`
+    /// (`VALUE_FLAG_NO_SERDE`), or `schemars::JsonSchema`
+    /// (`VALUE_FLAG_NO_SCHEMARS`). Defaults to `0` so custom `Value`
     /// implementations remain backwards-compatible.
     #[doc(hidden)]
     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
@@ -115,6 +116,12 @@ pub const VALUE_FLAG_NO_PROPTEST: u8 = 1 << 2;
 #[doc(hidden)]
 pub const VALUE_FLAG_NO_SERDE: u8 = 1 << 3;
 
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for macro-generated types
+/// that omit `schemars::JsonSchema` (`no_schemars`, inactive
+/// `schemars_cfg(...)`, or borrowed string views).
+#[doc(hidden)]
+pub const VALUE_FLAG_NO_SCHEMARS: u8 = 1 << 4;
+
 /// Compile-time guard rejecting raw foreign boundary carriers in unconstrained
 /// `#[verin::model]` fields and collection domains across all feature sets.
 #[doc(hidden)]
@@ -136,7 +143,7 @@ impl<T: ?Sized> NoRawBoundaryCarrier<T, 0> for () {}
 #[diagnostic::on_unimplemented(
     message = "`{T}` contains a borrowed reference (`&T` or borrowed domain view) that is not allowed across all Cargo feature sets",
     label = "use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`",
-    note = "borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`"
+    note = "borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`"
 )]
 pub trait OwnedBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
     /// Zero-cost compile-time assertion anchor.
@@ -180,6 +187,24 @@ pub trait FieldSupportsSerde<T: ?Sized, const FLAGS: u8> {
 }
 
 impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+
+/// Compile-time guard rejecting field or collection-element types that omit
+/// generated `schemars::JsonSchema` (`no_schemars`, inactive
+/// `schemars_cfg(...)`, or borrowed string views) unless the enclosing model
+/// or collection opts out with `no_schemars`, `manual_schemars`, or matching
+/// `schemars_cfg(...)`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets",
+    label = "add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `{T}` with `manual_schemars` when supplying a handwritten `JsonSchema` impl",
+    note = "enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled"
+)]
+pub trait FieldSupportsSchemars<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
 
 macro_rules! impl_value_primitives {
     ($($ty:ty),* $(,)?) => {
@@ -797,9 +822,9 @@ mod tests {
         use alloc::vec::Vec;
 
         use super::super::{
-            FieldSupportsProptest, FieldSupportsSerde, NoRawBoundaryCarrier, OwnedBoundaryCarrier,
-            VALUE_FLAG_BORROWED, VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SERDE,
-            VALUE_FLAG_RAW_CARRIER, Value,
+            FieldSupportsProptest, FieldSupportsSchemars, FieldSupportsSerde, NoRawBoundaryCarrier,
+            OwnedBoundaryCarrier, VALUE_FLAG_BORROWED, VALUE_FLAG_NO_PROPTEST,
+            VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_RAW_CARRIER, Value,
         };
         use crate::kernel::Refined;
         use crate::primitive::Within;
@@ -963,6 +988,49 @@ mod tests {
             assert_eq!(
                 <(NoSerdeCarrier, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_NO_SERDE | VALUE_FLAG_BORROWED
+            );
+        }
+
+        #[test]
+        fn propagates_schemars_opt_out_flag_through_containers_and_refined() {
+            struct NoSchemarsCarrier(u8);
+            impl Value for NoSchemarsCarrier {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NO_SCHEMARS;
+            }
+
+            assert_eq!(NoSchemarsCarrier(1).0, 1);
+            assert_ne!(VALUE_FLAG_NO_SCHEMARS, 0);
+            assert_eq!(
+                VALUE_FLAG_NO_SCHEMARS
+                    & (VALUE_FLAG_RAW_CARRIER
+                        | VALUE_FLAG_BORROWED
+                        | VALUE_FLAG_NO_PROPTEST
+                        | VALUE_FLAG_NO_SERDE),
+                0
+            );
+            let () = <() as FieldSupportsSchemars<
+                Cow<'static, str>,
+                { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NO_SCHEMARS },
+            >>::CHECK;
+            assert_eq!(
+                <Option<NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Vec<NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <BTreeMap<u8, NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<NoSchemarsCarrier, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <(NoSchemarsCarrier, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS | VALUE_FLAG_BORROWED
             );
         }
     }

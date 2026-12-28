@@ -10,13 +10,15 @@ fn emit_opt_out_fixture_enabled(name: &str) -> bool {
         cfg!(feature = "serde") || cfg!(feature = "schemars") || cfg!(feature = "proptest");
     match name {
         "reject_emit_opt_out_proptest_no_features.rs"
-        | "reject_emit_opt_out_serde_no_features.rs" => !any_emit_feature,
+        | "reject_emit_opt_out_serde_no_features.rs"
+        | "reject_emit_opt_out_schemars_no_features.rs" => !any_emit_feature,
         "reject_manual_proptest_missing_impl.rs"
         | "reject_emit_opt_out_proptest_all_features.rs" => cfg!(feature = "proptest"),
         "reject_manual_serde_missing_impl.rs" | "reject_emit_opt_out_serde_all_features.rs" => {
             cfg!(feature = "serde")
         }
-        "reject_manual_schemars_missing_impl.rs" => cfg!(feature = "schemars"),
+        "reject_manual_schemars_missing_impl.rs"
+        | "reject_emit_opt_out_schemars_all_features.rs" => cfg!(feature = "schemars"),
         _ => true,
     }
 }

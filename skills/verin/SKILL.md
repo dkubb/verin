@@ -139,7 +139,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     newtype or inline `#[verin(...)]` constraint (or opt out with
     `no_proptest, no_schemars`), and use owned types (`String`, `Box<str>`,
     `Cow<'static, str>`) instead of borrowed references (`&T` or borrowed
-    domain views; or opt out with `no_proptest, no_serde`). Inline integer
+    domain views; or opt out with `no_proptest, no_serde`, adding `no_schemars`
+    for borrowed domain views). Inline integer
     ranges and `len`, `len_entries`,
     `chars`, and `bytes` require literal bounds; for named constants, define a
     domain with that constraint and use it as the field type. Models composed
@@ -248,13 +249,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `manual_serde`, `no_schemars`, `manual_schemars`,
     `serde_cfg(feature = "...")`, or `schemars_cfg(feature = "...")` to opt
     out, supply handwritten `serde`/`schemars` impls, or gate generated impls
-    on a crate-local feature. Types omitting
-    generated `serde` (`no_serde`, inactive `serde_cfg(...)`, or `distinct_by`
-    without `wire_key_preserving`) require `no_serde`, `manual_serde`, or
-    matching `serde_cfg(...)` on any enclosing model or collection; use
-    `manual_serde` on a type with handwritten impls to keep it usable in
-    default models and collections (generic `manual_serde` collections clear
-    only `VALUE_FLAG_NO_SERDE` on behalf of their elements and own any element
+    on a crate-local feature. Types omitting generated `serde` (`no_serde`,
+    inactive `serde_cfg(...)`, or `distinct_by` without `wire_key_preserving`)
+    or `JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed
+    domain views) require matching `no_*`, `manual_*`, or `*_cfg(...)` on any
+    enclosing model or collection; use `manual_serde` / `manual_schemars` on a
+    type with handwritten impls to keep it usable in default models and
+    collections (generic `manual_*` collections clear only their own
+    `VALUE_FLAG_NO_*` bit on behalf of their elements and own any element
     bounds their handwritten impls need, while raw foreign carriers and
     borrowed elements still require a concrete collection or enclosing
     opt-out).

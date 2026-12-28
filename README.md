@@ -135,7 +135,8 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(...)]` newtype (unless opting out with `no_proptest,
     no_schemars`), borrowed references (`&T` and borrowed views) require an
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
-    opting out with `no_proptest, no_serde`), `len_entries` map keys require
+    opting out with `no_proptest, no_serde`, or adding `no_schemars` for
+    borrowed domain views), `len_entries` map keys require
     `Ord`, `distinct` vector elements require `WireInjective` even without
     `serde` (unless `no_serde` or `manual_serde` is set; a `manual_serde`
     element inside a default `distinct` vector needs a handwritten
@@ -157,7 +158,16 @@ Reach for the smallest tool that expresses your invariant:
     `manual_serde` collections clear only `VALUE_FLAG_NO_SERDE` on behalf of
     their elements and own any element bounds their handwritten impls need,
     while raw foreign carriers and borrowed elements still require a concrete
-    collection or enclosing opt-out).
+    collection or enclosing opt-out), and fields or
+    elements omitting generated `schemars::JsonSchema` (via `no_schemars`, an
+    inactive `schemars_cfg(...)`, or a borrowed domain view) require
+    `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` on the
+    enclosing model or collection (use `manual_schemars` on a type with a
+    handwritten `JsonSchema` impl; generic `manual_schemars` collections clear
+    only `VALUE_FLAG_NO_SCHEMARS` on behalf of their elements and own any
+    element bounds their handwritten impl needs, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out).
     Per-type `no_serde`, `manual_serde`, `no_schemars`, `manual_schemars`,
     `serde_cfg(...)`, and `schemars_cfg(...)` controls isolate workspace
     feature unification across `domain`, `closed_set`, and `model`.

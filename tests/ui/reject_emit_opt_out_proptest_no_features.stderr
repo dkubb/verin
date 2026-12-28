@@ -109,7 +109,7 @@ error[E0277]: `GenericManualProptestVec<&'static str>` contains a borrowed refer
 53 | #[verin::model]
    | ^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
    |
-   = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`
+   = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`
 help: the trait `OwnedBoundaryCarrier<GenericManualProptestVec<&'static str>, 2>` is not implemented for `()`
       but trait `OwnedBoundaryCarrier<GenericManualProptestVec<&'static str>, 0>` is implemented for it
   --> crates/verin-core/src/kernel/value.rs

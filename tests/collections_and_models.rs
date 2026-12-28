@@ -6026,7 +6026,7 @@ fn borrowed_string_views_and_generic_collections_propagate_boundary_flags() {
     assert_eq!(<Tag as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
     assert_eq!(
         <TagRef<'static> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
-        verin::__private::VALUE_FLAG_BORROWED
+        verin::__private::VALUE_FLAG_BORROWED | verin::__private::VALUE_FLAG_NO_SCHEMARS
     );
     assert_eq!(
         <GenericList<Tag> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
@@ -6158,6 +6158,60 @@ fn serde_opt_out_and_manual_generic_collections_propagate_boundary_flags() {
     );
     assert_eq!(
         <GenericManualSerdeList<NoPropOrSerdeDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_PROPTEST
+    );
+}
+
+#[test]
+fn schemars_opt_out_and_manual_generic_collections_propagate_boundary_flags() {
+    #[verin::domain(1..=9, no_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NoSchemaDom(u8);
+
+    #[verin::domain(1..=9, no_serde)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NoSerdeDom(u8);
+
+    #[verin::domain(1..=9, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NoPropDigit(u8);
+
+    #[verin::domain(1..=9, schemars_cfg(false))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DisabledSchemaDom(u8);
+
+    #[verin::domain(1..=9, schemars_cfg(true))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct EnabledSchemaDom(u8);
+
+    #[verin::domain(len(0..=2), manual_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualSchemaList<T>(Vec<T>);
+
+    #[verin::domain(len_entries(0..=2), manual_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualSchemaMap<K, V>(std::collections::BTreeMap<K, V>);
+
+    assert_eq!(
+        <NoSchemaDom as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SCHEMARS
+    );
+    assert_eq!(
+        <DisabledSchemaDom as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SCHEMARS
+    );
+    assert_eq!(<EnabledSchemaDom as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(<GenericManualSchemaList<NoSchemaDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(
+        <GenericManualSchemaMap<u8, NoSchemaDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        0
+    );
+    assert_eq!(
+        <GenericManualSchemaList<NoSerdeDom> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
+        verin::__private::VALUE_FLAG_NO_SERDE
+    );
+    assert_eq!(
+        <GenericManualSchemaList<NoPropDigit> as verin::Value>::__VERIN_BOUNDARY_FLAGS,
         verin::__private::VALUE_FLAG_NO_PROPTEST
     );
 }

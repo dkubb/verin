@@ -281,6 +281,9 @@ impl EmitControls {
             if matches!(self.serde, EmitControl::Manual) {
                 clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_SERDE));
             }
+            if matches!(self.schemars, EmitControl::Manual) {
+                clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_SCHEMARS));
+            }
             if clear_bits.is_empty() {
                 parts.push(base);
             } else {
@@ -294,6 +297,11 @@ impl EmitControls {
             self.serde.flag_expr(quote::quote!(::verin::__private::VALUE_FLAG_NO_SERDE))
         {
             parts.push(serde_flag);
+        }
+        if let Some(schemars_flag) =
+            self.schemars.flag_expr(quote::quote!(::verin::__private::VALUE_FLAG_NO_SCHEMARS))
+        {
+            parts.push(schemars_flag);
         }
         if parts.is_empty() {
             proc_macro2::TokenStream::new()
@@ -334,8 +342,15 @@ impl EmitControls {
                 { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }
             >>::CHECK;
         };
+        let check_schemars = quote::quote! {
+            let () = <() as ::verin::__private::FieldSupportsSchemars<
+                #ty,
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }
+            >>::CHECK;
+        };
         if !self.proptest.skips_emit() {
             let serde_check = self.serde.apply_cfg(check_serde);
+            let schemars_check = self.schemars.apply_cfg(check_schemars);
             return quote::quote! {
                 #check_raw
                 #check_owned
@@ -344,18 +359,23 @@ impl EmitControls {
                     { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }
                 >>::CHECK;
                 #serde_check
+                #schemars_check
             };
         }
+        let raw_and_schemars = quote::quote! {
+            #check_raw
+            #check_schemars
+        };
         let owned_and_serde = quote::quote! {
             #check_owned
             #check_serde
         };
         match (&self.schemars, &self.serde) {
             (EmitControl::Default, EmitControl::Default) => quote::quote! {
-                #check_raw
+                #raw_and_schemars
                 #owned_and_serde
             },
-            (EmitControl::Default, EmitControl::Never | EmitControl::Manual) => check_raw,
+            (EmitControl::Default, EmitControl::Never | EmitControl::Manual) => raw_and_schemars,
             (EmitControl::Never | EmitControl::Manual, EmitControl::Default) => owned_and_serde,
             (
                 EmitControl::Never | EmitControl::Manual,
@@ -364,11 +384,11 @@ impl EmitControls {
                 let () = <#ty as ::verin::__private::AssertValue>::CHECK;
             },
             _ => {
-                let raw_check = self.schemars.apply_cfg(check_raw);
+                let schemars_check = self.schemars.apply_cfg(raw_and_schemars);
                 let serde_check = self.serde.apply_cfg(owned_and_serde);
                 quote::quote! {
                     let () = <#ty as ::verin::__private::AssertValue>::CHECK;
-                    #raw_check
+                    #schemars_check
                     #serde_check
                 }
             }
@@ -899,12 +919,14 @@ mod tests {
             assert!(both_default.contains("OwnedBoundaryCarrier < MyField"));
             assert!(both_default.contains("FieldSupportsProptest < MyField"));
             assert!(both_default.contains("FieldSupportsSerde < MyField"));
+            assert!(both_default.contains("FieldSupportsSchemars < MyField"));
             let no_prop_ec =
                 EmitControls::parse_attr_options(&quote!(no_proptest), "#[m]").unwrap();
             let both_no_prop = no_prop_ec.emit_field_check(false, &ty).to_string();
             assert!(both_no_prop.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("OwnedBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("FieldSupportsSerde < MyField"));
+            assert!(both_no_prop.contains("FieldSupportsSchemars < MyField"));
             assert!(!both_no_prop.contains("FieldSupportsProptest"));
             assert!(
                 never_ec
@@ -1040,10 +1062,35 @@ mod tests {
             assert!(manual_serde_field.contains("NoRawBoundaryCarrier < MyField"));
             assert!(!manual_serde_field.contains("OwnedBoundaryCarrier"));
             assert!(!manual_serde_field.contains("FieldSupportsSerde"));
+        }
+
+        #[test]
+        fn emits_value_flags_for_schemars_controls() {
+            let default_ec = EmitControls::default();
+            let no_schema_ec =
+                EmitControls::parse_attr_options(&quote!(no_schemars), "#[m]").unwrap();
+            assert!(
+                no_schema_ec
+                    .value_flags_body(false, None)
+                    .to_string()
+                    .contains("VALUE_FLAG_NO_SCHEMARS")
+            );
+            let cfg_schema_ec =
+                EmitControls::parse_attr_options(&quote!(schemars_cfg(feature = "s")), "#[m]")
+                    .unwrap();
+            let cfg_schema_flags = cfg_schema_ec.value_flags_body(false, None).to_string();
+            assert!(cfg_schema_flags.contains("# [cfg (feature = \"s\")]"));
+            assert!(cfg_schema_flags.contains("VALUE_FLAG_NO_SCHEMARS"));
 
             let manual_schema_ec =
                 EmitControls::parse_attr_options(&quote!(no_proptest, manual_schemars), "#[m]")
                     .unwrap();
+            assert!(
+                manual_schema_ec
+                    .value_flags_body(false, Some(quote!(BASE)))
+                    .to_string()
+                    .contains("(BASE) & ! (:: verin :: __private :: VALUE_FLAG_NO_SCHEMARS)")
+            );
             let manual_schema_check = manual_schema_ec
                 .apply_manual_schemars_check(&quote::format_ident!("MyDom"))
                 .to_string();
@@ -1057,6 +1104,7 @@ mod tests {
             assert!(manual_schema_field.contains("OwnedBoundaryCarrier < MyField"));
             assert!(manual_schema_field.contains("FieldSupportsSerde < MyField"));
             assert!(!manual_schema_field.contains("NoRawBoundaryCarrier"));
+            assert!(!manual_schema_field.contains("FieldSupportsSchemars"));
         }
     }
 }

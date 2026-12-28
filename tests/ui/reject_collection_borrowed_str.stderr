@@ -4,7 +4,7 @@ error[E0277]: `Vec<&'static str>` contains a borrowed reference (`&T` or borrowe
 3 | #[verin::domain(len(0..=2))]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
   |
-  = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`
+  = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`
 help: the trait `OwnedBoundaryCarrier<Vec<&'static str>, 2>` is not implemented for `()`
       but trait `OwnedBoundaryCarrier<Vec<&'static str>, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
@@ -39,7 +39,7 @@ error[E0277]: `BTreeMap<&'static str, u8>` contains a borrowed reference (`&T` o
 7 | #[verin::domain(len_entries(0..=2))]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
   |
-  = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde`
+  = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`
 help: the trait `OwnedBoundaryCarrier<BTreeMap<&'static str, u8>, 2>` is not implemented for `()`
       but trait `OwnedBoundaryCarrier<BTreeMap<&'static str, u8>, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs

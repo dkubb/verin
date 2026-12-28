@@ -140,7 +140,8 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(...)]` newtype (unless opting out with `no_proptest,
     no_schemars`), borrowed references (`&T` and borrowed views) require an
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
-    opting out with `no_proptest, no_serde`), `len_entries` map keys require
+    opting out with `no_proptest, no_serde`, or adding `no_schemars` for
+    borrowed domain views), `len_entries` map keys require
     `Ord`, `distinct` vector elements require `WireInjective` even without
     `serde` (unless `no_serde` or `manual_serde` is set; a `manual_serde`
     element inside a default `distinct` vector needs a handwritten
@@ -162,7 +163,16 @@ Reach for the smallest tool that expresses your invariant:
     `manual_serde` collections clear only `VALUE_FLAG_NO_SERDE` on behalf of
     their elements and own any element bounds their handwritten impls need,
     while raw foreign carriers and borrowed elements still require a concrete
-    collection or enclosing opt-out).
+    collection or enclosing opt-out), and fields or
+    elements omitting generated `schemars::JsonSchema` (via `no_schemars`, an
+    inactive `schemars_cfg(...)`, or a borrowed domain view) require
+    `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` on the
+    enclosing model or collection (use `manual_schemars` on a type with a
+    handwritten `JsonSchema` impl; generic `manual_schemars` collections clear
+    only `VALUE_FLAG_NO_SCHEMARS` on behalf of their elements and own any
+    element bounds their handwritten impl needs, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out).
     Per-type `no_serde`, `manual_serde`, `no_schemars`, `manual_schemars`,
     `serde_cfg(...)`, and `schemars_cfg(...)` controls isolate workspace
     feature unification across `domain`, `closed_set`, and `model`.
@@ -508,7 +518,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     newtype or inline `#[verin(...)]` constraint (or opt out with
     `no_proptest, no_schemars`), and use owned types (`String`, `Box<str>`,
     `Cow<'static, str>`) instead of borrowed references (`&T` or borrowed
-    domain views; or opt out with `no_proptest, no_serde`). Inline integer
+    domain views; or opt out with `no_proptest, no_serde`, adding `no_schemars`
+    for borrowed domain views). Inline integer
     ranges and `len`, `len_entries`,
     `chars`, and `bytes` require literal bounds; for named constants, define a
     domain with that constraint and use it as the field type. Models composed
@@ -617,13 +628,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `manual_serde`, `no_schemars`, `manual_schemars`,
     `serde_cfg(feature = "...")`, or `schemars_cfg(feature = "...")` to opt
     out, supply handwritten `serde`/`schemars` impls, or gate generated impls
-    on a crate-local feature. Types omitting
-    generated `serde` (`no_serde`, inactive `serde_cfg(...)`, or `distinct_by`
-    without `wire_key_preserving`) require `no_serde`, `manual_serde`, or
-    matching `serde_cfg(...)` on any enclosing model or collection; use
-    `manual_serde` on a type with handwritten impls to keep it usable in
-    default models and collections (generic `manual_serde` collections clear
-    only `VALUE_FLAG_NO_SERDE` on behalf of their elements and own any element
+    on a crate-local feature. Types omitting generated `serde` (`no_serde`,
+    inactive `serde_cfg(...)`, or `distinct_by` without `wire_key_preserving`)
+    or `JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed
+    domain views) require matching `no_*`, `manual_*`, or `*_cfg(...)` on any
+    enclosing model or collection; use `manual_serde` / `manual_schemars` on a
+    type with handwritten impls to keep it usable in default models and
+    collections (generic `manual_*` collections clear only their own
+    `VALUE_FLAG_NO_*` bit on behalf of their elements and own any element
     bounds their handwritten impls need, while raw foreign carriers and
     borrowed elements still require a concrete collection or enclosing
     opt-out).
