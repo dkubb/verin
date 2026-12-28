@@ -80,6 +80,11 @@ pub struct Money(rust_decimal::Decimal);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventId(uuid::Uuid);
 
+/// Settlement date in `2020-01-01..=2099-12-31`.
+#[verin::domain(2020-01-01..=2099-12-31)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SettlementDate(chrono::NaiveDate);
+
 /// Strict multi-boundary settlement payload exercising `chrono-serde`,
 /// `decimal-serde`, `url-serde`, and `uuid-serde`.
 #[verin::model]
@@ -383,6 +388,19 @@ mod tests {
         let id_schema =
             serde_json::to_value(schemars::schema_for!(EventId)).expect("event id schema json");
         assert_eq!(id_schema["format"].as_str(), Some("uuid"));
+
+        let date: SettlementDate = "2026-06-15".parse().expect("valid settlement date");
+        let date_json = serde_json::to_string(&date).expect("serialize settlement date");
+        assert_eq!(date_json, "\"2026-06-15\"");
+        assert_eq!(
+            serde_json::from_str::<SettlementDate>(&date_json).expect("roundtrip settlement date"),
+            date
+        );
+        assert!(serde_json::from_str::<SettlementDate>("\"2019-12-31\"").is_err());
+        assert!(serde_json::from_str::<SettlementDate>("\"2026-6-15\"").is_err());
+        let date_schema = serde_json::to_value(schemars::schema_for!(SettlementDate))
+            .expect("settlement date schema json");
+        assert_eq!(date_schema["format"].as_str(), Some("date"));
 
         struct SkuPattern;
         impl RegexPattern for SkuPattern {

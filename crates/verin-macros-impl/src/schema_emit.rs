@@ -252,6 +252,18 @@ pub fn emit_float_json_schema(_name: &Ident, _inner_ty: &Type) -> TokenStream {
     TokenStream::new()
 }
 
+/// Emit `impl schemars::JsonSchema` for a `chrono::NaiveDate` domain using the
+/// canonical singleton, 4-digit RFC 3339, or extended-year date schema.
+#[cfg(feature = "schemars")]
+pub fn emit_date_json_schema(name: &Ident, schema_expr: &TokenStream) -> TokenStream {
+    emit_json_schema_impl(name, None, schema_expr, true)
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_date_json_schema(_name: &Ident, _schema_expr: &TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for an HTTP/HTTPS URL domain
 /// (`minLength: 1`, `maxLength: 2048`, `pattern: "^https?://"`).
 #[cfg(feature = "schemars")]
@@ -601,6 +613,21 @@ pub fn emit_float_range_arbitrary(
     _max_num: i64,
     _max_den: u64,
 ) -> TokenStream {
+    TokenStream::new()
+}
+
+/// Emit constructive `impl proptest::arbitrary::Arbitrary` for `chrono::NaiveDate`
+/// domains using boundary-biased CE-day sampling with zero rejections.
+#[cfg(feature = "proptest")]
+pub fn emit_date_arbitrary(name: &Ident, min_days: i32, max_days: i32) -> TokenStream {
+    emit_arbitrary_impl(
+        name,
+        &quote!(::verin::__private::date_domain_strategy::<Self>(#min_days, #max_days)),
+    )
+}
+
+#[cfg(not(feature = "proptest"))]
+pub fn emit_date_arbitrary(_name: &Ident, _min_days: i32, _max_days: i32) -> TokenStream {
     TokenStream::new()
 }
 

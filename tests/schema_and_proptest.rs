@@ -2485,6 +2485,78 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
     }
 }
 
+#[cfg(all(feature = "schemars", feature = "chrono-serde"))]
+#[test]
+fn date_domain_json_schema_matches_wire_across_range_singleton_and_containers() {
+    use std::collections::BTreeMap;
+
+    use chrono::NaiveDate;
+
+    #[verin::domain(2025-01-01..=2025-12-31)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct Day(NaiveDate);
+
+    #[verin::domain(2025-06-15..=2025-06-15)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SingleDay(NaiveDate);
+
+    #[verin::domain(2025-01-01..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ExtendedDay(NaiveDate);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Calendar {
+        opt: Option<Day>,
+        #[verin(len(0..=2))]
+        list: Vec<Day>,
+        #[verin(len_entries(0..=2))]
+        by_day: BTreeMap<Day, SingleDay>,
+        single: SingleDay,
+        ext: ExtendedDay,
+    }
+
+    let single_schema = serde_json::to_value(schemars::schema_for!(SingleDay)).unwrap();
+    assert_eq!(single_schema["const"], "2025-06-15");
+    assert_eq!(single_schema["format"], "date");
+
+    let ext_schema = serde_json::to_value(schemars::schema_for!(ExtendedDay)).unwrap();
+    assert!(ext_schema["oneOf"].is_array());
+
+    let schema = serde_json::to_value(schemars::schema_for!(Calendar)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    let d = Day::try_new(NaiveDate::from_ymd_opt(2025, 6, 15).unwrap()).unwrap();
+    let s = SingleDay::try_new(NaiveDate::from_ymd_opt(2025, 6, 15).unwrap()).unwrap();
+    let e = ExtendedDay::try_new(NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap()).unwrap();
+    let mut by_day = BTreeMap::new();
+    let _ = by_day.insert(d, s);
+    let cal = Calendar::try_new(Some(d), vec![d], by_day, s, e).unwrap();
+    let val = serde_json::to_value(&cal).unwrap();
+    assert!(validator.is_valid(&val), "schema rejected valid Calendar {val}");
+    assert_eq!(serde_json::from_value::<Calendar>(val).unwrap(), cal);
+
+    let null_cal = serde_json::json!({
+        "opt": null,
+        "list": [],
+        "by_day": {},
+        "single": "2025-06-15",
+        "ext": "2025-01-01"
+    });
+    assert!(validator.is_valid(&null_cal));
+    assert!(serde_json::from_value::<Calendar>(null_cal).is_ok());
+
+    let bad_single = serde_json::json!({
+        "opt": null,
+        "list": [],
+        "by_day": {},
+        "single": "2025-06-16",
+        "ext": "2025-01-01"
+    });
+    assert!(!validator.is_valid(&bad_single));
+    assert!(serde_json::from_value::<Calendar>(bad_single).is_err());
+}
+
 #[test]
 fn normalized_string_domains_carry_postconditions_in_predicates_views_boundaries_and_sampling() {
     use core::any::TypeId;

@@ -13,10 +13,10 @@ use syn::{
 
 use crate::bounds::{IntBound, UsizeBound, UsizeRange};
 use crate::domain_boundary::{
-    BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DecimalLit, DecimalScale, Rfc9562Version,
-    expand_boundary_domain_with_emit, expand_int_or_decimal_range_with_emit, is_bare_decimal_type,
-    is_binary_float_type, is_qualified_decimal_type, looks_like_float_or_decimal_range,
-    parse_decimal_or_float_range,
+    BoundaryDomainArgs, DECIMAL_SCALE_ZERO, DateRangeConstraint, DecimalLit, DecimalScale,
+    Rfc9562Version, expand_boundary_domain_with_emit, expand_int_or_decimal_range_with_emit,
+    is_bare_decimal_type, is_binary_float_type, is_qualified_decimal_type, looks_like_date_range,
+    looks_like_float_or_decimal_range, parse_date_range, parse_decimal_or_float_range,
 };
 use crate::domain_collection::{
     CollectionDomainArgs, CollectionKind, VecDistinct, expand_collection_domain_with_emit,
@@ -85,6 +85,7 @@ impl Parse for DomainArgs {
         let mut vec_distinct: Option<VecDistinct> = None;
         let mut map_len: Option<UsizeRange> = None;
         let mut dec_range: Option<(DecimalLit, DecimalLit)> = None;
+        let mut date_range: Option<DateRangeConstraint> = None;
         let mut max_scale: Option<DecimalScale> = None;
         let mut finite = false;
         let mut http_url = false;
@@ -306,17 +307,25 @@ impl Parse for DomainArgs {
                     }
                 }
             } else {
-                if num_constraint.is_some() || dur_constraint.is_some() || dec_range.is_some() {
+                if num_constraint.is_some()
+                    || dur_constraint.is_some()
+                    || dec_range.is_some()
+                    || date_range.is_some()
+                {
                     return Err(input.error("duplicate range constraint in `#[verin::domain]`"));
                 }
-                let range_expr: ExprRange = input.parse()?;
-                crate::reject_range_attrs(&range_expr)?;
-                if looks_like_duration_range(&range_expr) {
-                    dur_constraint = Some(parse_duration_range(&range_expr)?);
-                } else if looks_like_float_or_decimal_range(&range_expr) {
-                    dec_range = Some(parse_decimal_or_float_range(&range_expr)?);
+                if looks_like_date_range(input) {
+                    date_range = Some(parse_date_range(input)?);
                 } else {
-                    num_constraint = Some(parse_numeric_range(&range_expr)?);
+                    let range_expr: ExprRange = input.parse()?;
+                    crate::reject_range_attrs(&range_expr)?;
+                    if looks_like_duration_range(&range_expr) {
+                        dur_constraint = Some(parse_duration_range(&range_expr)?);
+                    } else if looks_like_float_or_decimal_range(&range_expr) {
+                        dec_range = Some(parse_decimal_or_float_range(&range_expr)?);
+                    } else {
+                        num_constraint = Some(parse_numeric_range(&range_expr)?);
+                    }
                 }
             }
 
@@ -331,15 +340,19 @@ impl Parse for DomainArgs {
             (None, Some(distinct)) => Some(CollectionKind::VecDistinctOnly(distinct)),
             (None, None) => None,
         };
-        let boundary_kind = match (dec_range, max_scale, finite, http_url, uuid_version) {
-            (Some((min, max)), ms, false, false, None) => {
+        let boundary_kind = match (dec_range, max_scale, finite, http_url, uuid_version, date_range)
+        {
+            (Some((min, max)), ms, false, false, None, None) => {
                 Some(BoundaryDomainArgs::DecimalRange { min, max, max_scale: ms })
             }
-            (None, Some(ms), false, false, None) => Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
-            (None, None, true, false, None) => Some(BoundaryDomainArgs::Finite),
-            (None, None, false, true, None) => Some(BoundaryDomainArgs::HttpUrl),
-            (None, None, false, false, Some(v)) => Some(BoundaryDomainArgs::UuidVersion(v)),
-            (None, None, false, false, None) => None,
+            (None, Some(ms), false, false, None, None) => {
+                Some(BoundaryDomainArgs::DecimalScaleOnly(ms))
+            }
+            (None, None, true, false, None, None) => Some(BoundaryDomainArgs::Finite),
+            (None, None, false, true, None, None) => Some(BoundaryDomainArgs::HttpUrl),
+            (None, None, false, false, Some(v), None) => Some(BoundaryDomainArgs::UuidVersion(v)),
+            (None, None, false, false, None, Some(dr)) => Some(BoundaryDomainArgs::DateRange(dr)),
+            (None, None, false, false, None, None) => None,
             _ => {
                 return Err(syn::Error::new(
                     Span::call_site(),
@@ -1727,6 +1740,10 @@ mod test_support {
                     BoundaryDomainArgs::Finite => "Finite".to_owned(),
                     BoundaryDomainArgs::HttpUrl => "HttpUrl".to_owned(),
                     BoundaryDomainArgs::UuidVersion(v) => format!("UuidV{}", v.as_u8()),
+                    BoundaryDomainArgs::DateRange(constraint) => {
+                        let (lo, hi) = constraint.bounds_ce_days();
+                        format!("DateRange({lo}..={hi})")
+                    }
                 };
                 format!("Bnd:{a}:np={no_proptest}")
             }
@@ -1743,6 +1760,13 @@ mod tests {
 
             use super::super::super::DomainArgs;
             use super::super::super::test_support::summarize;
+
+            #[test]
+            fn summarizes_date_range_domain_args() {
+                let args =
+                    syn::parse2::<DomainArgs>(quote!(2025 - 01 - 01..=2025 - 12 - 31)).unwrap();
+                assert_eq!(summarize(&args), "Bnd:DateRange(739252..=739616):np=false");
+            }
 
             #[test]
             fn preserves_emission_controls_and_reports_conflicts() {

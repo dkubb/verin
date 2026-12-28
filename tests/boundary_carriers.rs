@@ -876,6 +876,195 @@ mod date_endpoint_models {
     }
 }
 
+#[cfg(feature = "chrono")]
+mod date_domain_macro {
+    use std::borrow::Borrow;
+    use std::str::FromStr;
+
+    use chrono::NaiveDate;
+    use verin::{DateParseError, DomainType, NonNullWire, ParseError, Value, WireInjective};
+
+    #[verin::domain(2025-01-01..=2025-12-31)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct Day(NaiveDate);
+
+    #[verin::domain(2025-01-01..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct FromDay(NaiveDate);
+
+    #[verin::domain(..=2025-12-31)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct UntilDay(NaiveDate);
+
+    #[verin::domain(2025-06-15..=2025-06-15)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SingleDay(NaiveDate);
+
+    #[verin::domain(-262143-01-01..=2025-12-31)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CanonAtMost(NaiveDate);
+
+    #[verin::domain(2025-01-01..=+262142-12-31)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CanonAtLeast(NaiveDate);
+
+    #[verin::domain(len(0..=3), distinct, serde_cfg(feature = "chrono-serde"))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctDays(Vec<Day>);
+
+    #[verin::domain(2025-01-01..=2025-12-31, no_serde, no_schemars, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct OptOutDay(NaiveDate);
+
+    #[verin::domain(2025-01-01..=2025-12-31, manual_serde, manual_schemars, manual_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ManualDay(NaiveDate);
+
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for ManualDay {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_str(&self.to_string())
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for ManualDay {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let s = String::deserialize(deserializer)?;
+            Self::from_str(&s).map_err(serde::de::Error::custom)
+        }
+    }
+
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for ManualDay {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("ManualDay")
+        }
+
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({ "type": "string", "format": "date" })
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    impl proptest::arbitrary::Arbitrary for ManualDay {
+        type Parameters = ();
+        type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+        fn arbitrary_with((): ()) -> Self::Strategy {
+            use proptest::strategy::Strategy as _;
+            proptest::strategy::Just(
+                Self::try_new(NaiveDate::from_ymd_opt(2025, 6, 15).unwrap()).unwrap(),
+            )
+            .boxed()
+        }
+    }
+
+    const fn assert_wire<T: WireInjective + NonNullWire>() {}
+
+    #[test]
+    fn validates_bounds_traits_canonical_from_str_and_flags() {
+        assert_wire::<Day>();
+        assert_wire::<FromDay>();
+        assert_wire::<UntilDay>();
+        assert_wire::<SingleDay>();
+        assert_eq!(<Day as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+        assert_eq!(<ManualDay as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+        assert_ne!(<OptOutDay as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+
+        let y2024 = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+        let lo = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let mid = NaiveDate::from_ymd_opt(2025, 6, 15).unwrap();
+        let hi = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
+        let y2026 = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+
+        let day = Day::try_new(mid).unwrap();
+        assert_eq!(*day.as_inner(), mid);
+        assert_eq!(<Day as AsRef<NaiveDate>>::as_ref(&day), &mid);
+        assert_eq!(<Day as Borrow<NaiveDate>>::borrow(&day), &mid);
+        assert_eq!(day.to_string(), "2025-06-15");
+        assert_eq!(Day::try_from(mid), Ok(day));
+        assert_eq!(day.into_inner(), mid);
+        assert_eq!(<Day as DomainType>::from_refined(day.into_refined()), day);
+        assert_eq!(Day::try_new(y2024), Err(DayError::BelowMin { value: y2024 }));
+        assert_eq!(Day::try_new(y2026), Err(DayError::AboveMax { value: y2026 }));
+        assert_eq!(
+            DayError::BelowMin { value: y2024 }.to_string(),
+            "value 2024-12-31 is below the allowed minimum"
+        );
+        assert_eq!(
+            DayError::AboveMax { value: y2026 }.to_string(),
+            "value 2026-01-01 exceeds the allowed maximum"
+        );
+
+        assert_eq!(Day::from_str("2025-06-15"), Ok(day));
+        assert_eq!(Day::from_str("2025-6-15"), Err(ParseError::Parse(DateParseError)));
+        assert_eq!(Day::from_str(" 2025-06-15"), Err(ParseError::Parse(DateParseError)));
+        assert_eq!(Day::from_str("+2025-06-15"), Err(ParseError::Parse(DateParseError)));
+        assert_eq!(
+            Day::from_str("2024-12-31"),
+            Err(ParseError::Domain(DayError::BelowMin { value: y2024 }))
+        );
+        assert_eq!(
+            Day::from_str("2026-01-01"),
+            Err(ParseError::Domain(DayError::AboveMax { value: y2026 }))
+        );
+
+        assert!(FromDay::try_new(lo).is_ok());
+        assert_eq!(FromDay::try_new(y2024), Err(FromDayError::BelowMin { value: y2024 }));
+        assert_eq!(
+            FromDayError::BelowMin { value: y2024 }.to_string(),
+            "value 2024-12-31 is below the allowed minimum"
+        );
+        assert!(UntilDay::try_new(hi).is_ok());
+        assert_eq!(UntilDay::try_new(y2026), Err(UntilDayError::AboveMax { value: y2026 }));
+        assert_eq!(
+            UntilDayError::AboveMax { value: y2026 }.to_string(),
+            "value 2026-01-01 exceeds the allowed maximum"
+        );
+        assert_eq!(SingleDay::from_str("2025-06-15").unwrap().into_inner(), mid);
+        assert_eq!(SingleDay::try_new(lo), Err(SingleDayError::BelowMin { value: lo }));
+        assert_eq!(SingleDay::try_new(hi), Err(SingleDayError::AboveMax { value: hi }));
+
+        assert_eq!(CanonAtMost::try_new(y2026), Err(CanonAtMostError::AboveMax { value: y2026 }));
+        assert_eq!(CanonAtLeast::try_new(y2024), Err(CanonAtLeastError::BelowMin { value: y2024 }));
+
+        let d1 = Day::try_new(lo).unwrap();
+        let d2 = Day::try_new(hi).unwrap();
+        assert!(DistinctDays::try_new(vec![d1, d2]).is_ok());
+        assert_eq!(
+            DistinctDays::try_new(vec![d1, d1]).unwrap_err().to_string(),
+            "duplicate entry at index 1"
+        );
+
+        assert!(OptOutDay::try_new(mid).is_ok());
+        assert!(ManualDay::try_new(mid).is_ok());
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn constructive_date_domain_strategies_sample_zero_rejects() {
+        use proptest::arbitrary::any;
+
+        let lo = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let hi = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
+        let mid = NaiveDate::from_ymd_opt(2025, 6, 15).unwrap();
+
+        super::assert_zero_rejects_and_valid_shrinks(any::<Day>(), 256, |d| {
+            assert!((lo..=hi).contains(d.as_inner()));
+        });
+        super::assert_zero_rejects_and_valid_shrinks(any::<FromDay>(), 128, |d| {
+            assert!(*d.as_inner() >= lo);
+        });
+        super::assert_zero_rejects_and_valid_shrinks(any::<UntilDay>(), 128, |d| {
+            assert!(*d.as_inner() <= hi);
+        });
+        super::assert_zero_rejects_and_valid_shrinks(any::<SingleDay>(), 32, |d| {
+            assert_eq!(*d.as_inner(), mid);
+        });
+    }
+}
+
 #[cfg(feature = "url")]
 mod parse_http_url {
     use verin::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, Predicate, parse_http_url};

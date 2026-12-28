@@ -1,0 +1,5 @@
+error: invalid Gregorian date `2025-02-29`
+ --> tests/ui/reject_date_domain_invalid_calendar.rs:1:25
+  |
+1 | #[verin::domain(2025-02-29..=2025-12-31)]
+  |                         ^^

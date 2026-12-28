@@ -186,7 +186,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     when strict exact monetary ingress is required), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
     `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
-    (`chrono::NaiveDate`, or ISO date literals in `#[verin::model]`),
+    (`chrono::NaiveDate`, or ISO date ranges `lo..=hi`, `lo..`, `..=hi` in
+    `#[verin::domain]` and `#[verin::model]`),
     `RegexPattern` / `MatchesRegex` (`regex` feature; requires the leftmost
     match of `P::regex()` to span `0..value.len()`, so anchor every pattern
     with `\A(?:...)\z` for overlapping alternations like `a|ab` and lazy

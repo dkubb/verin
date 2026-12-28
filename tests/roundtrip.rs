@@ -952,6 +952,80 @@ fn chrono_date_four_digit_and_extended_year_json_round_trips() {
         assert_json_bidirectional(&model);
         assert_json_wire_bidirectional::<ExtendedDateModel>(wire);
     }
+
+    #[verin::domain(2025-01-01..=2025-12-31)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct Day(NaiveDate);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Schedule {
+        day: Option<Day>,
+        #[verin(len(0..=2))]
+        days: Vec<Day>,
+    }
+
+    let d1 = Day::try_new(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()).unwrap();
+    let d2 = Day::try_new(NaiveDate::from_ymd_opt(2025, 12, 31).unwrap()).unwrap();
+    assert_json_wire_bidirectional::<Day>(r#""2025-06-15""#);
+    assert_json_bidirectional(&Schedule::try_new(Some(d1), vec![d1, d2]).unwrap());
+    assert_json_wire_bidirectional::<Schedule>(
+        r#"{"day":"2025-01-01","days":["2025-01-01","2025-12-31"]}"#,
+    );
+    assert_json_wire_bidirectional::<Schedule>(r#"{"day":null,"days":[]}"#);
+
+    let err = serde_json::from_str::<Schedule>(r#"{"day":"2025-6-15","days":[]}"#)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "field `day`: date must be a valid canonical ISO-8601 date string at line 1 column 18"
+    );
+    let elem_err = serde_json::from_str::<Schedule>(r#"{"day":null,"days":[" 2025-06-15"]}"#)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        elem_err,
+        "field `days`: index 0: date must be a valid canonical ISO-8601 date string at line 1 column 33"
+    );
+}
+
+#[cfg(all(feature = "chrono-serde", feature = "proptest"))]
+mod date_domain_roundtrip_proptests {
+    use chrono::NaiveDate;
+    use proptest::prelude::*;
+
+    use super::assert_json_bidirectional;
+
+    #[verin::domain(2020-01-01..=2030-12-31)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct WindowDay(NaiveDate);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DateBatch {
+        primary: Option<WindowDay>,
+        #[verin(len(0..=3))]
+        items: Vec<WindowDay>,
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 64,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn generated_date_domain_values_round_trip_text_and_json(
+            day in any::<WindowDay>(),
+            batch in any::<DateBatch>(),
+        ) {
+            prop_assert_eq!(day.to_string().parse::<WindowDay>(), Ok(day));
+            assert_json_bidirectional(&day);
+            assert_json_bidirectional(&batch);
+        }
+    }
 }
 
 #[cfg(feature = "url-serde")]

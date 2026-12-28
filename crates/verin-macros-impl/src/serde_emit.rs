@@ -599,6 +599,20 @@ pub fn emit_string_serde(
     TokenStream::new()
 }
 
+/// Emit transparent `Serialize` + canonical-wire `Deserialize` for a
+/// `chrono::NaiveDate` domain delegating to `Refined<Inner, Pred>` when
+/// `chrono-serde` is enabled.
+#[cfg(feature = "chrono-serde")]
+pub fn emit_date_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
+    let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
+    quote! { ::verin::__verin_if_chrono_serde! { #serde_impls } }
+}
+
+#[cfg(not(feature = "chrono-serde"))]
+pub fn emit_date_serde(_name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `Serialize` + `Deserialize` for a `Decimal` domain when `decimal-serde`
 /// is enabled.
 ///

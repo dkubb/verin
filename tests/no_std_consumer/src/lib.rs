@@ -98,6 +98,11 @@ impl Window {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Price(rust_decimal::Decimal);
 
+/// Date domain compiled without `chrono-serde` despite `[build-dependencies]` unifying it.
+#[verin::domain(2025-01-01..=2030-12-31)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchDay(chrono::NaiveDate);
+
 /// Date-range model compiled without `chrono-serde` despite `[build-dependencies]` unifying it.
 #[verin::model]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +169,7 @@ pub fn smoke_no_std() -> bool {
     let cfg = Config { pct, slot };
 
     let price = Price::try_new(rust_decimal::Decimal::new(1250, 2));
+    let launch_day = LaunchDay::try_new(chrono::NaiveDate::MIN);
     let arrival = Arrival::try_new(chrono::NaiveDate::MIN);
 
     clamp_add(cfg.pct, 5) == 30
@@ -181,6 +187,7 @@ pub fn smoke_no_std() -> bool {
         && win.is_ok()
         && total.is_ok()
         && price.is_ok()
+        && launch_day.is_err()
         && arrival.is_err()
 }
 

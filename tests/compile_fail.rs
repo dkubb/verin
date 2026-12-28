@@ -43,6 +43,11 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if requires_uuid_feature && !cfg!(feature = "uuid") {
                 return None;
             }
+            let requires_chrono_feature =
+                matches!(name, "date_domain_valid.rs" | "reject_date_domain_wrong_carrier.rs");
+            if requires_chrono_feature && !cfg!(feature = "chrono") {
+                return None;
+            }
             let requires_serde_feature = matches!(
                 name,
                 "reject_distinct_nested_option.rs"
