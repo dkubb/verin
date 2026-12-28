@@ -167,7 +167,7 @@ where
 {
     match label {
         FieldLabel::None => T::deserialize(deserializer),
-        FieldLabel::Single(_) | FieldLabel::Nested(_, _) => {
+        FieldLabel::Single(_) | FieldLabel::Nested(_, _) | FieldLabel::Index(_, _) => {
             let mut runner = LabeledRun { de: Some(deserializer), label, out: None };
             dispatch_labeled(is_erased_error::<D::Error>(), &mut runner);
             take_runner_output(runner.out)

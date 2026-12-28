@@ -336,9 +336,9 @@ pub mod __private {
     pub struct FnSpec<Args, Output>(core::marker::PhantomData<(Args, Output)>);
     #[cfg(feature = "serde")]
     pub use verin_core::{
-        CapPolicy, DeserializeLabeled, FieldLabel, Labeled, LabeledRefinedFieldSeed, Plain,
-        PlainDispatch, RefinedFieldSeed, RefinedMapSeed, RefinedSeqSeed, SpecDispatch, StrCap,
-        StrLenCap, TupleElem, TupleSeeds, deserialize_capped_map,
+        CapPolicy, DeserializeLabeled, FieldLabel, Labeled, LabeledRefinedFieldSeed, LabeledSeed,
+        Plain, PlainDispatch, RefinedFieldSeed, RefinedMapSeed, RefinedSeqSeed, SpecDispatch,
+        StrCap, StrLenCap, TupleElem, TupleSeeds, deserialize_capped_map,
         deserialize_capped_map_with_seeds, deserialize_capped_string,
         deserialize_capped_string_with_label, deserialize_capped_vec,
         deserialize_capped_vec_with_seed, deserialize_map_with_policy_and_seeds,

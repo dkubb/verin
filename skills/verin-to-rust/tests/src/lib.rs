@@ -1646,13 +1646,24 @@ fn classify_domain_serde_data(core: &str) -> Option<SerdeErrorCause> {
 }
 
 fn strip_error_path_prefix(mut core: &str) -> &str {
-    while let Some(rest) = core.strip_prefix("field `")
-        && let Some((name, tail)) = rest.split_once("`: ")
-        && !name.is_empty()
-    {
-        core = tail;
+    loop {
+        if let Some(rest) = core.strip_prefix("field `")
+            && let Some((name, tail)) = rest.split_once("`: ")
+            && !name.is_empty()
+        {
+            core = tail;
+            continue;
+        }
+        if let Some(rest) = core.strip_prefix("index ")
+            && let Some((digits, tail)) = rest.split_once(": ")
+            && !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            core = tail;
+            continue;
+        }
+        return core;
     }
-    core
 }
 
 /// Classify a `serde_json::Error` using anchored prefixes and structured payloads

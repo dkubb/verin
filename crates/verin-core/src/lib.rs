@@ -102,12 +102,13 @@ pub use boundary::schemars::{
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
     CapPolicy, DeserializeLabeled, DeserializeRule, FieldLabel, Labeled, LabeledRefinedFieldSeed,
-    Plain, PlainDispatch, RefinedFieldSeed, RefinedMapSeed, RefinedSeqSeed, SerializeRule,
-    SpecDispatch, StrCap, StrCapPolicy, StrLenCap, TupleElem, TupleSeeds, WireKeyPreserving,
-    deserialize_capped_map, deserialize_capped_map_with_seeds, deserialize_capped_string,
-    deserialize_capped_string_with_label, deserialize_capped_vec, deserialize_capped_vec_with_seed,
-    deserialize_map_with_policy_and_seeds, deserialize_normalized_str,
-    deserialize_vec_with_policy_and_seed, deserialize_vec_with_seed, prefix_structural_err,
+    LabeledSeed, Plain, PlainDispatch, RefinedFieldSeed, RefinedMapSeed, RefinedSeqSeed,
+    SerializeRule, SpecDispatch, StrCap, StrCapPolicy, StrLenCap, TupleElem, TupleSeeds,
+    WireKeyPreserving, deserialize_capped_map, deserialize_capped_map_with_seeds,
+    deserialize_capped_string, deserialize_capped_string_with_label, deserialize_capped_vec,
+    deserialize_capped_vec_with_seed, deserialize_map_with_policy_and_seeds,
+    deserialize_normalized_str, deserialize_vec_with_policy_and_seed, deserialize_vec_with_seed,
+    prefix_structural_err,
 };
 #[cfg(all(feature = "proptest", feature = "chrono"))]
 pub use boundary::testing::date_range_strategy;

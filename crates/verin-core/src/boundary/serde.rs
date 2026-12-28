@@ -529,6 +529,37 @@ impl<'de> DeserializeSeed<'de> for PastCap<'_> {
     }
 }
 
+/// Copyable element seed that can deserialize at an element-specific
+/// [`FieldLabel`] (such as an indexed sequence slot).
+#[doc(hidden)]
+pub trait LabeledSeed<'de>: Copy {
+    /// Deserialized item type.
+    type Value;
+
+    /// Deserialize one item with `label` attached to domain, cap, and carrier
+    /// type errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde` error if decoding fails or violates an invariant.
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error>;
+}
+
+struct AtLabel<'a, S>(S, FieldLabel<'a>);
+
+impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for AtLabel<'_, S> {
+    type Value = S::Value;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        self.0.deserialize_at(deserializer, self.1)
+    }
+}
+
 /// Stream-deserialize a `Vec<S::Value>` using item seed `seed`, aborting on
 /// item `max + 1` without decoding tail elements and capping speculative
 /// pre-allocation.
@@ -545,7 +576,7 @@ pub fn deserialize_capped_vec_with_seed<'de, S, D>(
     seed: S,
 ) -> Result<Vec<S::Value>, D::Error>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     struct CappedVecVisitor<'a, S> {
@@ -554,7 +585,7 @@ where
         seed: S,
     }
 
-    impl<'de, S: Copy + DeserializeSeed<'de>> Visitor<'de> for CappedVecVisitor<'_, S> {
+    impl<'de, S: LabeledSeed<'de>> Visitor<'de> for CappedVecVisitor<'_, S> {
         type Value = Vec<S::Value>;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -565,7 +596,7 @@ where
             let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
             let mut out = Vec::with_capacity(cap);
             while out.len() < self.max {
-                match seq.next_element_seed(self.seed)? {
+                match seq.next_element_seed(AtLabel(self.seed, self.label.index(out.len())))? {
                     Some(item) => out.push(item),
                     None => return Ok(out),
                 }
@@ -590,15 +621,16 @@ where
 #[doc(hidden)]
 pub fn deserialize_vec_with_seed<'de, S, D>(
     deserializer: D,
+    label: FieldLabel<'_>,
     seed: S,
 ) -> Result<Vec<S::Value>, D::Error>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
-    struct VecSeedVisitor<S>(S);
+    struct VecSeedVisitor<'a, S>(FieldLabel<'a>, S);
 
-    impl<'de, S: Copy + DeserializeSeed<'de>> Visitor<'de> for VecSeedVisitor<S> {
+    impl<'de, S: LabeledSeed<'de>> Visitor<'de> for VecSeedVisitor<'_, S> {
         type Value = Vec<S::Value>;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -608,14 +640,16 @@ where
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let cap = seq.size_hint().unwrap_or(0).min(64);
             let mut out = Vec::with_capacity(cap);
-            while let Some(item) = seq.next_element_seed(self.0)? {
+            while let Some(item) =
+                seq.next_element_seed(AtLabel(self.1, self.0.index(out.len())))?
+            {
                 out.push(item);
             }
             Ok(out)
         }
     }
 
-    deserializer.deserialize_seq(VecSeedVisitor(seed))
+    prefix_structural_err(deserializer.deserialize_seq(VecSeedVisitor(label, seed)), label)
 }
 
 /// Stream-deserialize a `Vec<S::Value>` according to `policy` (`SeqItems(max)`
@@ -632,14 +666,14 @@ pub fn deserialize_vec_with_policy_and_seed<'de, S, D>(
     seed: S,
 ) -> Result<Vec<S::Value>, D::Error>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
     match policy {
         CapPolicy::SeqItems(max) => {
             deserialize_capped_vec_with_seed(deserializer, max, label, seed)
         }
-        _ => prefix_structural_err(deserialize_vec_with_seed(deserializer, seed), label),
+        _ => deserialize_vec_with_seed(deserializer, label, seed),
     }
 }
 
@@ -1934,7 +1968,7 @@ impl<'de, T: Value + Ord + WireInjective + Deserialize<'de>> DeserializeRule<'de
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -1942,7 +1976,7 @@ impl<'de, T: Value + Ord + WireInjective + Deserialize<'de>> DeserializeRule<'de
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, label)
+        deserialize_vec_with_seed(deserializer, label, LabeledItemSeed::<T, Plain>::new(label))
     }
 }
 
@@ -1961,7 +1995,7 @@ impl<'de, T: Value + Deserialize<'de>, C: WireKeyPreserving<T>> DeserializeRule<
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -1969,7 +2003,7 @@ impl<'de, T: Value + Deserialize<'de>, C: WireKeyPreserving<T>> DeserializeRule<
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_with_label(deserializer, label)
+        deserialize_vec_with_seed(deserializer, label, LabeledItemSeed::<T, Plain>::new(label))
     }
 }
 
@@ -2200,6 +2234,19 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeSeed<'de> for LabeledItemSeed<'
     }
 }
 
+impl<'de, T: DeserializeLabeled<'de>> LabeledSeed<'de> for LabeledItemSeed<'_, T> {
+    type Value = T;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        T::deserialize_labeled(deserializer, label)
+    }
+}
+
 macro_rules! impl_deserialize_labeled_leaf {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -2361,10 +2408,7 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Vec<T> {
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        prefix_structural_err(
-            deserialize_vec_with_seed(deserializer, LabeledItemSeed::<T>::new(label)),
-            label,
-        )
+        deserialize_vec_with_seed(deserializer, label, LabeledItemSeed::<T>::new(label))
     }
 }
 
@@ -2385,8 +2429,12 @@ impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut out = BTreeSet::new();
-                while let Some(item) = seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))? {
+                let mut idx = 0usize;
+                while let Some(item) =
+                    seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(idx)))?
+                {
                     out.insert(item);
+                    idx += 1;
                 }
                 Ok(out)
             }
@@ -2665,7 +2713,8 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
             {
                 let mut items = [const { None }; N];
                 for (i, slot) in items.iter_mut().enumerate() {
-                    let Some(item) = seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))?
+                    let Some(item) =
+                        seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(i)))?
                     else {
                         return Err(de::Error::invalid_length(i, &self));
                     };
@@ -2683,7 +2732,9 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
                 ARRAY_BUFFERS.with(|n| n.set(n.get() + 1));
                 let mut out = Vec::with_capacity(N.min(64));
                 while out.len() < N {
-                    match seq.next_element_seed(LabeledItemSeed::<T>::new(self.0))? {
+                    match seq
+                        .next_element_seed(LabeledItemSeed::<T>::new(self.0.index(out.len())))?
+                    {
                         Some(item) => out.push(item),
                         None => break,
                     }
@@ -2772,7 +2823,8 @@ macro_rules! impl_tuple_readers {
                 label: FieldLabel<'_>,
             ) -> Result<Self, De::Error> {
                 prefix_structural_err(
-                    TupleSeeds(($(LabeledItemSeed::<$ty>::new(label),)+)).deserialize(deserializer),
+                    TupleSeeds(($(LabeledItemSeed::<$ty>::new(label.index($idx)),)+))
+                        .deserialize(deserializer),
                     label,
                 )
             }
@@ -2911,6 +2963,19 @@ impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for LabeledItemSeed<'_, T, P
     #[inline]
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
         deserialize_with_label(deserializer, self.label)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> LabeledSeed<'de> for LabeledItemSeed<'_, T, Plain> {
+    type Value = T;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_with_label(deserializer, label)
     }
 }
 
@@ -3178,7 +3243,7 @@ impl<'a, P, S> RefinedSeqSeed<'a, P, S> {
 
 impl<'de, P, S> DeserializeSeed<'de> for RefinedSeqSeed<'_, P, S>
 where
-    S: Copy + DeserializeSeed<'de>,
+    S: LabeledSeed<'de>,
     Vec<S::Value>: Value,
     P: DeserializeRule<'de, Vec<S::Value>>,
     P::Error: fmt::Display,
@@ -6576,7 +6641,7 @@ mod tests {
                 assert_eq!(error(json!([1, 2])), None);
                 assert_eq!(
                     error(json!([1, 0])).as_deref(),
-                    Some("field `ports`: value 0 is below the allowed minimum")
+                    Some("field `ports`: index 1: value 0 is below the allowed minimum")
                 );
                 assert_eq!(
                     error(json!([1])).as_deref(),
@@ -6946,7 +7011,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 alloc::format!("{distinct_err}"),
-                "field `ports`: value 0 is below the allowed minimum"
+                "field `ports`: index 0: value 0 is below the allowed minimum"
             );
             let by_err =
                 <crate::DistinctBy<KeyPass> as DeserializeRule<'_, Vec<Port>>>::deserialize_raw_labeled(
@@ -6956,7 +7021,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 alloc::format!("{by_err}"),
-                "field `ports`: value 0 is below the allowed minimum"
+                "field `ports`: index 0: value 0 is below the allowed minimum"
             );
             let by_field_err =
                 <crate::DistinctBy<KeyPass> as DeserializeRule<'_, Vec<Port>>>::deserialize_raw_field_label(
@@ -6966,7 +7031,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 alloc::format!("{by_field_err}"),
-                "field `ports`: value 0 is below the allowed minimum"
+                "field `ports`: index 0: value 0 is below the allowed minimum"
             );
             assert!(<KeyPass as crate::DistinctChecker<Port>>::check_distinct(&[]).is_ok());
         }
@@ -7000,7 +7065,7 @@ mod tests {
 
             assert_eq!(
                 alloc::format!("{err}"),
-                "field `ports`: value 0 is below the allowed minimum"
+                "field `ports`: index 4: value 0 is below the allowed minimum"
             );
         }
 
@@ -7810,7 +7875,7 @@ mod tests {
                     SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8].into_iter()),
                     CapPolicy::SeqItems(2),
                     root,
-                    PhantomData::<u8>,
+                    LabeledItemSeed::<u8>::new(root),
                 )
                 .unwrap(),
                 alloc::vec![1u8]
@@ -7820,7 +7885,7 @@ mod tests {
                     SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8].into_iter()),
                     CapPolicy::Uncapped,
                     root,
-                    PhantomData::<u8>,
+                    LabeledItemSeed::<u8>::new(root),
                 )
                 .unwrap(),
                 alloc::vec![1u8, 2u8]

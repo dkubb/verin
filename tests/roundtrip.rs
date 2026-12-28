@@ -2893,7 +2893,7 @@ mod nested_field_errors {
                     };
                     starts(root.to_string(), "");
                     starts(nested.to_string(), "field `evening`: ");
-                    starts(deep.to_string(), "field `days`: field `evening`: ");
+                    starts(deep.to_string(), "field `days`: index 0: field `evening`: ");
                 }
             }
         }

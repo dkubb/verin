@@ -3217,6 +3217,13 @@ mod deserialize {
         }
     }
 
+    fn expected_path(field: &str, target: Target, bad: u8) -> String {
+        match target {
+            Target::Slot { pos, .. } => format!("field `{field}`: index {pos}: {}", cause(bad)),
+            Target::Arm { .. } => format!("field `{field}`: {}", cause(bad)),
+        }
+    }
+
     #[test]
     fn every_tuple_slot_and_result_arm_keeps_path_for_every_sibling_kind() {
         let slots =
@@ -3232,8 +3239,7 @@ mod deserialize {
                 let mut doc = document(3, "k", true);
                 let field = corrupt(&mut doc, target, bad);
                 let found = error(doc);
-                (found != format!("field `{field}`: {}", cause(bad)))
-                    .then_some((kind, target, bad, found))
+                (found != expected_path(&field, target, bad)).then_some((kind, target, bad, found))
             })
             .collect();
 
@@ -3258,7 +3264,7 @@ mod deserialize {
         assert_eq!(
             errors,
             [
-                "field `cells`: field `socket`: value 0 is below the allowed minimum",
+                "field `cells`: index 2: field `socket`: value 0 is below the allowed minimum",
                 "field `pick`: field `socket`: value 0 is below the allowed minimum",
             ]
         );
@@ -3300,7 +3306,7 @@ mod deserialize {
 
                 let error = ERRORS[kind](doc);
 
-                prop_assert_eq!(error, format!("field `{field}`: {}", cause(bad)));
+                prop_assert_eq!(error, expected_path(&field, target, bad));
                 Ok(())
             })
             .unwrap();
@@ -3538,6 +3544,8 @@ mod deserialize {
 
         fn items(good: u8, bad: u8, key: &str) {
             let reason = format!("field `socket`: {}", cause(bad));
+            let indexed = format!("index 0: {reason}");
+            let double_indexed = format!("index 0: {indexed}");
             let row = json!({"socket": good});
             let invalid = json!({"socket": bad});
             let map = json!({key: row});
@@ -3551,25 +3559,25 @@ mod deserialize {
             check::<CheckedMap>(&map, &wrong, &reason);
             check::<OptionalMap>(&map, &wrong, &reason);
             check::<TextKeys>(&map, &wrong, &reason);
-            check::<Tables>(&json!([map]), &json!([wrong]), &reason);
-            check::<PlainInner>(&json!([map]), &json!([wrong]), &reason);
+            check::<Tables>(&json!([map]), &json!([wrong]), &indexed);
+            check::<PlainInner>(&json!([map]), &json!([wrong]), &indexed);
             check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
             check::<CodeToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
             check::<PlainTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
             check::<TextToText>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
-            check::<ListOfText>(&json!([map]), &json!([wrong]), &reason);
+            check::<ListOfText>(&json!([map]), &json!([wrong]), &indexed);
             let seq = json!([row]);
             let wrong = json!([invalid]);
-            check::<DefaultVec>(&seq, &wrong, &reason);
-            check::<ExplicitVec>(&seq, &wrong, &reason);
-            check::<CheckedVec>(&seq, &wrong, &reason);
-            check::<OptionalVec>(&seq, &wrong, &reason);
-            check::<Batches>(&json!([seq]), &json!([wrong]), &reason);
-            check::<Lists>(&json!([seq]), &json!([wrong]), &reason);
-            check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
-            check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
-            check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
-            check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &reason);
+            check::<DefaultVec>(&seq, &wrong, &indexed);
+            check::<ExplicitVec>(&seq, &wrong, &indexed);
+            check::<CheckedVec>(&seq, &wrong, &indexed);
+            check::<OptionalVec>(&seq, &wrong, &indexed);
+            check::<Batches>(&json!([seq]), &json!([wrong]), &double_indexed);
+            check::<Lists>(&json!([seq]), &json!([wrong]), &double_indexed);
+            check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
+            check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
+            check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
+            check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
         }
 
         const CAP: &str = "string byte length exceeds ingress cap";
@@ -3580,6 +3588,7 @@ mod deserialize {
             } else {
                 format!("unrecognized closed-set wire value {key:?}")
             };
+            let indexed = format!("index 0: {reason}");
             let map = json!({"ok": {"socket": 1}});
             let wrong = json!({key: {"socket": 0}});
             check::<Direct>(&map, &wrong, &reason);
@@ -3590,7 +3599,7 @@ mod deserialize {
             check::<ExplicitMap>(&map, &wrong, &reason);
             check::<CheckedMap>(&map, &wrong, &reason);
             check::<OptionalMap>(&map, &wrong, &reason);
-            check::<Tables>(&json!([map]), &json!([wrong]), &reason);
+            check::<Tables>(&json!([map]), &json!([wrong]), &indexed);
             check::<MapTables>(&json!({"ok": map}), &json!({"ok": wrong}), &reason);
             check::<MapLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
             check::<PlainLists>(&json!({"ok": [{"socket": 1}]}), &json!({key: []}), &reason);
@@ -3599,11 +3608,11 @@ mod deserialize {
             let wrong = json!({key: "x"});
             check::<PlainValues>(&text, &wrong, &reason);
             check::<TextValues>(&text, &wrong, &reason);
-            check::<PlainLeaf>(&json!([text]), &json!([wrong]), &reason);
+            check::<PlainLeaf>(&json!([text]), &json!([wrong]), &indexed);
             check::<CodeToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
             check::<TextToCode>(&json!({"ok": text}), &json!({"ok": wrong}), &reason);
-            check::<ListOfCode>(&json!([text]), &json!([wrong]), &reason);
-            check::<Unique>(&json!(["ok"]), &json!([key]), &reason);
+            check::<ListOfCode>(&json!([text]), &json!([wrong]), &indexed);
+            check::<Unique>(&json!(["ok"]), &json!([key]), &indexed);
         }
 
         mod tests {
@@ -3622,7 +3631,11 @@ mod deserialize {
                     for key in ["x".repeat(65), "é".repeat(33)] {
                         let bad = json!({key: 1});
                         let row = json!({"socket": 1});
-                        check::<CheckedVec>(&json!([row]), &json!([bad]), CAP);
+                        check::<CheckedVec>(
+                            &json!([row]),
+                            &json!([bad]),
+                            &format!("index 0: {CAP}"),
+                        );
                         check::<CheckedMap>(&json!({"ok": row}), &json!({"ok": bad}), CAP);
                     }
                 }
@@ -3664,7 +3677,7 @@ mod deserialize {
                             assert_eq!(
                                 error.to_string(),
                                 format!(
-                                    "field `{side}`: field `id`: invalid length {len}, expected a 16-byte RFC 9562 UUID"
+                                    "field `{side}`: index 0: field `id`: invalid length {len}, expected a 16-byte RFC 9562 UUID"
                                 )
                             );
                         }
@@ -3690,8 +3703,8 @@ mod deserialize {
 
                 #[test]
                 fn custom_item_rule_receives_field_label() {
-                    check::<PlainRule>(&json!([2]), &json!([3]), "odd");
-                    check::<CheckedRule>(&json!([2]), &json!([3]), "odd");
+                    check::<PlainRule>(&json!([2]), &json!([3]), "index 0: odd");
+                    check::<CheckedRule>(&json!([2]), &json!([3]), "index 0: odd");
                 }
 
                 #[test]
@@ -5787,7 +5800,7 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         let nested =
             serde_json::from_str::<NestedUrl>(r#"{"items":[null,"x"]}"#).unwrap_err().to_string();
         assert!(
-            nested.starts_with("field `items`: relative URL without a base"),
+            nested.starts_with("field `items`: index 1: relative URL without a base"),
             "unexpected nested url err: {nested}"
         );
     }
@@ -6220,7 +6233,7 @@ fn carrier_type_errors_preserve_nested_model_and_container_field_labels() {
             valid.replace(r#""first-class":3"#, r#""first-class":300"#),
         ),
         (
-            "field `v`: invalid value: integer `300`, expected u8",
+            "field `v`: index 0: invalid value: integer `300`, expected u8",
             valid.replace(r#""v":[3]"#, r#""v":[300]"#),
         ),
         (
