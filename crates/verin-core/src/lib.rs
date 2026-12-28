@@ -65,8 +65,13 @@ macro_rules! __verin_if_not_verus {
 
 pub use algebra::{CharSet, CharSetOf, PredicateSchema, Schema, StrSchemaOf};
 #[cfg(feature = "chrono")]
-pub use boundary::date::{DateAtLeast, DateAtMost, DateBoundGate, DateInRange, DateRangeGate};
-pub use boundary::date::{NAIVE_DATE_MAX_CE_DAYS, NAIVE_DATE_MIN_CE_DAYS, ymd_to_ce_days};
+pub use boundary::date::{
+    DateAtLeast, DateAtMost, DateBoundGate, DateInRange, DateParseError, DateRangeGate,
+    parse_canonical_naive_date,
+};
+pub use boundary::date::{
+    NAIVE_DATE_MAX_CE_DAYS, NAIVE_DATE_MAX_WIRE_LEN, NAIVE_DATE_MIN_CE_DAYS, ymd_to_ce_days,
+};
 #[cfg(feature = "decimal")]
 pub use boundary::decimal::{
     DecimalInRange, DecimalMaxScale, DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleError,

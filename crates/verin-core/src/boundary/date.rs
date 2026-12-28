@@ -4,6 +4,11 @@
 //! compile-time validated CE day bounds.
 
 #[cfg(feature = "chrono")]
+use core::error::Error;
+#[cfg(feature = "chrono")]
+use core::fmt::{self, Display, Formatter};
+
+#[cfg(feature = "chrono")]
 use chrono::NaiveDate;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
@@ -25,6 +30,106 @@ pub const NAIVE_DATE_MIN_CE_DAYS: i32 = -95_746_129;
 
 /// Maximum CE day number representable by `chrono::NaiveDate` (`+262142-12-31`).
 pub const NAIVE_DATE_MAX_CE_DAYS: i32 = 95_745_399;
+
+/// Maximum UTF-8 byte length of a canonical `chrono::NaiveDate` wire string
+/// (`-262143-01-01` and `+262142-12-31`).
+pub const NAIVE_DATE_MAX_WIRE_LEN: usize = 13;
+
+/// Error returned when a date string is not a valid canonical ISO-8601 /
+/// RFC 3339 representation of a `chrono::NaiveDate`.
+#[cfg(feature = "chrono")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DateParseError;
+
+#[cfg(feature = "chrono")]
+impl Display for DateParseError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("date must be a valid canonical ISO-8601 date string")
+    }
+}
+
+#[cfg(feature = "chrono")]
+impl Error for DateParseError {}
+
+#[cfg(feature = "chrono")]
+fn parse_i32_digits(bytes: &[u8]) -> Option<i32> {
+    let mut acc: i32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc * 10 + i32::from(b - b'0');
+    }
+    Some(acc)
+}
+
+#[cfg(feature = "chrono")]
+fn parse_u32_digits(bytes: &[u8]) -> Option<u32> {
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc * 10 + u32::from(b - b'0');
+    }
+    Some(acc)
+}
+
+/// Parse a canonical ISO-8601 / RFC 3339 date string matching
+/// `chrono::NaiveDate`'s own canonical serialization byte-for-byte
+/// (`YYYY-MM-DD`, `-YYYY-MM-DD`, `-YYYYY-MM-DD`, `-YYYYYY-MM-DD`,
+/// `+YYYYY-MM-DD`, or `+YYYYYY-MM-DD`).
+///
+/// Rejects lenient forms such as single-digit months/days (`2024-2-8`),
+/// surrounding or internal whitespace, leading `+` on 4-digit years
+/// (`+2024-02-28`), redundant leading zeros (`02024-02-28`, `+00001-01-01`,
+/// `-0000-01-01`), and trailing time suffixes.
+///
+/// # Errors
+///
+/// Returns [`DateParseError`] when `raw` is not a valid canonical date string.
+#[cfg(feature = "chrono")]
+pub fn parse_canonical_naive_date(raw: &str) -> Result<NaiveDate, DateParseError> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 10 || bytes.len() > NAIVE_DATE_MAX_WIRE_LEN {
+        return Err(DateParseError);
+    }
+    let sep_m = bytes.len() - 6;
+    let sep_d = bytes.len() - 3;
+    if bytes[sep_m] != b'-' || bytes[sep_d] != b'-' {
+        return Err(DateParseError);
+    }
+    let year_bytes = &bytes[..sep_m];
+    let year = match year_bytes[0] {
+        b'-' => {
+            let digits = &year_bytes[1..];
+            if digits.len() < 4 || (digits.len() > 4 && digits[0] == b'0') {
+                return Err(DateParseError);
+            }
+            let mag = parse_i32_digits(digits).ok_or(DateParseError)?;
+            if mag == 0 {
+                return Err(DateParseError);
+            }
+            -mag
+        }
+        b'+' => {
+            let digits = &year_bytes[1..];
+            if digits.len() < 5 || digits[0] == b'0' {
+                return Err(DateParseError);
+            }
+            parse_i32_digits(digits).ok_or(DateParseError)?
+        }
+        _ => {
+            if year_bytes.len() != 4 {
+                return Err(DateParseError);
+            }
+            parse_i32_digits(year_bytes).ok_or(DateParseError)?
+        }
+    };
+    let month = parse_u32_digits(&bytes[sep_m + 1..sep_d]).ok_or(DateParseError)?;
+    let day = parse_u32_digits(&bytes[sep_d + 1..]).ok_or(DateParseError)?;
+    NaiveDate::from_ymd_opt(year, month, day).ok_or(DateParseError)
+}
 
 /// Convert a Gregorian `(year, month, day)` triple to `chrono`'s CE day number
 /// (`0001-01-01 == 1`). Returns `None` if `month` or `day` is invalid.
@@ -350,6 +455,98 @@ mod tests {
         }
     }
 
+    mod date_parse_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use crate::boundary::date::DateParseError;
+
+                #[test]
+                fn formats_canonical_date_parse_error_message() {
+                    assert_eq!(
+                        format!("{DateParseError}"),
+                        "date must be a valid canonical ISO-8601 date string"
+                    );
+                }
+            }
+        }
+    }
+
+    mod parse_canonical_naive_date {
+        use alloc::string::ToString;
+        use chrono::NaiveDate;
+
+        use crate::boundary::date::{DateParseError, parse_canonical_naive_date};
+
+        #[test]
+        fn accepts_canonical_four_digit_negative_and_extended_dates() {
+            for (wire, expected) in [
+                ("0000-01-01", NaiveDate::from_ymd_opt(0, 1, 1).unwrap()),
+                ("0001-01-01", NaiveDate::from_ymd_opt(1, 1, 1).unwrap()),
+                ("2000-02-29", NaiveDate::from_ymd_opt(2000, 2, 29).unwrap()),
+                ("2024-02-29", NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()),
+                ("9999-12-31", NaiveDate::from_ymd_opt(9999, 12, 31).unwrap()),
+                ("-0001-12-31", NaiveDate::from_ymd_opt(-1, 12, 31).unwrap()),
+                ("-9999-01-01", NaiveDate::from_ymd_opt(-9999, 1, 1).unwrap()),
+                ("-10000-01-01", NaiveDate::from_ymd_opt(-10_000, 1, 1).unwrap()),
+                ("-262143-01-01", NaiveDate::MIN),
+                ("+10000-01-01", NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap()),
+                ("+262142-12-31", NaiveDate::MAX),
+            ] {
+                assert_eq!(expected.to_string(), wire);
+                assert_eq!(parse_canonical_naive_date(wire), Ok(expected));
+            }
+        }
+
+        #[test]
+        fn rejects_non_canonical_lenient_and_invalid_calendar_dates() {
+            for bad in [
+                "",
+                "2024-2-28",
+                "2024-02-8",
+                "2024-2-8",
+                " 2024-02-28",
+                "2024-02-28 ",
+                "  2024-02-28\t",
+                "\n2024-02-28",
+                "2024- 02-28",
+                "2024 -02-28",
+                "+2024-02-28",
+                "+02024-02-28",
+                "+00000-01-01",
+                "+010000-01-01",
+                "02024-02-28",
+                "-001-01-01",
+                "-0000-01-01",
+                "-00001-01-01",
+                "-010000-01-01",
+                "-00a1-01-01",
+                "+1000a-01-01",
+                "202a-02-28",
+                "2024-0a-28",
+                "2024-02-2a",
+                "2024/02-28",
+                "2024-02/28",
+                "2024-02-28T00:00",
+                "2024-02-028",
+                "2025-02-29",
+                "1900-02-29",
+                "2024-00-10",
+                "2024-13-10",
+                "2024-04-31",
+                "-262144-01-01",
+                "+262143-01-01",
+            ] {
+                assert_eq!(
+                    parse_canonical_naive_date(bad),
+                    Err(DateParseError),
+                    "expected rejection for {bad:?}"
+                );
+            }
+        }
+    }
+
     mod date_in_range {
         pub(super) mod predicate {
             pub(super) mod check {
@@ -513,6 +710,83 @@ mod proptests {
                 prop_assert_eq!(ymd_to_ce_days(5_879_611, 7, 12), None);
                 prop_assert_eq!(ymd_to_ce_days(under_year, 1, day), None);
                 prop_assert_eq!(ymd_to_ce_days(over_year, 1, day), None);
+            }
+        }
+    }
+
+    mod parse_canonical_naive_date {
+        use alloc::format;
+        use alloc::string::ToString;
+        use chrono::Datelike;
+        use proptest::prelude::*;
+
+        use crate::boundary::date::{
+            DateParseError, NAIVE_DATE_MAX_CE_DAYS, NAIVE_DATE_MIN_CE_DAYS,
+            parse_canonical_naive_date,
+        };
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_every_canonical_naive_date_string(
+                date in crate::boundary::testing::date_range_strategy(
+                    NAIVE_DATE_MIN_CE_DAYS,
+                    NAIVE_DATE_MAX_CE_DAYS,
+                ),
+            ) {
+                let wire = date.to_string();
+                prop_assert_eq!(parse_canonical_naive_date(&wire), Ok(date));
+            }
+
+            #[test]
+            fn accepts_arbitrary_strings_only_when_canonical_and_rejects_mutations(
+                raw in ".{0,20}",
+                near in "[+-]?[0-9]{3,6}-[0-9]{1,2}-[0-9]{1,2}",
+                date in crate::boundary::testing::date_range_strategy(
+                    NAIVE_DATE_MIN_CE_DAYS,
+                    NAIVE_DATE_MAX_CE_DAYS,
+                ),
+                four_digit_year in 0_u16..=9999,
+                short_month in 1_u8..=9,
+                short_day in 1_u8..=9,
+            ) {
+                let wire = date.to_string();
+                for candidate in ["", wire.as_str(), raw.as_str(), near.as_str()] {
+                    if let Ok(parsed) = parse_canonical_naive_date(candidate) {
+                        prop_assert_eq!(parsed.to_string(), candidate);
+                    }
+                }
+                let sep_m = wire.len() - 6;
+                let year_part = &wire[..sep_m];
+                let month = date.month();
+                let day = date.day();
+
+                for mutated in [
+                    format!(" {wire}"),
+                    format!("{wire} "),
+                    format!("\t{wire}"),
+                    format!("{wire}\n"),
+                    format!("{year_part} -{month:02}-{day:02}"),
+                    format!("{year_part}- {month:02}-{day:02}"),
+                    format!("{wire}T00:00"),
+                    format!("{year_part}-{short_month}-{day:02}"),
+                    format!("{year_part}-{month:02}-{short_day}"),
+                    format!("+{four_digit_year:04}-{short_month:02}-{short_day:02}"),
+                    format!("0{four_digit_year:04}-{short_month:02}-{short_day:02}"),
+                    format!("-0{four_digit_year:04}-{short_month:02}-{short_day:02}"),
+                ] {
+                    prop_assert_eq!(
+                        parse_canonical_naive_date(&mutated),
+                        Err(DateParseError),
+                        "expected rejection for mutation {:?}",
+                        mutated
+                    );
+                }
             }
         }
     }

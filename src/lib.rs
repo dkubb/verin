@@ -59,7 +59,10 @@ pub use verin_core::{
 #[cfg(feature = "decimal")]
 pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
 #[cfg(feature = "chrono")]
-pub use verin_core::{DateAtLeast, DateAtMost, DateInRange, ymd_to_ce_days};
+pub use verin_core::{
+    DateAtLeast, DateAtMost, DateInRange, DateParseError, NAIVE_DATE_MAX_WIRE_LEN,
+    parse_canonical_naive_date, ymd_to_ce_days,
+};
 #[cfg(feature = "serde")]
 pub use verin_core::{
     DeserializeRule, FieldLabel, SerializeRule, StrCap, StrCapPolicy, StrLenCap, WireKeyPreserving,
