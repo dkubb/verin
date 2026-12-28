@@ -1858,6 +1858,18 @@ pub fn date_range_strategy(min_days: i32, max_days: i32) -> BoxedStrategy<chrono
         .boxed()
 }
 
+/// Boundary-biased constructive `proptest` strategy for `chrono::NaiveDate`
+/// [`DomainType`]s within inclusive CE day bounds `min_days..=max_days`.
+#[cfg(feature = "chrono")]
+pub fn date_domain_strategy<D>(min_days: i32, max_days: i32) -> BoxedStrategy<D>
+where
+    D: DomainType<Raw = chrono::NaiveDate> + core::fmt::Debug + 'static,
+{
+    date_range_strategy(min_days, max_days)
+        .prop_filter_map("admissible NaiveDate domain", |d| D::try_new(d).ok())
+        .boxed()
+}
+
 /// Constructive `proptest` strategy for RFC 9562 versioned UUID [`DomainType`]s
 /// stamping exact version nibble `V` and RFC 4122/9562 variant bits (`10xx`)
 /// with zero rejections.
@@ -10667,6 +10679,84 @@ mod tests {
             let moved = first_moved_start(&days, &weighted);
 
             assert_eq!(moved, None);
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    mod date_domain_strategy {
+        use chrono::NaiveDate;
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::date_domain_strategy;
+        use crate::algebra::{PredicateSchema, Schema};
+        use crate::boundary::date::{DateInRange, ymd_to_ce_days};
+        use crate::kernel::{DomainType, Refined, Value};
+        use crate::primitive::numeric::RangeError;
+
+        const LO: i32 = ymd_to_ce_days(2025, 1, 1).unwrap();
+        const HI: i32 = ymd_to_ce_days(2025, 12, 31).unwrap();
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct TestDay(Refined<NaiveDate, DateInRange<LO, HI>>);
+
+        impl Value for TestDay {}
+
+        impl DomainType for TestDay {
+            type Raw = NaiveDate;
+            type Predicate = DateInRange<LO, HI>;
+            type Error = RangeError<NaiveDate>;
+
+            fn try_new(raw: Self::Raw) -> Result<Self, Self::Error> {
+                Refined::try_new(raw).map(Self)
+            }
+
+            fn as_inner(&self) -> &Self::Raw {
+                self.0.as_inner()
+            }
+
+            fn into_inner(self) -> Self::Raw {
+                self.0.into_inner()
+            }
+
+            fn as_refined(&self) -> &Refined<Self::Raw, Self::Predicate> {
+                &self.0
+            }
+
+            fn into_refined(self) -> Refined<Self::Raw, Self::Predicate> {
+                self.0
+            }
+
+            fn from_refined(refined: Refined<Self::Raw, Self::Predicate>) -> Self {
+                Self(refined)
+            }
+
+            fn schema() -> Schema {
+                <Self::Predicate as PredicateSchema<Self::Raw>>::schema()
+            }
+        }
+
+        #[test]
+        fn samples_domain_values_within_bounds() {
+            let lo = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+            let hi = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
+            let strategy = date_domain_strategy::<TestDay>(LO, HI);
+            let mut runner = TestRunner::deterministic();
+            let mut saw_lo = false;
+            let mut saw_hi = false;
+            let mut saw_interior = false;
+            for _ in 0..512 {
+                let day = strategy.new_tree(&mut runner).unwrap().current();
+                let inner = *day.as_inner();
+                assert!((lo..=hi).contains(&inner));
+                saw_lo |= inner == lo;
+                saw_hi |= inner == hi;
+                saw_interior |= inner > lo && inner < hi;
+                assert_eq!(day.into_inner(), *day.as_refined().as_inner());
+                assert_eq!(TestDay::from_refined(day.into_refined()), day);
+            }
+            assert_eq!((saw_lo, saw_hi, saw_interior), (true, true, true));
+            drop(TestDay::schema());
         }
     }
 
