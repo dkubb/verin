@@ -138,6 +138,16 @@ const fn is_valid_gregorian_ymd(year: i32, month: u32, day: u32) -> bool {
     day <= max_day
 }
 
+fn format_iso_ymd(year: i32, month: u32, day: u32) -> String {
+    if year < 0 {
+        format!("-{:04}-{month:02}-{day:02}", year.unsigned_abs())
+    } else if year > 9999 {
+        format!("+{year:05}-{month:02}-{day:02}")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+}
+
 fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, Span)> {
     let negative = input.parse::<Token![-]>().is_ok();
     if !negative {
@@ -164,18 +174,17 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
     if !is_valid_gregorian_ymd(year, month, day) {
         // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.
         let invalid = if (1..=12).contains(&month) { &day_lit } else { &month_lit };
+        let rendered = format_iso_ymd(year, month, day);
         return Err(syn::Error::new(
             invalid.span(),
-            format!("invalid Gregorian date `{year:04}-{month:02}-{day:02}`"),
+            format!("invalid Gregorian date `{rendered}`"),
         ));
     }
     let refined_days = verin_core::ymd_to_ce_days(year, month, day)
         .and_then(|days| NaiveDateCeDays::const_try_new(days).ok())
         .ok_or_else(|| {
-            syn::Error::new(
-                span,
-                format!("date `{year:04}-{month:02}-{day:02}` is outside chrono::NaiveDate range"),
-            )
+            let rendered = format_iso_ymd(year, month, day);
+            syn::Error::new(span, format!("date `{rendered}` is outside chrono::NaiveDate range"))
         })?;
     Ok((refined_days, span))
 }
@@ -2174,15 +2183,17 @@ mod tests {
                         syn::parse_str::<FieldConstraint>(&bound).unwrap();
                     }
                 }
-                for (date, category) in [
-                    ("-0100-02-29", "invalid Gregorian date"),
-                    ("-6000004-02-29", "outside chrono::NaiveDate range"),
-                    ("-262144-12-31", "outside chrono::NaiveDate range"),
-                    ("+262143-01-01", "outside chrono::NaiveDate range"),
+                for (date, expected) in [
+                    ("-0100-02-29", "invalid Gregorian date `-0100-02-29`"),
+                    ("2025-02-29", "invalid Gregorian date `2025-02-29`"),
+                    ("+10001-02-29", "invalid Gregorian date `+10001-02-29`"),
+                    ("-6000004-02-29", "date `-6000004-02-29` is outside chrono::NaiveDate range"),
+                    ("-262144-12-31", "date `-262144-12-31` is outside chrono::NaiveDate range"),
+                    ("+262143-01-01", "date `+262143-01-01` is outside chrono::NaiveDate range"),
                 ] {
                     for bound in [format!("{date}.."), format!("..={date}")] {
                         let error = syn::parse_str::<FieldConstraint>(&bound).err().unwrap();
-                        assert!(error.to_string().contains(category));
+                        assert_eq!(error.to_string(), expected);
                     }
                 }
             }
