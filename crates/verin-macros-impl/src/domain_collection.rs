@@ -282,7 +282,9 @@ pub fn expand_collection_domain_with_emit(
                 None,
             );
             let map_serde = emit.apply_serde(refined_serde);
-            let serde_impls = quote! { #wire_impls #map_serde };
+            let manual_serde =
+                if is_generic { TokenStream::new() } else { emit.apply_manual_serde_check(name) };
+            let serde_impls = quote! { #wire_impls #map_serde #manual_serde };
             let schema_impls = emit.apply_schemars(emit_map_json_schema(
                 name,
                 generics,
@@ -866,6 +868,8 @@ fn expand_vec_domain(
     } else {
         TokenStream::new()
     };
+    let manual_serde =
+        if is_generic { TokenStream::new() } else { emit.apply_manual_serde_check(name) };
     let serde_impls = if emit_serde {
         let wire_impls =
             emit.apply_wire_injective(emit_delegated_wire_injective(name, generics, &struct_extra));
@@ -878,9 +882,9 @@ fn expand_vec_domain(
             require_elem_wire_injective,
         );
         let vec_serde = emit.apply_serde(refined_serde);
-        quote! { #distinct_wire_guard #wire_impls #vec_serde }
+        quote! { #distinct_wire_guard #wire_impls #vec_serde #manual_serde }
     } else {
-        TokenStream::new()
+        manual_serde
     };
     let (schema_min, schema_max, schema_unique) = match spec {
         VecSpec::Len(min, max, distinct) => (
@@ -1065,7 +1069,7 @@ fn expand_vec_domain(
         is_generic && matches!(raw_distinct, Some(VecDistinct::Ord)),
         &emit.serde,
     ) {
-        (false, _) | (true, crate::EmitControl::Never) => (
+        (false, _) | (true, crate::EmitControl::Never | crate::EmitControl::Manual) => (
             quote! {
                 impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
                     #vec_value_impl_body
@@ -1800,6 +1804,66 @@ mod tests {
             )
             .to_string();
             assert!(!generic_manual_map.contains("Arbitrary"));
+
+            let manual_serde_emit =
+                crate::EmitControls::parse_attr_options(&quote::quote!(manual_serde), "#[m]")
+                    .unwrap();
+            let concrete_manual_serde_vec = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen {
+                        len: r(1, 4),
+                        distinct: Some(VecDistinct::By {
+                            key_fn: syn::parse_quote!(key_fn),
+                            wire_key_preserving: false,
+                        }),
+                    },
+                },
+                &manual_serde_emit,
+            )
+            .to_string();
+            assert!(concrete_manual_serde_vec.contains("__verin_if_serde"));
+            assert!(concrete_manual_serde_vec.contains("Serialize"));
+            let generic_manual_serde_vec = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_item,
+                &attrs,
+                &gen_vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 4), distinct: Some(VecDistinct::Ord) },
+                },
+                &manual_serde_emit,
+            )
+            .to_string();
+            assert!(!generic_manual_serde_vec.contains("WireInjective"));
+            assert!(!generic_manual_serde_vec.contains("__verin_if_serde"));
+            let concrete_manual_serde_map = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &manual_serde_emit,
+            )
+            .to_string();
+            assert!(concrete_manual_serde_map.contains("__verin_if_serde"));
+            let generic_manual_serde_map = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &gen_kv,
+                &attrs,
+                &gen_kv_map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &manual_serde_emit,
+            )
+            .to_string();
+            assert!(!generic_manual_serde_map.contains("__verin_if_serde"));
 
             let gen_int_map_out = expand_collection_domain(
                 &vis,

@@ -108,9 +108,10 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     (while Verus builds synthesize a verified `Clone` impl against
     `#[verifier::type_invariant]` when the struct declares `#[derive(Clone)]`
     without `Copy`). Distinct vector domains require
-    `WireInjective` across all Cargo feature sets unless `no_serde` is set
-    (and `serde` codecs additionally require `SerializeRule` +
-    `DeserializeRule`), excluding lossy
+    `WireInjective` across all Cargo feature sets unless `no_serde` or
+    `manual_serde` is set (a `manual_serde` element inside a default `distinct`
+    vector needs a handwritten `WireInjective` impl; generated `serde` codecs
+    additionally require `SerializeRule` + `DeserializeRule`), excluding lossy
     wire representations such as `Option<Option<T>>`, `Option<()>`, a raw
     `url::Url` (use an `http_url` domain), and arbitrary skipped-field structs
     at compile time. In-memory `distinct_by`

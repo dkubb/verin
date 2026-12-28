@@ -1212,7 +1212,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
     let wire_impls = args.emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls = args.emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = args.emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
     let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
     let value_flags = args.emit.value_flags_body(false, None);
@@ -1758,7 +1759,7 @@ mod tests {
                 assert_eq!(
                     err.to_string(),
                     concat!(
-                        "duplicate or conflicting `no_serde` / `serde_cfg(...)` ",
+                        "duplicate or conflicting `no_serde` / `manual_serde` / `serde_cfg(...)` ",
                         "clause in `#[verin::domain]`"
                     )
                 );
@@ -3134,7 +3135,7 @@ mod proptests {
                             (
                                 quote!(finite, no_serde, serde_cfg(feature = #name)),
                                 concat!(
-                                    "duplicate or conflicting `no_serde` / `serde_cfg(...)` ",
+                                    "duplicate or conflicting `no_serde` / `manual_serde` / `serde_cfg(...)` ",
                                     "clause in `#[verin::domain]`"
                                 )
                                 .to_owned(),

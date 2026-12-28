@@ -125,7 +125,8 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `distinct`, while the key of `distinct_by` still needs it). `len_entries`
     map keys require `Ord` across all feature sets, and `distinct` vector
     elements require `WireInjective` across all feature sets unless `no_serde`
-    is set.
+    or `manual_serde` is set (a `manual_serde` element inside a default
+    `distinct` vector needs a handwritten `WireInjective` impl).
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
@@ -215,7 +216,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     serialization, models with `Option` fields set to `None` cannot round-trip
     through TOML.
     `distinct` vectors require `WireInjective` elements across all Cargo
-    feature sets (unless `no_serde` is set), excluding lossy representations
+    feature sets (unless `no_serde` or `manual_serde` is set; a `manual_serde`
+    element inside a default `distinct` vector needs a handwritten
+    `WireInjective` impl), excluding lossy representations
     such as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an
     `http_url` domain), and arbitrary skipped-field structs at compile time
     (single-layer `Option<T>` works when `T: NonNullWire`).
@@ -242,9 +245,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `verin/serde` or `verin/schemars` across crates that do not depend on
     `serde` or `schemars`, annotate `#[verin::domain(...)]`,
     `#[verin::closed_set(...)]`, or `#[verin::model(...)]` with `no_serde`,
-    `no_schemars`, `serde_cfg(feature = "...")`, or
-    `schemars_cfg(feature = "...")` to opt out or gate generated impls on a
-    crate-local feature.
+    `manual_serde`, `no_schemars`, `serde_cfg(feature = "...")`, or
+    `schemars_cfg(feature = "...")` to opt out, supply handwritten `serde`
+    impls, or gate generated impls on a crate-local feature.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`

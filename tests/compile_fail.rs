@@ -54,6 +54,9 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if name == "reject_manual_proptest_missing_impl.rs" && !cfg!(feature = "proptest") {
                 return None;
             }
+            if name == "reject_manual_serde_missing_impl.rs" && !cfg!(feature = "serde") {
+                return None;
+            }
             if name == "reject_emit_opt_out_proptest_no_features.rs"
                 && (cfg!(feature = "serde")
                     || cfg!(feature = "schemars")

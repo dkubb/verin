@@ -6083,6 +6083,60 @@ fn borrowed_string_views_and_generic_collections_propagate_boundary_flags() {
     );
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn manual_serde_domains_and_distinct_by_round_trip_inside_default_models() {
+    #[verin::domain(1..=9, manual_serde)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CustomDigit(u8);
+
+    impl serde::Serialize for CustomDigit {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_u8(*self.as_inner())
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for CustomDigit {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            Self::try_new(u8::deserialize(d)?).map_err(serde::de::Error::custom)
+        }
+    }
+
+    fn key_u8(x: &u8) -> &u8 {
+        x
+    }
+
+    #[verin::domain(len(1..=2), distinct_by(key_u8), manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CustomDistinct(Vec<u8>);
+
+    impl serde::Serialize for CustomDistinct {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            self.as_inner().serialize(s)
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for CustomDistinct {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            Self::try_new(Vec::<u8>::deserialize(d)?).map_err(serde::de::Error::custom)
+        }
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Envelope {
+        digit: CustomDigit,
+        items: CustomDistinct,
+    }
+
+    let env = Envelope::new(
+        CustomDigit::try_new(4).unwrap(),
+        CustomDistinct::try_new(vec![1, 2]).unwrap(),
+    );
+    let json = serde_json::to_string(&env).unwrap();
+    assert_eq!(serde_json::from_str::<Envelope>(&json).unwrap(), env);
+}
+
 #[test]
 #[allow(clippy::option_option)]
 fn generic_distinct_domains_honor_wire_injective_and_opt_outs_across_features() {

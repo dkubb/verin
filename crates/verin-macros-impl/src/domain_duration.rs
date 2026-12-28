@@ -343,7 +343,8 @@ pub fn expand_duration_domain_with_emit(
     let dur_ty: syn::Type = syn::parse_quote!(::core::time::Duration);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls = emit.apply_serde(emit_refined_serde(name, &dur_ty, &pred_ty));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = emit.apply_schemars(emit_duration_json_schema(name));
     let (arb_min, arb_max) = match constraint {
         DurationConstraint::InRange(range) => (range.min().as_nanos(), range.max().as_nanos()),

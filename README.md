@@ -137,7 +137,9 @@ Reach for the smallest tool that expresses your invariant:
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
     opting out with `no_proptest, no_serde`), `len_entries` map keys require
     `Ord`, `distinct` vector elements require `WireInjective` even without
-    `serde` (unless `no_serde` is set), and fields or elements omitting
+    `serde` (unless `no_serde` or `manual_serde` is set; a `manual_serde`
+    element inside a default `distinct` vector needs a handwritten
+    `WireInjective` impl), and fields or elements omitting
     generated `proptest::Arbitrary` (via `no_proptest`, custom string
     predicates, non-ASCII-only `each_char`, or unsafe-only path charsets)
     require `no_proptest` or `manual_proptest` on the enclosing model or
@@ -147,7 +149,7 @@ Reach for the smallest tool that expresses your invariant:
     bounds their handwritten impl needs, while raw foreign carriers and
     borrowed elements still require a concrete collection or enclosing
     opt-out).
-    Per-type `no_serde`, `no_schemars`, `serde_cfg(...)`, and
+    Per-type `no_serde`, `manual_serde`, `no_schemars`, `serde_cfg(...)`, and
     `schemars_cfg(...)` controls isolate workspace feature unification across
     `domain`, `closed_set`, and `model`.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float

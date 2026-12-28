@@ -1547,7 +1547,8 @@ pub fn expand_string_domain_with_emit(
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls =
         emit.apply_serde(emit_string_serde(name, &cap_expr, !args.normalizers.is_empty()));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let bytes_either_lens = args.predicates().fold(None::<Vec<usize>>, |acc, p| match *p {
         StrPredSpec::BytesEither(pair) => {
             let pair_lens = [pair.first(), pair.second()];

@@ -25,7 +25,7 @@ fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, crate::Emi
                 let ident: syn::Ident = input.parse().map_err(|_| {
                     syn::Error::new(
                         proc_macro2::Span::call_site(),
-                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
                     )
                 })?;
                 if ident == "spec_wire_bytes" {
@@ -39,7 +39,7 @@ fn parse_closed_set_options(attr: &TokenStream) -> syn::Result<(bool, crate::Emi
                 } else if !controls.parse_clause(&ident, input, "#[verin::closed_set]")? {
                     return Err(syn::Error::new(
                         ident.span(),
-                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
+                        "`#[verin::closed_set]` only accepts optional `no_proptest`, `manual_proptest`, `spec_wire_bytes`, `no_serde`, `manual_serde`, `serde_cfg(...)`, `no_schemars`, or `schemars_cfg(...)`",
                     ));
                 }
                 if !input.is_empty() {
@@ -233,7 +233,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let max_wire_bytes = rest_entries.iter().fold(first_wire.len(), |acc, (_, w)| acc.max(w.len()));
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let serde_impls = emit.apply_serde(emit_closed_set_serde(name, max_wire_bytes));
-    let serde_impls = quote! { #wire_impls #serde_impls };
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = emit.apply_schemars(emit_closed_set_json_schema(name));
     let arb_impls = emit.proptest.apply(name, emit_closed_set_arbitrary(name));
     let value_flags = emit.value_flags_body(false, None);

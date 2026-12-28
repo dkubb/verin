@@ -1470,13 +1470,18 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
     });
     let wrap_impls = |tokens| crate::parse_util::wrap_with_attrs(&allow_dep, tokens);
-    let serde_impls = wrap_impls(emit.apply_serde(emit_model_serde(
+    let manual_serde = emit.apply_manual_serde_check(name);
+    let serde_impls = wrap_impls(quote! {
+        #manual_serde
+    });
+    let generated_serde = wrap_impls(emit.apply_serde(emit_model_serde(
         name,
         &serde_fields,
         has_date_fields,
         is_composite,
         &field_allow,
     )));
+    let serde_impls = quote! { #generated_serde #serde_impls };
     #[cfg(feature = "schemars")]
     let schema_impls = {
         let raw_schema_impls = emit_model_json_schema(name, &gen_param, &schema_fields);
