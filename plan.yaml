@@ -1,4 +1,74 @@
 tasks:
+- id: AR-1
+  title: Check downstream feature transitions and the impls they promise
+  description: |-
+    Problem: the workspace matrix (xtask FeatureSlice, tasks.rs:257-305,
+    and the depth-two powerset check in .github/workflows/ci.yml:153-160)
+    compiles verin itself, but the feature-additivity bugs are in
+    downstream declarations and their uses. Known escapes: serde to
+    serde+decimal for an f64 alias (src/lib.rs:228-246); carrier+serde
+    without the -serde companion for url, decimal, uuid and chrono;
+    single features with no carrier (&'static str inline fields under
+    schemars, Refined<Duration> under proptest, [u8; 33] under serde);
+    under chrono+serde without chrono-serde, an inline date model
+    that compiles but silently has no serde impls (serde_emit.rs:800-803)
+    and an outer model containing it that fails to compile
+    (serde_emit.rs:890-915); and a generic TotalMap whose unneeded
+    JsonSchema bound (schema_emit.rs:54-68) only bites for a key without
+    JsonSchema. An existing test hides one of these by
+    gating its serde use away (tests/boundary_carriers.rs:166-208).
+
+    Change: add a downstream fixture crate, listed in the workspace
+    exclude (like the consumers), with one [[bin]] per reproducer and its
+    supporting declarations. Each bin compiles a concrete use of every
+    capability its feature set promises (Serialize + DeserializeOwned
+    under serde, schema_for! under schemars, any::<T>() under proptest),
+    unconditionally, even where today's implementation omits it. A
+    checked-in inventory lists the required bins, their transitions and
+    capability uses, independent of observed results; each cell is ok, a
+    specific diagnostic, or known-failure owned by a named task. Keep
+    intentional manual_* refusals separate from temporary regressions.
+    Extend cargo xtask feature-matrix to run the inventory, keeping the
+    existing workspace slices. AR-1b adds the refined, array, wrapper, opt-out and generic
+    TotalMap cells.
+
+    Acceptance: the f64 alias across serde and serde+decimal, and each of
+    url, decimal, uuid and chrono under carrier+serde without its -serde
+    companion, are cells with their baselines (NH-445 owns the companion
+    cells); under chrono+serde without
+    chrono-serde, the inline
+    date declaration and its unconditional Serialize + DeserializeOwned
+    use are separate cells: the declaration compiles and the use fails
+    with the pinned missing-impl diagnostic; the nested declaration
+    itself fails with its own distinct pinned diagnostic; both have a
+    chrono-only baseline cell, and the use and nested failures are
+    known-failure cells owned by NH-445; with chrono-serde both
+    declarations and their uses compile; the NH-443 date domain
+    (#[verin::domain(2025-01-01..=2025-12-31)] Day) and an ungated model
+    holding Option<Day> are cells across chrono, chrono+serde and
+    chrono+chrono-serde, with the Day declaration, its serde use and the
+    enclosing model checked separately (today under chrono alone both
+    declarations compile and no serde use is required; under chrono+serde
+    the Day declaration compiles and its serde use and the model each
+    fail with their own pinned diagnostic; NH-445 owns the fix); for every
+    transition that is not a manual_* refusal, a declaration that
+    compiles in the smaller feature set must compile in the superset
+    unless the cell is a known failure with an owner, and every required
+    capability use of an accepted declaration must compile unless its
+    cell is a known failure with an owner (an expected diagnostic is
+    never allowed for either); a control that reclassifies the inline
+    date model's missing serde impls from known-failure to expected
+    diagnostic fails the gate; the gate fails on an unexpected failure,
+    an unexpected success of a known-failure cell, a wrong diagnostic, an
+    inventory row without a bin, a bin without a row, and a missing
+    transition or capability use; one control per failure kind proves
+    it, including a declaration that compiles while losing a required
+    impl. Mark only failures still present when the fixtures land
+    (coordinate with the worker's feature-additivity tasks). Gates: cargo
+    xtask ci, coverage (zero misses on all four axes), consumers (runs
+    verus), kani, deny, msrv, skill-diff.
+  status: pending
+  assignee: https://github.com/dkubb
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
