@@ -365,11 +365,20 @@ fn parse_decimal_lit_str(
     }
 }
 
-fn reject_non_rust_float_or_int_suffix(suffix: &str, span: proc_macro2::Span) -> syn::Result<()> {
-    if crate::is_rust_float_suffix(suffix) {
-        Ok(())
+fn parse_decimal_int_suffix(
+    suffix: &str,
+    span: proc_macro2::Span,
+) -> syn::Result<Option<FloatSuffix>> {
+    if let Some(float_suffix) = FloatSuffix::parse(suffix) {
+        Ok(Some(float_suffix))
+    } else if suffix.is_empty() {
+        Ok(None)
     } else {
-        crate::reject_non_rust_int_suffix(suffix, span, "float/decimal bound")
+        crate::reject_non_rust_int_suffix(suffix, span, "float/decimal bound")?;
+        Err(syn::Error::new(
+            span,
+            format!("integer literal suffix `{suffix}` cannot be used in float/decimal bound"),
+        ))
     }
 }
 
@@ -385,13 +394,8 @@ fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
             )
         }
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-            reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
-            parse_decimal_lit_str(
-                lit.base10_digits(),
-                false,
-                FloatSuffix::parse(lit.suffix()),
-                lit.span(),
-            )
+            let suffix = parse_decimal_int_suffix(lit.suffix(), lit.span())?;
+            parse_decimal_lit_str(lit.base10_digits(), false, suffix, lit.span())
         }
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             match crate::peel_expr_group(inner) {
@@ -409,13 +413,8 @@ fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
                     )
                 }
                 Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-                    reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
-                    parse_decimal_lit_str(
-                        lit.base10_digits(),
-                        true,
-                        FloatSuffix::parse(lit.suffix()),
-                        lit.span(),
-                    )
+                    let suffix = parse_decimal_int_suffix(lit.suffix(), lit.span())?;
+                    parse_decimal_lit_str(lit.base10_digits(), true, suffix, lit.span())
                 }
                 _ => Err(syn::Error::new(expr.span(), "expected a numeric bound literal")),
             }
@@ -2256,6 +2255,9 @@ mod tests {
                 (quote!(0foo..=1.0), "unexpected literal suffix"),
                 (quote!(-0.5foo..=1.0), "unexpected literal suffix"),
                 (quote!(-1foo..=1.0), "unexpected literal suffix"),
+                (quote!(1u8..=2.0), "integer literal suffix `u8` cannot be used"),
+                (quote!(-1u8..=2.0), "integer literal suffix `u8` cannot be used"),
+                (quote!(1.0..=5usize), "integer literal suffix `usize` cannot be used"),
             ] {
                 let range: ExprRange = syn::parse2(bad).unwrap();
                 let err = parse_decimal_or_float_range(&range).err().unwrap().to_string();
@@ -3121,14 +3123,16 @@ mod proptests {
                 prop_assert_eq!(hi.mantissa, i128::from(b) * 100 + i128::from(frac));
                 prop_assert_eq!(*hi.scale.as_inner(), 2);
 
-                let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#b)).unwrap();
+                let la = proc_macro2::Literal::i64_unsuffixed(a);
+                let lb = proc_macro2::Literal::i64_unsuffixed(b);
+                let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#lb)).unwrap();
                 let (nlo, nhi) = parse_decimal_or_float_range(&r_neg).unwrap();
                 prop_assert_eq!(nlo.mantissa, -(i128::from(a) * 100 + i128::from(frac)));
                 prop_assert_eq!(*nlo.scale.as_inner(), 2);
                 prop_assert_eq!(nhi.mantissa, i128::from(b));
                 prop_assert_eq!(*nhi.scale.as_inner(), 0);
 
-                let r_neg_int: ExprRange = syn::parse2(quote!(-#a..=#fb)).unwrap();
+                let r_neg_int: ExprRange = syn::parse2(quote!(-#la..=#fb)).unwrap();
                 let (ilo, ihi) = parse_decimal_or_float_range(&r_neg_int).unwrap();
                 prop_assert_eq!(ilo.mantissa, -i128::from(a));
                 prop_assert_eq!(*ilo.scale.as_inner(), 0);
