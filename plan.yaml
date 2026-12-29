@@ -464,6 +464,55 @@ tasks:
     feature dependency or TCB site. Gates as AR-1.
   status: pending
   assignee: https://github.com/dkubb
+- id: AR-6
+  title: Check generated invalid carriers against independently predicted errors
+  description: |-
+    Problem: BoundaryProbe (boundary/testing.rs:3447-3498, 3553-3663)
+    asserts integer neighbours, string length neighbours and excluded
+    characters but returns no candidates, and skips opaque string
+    schemas (discrete byte alternatives, Unicode trim; FlightCode runs
+    zero probes, tests/schema_and_proptest.rs:6536-6545). The
+    normalized_length oracle (tests/roundtrip.rs:2798-2868) already
+    predicts ordered CharLen and InvalidChar errors for composed
+    declarations, but not for the reversed clause order, borrowed views,
+    discrete byte holes or ingress-only rejection. No open bug motivates
+    this entry; it is test strength, lowest priority.
+
+    Change: reuse the test-only recording predicates that already
+    capture boundary candidates (tests/schema_and_proptest.rs:6299-6391),
+    and supply explicit candidates for opaque trim, non-ASCII and
+    discrete-byte cases. Predict owned errors from the normalized input,
+    borrowed-view errors from the raw input followed by the
+    normalization postcondition, and wire rejection from the ingress cap
+    and decode rules, from the written clauses and raw carrier data;
+    never call the production predicate or constructor to get the
+    expectation. No public strategy until a second consumer exists.
+
+    Acceptance: every fixed, generated and shrunk witness is compared
+    with the independently predicted typed constructor and borrowed
+    errors, exact variant and payload, and the initial witness is
+    checked before any shrink; at least one shrink succeeds and every
+    resulting witness is checked; wire probes assert the predicted
+    verdict and the observable decoder diagnostic (the decoder reports
+    through FieldLabel::format_err, serde_emit.rs:565-573, not the
+    domain error enum); a nonzero generated witness count for every
+    supported non-empty error class; with chars(3), each_char('é' | 'A'),
+    "é!" gives CharLen { actual: 2 } length-first and
+    InvalidChar { byte_offset: 2, ch: '!' } alphabet-first; a
+    post-normalization length failure, a discrete byte hole, a
+    borrowed-only rejection and an ingress rejection relative to owned
+    construction are covered (for normalize(trim), chars(1..=4),
+    borrowed = LabelRef: " x " succeeds owned and on the wire and is
+    NotNormalized borrowed; 68 spaces then "x" is "x" owned,
+    Domain(CharLen { actual: 69 }) borrowed, and the character ingress
+    cap on the wire); all 256 u8
+    carriers are compared for 10..=20 (10 BelowMin, 11 successes, 235
+    AboveMax, each payload checked independently) and for 0..=255 (256
+    successes, empty complement); unsupported and
+    unrepresentable cases are distinguished; zero local and global
+    rejects. Gates as AR-1.
+  status: pending
+  assignee: https://github.com/dkubb
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
