@@ -111,17 +111,18 @@ enum FieldConstraint {
 }
 
 fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<i128> {
-    if input.parse::<Token![-]>().is_ok() {
-        let lit: LitInt = input.parse()?;
-        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
+    let negative = input.parse::<Token![-]>().is_ok();
+    let lit: LitInt = input.parse()?;
+    let val = if negative {
         let neg = format!("-{}", lit.base10_digits());
         neg.parse::<i128>()
-            .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}")))
+            .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}")))?
     } else {
-        let lit: LitInt = input.parse()?;
-        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
-        lit.base10_parse::<i128>()
-    }
+        lit.base10_parse::<i128>()?
+    };
+    let _ =
+        crate::validate_int_lit_suffix(val, negative, lit.suffix(), lit.span(), "numeric bound")?;
+    Ok(val)
 }
 
 impl Parse for FieldConstraint {
@@ -2189,6 +2190,22 @@ mod tests {
                         let error = parse(bad).err().unwrap().to_string();
                         assert!(error.contains("unexpected trailing tokens"), "{error}");
                     }
+                }
+            }
+
+            #[test]
+            fn rejects_integer_bound_suffix_overflow_and_negated_unsigned() {
+                for (bad, expected_msg) in [
+                    (quote!(300u8..=400), "overflows"),
+                    (quote!(-1u8..=5), "unary `-`"),
+                    (quote!(-0usize..=5), "unary `-`"),
+                    (quote!(9999999999999999999999999999999999999999..=1), "number too large"),
+                ] {
+                    let err = syn::parse2::<FieldConstraint>(bad).err().unwrap();
+                    assert!(
+                        err.to_string().contains(expected_msg),
+                        "expected `{expected_msg}` in `{err}`"
+                    );
                 }
             }
 
