@@ -2714,7 +2714,7 @@ fn utf8_path_separator_pool_support_and_empty_samplers_are_sound() {
     #[derive(Debug)]
     struct MultibyteNoSlash(String);
 
-    #[verin::domain(each_char('a' | '中'), chars(1), bytes(2))]
+    #[verin::domain(normalize(trim), each_char(' ' | 'é'), chars(1), bytes(1))]
     #[derive(Debug)]
     struct ImpossibleUtf8(String);
 

@@ -324,6 +324,7 @@ pub mod __private {
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,
         IntBoundScalar, LenEitherGate, LenGate, NonEmptyGate, StrImpliesHere, StrImpliesLeft,
         StrImpliesPair, StrImpliesRight, WithinGate, assert_int_bound, const_value_gate,
+        str_lengths_satisfiable,
     };
     #[cfg(all(feature = "schemars", feature = "uuid"))]
     pub use verin_core::uuid_version_schemars;

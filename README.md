@@ -97,14 +97,16 @@ Reach for the smallest tool that expresses your invariant:
     `borrowed = FooRef`, `no_proptest`, `manual_proptest`, and `error_copy`.
     Checks run in order: a positive literal
     length before a path check drops `Empty`, and `chars(1), bytes(1..=4)` drops
-    `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
-    views omit `NotNormalized` whenever the macro proves the checks imply
-    normalization (some cases keep it even when unreachable, such as Unicode
-    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero). In
-    generated JSON Schemas, `each_char(...)` is exact for ASCII characters, but
-    any non-ASCII literal widens the schema pattern to accept every non-ASCII
-    Unicode scalar while Rust `try_new` and `Deserialize` still enforce the
-    exact literal set.
+    `ByteLen` because a Unicode scalar occupies one to four bytes. Stacked
+    length and character-width clauses that admit no valid string are rejected
+    at compile time (positional trim or path interactions may still defer to
+    `try_new`). Borrowed views omit `NotNormalized` whenever the macro proves
+    the checks imply normalization (some cases keep it even when unreachable,
+    such as Unicode `trim` on `chars(0..=CAP)` where `CAP` is a named constant
+    of zero). In generated JSON Schemas, `each_char(...)` is exact for ASCII
+    characters, but any non-ASCII literal widens the schema pattern to accept
+    every non-ASCII Unicode scalar while Rust `try_new` and `Deserialize` still
+    enforce the exact literal set.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]` (or exact `len(N)` /

@@ -104,6 +104,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     module suffices for a `pub` domain). After `chars` or `bytes` with a
     positive literal minimum, the macro drops a redundant `non_empty`; a named
     minimum alone leaves the trailing check and its `Empty` variant in place.
+    Stacked length and character-width clauses that admit no valid string are
+    rejected at compile time (positional trim or path interactions may still
+    defer to `try_new`).
 1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`, `d`) such
     as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
     their errors, including `BelowMin` for `0ms..` and `AboveMax` for an
