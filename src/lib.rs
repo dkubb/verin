@@ -357,7 +357,8 @@ pub mod __private {
     pub use verin_core::{DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleGate};
     pub use verin_core::{
         FloatCarrierRangeGate, FloatOrDecimalRange, FloatOrDecimalRangeKind, FloatRangeGate,
-        IntOrDecimalRange, IntOrDecimalRangeKind, MapCarrier, SeqCarrier,
+        FloatSuffixCarrier, IntOrDecimalRange, IntOrDecimalRangeKind, MapCarrier, SeqCarrier,
+        assert_float_suffix_carrier,
     };
     #[cfg(feature = "schemars")]
     pub use verin_core::{
