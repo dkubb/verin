@@ -298,6 +298,12 @@ impl Parse for DomainArgs {
                             finite = true;
                         }
                         "http_url" => {
+                            if http_url {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `http_url` clause in `#[verin::domain]`",
+                                ));
+                            }
                             http_url = true;
                         }
                         other => {
@@ -3170,6 +3176,28 @@ mod tests {
             .unwrap_err();
             assert_eq!(separated.to_string(), expected);
         }
+
+        #[test]
+        fn rejects_duplicate_http_url_clauses() {
+            let expected = "duplicate `http_url` clause in `#[verin::domain]`";
+            let err = expand(
+                quote!(http_url, http_url),
+                quote!(
+                    pub struct DupHttpUrl(Url);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(http_url, no_proptest, http_url),
+                quote!(
+                    pub struct DupHttpUrlSep(Url);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+        }
     }
 }
 
@@ -4257,6 +4285,36 @@ mod proptests {
                     prop_assert_eq!(
                         err.to_string(),
                         "duplicate `finite` clause in `#[verin::domain]`"
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn duplicate_http_url_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0_u16..1000, 0_u8..=3), |(id, variant)| {
+                    let name = format_ident!("HttpUrlDup{id}_{variant}");
+                    let attr = match variant {
+                        0 => quote!(http_url, http_url),
+                        1 => quote!(http_url, no_proptest, http_url),
+                        2 => quote!(http_url, no_serde, http_url),
+                        _ => quote!(no_schemars, http_url, no_proptest, http_url),
+                    };
+                    let err = expand(attr, quote!(pub struct #name(Url);)).unwrap_err();
+                    prop_assert_eq!(
+                        err.to_string(),
+                        "duplicate `http_url` clause in `#[verin::domain]`"
                     );
                     Ok(())
                 })
