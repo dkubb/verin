@@ -364,9 +364,15 @@ pub fn parse_each_char(input: ParseStream<'_>) -> syn::Result<(CharAtom, Vec<Cha
     parenthesized!(content in input);
     let mut atoms = Vec::new();
     while !content.is_empty() {
-        if let Ok(lit) = content.parse::<syn::LitChar>() {
+        let fork = content.fork();
+        if let Ok(lit) = fork.parse::<syn::LitChar>() {
+            syn::parse::discouraged::Speculative::advance_to(&content, &fork);
             crate::reject_lit_suffix(lit.suffix(), lit.span(), "`each_char(...)`")?;
             atoms.push(CharAtom::Literal(lit.value()));
+        } else if content.peek(syn::LitStr) {
+            return Err(content.error(
+                "`each_char(...)` expects character literals like `'-'`, not string literals",
+            ));
         } else {
             let id: Ident = content.parse()?;
             let atom = match id.to_string().as_str() {
@@ -3096,11 +3102,20 @@ mod tests {
                 )
             );
 
+            let str_err =
+                parse_each_char.parse2(quote!(("-" ascii_digit))).unwrap_err().to_string();
+            assert!(str_err.contains(
+                "`each_char(...)` expects character literals like `'-'`, not string literals"
+            ));
+
             for bad in [
                 quote!(ascii_digit),
                 quote!(()),
                 quote!((bogus)),
+                quote!(("-")),
+                quote!(("-" ascii_digit)),
                 quote!((123)),
+                quote!((123 ascii_digit)),
                 quote!((ascii_digit ascii_uppercase)),
                 quote!(('X'unknown)),
             ] {
@@ -4961,8 +4976,11 @@ mod proptests {
                     prop_assert_eq!(rest.len(), 8);
 
                     let bad_id = format_ident!("class_{suffix}");
+                    let bad_str = ch.to_string();
                     prop_assert!(parse_each_char.parse2(quote!((#bad_id))).is_err());
                     prop_assert!(parse_each_char.parse2(quote!((#ch | #bad_id))).is_err());
+                    prop_assert!(parse_each_char.parse2(quote!((#bad_str ascii_digit))).is_err());
+                    prop_assert!(parse_each_char.parse2(quote!((#suffix ascii_digit))).is_err());
                     Ok(())
                 })
                 .unwrap();

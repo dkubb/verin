@@ -1,0 +1,17 @@
+error: `each_char(...)` expects character literals like `'-'`, not string literals
+ --> tests/ui/reject_each_char_string_literal.rs:1:37
+  |
+1 | #[verin::domain(chars(1), each_char("-" ascii_digit))]
+  |                                     ^^^
+
+error: `each_char(...)` expects character literals like `'-'`, not string literals
+ --> tests/ui/reject_each_char_string_literal.rs:5:37
+  |
+5 | #[verin::domain(chars(1), each_char("-"))]
+  |                                     ^^^
+
+error: expected identifier
+ --> tests/ui/reject_each_char_string_literal.rs:9:37
+  |
+9 | #[verin::domain(chars(1), each_char(7 ascii_digit))]
+  |                                     ^
