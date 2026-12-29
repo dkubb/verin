@@ -16,6 +16,17 @@ use proc_macro::TokenStream;
 /// other integer primitive except `u128`) to set the const parameter type of
 /// `const_new`; unrecognized carrier aliases default to `i128`. Both forms
 /// check carrier representability and domain bounds at compile time.
+///
+/// On non-generic domains (including concrete collections), `manual_serde`,
+/// `manual_schemars`, and `manual_proptest` verify the promised external trait
+/// at the declaration site only when the matching `verin` Cargo feature
+/// (`serde`, `schemars`, or `proptest`) is enabled (generic collections defer
+/// checking until use). Do not gate a handwritten `manual_*` impl behind a
+/// crate-local optional feature: workspace feature unification enabling that
+/// `verin` feature will fail to compile when the local feature is off. Use
+/// `serde_cfg(...)` / `schemars_cfg(...)` to gate generated impls instead, and
+/// for `manual_proptest` (no `proptest_cfg`), keep `Arbitrary` and `proptest`
+/// available whenever `verin/proptest` can be enabled.
 #[proc_macro_attribute]
 pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::domain::expand(attr.into(), item.into())
@@ -31,6 +42,16 @@ pub fn domain(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// aliases; a renamed `Deserialize` can read Rust variant names instead of the
 /// wire strings accepted by `parse`. Enable Verin's `serde` feature and let it
 /// provide the only deserializer.
+///
+/// `manual_serde`, `manual_schemars`, and `manual_proptest` verify the
+/// promised external trait at the declaration site only when the matching
+/// `verin` Cargo feature (`serde`, `schemars`, or `proptest`) is enabled. Do
+/// not gate a handwritten `manual_*` impl behind a crate-local optional
+/// feature, or workspace feature unification enabling that `verin` feature
+/// will fail to compile when the local feature is off; use `serde_cfg(...)` /
+/// `schemars_cfg(...)` to gate generated impls, and for `manual_proptest`
+/// keep `Arbitrary` and `proptest` available whenever `verin/proptest` can be
+/// enabled.
 #[proc_macro_attribute]
 pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::closed_set::expand(&attr.into(), item.into())
@@ -96,6 +117,16 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// For selective checks, use `#[verin::model(manual_proptest)]` (or
 /// `no_proptest` when omitting `Arbitrary`) and implement `Arbitrary` with a
 /// strategy that maps known inputs through `try_new`.
+///
+/// `manual_serde`, `manual_schemars`, and `manual_proptest` verify the
+/// promised external trait at the declaration site only when the matching
+/// `verin` Cargo feature (`serde`, `schemars`, or `proptest`) is enabled. Do
+/// not gate a handwritten `manual_*` impl behind a crate-local optional
+/// feature, or workspace feature unification enabling that `verin` feature
+/// will fail to compile when the local feature is off; use `serde_cfg(...)` /
+/// `schemars_cfg(...)` to gate generated impls, and for `manual_proptest`
+/// keep `Arbitrary` and `proptest` available whenever `verin/proptest` can be
+/// enabled.
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     verin_macros_impl::model::expand(&attr.into(), item.into())

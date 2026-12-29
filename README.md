@@ -171,6 +171,19 @@ Reach for the smallest tool that expresses your invariant:
     Per-type `no_serde`, `manual_serde`, `no_schemars`, `manual_schemars`,
     `serde_cfg(...)`, and `schemars_cfg(...)` controls isolate workspace
     feature unification across `domain`, `closed_set`, and `model`.
+    For non-generic declarations (`domain`, `closed_set`, `model`, and concrete
+    collections), `manual_serde`, `manual_schemars`, and `manual_proptest` check
+    the promised external trait at the declaration site only when the matching
+    `verin` Cargo feature (`serde`, `schemars`, or `proptest`) is enabled
+    (generic collections defer checking until use), because `verin` cannot name
+    an external trait without that feature. Do not gate a handwritten `manual_*`
+    impl behind a crate-local optional feature: workspace feature unification
+    enabling `verin/serde`, `verin/schemars`, or `verin/proptest` will fail to
+    compile when that local feature is off. Use `serde_cfg(feature = "...")` or
+    `schemars_cfg(feature = "...")` to gate generated `serde` or `schemars`
+    impls on a crate-local feature; for `manual_proptest` (which has no
+    `proptest_cfg`), keep the handwritten `Arbitrary` impl and `proptest`
+    dependency available whenever `verin/proptest` can be enabled.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),

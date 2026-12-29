@@ -262,7 +262,20 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `VALUE_FLAG_NO_*` bit on behalf of their elements and own any element
     bounds their handwritten impls need, while raw foreign carriers and
     borrowed elements still require a concrete collection or enclosing
-    opt-out).
+    opt-out). On non-generic declarations (`domain`, `closed_set`, `model`,
+    and concrete collections), `manual_serde`, `manual_schemars`, and
+    `manual_proptest` verify the promised trait at the declaration site only
+    when the matching `verin` Cargo feature (`serde`, `schemars`, or
+    `proptest`) is enabled (generic collections defer trait checking until
+    use), because `verin` cannot name that external trait without its feature.
+    Never gate a handwritten `manual_*` impl behind a crate-local optional
+    feature, or workspace feature unification enabling `verin/serde`,
+    `verin/schemars`, or `verin/proptest` will fail to compile when that local
+    feature is off: use `serde_cfg(feature = "...")` /
+    `schemars_cfg(feature = "...")` for crate-feature-gated generated impls,
+    and for `manual_proptest` (no `proptest_cfg`), keep the handwritten
+    `Arbitrary` impl and `proptest` dependency available whenever
+    `verin/proptest` can be enabled.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
