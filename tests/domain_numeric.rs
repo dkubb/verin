@@ -145,6 +145,8 @@ fn value_impls_cover_std_immutable_carriers() {
 #[test]
 fn index_below_domain_and_derive_value() {
     fn assert_value<T: Value>() {}
+    const NEXT: Option<TriIndex> = TriIndex::const_new::<1>().checked_add(1);
+    const PREV: Option<TriIndex> = TriIndex::const_new::<1>().checked_sub(1);
 
     let idx = TriIndex::const_new::<1>();
     let mut arr = [10, 20, 30];
@@ -153,6 +155,8 @@ fn index_below_domain_and_derive_value() {
     assert_eq!(arr[1], 42);
     *idx.get_mut_from(&mut arr) = 22;
     assert_eq!(arr[1], 22);
+    assert_eq!(NEXT, Some(TriIndex::const_new::<2>()));
+    assert_eq!(PREV, Some(TriIndex::const_new::<0>()));
     assert_eq!(idx.checked_add(1), Some(TriIndex::const_new::<2>()));
     assert_eq!(idx.checked_add(2), None);
     assert_eq!(idx.checked_sub(1), Some(TriIndex::const_new::<0>()));

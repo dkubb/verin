@@ -710,7 +710,7 @@ pub fn emit_numeric_verus(
                 /// Verified checked addition preserving `0..N`.
                 #[inline]
                 #[must_use]
-                #vis const fn checked_add(self, #delta_var: ::core::primitive::usize) -> (#out_var: ::core::option::Option<Self>)
+                #vis const fn checked_add(&self, #delta_var: ::core::primitive::usize) -> (#out_var: ::core::option::Option<Self>)
                     ensures
                         #out_var matches ::core::option::Option::Some(#res_var) #imp (
                             #res_var@ == self@ + (#delta_var as ::verin::__private::vstd::prelude::int)
@@ -723,7 +723,7 @@ pub fn emit_numeric_verus(
                         ),
                 {
                     proof {
-                        ::verin::__private::vstd::prelude::use_type_invariant(&self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     match ::verin::Refined::checked_add(self.0, #delta_var) {
                         ::core::option::Option::Some(#idx_var) => ::core::option::Option::Some(Self(#idx_var)),
@@ -734,7 +734,7 @@ pub fn emit_numeric_verus(
                 /// Verified checked subtraction preserving `0..N`.
                 #[inline]
                 #[must_use]
-                #vis const fn checked_sub(self, #delta_var: ::core::primitive::usize) -> (#out_var: ::core::option::Option<Self>)
+                #vis const fn checked_sub(&self, #delta_var: ::core::primitive::usize) -> (#out_var: ::core::option::Option<Self>)
                     ensures
                         #out_var matches ::core::option::Option::Some(#res_var) #imp (
                             #res_var@ == self@ - (#delta_var as ::verin::__private::vstd::prelude::int)
@@ -746,7 +746,7 @@ pub fn emit_numeric_verus(
                         ),
                 {
                     proof {
-                        ::verin::__private::vstd::prelude::use_type_invariant(&self);
+                        ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     match ::verin::Refined::checked_sub(self.0, #delta_var) {
                         ::core::option::Option::Some(#idx_var) => ::core::option::Option::Some(Self(#idx_var)),
@@ -4571,8 +4571,8 @@ mod tests {
             assert!(crate_out.contains("pub (crate) const fn get_from"));
             assert!(crate_out.contains("pub (crate) const fn get_mut_from"));
             assert!(crate_out.contains("pub (crate) fn set_in"));
-            assert!(crate_out.contains("pub (crate) const fn checked_add"));
-            assert!(crate_out.contains("pub (crate) const fn checked_sub"));
+            assert!(crate_out.contains("pub (crate) const fn checked_add (& self"));
+            assert!(crate_out.contains("pub (crate) const fn checked_sub (& self"));
             assert!(!crate_out.contains("pub const fn get_from"));
         }
 
@@ -4597,8 +4597,8 @@ mod tests {
             )
             .to_string();
             assert!(idx_out.contains("pub const fn get_from"));
-            assert!(idx_out.contains("pub const fn checked_add"));
-            assert!(idx_out.contains("pub const fn checked_sub"));
+            assert!(idx_out.contains("pub const fn checked_add (& self"));
+            assert!(idx_out.contains("pub const fn checked_sub (& self"));
             assert!(idx_out.contains(
                 "__verin_out matches :: core :: option :: Option :: Some (__verin_res) ==> ("
             ));
@@ -6369,8 +6369,8 @@ mod proptests {
                 .to_string();
                 prop_assert!(idx.contains("pub const fn get_from"));
                 prop_assert!(idx.contains("pub const fn get_mut_from"));
-                prop_assert!(idx.contains("pub const fn checked_add"));
-                prop_assert!(idx.contains("pub const fn checked_sub"));
+                prop_assert!(idx.contains("pub const fn checked_add (& self"));
+                prop_assert!(idx.contains("pub const fn checked_sub (& self"));
                 prop_assert!(
                     idx.contains("__verin_out matches :: core :: option :: Option :: Some (__verin_res) ==> (")
                 );

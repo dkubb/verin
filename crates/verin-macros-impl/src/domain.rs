@@ -1146,7 +1146,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     #[must_use]
                     #vis const fn checked_add(
-                        self,
+                        &self,
                         #rhs_var: ::core::primitive::usize,
                     ) -> ::core::option::Option<Self> {
                         match ::verin::Refined::checked_add(self.0, #rhs_var) {
@@ -1159,7 +1159,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     #[must_use]
                     #vis const fn checked_sub(
-                        self,
+                        &self,
                         #rhs_var: ::core::primitive::usize,
                     ) -> ::core::option::Option<Self> {
                         match ::verin::Refined::checked_sub(self.0, #rhs_var) {
@@ -2456,8 +2456,8 @@ mod tests {
             assert!(idx.contains("OutOfRange"));
             assert!(idx.contains("fn get_from"));
             assert!(idx.contains("fn get_mut_from"));
-            assert!(idx.contains("fn checked_add"));
-            assert!(idx.contains("fn checked_sub"));
+            assert!(idx.contains("const fn checked_add (& self"));
+            assert!(idx.contains("const fn checked_sub (& self"));
 
             let one = expand(
                 quote!(1..=5, widens_to(A)),

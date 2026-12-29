@@ -1330,6 +1330,13 @@ mod scalar_drop_const_new {
         fn drop(&mut self) {}
     }
 
+    #[verin::domain(index_below(4))]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct DropIndex(usize);
+    impl Drop for DropIndex {
+        fn drop(&mut self) {}
+    }
+
     #[verin::domain(10ms..=5s)]
     #[derive(Debug, PartialEq, Eq)]
     pub struct DropDur(core::time::Duration);
@@ -1342,12 +1349,22 @@ mod scalar_drop_const_new {
         const A: DropU8 = DropU8::const_new::<5>();
         const B: DropI64 = DropI64::const_new::<42>();
         const C: DropUsize = DropUsize::const_new::<2>();
+        const I: DropIndex = DropIndex::const_new::<1>();
         const D: DropDur = DropDur::const_from_millis::<50>();
         const E: DropDur = DropDur::const_from_secs::<1>();
         const F: DropDur = DropDur::const_from_nanos::<20_000_000>();
         assert_eq!(*A.as_inner(), 5);
         assert_eq!(*B.as_inner(), 42);
         assert_eq!(*C.as_inner(), 2);
+        assert_eq!(*I.as_inner(), 1);
+        let mut arr = [10, 20, 30, 40];
+        assert_eq!(*I.get_from(&arr), 20);
+        I.set_in(&mut arr, 25);
+        assert_eq!(*I.get_mut_from(&mut arr), 25);
+        assert_eq!(*I.checked_add(2).unwrap().as_inner(), 3);
+        assert_eq!(I.checked_add(3), None);
+        assert_eq!(*I.checked_sub(1).unwrap().as_inner(), 0);
+        assert_eq!(I.checked_sub(2), None);
         assert_eq!(D.as_inner().as_millis(), 50);
         assert_eq!(E.as_inner().as_secs(), 1);
         assert_eq!(F.as_inner().as_millis(), 20);
