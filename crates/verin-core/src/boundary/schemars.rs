@@ -1505,18 +1505,7 @@ pub fn schema_to_schemars(schema: &Schema) -> JsonSchemaVal {
     }
 }
 
-/// Translate an ASCII string [`Schema`] restricted to discrete byte lengths
-/// into a JSON Schema using exact `minLength`/`maxLength` (for one surviving
-/// length) or `anyOf` exact-length branches (for multiple lengths).
-#[must_use]
-pub fn str_discrete_lens_schemars(schema: &Schema, allowed_lens: &[usize]) -> JsonSchemaVal {
-    if allowed_lens.is_empty() {
-        return JsonSchemaVal::from(false);
-    }
-    let base = schema_to_schemars(schema);
-    let Value::Object(mut obj) = Value::from(base.clone()) else {
-        return base;
-    };
+fn apply_discrete_lens(mut obj: Map<String, Value>, allowed_lens: &[usize]) -> JsonSchemaVal {
     let base_min = obj.get("minLength").and_then(Value::as_u64);
     let base_max = obj.get("maxLength").and_then(Value::as_u64);
     let filtered: Vec<usize> = allowed_lens
@@ -1549,6 +1538,21 @@ pub fn str_discrete_lens_schemars(schema: &Schema, allowed_lens: &[usize]) -> Js
         obj.insert(String::from("anyOf"), Value::Array(branches));
     }
     JsonSchemaVal::from(obj)
+}
+
+/// Translate an ASCII string [`Schema`] restricted to discrete byte lengths
+/// into a JSON Schema using exact `minLength`/`maxLength` (for one surviving
+/// length) or `anyOf` exact-length branches (for multiple lengths).
+#[must_use]
+pub fn str_discrete_lens_schemars(schema: &Schema, allowed_lens: &[usize]) -> JsonSchemaVal {
+    if allowed_lens.is_empty() {
+        return JsonSchemaVal::from(false);
+    }
+    let base = schema_to_schemars(schema);
+    let Value::Object(obj) = Value::from(base.clone()) else {
+        return base;
+    };
+    apply_discrete_lens(obj, allowed_lens)
 }
 
 /// Build a conservative JSON Schema for `core::time::Duration` domains
