@@ -4298,8 +4298,8 @@ tasks:
   - NH-438
   git_branch: dkubb/fix/next-batch-9
 - id: NH-461
-  title: Reject uninhabited trim/path endpoint and small-domain distinct combinations
-  description: Combine trim and normal_relative_path endpoint/dot-segment rules with UTF-8 width satisfiability checking (backed by a macro-expansion differential test over small alphabets) and diagnose distinct Vec domains whose min length exceeds a small element domain cardinality.
+  title: Reject distinct Vec domains longer than a small element domain allows
+  description: Diagnose distinct Vec domains whose min length exceeds a small element domain cardinality. The trim and normal_relative_path endpoint and dot-segment rules, with the macro-expansion differential over small alphabets, moved to AR-3 through AR-3d.
   status: pending
   assignee: https://github.com/dkubb
   depends_on:
