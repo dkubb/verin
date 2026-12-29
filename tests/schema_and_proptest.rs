@@ -85,14 +85,29 @@ fn three_way_differential_oracle_runtime_schema_jsonschema() {
     }
 
     let code_schema = FlightCode::schema();
-    let code_json = serde_json::to_value(schemars::schema_for!(FlightCode)).unwrap();
-    let code_validator = jsonschema::validator_for(&code_json).unwrap();
+    let code_ser_gen = schemars::generate::SchemaSettings::default()
+        .with(|s| s.contract = schemars::generate::Contract::Serialize)
+        .into_generator();
+    let code_ser_json =
+        serde_json::to_value(code_ser_gen.into_root_schema_for::<FlightCode>()).unwrap();
+    let code_ser_validator = jsonschema::validator_for(&code_ser_json).unwrap();
     for s in ["", "AB", "ABC", "BA2490", "12345678", "123456789", "ab12", "AB-12", "AB 12"] {
         let rt = FlightCodeRef::try_new(s).is_ok();
         let sc = code_schema.denotes_str(s);
-        let js = code_validator.is_valid(&json!(s));
+        let js = code_ser_validator.is_valid(&json!(s));
         assert_eq!(rt, sc, "runtime vs schema mismatch for {s:?}");
-        assert_eq!(rt, js, "runtime vs jsonschema mismatch for {s:?}");
+        assert_eq!(rt, js, "runtime vs Serialize jsonschema mismatch for {s:?}");
+    }
+    let code_de_json = serde_json::to_value(schemars::schema_for!(FlightCode)).unwrap();
+    let code_de_validator = jsonschema::validator_for(&code_de_json).unwrap();
+    for raw in ["ABC", "ab12", "  ab12  ", "\u{0085}abc\u{3000}"] {
+        assert!(FlightCode::try_new(raw.to_owned()).is_ok(), "try_new failed: {raw:?}");
+        #[cfg(feature = "serde")]
+        assert!(serde_json::from_value::<FlightCode>(json!(raw)).is_ok(), "serde failed: {raw:?}");
+        assert!(code_de_validator.is_valid(&json!(raw)), "Deserialize schema rejected: {raw:?}");
+    }
+    for bad in ["", "AB", "AB-12", "AB 12", &" ".repeat(73)] {
+        assert!(!code_de_validator.is_valid(&json!(bad)), "Deserialize schema accepted: {bad:?}");
     }
 
     let tier_schema = Schema::of_closed_set::<Tier>();
@@ -7874,4 +7889,422 @@ fn manual_schemars_domains_and_closed_sets_emit_schemas_inside_default_models() 
     let validator = jsonschema::validator_for(&schema).unwrap();
     assert!(validator.is_valid(&json!({ "digit": 5, "mode": "Fast" })));
     assert!(!validator.is_valid(&json!({ "digit": 0, "mode": "Fast" })));
+}
+
+fn serialize_schema_json<T: schemars::JsonSchema>() -> serde_json::Value {
+    let generator = schemars::generate::SchemaSettings::default()
+        .with(|s| s.contract = schemars::generate::Contract::Serialize)
+        .into_generator();
+    serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap()
+}
+
+#[cfg(feature = "serde")]
+fn check_norm_contract<T>(accepted_raw: &[&str], rejected_de: &[&str], rejected_ser: &[&str])
+where
+    T: schemars::JsonSchema + serde::de::DeserializeOwned + serde::Serialize,
+{
+    let de_json = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+    let ser_json = serialize_schema_json::<T>();
+    let de_v = jsonschema::validator_for(&de_json).unwrap();
+    let ser_v = jsonschema::validator_for(&ser_json).unwrap();
+
+    for &raw in accepted_raw {
+        let decoded: Result<T, _> = serde_json::from_value(json!(raw));
+        assert!(decoded.is_ok(), "serde rejected {raw:?}: {:?}", decoded.err());
+        let decoded = decoded.unwrap();
+        assert!(de_v.is_valid(&json!(raw)), "Deserialize schema rejected {raw:?}: {de_json}");
+        let encoded = serde_json::to_value(&decoded).unwrap();
+        assert!(ser_v.is_valid(&encoded), "Serialize schema rejected {encoded}: {ser_json}");
+    }
+    for &bad in rejected_de {
+        assert!(!de_v.is_valid(&json!(bad)), "Deserialize schema accepted {bad:?}: {de_json}");
+    }
+    for &bad in rejected_ser {
+        assert!(!ser_v.is_valid(&json!(bad)), "Serialize schema accepted {bad:?}: {ser_json}");
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn normalized_string_deserialize_and_serialize_contracts() {
+    #[verin::domain(normalize(trim), chars(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimChars(String);
+
+    #[verin::domain(normalize(trim_ascii), chars(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimAsciiChars(String);
+
+    #[verin::domain(normalize(ascii_lowercase), chars(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LowerChars(String);
+
+    #[verin::domain(normalize(ascii_uppercase), chars(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UpperChars(String);
+
+    #[verin::domain(normalize(trim, ascii_uppercase), chars(1..=3), each_char(ascii_uppercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimUpperAlpha(String);
+
+    #[verin::domain(normalize(trim), bytes(3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimExactBytes(String);
+
+    #[verin::domain(normalize(trim), printable_line, chars(1..=6))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimPrintable(String);
+
+    #[verin::domain(normalize(trim), normal_relative_path, chars(1..=8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimPath(String);
+
+    #[verin::domain(normalize(ascii_lowercase), bytes(2 | 4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LowerDiscrete(String);
+
+    check_norm_contract::<TrimChars>(
+        &["a", " ab ", "\u{0085}abc\u{3000}"],
+        &["", &" ".repeat(68)],
+        &["", "abcd"],
+    );
+    check_norm_contract::<TrimAsciiChars>(
+        &["a", " \tab\r\n ", "\u{000b}"],
+        &["", &" ".repeat(68)],
+        &["", "abcd"],
+    );
+    check_norm_contract::<LowerChars>(&["a", "AB", "aBc"], &["", "ABCD"], &["", "AB", "abcd"]);
+    check_norm_contract::<UpperChars>(&["A", "ab", "AbC"], &["", "abcd"], &["", "ab", "ABCD"]);
+    check_norm_contract::<TrimUpperAlpha>(
+        &[" ab ", "\u{0085}aBc"],
+        &["", " a1 ", " a b "],
+        &["ab", " A "],
+    );
+    check_norm_contract::<TrimExactBytes>(
+        &["abc", " abc ", "éa"],
+        &["", &" ".repeat(68)],
+        &["", "abcd"],
+    );
+    check_norm_contract::<TrimPrintable>(
+        &[" hi ya ", "\t a b \n"],
+        &["", "a\x01b", "a\nb"],
+        &["\ta\n"],
+    );
+    check_norm_contract::<TrimPath>(&[" a/b "], &["", &" ".repeat(73)], &["", "123456789"]);
+    check_norm_contract::<LowerDiscrete>(
+        &["ab", "AB", "AbCd"],
+        &["a", "abc", "ab12"],
+        &["AB", "abc"],
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn normalized_string_edge_caps_and_minima_match_serde() {
+    const NORM_MAX: usize = 3;
+
+    #[verin::domain(normalize(trim), chars(1..=NORM_MAX))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ConstMaxTrim(String);
+
+    #[verin::domain(normalize(trim), bytes(1 | 8), bytes(1..=7))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FilteredDiscrete(String);
+
+    #[verin::domain(normalize(trim), each_char(ascii_lowercase), bytes(2 | 8), chars(3..=8))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RaisedMinDiscrete(String);
+
+    #[verin::domain(normalize(trim), each_char('a'), each_char('b'), chars(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct EmptyAlphabetTrim(String);
+
+    #[verin::domain(normalize(trim), bytes(1..=4), chars(1..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BytesCapTighter(String);
+
+    #[verin::domain(normalize(trim), each_char('é'), bytes(2..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NonAsciiBytesTrim(String);
+
+    let filtered_de = serde_json::to_value(schemars::schema_for!(FilteredDiscrete)).unwrap();
+    assert_eq!(filtered_de["minLength"], json!(1));
+    assert_eq!(filtered_de["maxLength"], json!(65));
+    let pad64_a = format!("{}a", " ".repeat(64));
+    let pad65_a = format!("{}a", " ".repeat(65));
+    assert!(serde_json::from_value::<FilteredDiscrete>(json!(pad65_a)).is_err());
+    check_norm_contract::<FilteredDiscrete>(
+        &["a", &pad64_a],
+        &["", &pad65_a, &" ".repeat(66)],
+        &["", "12345678"],
+    );
+
+    let raised_de = serde_json::to_value(schemars::schema_for!(RaisedMinDiscrete)).unwrap();
+    assert_eq!(raised_de["minLength"], json!(8));
+    assert_eq!(raised_de["maxLength"], json!(72));
+    check_norm_contract::<RaisedMinDiscrete>(
+        &["abcdefgh", "  abcdefgh  "],
+        &["abcdefg"],
+        &["abcdefg", "  abcdefgh  "],
+    );
+
+    let empty_de = serde_json::to_value(schemars::schema_for!(EmptyAlphabetTrim)).unwrap();
+    assert_eq!(empty_de["minLength"], json!(0));
+    assert_eq!(empty_de["maxLength"], json!(66));
+    let pad66 = " ".repeat(66);
+    check_norm_contract::<EmptyAlphabetTrim>(&["", &pad66], &["a", &" ".repeat(67)], &[" "]);
+
+    let bc_de = serde_json::to_value(schemars::schema_for!(BytesCapTighter)).unwrap();
+    assert_eq!(bc_de["maxLength"], json!(68));
+    let pad67_a = format!("{}a", " ".repeat(67));
+    check_norm_contract::<BytesCapTighter>(&["a", &pad67_a], &["", &" ".repeat(69)], &["123"]);
+
+    let const_de = serde_json::to_value(schemars::schema_for!(ConstMaxTrim)).unwrap();
+    assert_eq!(const_de["minLength"], json!(1));
+    assert_eq!(const_de["maxLength"], json!(67));
+    check_norm_contract::<ConstMaxTrim>(&["a", " ab "], &["", &" ".repeat(68)], &["", "abcd"]);
+
+    let non_ascii_de = serde_json::to_value(schemars::schema_for!(NonAsciiBytesTrim)).unwrap();
+    assert_eq!(non_ascii_de["maxLength"], json!(68));
+    let pad66_e = format!("{}é", " ".repeat(66));
+    check_norm_contract::<NonAsciiBytesTrim>(&["é", &pad66_e], &["", &" ".repeat(69)], &["ééé"]);
+}
+
+#[test]
+fn normalized_string_trim_whitespace_matches_every_unicode_scalar() {
+    #[verin::domain(normalize(trim), each_char('a'), chars(0..=1))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UnicodeTrimA(String);
+
+    #[verin::domain(normalize(trim_ascii), each_char('a'), chars(0..=1))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AsciiTrimA(String);
+
+    let uni_schema = serde_json::to_value(schemars::schema_for!(UnicodeTrimA)).unwrap();
+    let uni_v = jsonschema::validator_for(&uni_schema).unwrap();
+    let ascii_schema = serde_json::to_value(schemars::schema_for!(AsciiTrimA)).unwrap();
+    let ascii_v = jsonschema::validator_for(&ascii_schema).unwrap();
+
+    for ch in '\0'..=char::MAX {
+        if ch == 'a' {
+            continue;
+        }
+        let s = ch.to_string();
+        assert_eq!(
+            uni_v.is_valid(&json!(s)),
+            ch.is_whitespace(),
+            "trim whitespace mismatch for U+{:04X}",
+            ch as u32
+        );
+        assert_eq!(
+            ascii_v.is_valid(&json!(s)),
+            ch.is_ascii() && (ch as u8).is_ascii_whitespace(),
+            "trim_ascii whitespace mismatch for U+{:04X}",
+            ch as u32
+        );
+    }
+}
+
+#[test]
+fn normalized_string_trim_overlapping_pattern_rejects_long_padding() {
+    #[verin::domain(normalize(trim), printable_line, chars(1..=2048))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LongTrimPrintable(String);
+
+    #[verin::domain(normalize(trim_ascii), printable_line, chars(1..=2048))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LongTrimAsciiPrintable(String);
+
+    let attacks = [
+        format!("{}\u{0001}", " ".repeat(2_100)),
+        format!("a{}a{}\u{0001}", " ".repeat(1_000), " ".repeat(1_000)),
+    ];
+    for schema in [
+        serde_json::to_value(schemars::schema_for!(LongTrimPrintable)).unwrap(),
+        serde_json::to_value(schemars::schema_for!(LongTrimAsciiPrintable)).unwrap(),
+    ] {
+        let v = jsonschema::validator_for(&schema).unwrap();
+        for attack in &attacks {
+            assert!(!v.is_valid(&json!(attack)));
+        }
+    }
+}
+
+#[test]
+fn normalized_string_map_keys_respect_contract_in_isolated_models() {
+    use std::collections::BTreeMap;
+
+    #[verin::domain(normalize(trim), chars(1..=3), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct TrimKey(String);
+
+    #[verin::domain(normalize(ascii_lowercase), chars(1..=3), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct LowerKey(String);
+
+    #[verin::domain(normalize(trim, ascii_uppercase), chars(2..=4), each_char(ascii_uppercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct TrimUpperKey(String);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimKeyMap {
+        #[verin(len_entries(1..=4))]
+        entries: BTreeMap<TrimKey, u8>,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LowerKeyMap {
+        #[verin(len_entries(1..=4))]
+        entries: BTreeMap<LowerKey, u8>,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TrimUpperKeyMap {
+        #[verin(len_entries(1..=4))]
+        entries: BTreeMap<TrimUpperKey, u8>,
+    }
+
+    let check_map = |de_schema: serde_json::Value,
+                     ser_schema: serde_json::Value,
+                     raw_ok: &str,
+                     canon_ok: &str,
+                     bad: &str| {
+        assert!(de_schema["properties"]["entries"].get("propertyNames").is_some());
+        assert!(ser_schema["properties"]["entries"].get("propertyNames").is_some());
+        let de_v = jsonschema::validator_for(&de_schema).unwrap();
+        let ser_v = jsonschema::validator_for(&ser_schema).unwrap();
+        assert!(de_v.is_valid(&json!({ "entries": { raw_ok: 1 } })));
+        assert!(!ser_v.is_valid(&json!({ "entries": { raw_ok: 1 } })));
+        assert!(ser_v.is_valid(&json!({ "entries": { canon_ok: 1 } })));
+        assert!(!de_v.is_valid(&json!({ "entries": { bad: 1 } })));
+        assert!(!ser_v.is_valid(&json!({ "entries": { bad: 1 } })));
+    };
+
+    check_map(
+        serde_json::to_value(schemars::schema_for!(TrimKeyMap)).unwrap(),
+        serialize_schema_json::<TrimKeyMap>(),
+        " ab ",
+        "ab",
+        "12",
+    );
+    check_map(
+        serde_json::to_value(schemars::schema_for!(LowerKeyMap)).unwrap(),
+        serialize_schema_json::<LowerKeyMap>(),
+        "Ab",
+        "ab",
+        "12",
+    );
+    check_map(
+        serde_json::to_value(schemars::schema_for!(TrimUpperKeyMap)).unwrap(),
+        serialize_schema_json::<TrimUpperKeyMap>(),
+        " ab ",
+        "AB",
+        "a1",
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn normalized_string_constructive_proptest_soundness() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    #[verin::domain(normalize(trim), chars(1..=4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropTrim(String);
+
+    #[verin::domain(normalize(trim_ascii, ascii_uppercase), chars(1..=4), each_char(ascii_uppercase | ascii_digit))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropTrimAsciiUpper(String);
+
+    #[verin::domain(normalize(ascii_lowercase), bytes(2 | 4), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PropLowerDiscrete(String);
+
+    fn validators<T: schemars::JsonSchema>() -> (jsonschema::Validator, jsonschema::Validator) {
+        let de =
+            jsonschema::validator_for(&serde_json::to_value(schemars::schema_for!(T)).unwrap())
+                .unwrap();
+        let ser = jsonschema::validator_for(&serialize_schema_json::<T>()).unwrap();
+        (de, ser)
+    }
+
+    fn flip_case(s: &str, mask: u8, to_upper: bool) -> String {
+        s.chars()
+            .enumerate()
+            .map(|(i, c)| match (((mask >> (i % 8)) & 1) == 1, to_upper) {
+                (true, true) => c.to_ascii_uppercase(),
+                (true, false) => c.to_ascii_lowercase(),
+                (false, _) => c,
+            })
+            .collect()
+    }
+
+    fn assert_roundtrip<T>(
+        raw: &str,
+        expected: &T,
+        canonical: &str,
+        de: &jsonschema::Validator,
+        ser: &jsonschema::Validator,
+    ) where
+        T: PartialEq + std::fmt::Debug + serde::de::DeserializeOwned + serde::Serialize,
+    {
+        let decoded: T = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(&decoded, expected);
+        assert!(de.is_valid(&json!(raw)));
+        let encoded = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(encoded, json!(canonical));
+        assert!(ser.is_valid(&encoded));
+    }
+
+    let (trim_de, trim_ser) = validators::<PropTrim>();
+    let (tau_de, tau_ser) = validators::<PropTrimAsciiUpper>();
+    let (ld_de, ld_ser) = validators::<PropLowerDiscrete>();
+    let uni_ws = proptest::sample::select(&[' ', '\t', '\n', '\u{000b}', '\u{0085}', '\u{3000}']);
+    let ascii_ws = proptest::sample::select(&[' ', '\t', '\n', '\x0c', '\r']);
+    let mut runner = TestRunner::new(Config {
+        cases: 64,
+        max_local_rejects: 0,
+        max_global_rejects: 0,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    runner
+        .run(
+            &(
+                any::<PropTrim>(),
+                any::<PropTrimAsciiUpper>(),
+                any::<PropLowerDiscrete>(),
+                proptest::collection::vec(uni_ws.clone(), 0..=8),
+                proptest::collection::vec(uni_ws, 0..=8),
+                proptest::collection::vec(ascii_ws.clone(), 0..=8),
+                proptest::collection::vec(ascii_ws, 0..=8),
+                any::<u8>(),
+            ),
+            |(pt, ptau, pld, u_pre, u_suf, a_pre, a_suf, mask)| {
+                let raw_trim = format!(
+                    "{}{}{}",
+                    u_pre.into_iter().collect::<String>(),
+                    pt.as_inner(),
+                    u_suf.into_iter().collect::<String>(),
+                );
+                assert_roundtrip(&raw_trim, &pt, pt.as_inner(), &trim_de, &trim_ser);
+
+                let raw_tau = format!(
+                    "{}{}{}",
+                    a_pre.into_iter().collect::<String>(),
+                    flip_case(ptau.as_inner(), mask, false),
+                    a_suf.into_iter().collect::<String>(),
+                );
+                assert_roundtrip(&raw_tau, &ptau, ptau.as_inner(), &tau_de, &tau_ser);
+
+                let raw_ld = flip_case(pld.as_inner(), mask, true);
+                assert_roundtrip(&raw_ld, &pld, pld.as_inner(), &ld_de, &ld_ser);
+                Ok(())
+            },
+        )
+        .unwrap();
 }

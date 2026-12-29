@@ -203,7 +203,12 @@ Reach for the smallest tool that expresses your invariant:
 > uses `normalize(...)`, deserialization enforces a deliberate pre-normalization
 > ingress cap of at most 64 bytes or characters of slack beyond the configured
 > length bound (blocking whitespace bombs), whereas in-memory `try_new` /
-> `try_from` has no pre-normalization slack cap. Bounded collection
+> `try_from` has no pre-normalization slack cap. Under `schemars`, normalizing
+> string domains honor `generator.contract()`: `Contract::Deserialize` (the
+> default) emits a sound pre-normalization schema admitting padded or
+> case-folded raw wire strings up to the 64-unit ingress slack cap, while
+> `Contract::Serialize` emits the canonical post-normalization schema (matching
+> `DomainType::schema()`). Bounded collection
 > and model deserializers materialize at most the permitted prefix (`<= MAX`
 > items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
 > field before the enclosing domain `try_new` or cross-field model check runs.

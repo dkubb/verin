@@ -11,6 +11,7 @@ use syn::{
 use crate::bounds::{DistinctPair, OrderedRange, UsizeBound, UsizeRange};
 use crate::schema_emit::{
     emit_domain_json_schema, emit_str_arbitrary_from_pred, emit_str_discrete_json_schema,
+    emit_str_normalized_json_schema,
 };
 use crate::serde_emit::{emit_string_serde, emit_wire_injective};
 use crate::verus_emit::emit_str_verus;
@@ -457,13 +458,13 @@ fn char_pred_tokens(first: &CharAtom, rest: &[CharAtom]) -> TokenStream {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EffectiveTrim {
+pub(crate) enum EffectiveTrim {
     Unicode,
     Ascii,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EffectiveCase {
+pub(crate) enum EffectiveCase {
     Upper,
     Lower,
 }
@@ -1667,9 +1668,43 @@ pub fn expand_string_domain_with_emit(
                 .collect()
         })
     };
-    let schema_impls = emit.apply_schemars(match discrete_ascii_lens.as_deref() {
-        Some(lens) => emit_str_discrete_json_schema(name, lens),
-        None => emit_domain_json_schema(name),
+    let schema_impls = emit.apply_schemars(if let Some(np) = &norm_plan {
+        let discrete = bytes_either_lens.as_deref().unwrap_or(&[]);
+        let byte_ranges: Vec<TokenStream> = args
+            .predicates()
+            .filter_map(|p| match p {
+                StrPredSpec::Bytes(lo, hi) => {
+                    let lo = lo.runtime_usize_expr(name);
+                    let hi = hi.runtime_usize_expr(name);
+                    Some(quote!((#lo, #hi)))
+                }
+                _ => None,
+            })
+            .collect();
+        let char_ranges: Vec<TokenStream> = args
+            .predicates()
+            .filter_map(|p| match p {
+                StrPredSpec::Chars(lo, hi) => {
+                    let lo = lo.runtime_usize_expr(name);
+                    let hi = hi.runtime_usize_expr(name);
+                    Some(quote!((#lo, #hi)))
+                }
+                _ => None,
+            })
+            .collect();
+        emit_str_normalized_json_schema(
+            name,
+            &byte_ranges,
+            &char_ranges,
+            discrete,
+            np.trim,
+            np.case,
+        )
+    } else {
+        match discrete_ascii_lens.as_deref() {
+            Some(lens) => emit_str_discrete_json_schema(name, lens),
+            None => emit_domain_json_schema(name),
+        }
     });
     let manual_schemars = emit.apply_manual_schemars_check(name);
     let schema_impls = quote! { #schema_impls #manual_schemars };

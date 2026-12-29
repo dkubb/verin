@@ -358,6 +358,16 @@ pub mod __private {
         FloatCarrierRangeGate, FloatOrDecimalRange, FloatOrDecimalRangeKind, FloatRangeGate,
         IntOrDecimalRange, IntOrDecimalRangeKind, MapCarrier, SeqCarrier,
     };
+    #[cfg(feature = "schemars")]
+    pub use verin_core::{
+        StrSchemaCase, StrSchemaTrim, date_field_schemars, decimal_domain_schemars,
+        domain_seq_schemars, duration_domain_schemars, extended_date_field_schemars,
+        field_map_schemars, field_rule_schemars, field_schemars, field_seq_schemars,
+        float_domain_schemars, http_url_schemars, model_map_schemars, model_map_schemars_for,
+        model_object_schemars, model_schema_guarded, model_seq_schemars, schema_to_schemars,
+        singleton_date_field_schemars, str_discrete_lens_schemars, str_normalized_schemars,
+        type_schema_id,
+    };
     #[cfg(feature = "proptest")]
     pub use verin_core::{
         bounded_int_strategy, bounded_map_strategy, bounded_str_strategy, bounded_vec_strategy,
@@ -367,15 +377,6 @@ pub mod __private {
         str_domain_strategy_from_pred, str_domain_strategy_trimmed, str_domain_strategy_with_lens,
         text_field_strategy, vec_distinct_by_domain_strategy, vec_distinct_domain_strategy,
         vec_domain_strategy,
-    };
-    #[cfg(feature = "schemars")]
-    pub use verin_core::{
-        date_field_schemars, decimal_domain_schemars, domain_seq_schemars,
-        duration_domain_schemars, extended_date_field_schemars, field_map_schemars,
-        field_rule_schemars, field_schemars, field_seq_schemars, float_domain_schemars,
-        http_url_schemars, model_map_schemars, model_map_schemars_for, model_object_schemars,
-        model_schema_guarded, model_seq_schemars, schema_to_schemars,
-        singleton_date_field_schemars, str_discrete_lens_schemars, type_schema_id,
     };
 }
 

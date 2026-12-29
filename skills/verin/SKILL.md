@@ -266,7 +266,15 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
-    for canonical outputs (strict closed objects for models, exact `"const"` for
+    honoring `generator.contract()`: `Contract::Serialize` emits canonical
+    outputs, and for normalizing string domains (`normalize(...)`),
+    `Contract::Deserialize` (the default) emits a sound pre-normalization JSON
+    Schema admitting raw wire inputs (widening ASCII case classes, wrapping
+    trimmed patterns linearly without ReDoS backtracking, and expanding
+    `maxLength` by the 64-unit ingress slack cap for bounded trimming while
+    case-only normalization keeps the canonical maximum and uncapped trimming
+    omits `maxLength`), while `DomainType::schema()` stays canonical. Generated
+    JSON Schemas emit strict closed objects for models, exact `"const"` for
     singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
     `propertyNames` for constrained map keys (exact-or-drop: emitted only when
     every constraint on the key schema translates faithfully — string schemas,
@@ -288,7 +296,7 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     decoding requires a lowercase `http://` or `https://` prefix, no trailing
     ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every
     accepted wire string satisfies the schema while the schema conservatively
-    over-approximates trailing spaces and control bytes). For
+    over-approximates trailing spaces and control bytes. For
     `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
     characters, while any non-ASCII literal widens the schema pattern to accept
     every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still

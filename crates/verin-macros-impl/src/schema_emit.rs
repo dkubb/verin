@@ -137,6 +137,66 @@ pub fn emit_str_discrete_json_schema(_name: &Ident, _allowed_lens: &[usize]) -> 
     TokenStream::new()
 }
 
+/// Emit contract-aware `impl schemars::JsonSchema` for a normalizing string
+/// domain (`normalize(...)`), honoring `generator.contract()` so
+/// `Contract::Serialize` emits the canonical post-normalization schema while
+/// `Contract::Deserialize` emits a sound pre-normalization over-approximation.
+#[cfg(feature = "schemars")]
+pub fn emit_str_normalized_json_schema(
+    name: &Ident,
+    byte_ranges: &[TokenStream],
+    char_ranges: &[TokenStream],
+    discrete_bytes: &[usize],
+    trim: Option<crate::domain_str::EffectiveTrim>,
+    case: Option<crate::domain_str::EffectiveCase>,
+) -> TokenStream {
+    let owner = crate::owner_binding(name, proc_macro2::Span::mixed_site());
+    let trim_expr = match trim {
+        Some(crate::domain_str::EffectiveTrim::Unicode) => {
+            quote!(::core::option::Option::Some(::verin::__private::StrSchemaTrim::Unicode))
+        }
+        Some(crate::domain_str::EffectiveTrim::Ascii) => {
+            quote!(::core::option::Option::Some(::verin::__private::StrSchemaTrim::Ascii))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    let case_expr = match case {
+        Some(crate::domain_str::EffectiveCase::Lower) => {
+            quote!(::core::option::Option::Some(::verin::__private::StrSchemaCase::Lower))
+        }
+        Some(crate::domain_str::EffectiveCase::Upper) => {
+            quote!(::core::option::Option::Some(::verin::__private::StrSchemaCase::Upper))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    emit_json_schema_impl(
+        name,
+        Some(&owner),
+        &quote!(::verin::__private::str_normalized_schemars(
+            &<Self as ::verin::DomainType>::schema(),
+            &[#(#byte_ranges),*],
+            &[#(#char_ranges),*],
+            &[#(#discrete_bytes),*],
+            #trim_expr,
+            #case_expr,
+            #owner,
+        )),
+        true,
+    )
+}
+
+#[cfg(not(feature = "schemars"))]
+pub fn emit_str_normalized_json_schema(
+    _name: &Ident,
+    _byte_ranges: &[TokenStream],
+    _char_ranges: &[TokenStream],
+    _discrete_bytes: &[usize],
+    _trim: Option<crate::domain_str::EffectiveTrim>,
+    _case: Option<crate::domain_str::EffectiveCase>,
+) -> TokenStream {
+    TokenStream::new()
+}
+
 /// Emit `impl schemars::JsonSchema` for a `core::time::Duration` domain
 /// preserving conservative `{secs, nanos}` object / `[secs, nanos]` array shapes.
 #[cfg(feature = "schemars")]
@@ -1618,6 +1678,41 @@ mod tests {
             }
         }
     }
+
+    mod emit_str_normalized_json_schema {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_str_normalized_json_schema;
+        use crate::domain_str::{EffectiveCase, EffectiveTrim};
+
+        #[test]
+        fn preserves_positional_order_of_byte_char_and_discrete_args() {
+            let name = format_ident!("FlightCode");
+            let rendered = emit_str_normalized_json_schema(
+                &name,
+                &[quote!((2usize, 5usize))],
+                &[quote!((1usize, 4usize))],
+                &[3, 5],
+                Some(EffectiveTrim::Unicode),
+                Some(EffectiveCase::Upper),
+            )
+            .to_string();
+            #[cfg(feature = "schemars")]
+            {
+                assert!(rendered.contains("str_normalized_schemars"));
+                assert!(
+                    rendered.contains(
+                        "& [(2usize , 5usize)] , & [(1usize , 4usize)] , & [3usize , 5usize]"
+                    ),
+                    "{rendered}"
+                );
+                assert!(rendered.contains("StrSchemaTrim :: Unicode"));
+                assert!(rendered.contains("StrSchemaCase :: Upper"));
+            }
+            #[cfg(not(feature = "schemars"))]
+            assert_eq!(rendered, "");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2425,6 +2520,77 @@ mod proptests {
                     prop_assert!(multi.is_empty());
                     prop_assert!(composite.is_empty());
                 }
+            }
+        }
+    }
+
+    mod emit_str_normalized_json_schema {
+        use proptest::prelude::*;
+        use quote::{format_ident, quote};
+
+        use super::super::emit_str_normalized_json_schema;
+        use crate::domain_str::{EffectiveCase, EffectiveTrim};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn emits_contract_aware_schema_for_all_normalizer_modes(
+                suffix in 1u32..500u32,
+                trim_mode in 0u8..3u8,
+                case_mode in 0u8..3u8,
+            ) {
+                let name = format_ident!("NormStr{suffix}");
+                let trim = match trim_mode {
+                    0 => None,
+                    1 => Some(EffectiveTrim::Unicode),
+                    _ => Some(EffectiveTrim::Ascii),
+                };
+                let case = match case_mode {
+                    0 => None,
+                    1 => Some(EffectiveCase::Lower),
+                    _ => Some(EffectiveCase::Upper),
+                };
+                let rendered = emit_str_normalized_json_schema(
+                    &name,
+                    &[quote!((2usize, 5usize))],
+                    &[quote!((1usize, 4usize))],
+                    &[2, 4],
+                    trim,
+                    case,
+                )
+                .to_string();
+                #[cfg(feature = "schemars")]
+                {
+                    prop_assert!(rendered.contains("str_normalized_schemars"));
+                    prop_assert!(rendered.contains(
+                        "& [(2usize , 5usize)] , & [(1usize , 4usize)] , & [2usize , 4usize]"
+                    ));
+                    match trim {
+                        Some(EffectiveTrim::Unicode) => {
+                            prop_assert!(rendered.contains("StrSchemaTrim :: Unicode"));
+                        }
+                        Some(EffectiveTrim::Ascii) => {
+                            prop_assert!(rendered.contains("StrSchemaTrim :: Ascii"));
+                        }
+                        None => prop_assert!(rendered.contains("Option :: None")),
+                    }
+                    match case {
+                        Some(EffectiveCase::Lower) => {
+                            prop_assert!(rendered.contains("StrSchemaCase :: Lower"));
+                        }
+                        Some(EffectiveCase::Upper) => {
+                            prop_assert!(rendered.contains("StrSchemaCase :: Upper"));
+                        }
+                        None => prop_assert!(rendered.contains("Option :: None")),
+                    }
+                }
+                #[cfg(not(feature = "schemars"))]
+                prop_assert!(rendered.is_empty());
             }
         }
     }
