@@ -1,0 +1,11 @@
+error: integer literal suffix `u8` does not match expected type `u32` in `max_scale`
+ --> tests/ui/reject_max_scale_bound_suffix.rs:3:29
+  |
+3 | #[verin::domain(max_scale = 2u8)]
+  |                             ^^^
+
+error: integer literal suffix `usize` does not match expected type `u32` in `max_scale`
+ --> tests/ui/reject_max_scale_bound_suffix.rs:6:29
+  |
+6 | #[verin::domain(max_scale = 2usize)]
+  |                             ^^^^^^

@@ -1044,6 +1044,40 @@ pub fn validate_int_lit_suffix(
     Ok(Some(parsed))
 }
 
+/// Validate that an integer literal suffix is either empty or equals `expected`.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] when `suffix` is not a Rust integer suffix or
+/// differs from `expected`.
+pub fn validate_exact_int_suffix(
+    suffix: &str,
+    expected: IntSuffix,
+    span: Span,
+    context: &str,
+) -> syn::Result<()> {
+    if suffix.is_empty() {
+        return Ok(());
+    }
+    let Some(parsed) = IntSuffix::parse(suffix) else {
+        return Err(syn::Error::new(
+            span,
+            format!("unexpected literal suffix `{suffix}` in {context}"),
+        ));
+    };
+    if parsed != expected {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "integer literal suffix `{}` does not match expected type `{}` in {context}",
+                parsed.as_str(),
+                expected.as_str(),
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Reject literal suffixes other than empty or standard Rust float suffixes (`f32`, `f64`).
 ///
 /// # Errors
@@ -2599,6 +2633,28 @@ mod tests {
         }
     }
 
+    mod validate_exact_int_suffix {
+        use proc_macro2::Span;
+
+        use super::super::{IntSuffix, validate_exact_int_suffix};
+
+        #[test]
+        fn accepts_empty_or_matching_suffix_and_rejects_mismatch_or_unknown() {
+            assert!(
+                validate_exact_int_suffix("", IntSuffix::U32, Span::call_site(), "ctx").is_ok()
+            );
+            assert!(
+                validate_exact_int_suffix("u32", IntSuffix::U32, Span::call_site(), "ctx").is_ok()
+            );
+            let err = validate_exact_int_suffix("u8", IntSuffix::U32, Span::call_site(), "ctx")
+                .unwrap_err();
+            assert!(err.to_string().contains("does not match expected type `u32`"));
+            assert!(
+                validate_exact_int_suffix("foo", IntSuffix::U32, Span::call_site(), "ctx").is_err()
+            );
+        }
+    }
+
     mod reject_literal_attrs {
         use quote::quote;
 
@@ -3806,6 +3862,30 @@ mod proptests {
                 );
                 let bad = format!("x{bad_id}");
                 prop_assert!(validate_int_lit_suffix(1, false, &bad, Span::call_site(), "ctx").is_err());
+            }
+        }
+    }
+
+    mod validate_exact_int_suffix {
+        use proc_macro2::Span;
+        use proptest::prelude::*;
+
+        use super::super::{IntSuffix, validate_exact_int_suffix};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn accepts_empty_and_matching_and_rejects_mismatched_suffix(bad_id in "[a-z]{3,6}") {
+                prop_assert!(validate_exact_int_suffix("", IntSuffix::U32, Span::call_site(), "ctx").is_ok());
+                prop_assert!(validate_exact_int_suffix("u32", IntSuffix::U32, Span::call_site(), "ctx").is_ok());
+                prop_assert!(validate_exact_int_suffix("u8", IntSuffix::U32, Span::call_site(), "ctx").is_err());
+                let bad = format!("x{bad_id}");
+                prop_assert!(validate_exact_int_suffix(&bad, IntSuffix::U32, Span::call_site(), "ctx").is_err());
             }
         }
     }

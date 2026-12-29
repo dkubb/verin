@@ -279,8 +279,9 @@ impl Parse for DomainArgs {
                             }
                             let _: Token![=] = input.parse()?;
                             let lit: syn::LitInt = input.parse()?;
-                            crate::reject_non_rust_int_suffix(
+                            crate::validate_exact_int_suffix(
                                 lit.suffix(),
+                                crate::IntSuffix::U32,
                                 lit.span(),
                                 "`max_scale`",
                             )?;
@@ -1987,6 +1988,7 @@ mod tests {
                     (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
                     (quote!(300u8..=400), "overflows"),
                     (quote!(-1u8..=5), "unary `-`"),
+                    (quote!(max_scale = 2u8), "does not match expected type `u32`"),
                     (quote!(0..="bad"), "expected an integer literal or `const` path bound"),
                     (quote!(..="bad"), "expected an integer literal or `const` path bound"),
                     (quote!("bad"..), "expected an integer literal or `const` path bound"),
