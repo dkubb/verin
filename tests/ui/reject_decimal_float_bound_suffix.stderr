@@ -1,0 +1,35 @@
+error[E0277]: float bound suffix `f64` does not match carrier `Decimal`
+ --> tests/ui/reject_decimal_float_bound_suffix.rs:9:21
+  |
+9 | struct F64OnDecimal(Decimal);
+  |                     ^^^^^^^ use unsuffixed literals or match the carrier's float type
+  |
+  = help: the trait `verin::__private::FloatSuffixCarrier<f64>` is not implemented for `Decimal`
+help: the trait `verin::__private::FloatSuffixCarrier<f64>` is implemented for `f64`
+ --> crates/verin-core/src/boundary/float.rs
+  |
+  | impl FloatSuffixCarrier<f64> for f64 {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `verin::__private::assert_float_suffix_carrier`
+ --> crates/verin-core/src/boundary/float.rs
+  |
+  | pub const fn assert_float_suffix_carrier<T: FloatSuffixCarrier<S>, S>() {}
+  |                                             ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_float_suffix_carrier`
+
+error[E0277]: float bound suffix `f64` does not match carrier `Decimal`
+  --> tests/ui/reject_decimal_float_bound_suffix.rs:12:24
+   |
+12 | struct F64OnMoneyAlias(Money);
+   |                        ^^^^^ use unsuffixed literals or match the carrier's float type
+   |
+   = help: the trait `verin::__private::FloatSuffixCarrier<f64>` is not implemented for `Decimal`
+help: the trait `verin::__private::FloatSuffixCarrier<f64>` is implemented for `f64`
+  --> crates/verin-core/src/boundary/float.rs
+   |
+   | impl FloatSuffixCarrier<f64> for f64 {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `verin::__private::assert_float_suffix_carrier`
+  --> crates/verin-core/src/boundary/float.rs
+   |
+   | pub const fn assert_float_suffix_carrier<T: FloatSuffixCarrier<S>, S>() {}
+   |                                             ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_float_suffix_carrier`

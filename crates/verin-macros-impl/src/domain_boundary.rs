@@ -280,6 +280,11 @@ impl FloatSuffix {
             Self::F64 => "f64",
         }
     }
+
+    /// Return the primitive float type identifier positioned at `span`.
+    pub fn ident(self, span: Span) -> Ident {
+        Ident::new(self.as_str(), span)
+    }
 }
 
 /// Exact base-10 decimal literal `(mantissa, scale)` parsed from a float or
@@ -494,6 +499,20 @@ pub fn expand_boundary_domain(
     expand_boundary_domain_with_emit(vis, name, attrs, inner_ty, args, &emit)
 }
 
+fn emit_float_suffix_guard(
+    suffix: FloatSuffix,
+    span: proc_macro2::Span,
+    inner_ty: &Type,
+) -> TokenStream {
+    let suffix_ident = suffix.ident(span);
+    quote! {
+        const _: () = ::verin::__private::assert_float_suffix_carrier::<
+            #inner_ty,
+            ::core::primitive::#suffix_ident,
+        >();
+    }
+}
+
 #[derive(Clone, Copy)]
 struct BoundaryHeader<'a> {
     vis: &'a Visibility,
@@ -515,6 +534,8 @@ pub fn expand_boundary_domain_with_emit(
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let header = BoundaryHeader { vis, name, attrs, inner_ty, err_name: &err_name };
 
+    let allow_dep = crate::domain_allow(attrs);
+    let mut suffix_guards = TokenStream::new();
     let (body, arb_impl) = match args {
         BoundaryDomainArgs::DateRange(constraint) => {
             let (min_days, max_days) = constraint.bounds_ce_days();
@@ -557,6 +578,11 @@ pub fn expand_boundary_domain_with_emit(
                         hi_s.as_str(),
                     ),
                 ));
+            }
+            for bound in [min, max] {
+                if let Some(suffix) = bound.suffix {
+                    suffix_guards.extend(emit_float_suffix_guard(suffix, bound.span, inner_ty));
+                }
             }
             if is_binary_float_type(inner_ty) {
                 if max_scale.is_some() {
@@ -641,9 +667,10 @@ pub fn expand_boundary_domain_with_emit(
         }
     };
 
-    let allow_dep = crate::domain_allow(attrs);
+    let suffix_guards = crate::wrap_with_attrs(&allow_dep, suffix_guards);
     let arb_impl = crate::wrap_with_attrs(&allow_dep, emit.proptest.apply(name, arb_impl));
     Ok(quote! {
+        #suffix_guards
         #body
         #arb_impl
     })
@@ -2449,8 +2476,15 @@ mod tests {
                     max_scale: None,
                 },
                 false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                same_suffix.contains(
+                    "assert_float_suffix_carrier :: < f64 , :: core :: primitive :: f64 ,"
+                ),
+                "{same_suffix}"
             );
-            assert!(same_suffix.is_ok());
 
             let conflicting_suffix = expand_boundary_domain(
                 &vis,
