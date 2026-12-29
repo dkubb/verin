@@ -8749,3 +8749,226 @@ mod distinct_vec_json_uniqueness {
         }
     }
 }
+
+#[test]
+fn wide_each_char_domain_compiles_validates_schemas_and_generates() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+
+    // 129 alternatives (odd width > 128) with non-sorted and repeated non-ASCII literals
+    // to pin both balanced CharOr compilation and first-occurrence Unicode sampling hints.
+    #[verin::domain(
+        chars(1..=3),
+        each_char(
+            ' ' | '!' | '"' | '#' | '$' | '%' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | '-'
+            | '.' | '/' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | ':' | ';'
+            | '<' | '=' | '>' | '?' | '@' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I'
+            | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q' | 'R' | 'S' | 'T' | 'U' | 'V' | 'W'
+            | 'X' | 'Y' | 'Z' | '[' | '\\' | ']' | '^' | '_' | '`' | 'a' | 'b' | 'c' | 'd' | 'e'
+            | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' | 's'
+            | 't' | 'u' | 'v' | 'w' | 'x' | 'y' | 'z' | '{' | '|' | '}' | '~' | 'à' | 'ß' | 'Þ'
+            | 'Ý' | 'Ü' | 'Û' | 'Ú' | 'Ù' | 'Ø' | '×' | 'Ö' | 'Õ' | 'Ô' | 'Ó' | 'Ò' | 'Ñ' | 'Ð'
+            | 'Ï' | 'Î' | 'Í' | 'Ì' | 'Ë' | 'Ê' | 'É' | 'È' | 'Ç' | 'Æ' | 'Å' | 'Ä' | 'Ã' | 'Â'
+            | 'Á' | 'À' | 'à'
+        )
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct WideAlphabet(String);
+
+    let ascii = WideAlphabet::try_new(String::from(" ~!")).unwrap();
+    assert_eq!(ascii.as_str(), " ~!");
+    let non_ascii = WideAlphabet::try_new(String::from("Àßà")).unwrap();
+    assert_eq!(non_ascii.as_str(), "Àßà");
+    assert!(WideAlphabet::try_new(String::from("€")).is_err());
+
+    let schema = WideAlphabet::schema();
+    assert!(schema.denotes_str(" ~!"));
+    assert!(schema.denotes_str("Àßà"));
+    assert!(!schema.denotes_str(""));
+    let json_schema = serde_json::to_value(schemars::schema_for!(WideAlphabet)).unwrap();
+    assert_eq!(json_schema.get("type"), Some(&json!("string")));
+
+    let expected_non_ascii: Vec<char> = ('À'..='à').rev().collect();
+    assert_eq!(WideAlphabet::__str_sample_hint().non_ascii_literals, Some(expected_non_ascii));
+
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let strategy = proptest::arbitrary::any::<WideAlphabet>();
+    for _ in 0..16 {
+        let drawn = strategy.new_tree(&mut runner).unwrap().current();
+        assert!((1..=3).contains(&drawn.as_str().chars().count()));
+        assert_eq!(WideAlphabet::try_new(drawn.as_str().to_owned()), Ok(drawn));
+    }
+}
+
+mod wide_model_arbitrary {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct SmallField(u8);
+
+    #[verin::model]
+    #[derive(Debug)]
+    struct WideCompositeModel {
+        f00: SmallField,
+        f01: SmallField,
+        f02: SmallField,
+        f03: SmallField,
+        f04: SmallField,
+        f05: SmallField,
+        f06: SmallField,
+        f07: SmallField,
+        f08: SmallField,
+        f09: SmallField,
+        f10: SmallField,
+        f11: SmallField,
+        f12: SmallField,
+        f13: SmallField,
+        f14: SmallField,
+        f15: SmallField,
+        f16: SmallField,
+        f17: SmallField,
+        f18: SmallField,
+        f19: SmallField,
+        f20: SmallField,
+        f21: SmallField,
+        f22: SmallField,
+        f23: SmallField,
+        f24: SmallField,
+        f25: SmallField,
+        f26: SmallField,
+        f27: SmallField,
+        f28: SmallField,
+        f29: SmallField,
+        f30: SmallField,
+        f31: SmallField,
+        f32: SmallField,
+        f33: SmallField,
+        f34: SmallField,
+        f35: SmallField,
+        f36: SmallField,
+        f37: SmallField,
+        f38: SmallField,
+        f39: SmallField,
+        f40: SmallField,
+        f41: SmallField,
+        f42: SmallField,
+        f43: SmallField,
+        f44: SmallField,
+        f45: SmallField,
+        f46: SmallField,
+        f47: SmallField,
+        f48: SmallField,
+        f49: SmallField,
+        f50: SmallField,
+        f51: SmallField,
+        f52: SmallField,
+        f53: SmallField,
+        f54: SmallField,
+        f55: SmallField,
+        f56: SmallField,
+        f57: SmallField,
+        f58: SmallField,
+        f59: SmallField,
+        f60: SmallField,
+        f61: SmallField,
+        f62: SmallField,
+        f63: SmallField,
+        f64: SmallField,
+        f65: SmallField,
+        f66: SmallField,
+        f67: SmallField,
+        f68: SmallField,
+        f69: SmallField,
+    }
+
+    #[verin::model]
+    #[verin::check(OutOfOrder, "f00 <= f63", Self::ordered)]
+    #[derive(Debug)]
+    struct WideCheckedModel {
+        f00: SmallField,
+        f01: SmallField,
+        f02: SmallField,
+        f03: SmallField,
+        f04: SmallField,
+        f05: SmallField,
+        f06: SmallField,
+        f07: SmallField,
+        f08: SmallField,
+        f09: SmallField,
+        f10: SmallField,
+        f11: SmallField,
+        f12: SmallField,
+        f13: SmallField,
+        f14: SmallField,
+        f15: SmallField,
+        f16: SmallField,
+        f17: SmallField,
+        f18: SmallField,
+        f19: SmallField,
+        f20: SmallField,
+        f21: SmallField,
+        f22: SmallField,
+        f23: SmallField,
+        f24: SmallField,
+        f25: SmallField,
+        f26: SmallField,
+        f27: SmallField,
+        f28: SmallField,
+        f29: SmallField,
+        f30: SmallField,
+        f31: SmallField,
+        f32: SmallField,
+        f33: SmallField,
+        f34: SmallField,
+        f35: SmallField,
+        f36: SmallField,
+        f37: SmallField,
+        f38: SmallField,
+        f39: SmallField,
+        f40: SmallField,
+        f41: SmallField,
+        f42: SmallField,
+        f43: SmallField,
+        f44: SmallField,
+        f45: SmallField,
+        f46: SmallField,
+        f47: SmallField,
+        f48: SmallField,
+        f49: SmallField,
+        f50: SmallField,
+        f51: SmallField,
+        f52: SmallField,
+        f53: SmallField,
+        f54: SmallField,
+        f55: SmallField,
+        f56: SmallField,
+        f57: SmallField,
+        f58: SmallField,
+        f59: SmallField,
+        f60: SmallField,
+        f61: SmallField,
+        f62: SmallField,
+        f63: SmallField,
+    }
+
+    impl WideCheckedModel {
+        fn ordered(&self) -> bool {
+            self.f00 <= self.f63
+        }
+    }
+
+    #[test]
+    fn generates_infallible_and_checked_wide_models() {
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let composite = proptest::arbitrary::any::<WideCompositeModel>()
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        assert!((1..=10).contains(composite.f00().as_inner()));
+        assert!((1..=10).contains(composite.f69().as_inner()));
+
+        let checked =
+            proptest::arbitrary::any::<WideCheckedModel>().new_tree(&mut runner).unwrap().current();
+        assert!(checked.f00().as_inner() <= checked.f63().as_inner());
+    }
+}
