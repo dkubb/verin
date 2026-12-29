@@ -516,6 +516,54 @@ tasks:
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
+  status: active
+  assignee: antigravity://lane-m/1
+  git_branch: dkubb/fix/ci-fuzz-and-flakes
+- id: NH-464
+  title: Balance emit_model_arbitrary pair tree for wide models
+  description: Combine model field strategies and destructuring patterns as a balanced binary tree of pairs so 64+-field models compile with any::<T>() under the default recursion limit.
+  status: completed
+  assignee: https://github.com/dkubb
+  evidence: 'PR #24 (fc73f0e0, commit 2fe0ff62): balanced strategy/pattern pair tree; 12/12 CI green; dual-seed 100.00% 4-axis coverage (68634R/5113F/60655L/5546B); tri-model review clean'
+- id: NH-465
+  title: Balance CharOr tree for wide each_char clauses
+  description: Build a balanced binary CharOr tree in char_pred_tokens so 125+-alternative each_char domains compile under the default trait-solver recursion limit.
+  status: completed
+  assignee: https://github.com/dkubb
+  evidence: 'PR #24 (fc73f0e0, commit 0c4cc929): balanced CharOr tree; 12/12 CI green; dual-seed 100.00% 4-axis coverage (68634R/5113F/60655L/5546B); tri-model review clean'
+- id: NH-466
+  title: Seal Value against hand-written interior-mutable impls
+  description: Prevent safe hand-written impl verin::Value for interior-mutable types like RefCell<u8> by sealing Value behind a hidden derive/core-only supertrait (or documenting the safety contract if external impls must remain open) with a compile-fail regression.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-467
+  title: Document same-carrier widens_to rule and improve diagnostic
+  description: Document that widens_to requires source and target domains to share the same integer carrier type, and emit a clearer compile-time diagnostic naming both types when carriers differ.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-468
+  title: Surface try_clone hint on distinct_by Clone diagnostics
+  description: Put the Copy requirement on ClonePreservingFor<DistinctBy<C>> behind a sealed helper trait with an on_unimplemented hint naming try_clone(), pin with a UI test, and mention try_clone beside distinct_by in SKILL.md.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-469
+  title: Clarify supported inline model field constraints in docs and diagnostics
+  description: 'Update README.md, SKILL.md, and Value diagnostics to clarify that Uuid, Url, and Decimal require domain newtypes rather than inline #[verin(...)] clauses, list supported inline clauses, and give clearer errors for domain-only clauses on model fields.'
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-470
+  title: Check reversed string/Decimal and out-of-range integer bounds in macros
+  description: Reject reversed chars/bytes/Decimal literal ranges and integer bounds outside the carrier range in the proc macros with user-spanned errors while keeping const assertions as backstops for named constants.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-471
+  title: Implement Value for core::net IP and socket address types
+  description: Add Value impls for core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6, SocketAddr} so their existing WireInjective and NonNullWire impls are usable inside verin domains and models.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-472
+  title: Update stale Kani and MSRV numbers in docs/PLAN.md
+  description: Update docs/PLAN.md S9 gate from Kani 9/9 to Kani 16/16 and S17 gate from MSRV 1.85.0 to MSRV 1.100.1 to match Cargo.toml and CI.
   status: pending
   assignee: https://github.com/dkubb
 - id: S16-C2
@@ -4386,18 +4434,20 @@ tasks:
 - id: NH-447
   title: Keep f32 inward rounding and clarify docs and error messages
   description: 'Per Dan decision: keep exact-decimal inward rounding on f32 domains (e.g. 0.1..=0.3 admits 0.1_f32..=0.29999998_f32), document the inward-rounding contract explicitly in README and SKILL, and include the written bound and effective f32 endpoint in FloatRangeError messages.'
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-o/1
   depends_on:
   - NH-436
+  git_branch: dkubb/fix/numeric-bounds
 - id: NH-448
   title: Emit uniqueItems on distinct Vec schemas for WireInjective domains
   description: 'Emit uniqueItems: true on distinct Vec JSON Schemas whenever the element type implements WireInjective rather than restricting to hardcoded built-in TypeIds.'
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-435
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commit 337f8d8c): Value JSON-uniqueness consts + domain_seq_schemars_with_unique; 12/12 CI green; dual-seed 100.00% 4-axis coverage (68404R/5097F/60459L/5528B); tri-model review clean'
 - id: NH-449
   title: Reject duplicate elements when decoding BTreeSet model fields
   description: Reject duplicate BTreeSet elements during Serde deserialization with an index diagnostic so decode agrees with maps and the uniqueItems JSON Schema.
@@ -4416,18 +4466,20 @@ tasks:
 - id: NH-451
   title: Validate integer bound literal suffixes against carrier types
   description: Reject integer domain bound suffixes that overflow their suffix type or disagree with the carrier type, improve each_char parse diagnostics, and document JSON Schema integer-float semantics.
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-439
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commits 8e98df99..da6b36b9): FloatSuffixCarrier + IntSuffixCarrier + literal suffix validation; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-452
   title: Check Decimal max_scale against normalized scale without trailing zeros
   description: Evaluate max_scale against normalized Decimal scale so equal values like 1 and 1.0 or JSON string 1.230 and number 1.230 receive consistent verdicts.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-o/1
   depends_on:
   - NH-436
+  git_branch: dkubb/fix/numeric-bounds
 - id: NH-453
   title: Reject lossy Option payloads in models and collections at compile time
   description: Reject Option<Option<T>> and Option<()> payloads (not implementing NonNullWire) in models and collections so generated values always round-trip cleanly across wire formats.
@@ -4475,19 +4527,21 @@ tasks:
 - id: NH-459
   title: Fix each_char string-literal parsing and index_below Drop compilation
   description: 'Reject string literals in each_char(...) instead of silently skipping them, and allow impl Drop on #[verin::domain(index_below(N))] types without E0493.'
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-439
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commits acaf2bed, b82241d5): each_char non-char rejection + index_below Drop support; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-460
   title: Include TypeId in TotalMap schema_id to prevent block-local collisions
   description: Use type_schema_id (incorporating TypeId) in total_map_schema_id so identically named block-local closed sets do not collide in JSON Schema $defs.
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-438
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commit 5be43786): TotalMap schema ID includes TypeId; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-461
   title: Reject distinct Vec domains longer than a small element domain allows
   description: Diagnose distinct Vec domains whose min length exceeds a small element domain cardinality. The trim and normal_relative_path endpoint and dot-segment rules, with the macro-expansion differential over small alphabets, moved to AR-3 through AR-3d.
