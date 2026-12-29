@@ -104,6 +104,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     module suffices for a `pub` domain). After `chars` or `bytes` with a
     positive literal minimum, the macro drops a redundant `non_empty`; a named
     minimum alone leaves the trailing check and its `Empty` variant in place.
+    Stacked length and character-width clauses that admit no valid string are
+    rejected at compile time (positional trim or path interactions may still
+    defer to `try_new`).
 1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`, `d`) such
     as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
     their errors, including `BelowMin` for `0ms..` and `AboveMax` for an
@@ -262,11 +265,32 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `VALUE_FLAG_NO_*` bit on behalf of their elements and own any element
     bounds their handwritten impls need, while raw foreign carriers and
     borrowed elements still require a concrete collection or enclosing
-    opt-out).
+    opt-out). On non-generic declarations (`domain`, `closed_set`, `model`,
+    and concrete collections), `manual_serde`, `manual_schemars`, and
+    `manual_proptest` verify the promised trait at the declaration site only
+    when the matching `verin` Cargo feature (`serde`, `schemars`, or
+    `proptest`) is enabled (generic collections defer trait checking until
+    use), because `verin` cannot name that external trait without its feature.
+    Never gate a handwritten `manual_*` impl behind a crate-local optional
+    feature, or workspace feature unification enabling `verin/serde`,
+    `verin/schemars`, or `verin/proptest` will fail to compile when that local
+    feature is off: use `serde_cfg(feature = "...")` /
+    `schemars_cfg(feature = "...")` for crate-feature-gated generated impls,
+    and for `manual_proptest` (no `proptest_cfg`), keep the handwritten
+    `Arbitrary` impl and `proptest` dependency available whenever
+    `verin/proptest` can be enabled.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
-    for canonical outputs (strict closed objects for models, exact `"const"` for
+    honoring `generator.contract()`: `Contract::Serialize` emits canonical
+    outputs, and for normalizing string domains (`normalize(...)`),
+    `Contract::Deserialize` (the default) emits a sound pre-normalization JSON
+    Schema admitting raw wire inputs (widening ASCII case classes, wrapping
+    trimmed patterns linearly without ReDoS backtracking, and expanding
+    `maxLength` by the 64-unit ingress slack cap for bounded trimming while
+    case-only normalization keeps the canonical maximum and uncapped trimming
+    omits `maxLength`), while `DomainType::schema()` stays canonical. Generated
+    JSON Schemas emit strict closed objects for models, exact `"const"` for
     singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
     `propertyNames` for constrained map keys (exact-or-drop: emitted only when
     every constraint on the key schema translates faithfully — string schemas,
@@ -288,7 +312,7 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     decoding requires a lowercase `http://` or `https://` prefix, no trailing
     ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every
     accepted wire string satisfies the schema while the schema conservatively
-    over-approximates trailing spaces and control bytes). For
+    over-approximates trailing spaces and control bytes. For
     `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
     characters, while any non-ASCII literal widens the schema pattern to accept
     every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still

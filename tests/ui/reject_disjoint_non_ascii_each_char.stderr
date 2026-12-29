@@ -1,0 +1,43 @@
+error: combined `each_char` clauses leave an empty character set for a non-empty string domain
+ --> tests/ui/reject_disjoint_non_ascii_each_char.rs:8:8
+  |
+8 | struct DisjointNonAscii(String);
+  |        ^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: combined `each_char` clauses leave an empty character set for a non-empty string domain
+  --> tests/ui/reject_disjoint_non_ascii_each_char.rs:10:1
+   |
+10 | #[verin::domain(each_char('é'), each_char('猫'), chars(ONE..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: combined `each_char` clauses leave an empty character set for a non-empty string domain
+  --> tests/ui/reject_disjoint_non_ascii_each_char.rs:14:1
+   |
+14 | #[verin::domain(each_char('é'), each_char('猫'), chars(1..=TWO))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: length range MIN must be <= MAX
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin::__private::LenGate<5, 3> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/primitive/string.rs
+  |
+  |         assert!(MIN <= MAX, "length range MIN must be <= MAX");
+  |         ------------------------------------------------------ in this macro invocation
+
+note: erroneous constant encountered
+ --> crates/verin-core/src/kernel/traits.rs
+  |
+  |     let () = G::VALID;
+  |              ^^^^^^^^
+
+error[E0080]: evaluation panicked: length range MIN must be <= MAX
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin::__private::LenGate<1, 0> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/primitive/string.rs
+  |
+  |         assert!(MIN <= MAX, "length range MIN must be <= MAX");
+  |         ------------------------------------------------------ in this macro invocation

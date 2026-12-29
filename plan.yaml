@@ -3684,6 +3684,27 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-435
+- id: NH-438
+  title: Emit contract-aware JSON Schema for normalizing string domains
+  description: Honor schemars SchemaGenerator::contract() on normalizing string domains so Contract::Deserialize emits a raw-input schema accepting every wire string the decoder accepts while Contract::Serialize preserves the canonical output schema.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-436
+- id: NH-439
+  title: Reject unsatisfiable stacked string lengths and duplicate options
+  description: Reject stacked string length clauses whose intersection admits no valid string and reject duplicate error_copy, finite, http_url, or normalize clauses at macro expansion time.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-437
+- id: NH-440
+  title: Document manual emit-control feature gating and workspace unification
+  description: Document that manual_serde, manual_schemars, and manual_proptest declaration-site checks run only when the matching verin feature is enabled and that handwritten impls must not sit behind a separate crate feature gate.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-437
 - id: NH-441
   title: Enforce full-string matching in MatchesRegex predicate
   description: Require MatchesRegex<P> to match the entire input string rather than any substring (handling alternations cleanly) and document full-string matching semantics.

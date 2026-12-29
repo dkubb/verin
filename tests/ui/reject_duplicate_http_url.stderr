@@ -1,0 +1,5 @@
+error: duplicate `http_url` clause in `#[verin::domain]`
+ --> tests/ui/reject_duplicate_http_url.rs:1:27
+  |
+1 | #[verin::domain(http_url, http_url)]
+  |                           ^^^^^^^^

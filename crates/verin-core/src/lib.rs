@@ -98,11 +98,13 @@ pub use boundary::range_dispatch::{
 pub use boundary::schemars::uuid_version_schemars;
 #[cfg(feature = "schemars")]
 pub use boundary::schemars::{
-    date_field_schemars, decimal_domain_schemars, domain_seq_schemars, duration_domain_schemars,
-    extended_date_field_schemars, field_map_schemars, field_rule_schemars, field_schemars,
-    field_seq_schemars, float_domain_schemars, http_url_schemars, model_map_schemars,
-    model_map_schemars_for, model_object_schemars, model_schema_guarded, model_seq_schemars,
-    schema_to_schemars, singleton_date_field_schemars, str_discrete_lens_schemars, type_schema_id,
+    StrSchemaCase, StrSchemaTrim, date_field_schemars, decimal_domain_schemars,
+    domain_seq_schemars, duration_domain_schemars, extended_date_field_schemars,
+    field_map_schemars, field_rule_schemars, field_schemars, field_seq_schemars,
+    float_domain_schemars, http_url_schemars, model_map_schemars, model_map_schemars_for,
+    model_object_schemars, model_schema_guarded, model_seq_schemars, schema_to_schemars,
+    singleton_date_field_schemars, str_discrete_lens_schemars, str_normalized_schemars,
+    type_schema_id,
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
@@ -171,6 +173,7 @@ pub use primitive::{
     PrintableLineChar, RangeError, SeqCarrier, StrCarrier, StrRule, ToAsciiLowercase,
     ToAsciiUppercase, TotalMap, TotalMapError, Trim, TrimAscii, ValidationCollector,
     ValidationReport, Within, bytes_eq, check_distinct_by, check_distinct_last_by,
+    str_lengths_satisfiable,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};

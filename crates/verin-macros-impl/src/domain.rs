@@ -163,6 +163,12 @@ impl Parse for DomainArgs {
                             }
                         }
                         "normalize" => {
+                            if !str_norms.is_empty() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `normalize(...)` clause in `#[verin::domain]`; list normalizers in one `normalize(...)` clause",
+                                ));
+                            }
                             let (first, rest) = parse_normalizers(input)?;
                             str_norms.push(first);
                             str_norms.extend(rest);
@@ -200,6 +206,12 @@ impl Parse for DomainArgs {
                             borrowed = Some(input.parse::<Ident>()?);
                         }
                         "error_copy" => {
+                            if error_copy {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `error_copy` clause in `#[verin::domain]`",
+                                ));
+                            }
                             error_copy = true;
                         }
                         "len" => {
@@ -283,9 +295,21 @@ impl Parse for DomainArgs {
                             max_scale = Some(refined_scale);
                         }
                         "finite" => {
+                            if finite {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `finite` clause in `#[verin::domain]`",
+                                ));
+                            }
                             finite = true;
                         }
                         "http_url" => {
+                            if http_url {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `http_url` clause in `#[verin::domain]`",
+                                ));
+                            }
                             http_url = true;
                         }
                         other => {
@@ -3114,6 +3138,103 @@ mod tests {
                 assert_eq!(error_clone_sources(&out, "ItemError"), (true, 0, 0, 0));
             }
         }
+
+        #[test]
+        fn rejects_duplicate_error_copy_clauses() {
+            let expected = "duplicate `error_copy` clause in `#[verin::domain]`";
+            let err = expand(
+                quote!(chars(1..=4), error_copy, error_copy),
+                quote!(
+                    pub struct DupErrorCopy(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(error_copy, chars(1..=4), error_copy),
+                quote!(
+                    pub struct DupErrorCopySep(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+        }
+
+        #[test]
+        fn rejects_duplicate_finite_clauses() {
+            let expected = "duplicate `finite` clause in `#[verin::domain]`";
+            let err = expand(
+                quote!(finite, finite),
+                quote!(
+                    pub struct DupFinite(f64);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(finite, no_proptest, finite),
+                quote!(
+                    pub struct DupFiniteSep(f64);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+        }
+
+        #[test]
+        fn rejects_duplicate_http_url_clauses() {
+            let expected = "duplicate `http_url` clause in `#[verin::domain]`";
+            let err = expand(
+                quote!(http_url, http_url),
+                quote!(
+                    pub struct DupHttpUrl(Url);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(http_url, no_proptest, http_url),
+                quote!(
+                    pub struct DupHttpUrlSep(Url);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+        }
+
+        #[test]
+        fn rejects_duplicate_normalize_clauses() {
+            let expected = "duplicate `normalize(...)` clause in `#[verin::domain]`; list normalizers in one `normalize(...)` clause";
+            let err = expand(
+                quote!(normalize(trim), normalize(ascii_lowercase), chars(1..=4)),
+                quote!(
+                    pub struct DupNormalize(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(normalize(trim), chars(1..=4), normalize(trim_ascii)),
+                quote!(
+                    pub struct DupNormalizeSep(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+
+            let multi_first = expand(
+                quote!(normalize(trim, ascii_lowercase), chars(1..=4), normalize(trim_ascii)),
+                quote!(
+                    pub struct DupNormalizeMulti(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(multi_first.to_string(), expected);
+        }
     }
 }
 
@@ -4144,6 +4265,163 @@ mod proptests {
                     prop_assert!(expand(attr, item).is_err());
                 }
             }
+        }
+
+        #[test]
+        fn duplicate_error_copy_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(1_u8..=16, 0_u8..=3), |(max_len, variant)| {
+                    let name = format_ident!("ErrCopyDup{max_len}_{variant}");
+                    let max_lit = proc_macro2::Literal::u8_unsuffixed(max_len);
+                    let attr = match variant {
+                        0 => quote!(chars(1..=#max_lit), error_copy, error_copy),
+                        1 => quote!(error_copy, chars(1..=#max_lit), error_copy),
+                        2 => quote!(error_copy, non_empty, chars(1..=#max_lit), error_copy),
+                        _ => quote!(chars(1..=#max_lit), error_copy, non_empty, error_copy),
+                    };
+                    let err = expand(attr, quote!(pub struct #name(String);)).unwrap_err();
+                    prop_assert_eq!(
+                        err.to_string(),
+                        "duplicate `error_copy` clause in `#[verin::domain]`"
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn duplicate_finite_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0_u16..1000, 0_u8..=3), |(id, variant)| {
+                    let name = format_ident!("FiniteDup{id}_{variant}");
+                    let attr = match variant {
+                        0 => quote!(finite, finite),
+                        1 => quote!(finite, no_proptest, finite),
+                        2 => quote!(finite, no_serde, finite),
+                        _ => quote!(no_schemars, finite, no_proptest, finite),
+                    };
+                    let err = expand(attr, quote!(pub struct #name(f64);)).unwrap_err();
+                    prop_assert_eq!(
+                        err.to_string(),
+                        "duplicate `finite` clause in `#[verin::domain]`"
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn duplicate_http_url_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0_u16..1000, 0_u8..=3), |(id, variant)| {
+                    let name = format_ident!("HttpUrlDup{id}_{variant}");
+                    let attr = match variant {
+                        0 => quote!(http_url, http_url),
+                        1 => quote!(http_url, no_proptest, http_url),
+                        2 => quote!(http_url, no_serde, http_url),
+                        _ => quote!(no_schemars, http_url, no_proptest, http_url),
+                    };
+                    let err = expand(attr, quote!(pub struct #name(Url);)).unwrap_err();
+                    prop_assert_eq!(
+                        err.to_string(),
+                        "duplicate `http_url` clause in `#[verin::domain]`"
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn duplicate_normalize_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let norms = proptest::sample::select(&[
+                "trim",
+                "trim_ascii",
+                "ascii_lowercase",
+                "ascii_uppercase",
+            ]);
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(
+                    &(norms.clone(), norms.clone(), norms, 1_u8..=16, 0_u8..=4),
+                    |(first, first_extra, second, max_len, variant)| {
+                        let name = format_ident!("NormDup{max_len}_{variant}");
+                        let first_id = format_ident!("{first}");
+                        let first_extra_id = format_ident!("{first_extra}");
+                        let second_id = format_ident!("{second}");
+                        let max_lit = proc_macro2::Literal::u8_unsuffixed(max_len);
+                        let attr = match variant {
+                            0 => quote!(
+                                normalize(#first_id),
+                                normalize(#second_id),
+                                chars(1..=#max_lit)
+                            ),
+                            1 => quote!(
+                                normalize(#first_id),
+                                chars(1..=#max_lit),
+                                normalize(#second_id)
+                            ),
+                            2 => quote!(
+                                chars(1..=#max_lit),
+                                normalize(#first_id),
+                                non_empty,
+                                normalize(#second_id)
+                            ),
+                            3 => quote!(
+                                normalize(#first_id),
+                                non_empty,
+                                chars(1..=#max_lit),
+                                normalize(#second_id)
+                            ),
+                            _ => quote!(
+                                normalize(#first_id, #first_extra_id),
+                                chars(1..=#max_lit),
+                                normalize(#second_id)
+                            ),
+                        };
+                        let err = expand(attr, quote!(pub struct #name(String);)).unwrap_err();
+                        prop_assert_eq!(
+                            err.to_string(),
+                            "duplicate `normalize(...)` clause in `#[verin::domain]`; list normalizers in one `normalize(...)` clause"
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap();
         }
 
         #[test]

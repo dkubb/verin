@@ -97,14 +97,16 @@ Reach for the smallest tool that expresses your invariant:
     `borrowed = FooRef`, `no_proptest`, `manual_proptest`, and `error_copy`.
     Checks run in order: a positive literal
     length before a path check drops `Empty`, and `chars(1), bytes(1..=4)` drops
-    `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
-    views omit `NotNormalized` whenever the macro proves the checks imply
-    normalization (some cases keep it even when unreachable, such as Unicode
-    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero). In
-    generated JSON Schemas, `each_char(...)` is exact for ASCII characters, but
-    any non-ASCII literal widens the schema pattern to accept every non-ASCII
-    Unicode scalar while Rust `try_new` and `Deserialize` still enforce the
-    exact literal set.
+    `ByteLen` because a Unicode scalar occupies one to four bytes. Stacked
+    length and character-width clauses that admit no valid string are rejected
+    at compile time (positional trim or path interactions may still defer to
+    `try_new`). Borrowed views omit `NotNormalized` whenever the macro proves
+    the checks imply normalization (some cases keep it even when unreachable,
+    such as Unicode `trim` on `chars(0..=CAP)` where `CAP` is a named constant
+    of zero). In generated JSON Schemas, `each_char(...)` is exact for ASCII
+    characters, but any non-ASCII literal widens the schema pattern to accept
+    every non-ASCII Unicode scalar while Rust `try_new` and `Deserialize` still
+    enforce the exact literal set.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]` (or exact `len(N)` /
@@ -171,6 +173,19 @@ Reach for the smallest tool that expresses your invariant:
     Per-type `no_serde`, `manual_serde`, `no_schemars`, `manual_schemars`,
     `serde_cfg(...)`, and `schemars_cfg(...)` controls isolate workspace
     feature unification across `domain`, `closed_set`, and `model`.
+    For non-generic declarations (`domain`, `closed_set`, `model`, and concrete
+    collections), `manual_serde`, `manual_schemars`, and `manual_proptest` check
+    the promised external trait at the declaration site only when the matching
+    `verin` Cargo feature (`serde`, `schemars`, or `proptest`) is enabled
+    (generic collections defer checking until use), because `verin` cannot name
+    an external trait without that feature. Do not gate a handwritten `manual_*`
+    impl behind a crate-local optional feature: workspace feature unification
+    enabling `verin/serde`, `verin/schemars`, or `verin/proptest` will fail to
+    compile when that local feature is off. Use `serde_cfg(feature = "...")` or
+    `schemars_cfg(feature = "...")` to gate generated `serde` or `schemars`
+    impls on a crate-local feature; for `manual_proptest` (which has no
+    `proptest_cfg`), keep the handwritten `Arbitrary` impl and `proptest`
+    dependency available whenever `verin/proptest` can be enabled.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),
@@ -203,7 +218,12 @@ Reach for the smallest tool that expresses your invariant:
 > uses `normalize(...)`, deserialization enforces a deliberate pre-normalization
 > ingress cap of at most 64 bytes or characters of slack beyond the configured
 > length bound (blocking whitespace bombs), whereas in-memory `try_new` /
-> `try_from` has no pre-normalization slack cap. Bounded collection
+> `try_from` has no pre-normalization slack cap. Under `schemars`, normalizing
+> string domains honor `generator.contract()`: `Contract::Deserialize` (the
+> default) emits a sound pre-normalization schema admitting padded or
+> case-folded raw wire strings up to the 64-unit ingress slack cap, while
+> `Contract::Serialize` emits the canonical post-normalization schema (matching
+> `DomainType::schema()`). Bounded collection
 > and model deserializers materialize at most the permitted prefix (`<= MAX`
 > items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
 > field before the enclosing domain `try_new` or cross-field model check runs.

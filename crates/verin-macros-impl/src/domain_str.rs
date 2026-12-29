@@ -11,6 +11,7 @@ use syn::{
 use crate::bounds::{DistinctPair, OrderedRange, UsizeBound, UsizeRange};
 use crate::schema_emit::{
     emit_domain_json_schema, emit_str_arbitrary_from_pred, emit_str_discrete_json_schema,
+    emit_str_normalized_json_schema,
 };
 use crate::serde_emit::{emit_string_serde, emit_wire_injective};
 use crate::verus_emit::emit_str_verus;
@@ -457,13 +458,13 @@ fn char_pred_tokens(first: &CharAtom, rest: &[CharAtom]) -> TokenStream {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EffectiveTrim {
+pub(crate) enum EffectiveTrim {
     Unicode,
     Ascii,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EffectiveCase {
+pub(crate) enum EffectiveCase {
     Upper,
     Lower,
 }
@@ -1019,6 +1020,271 @@ fn char_atom_charset(atom: &CharAtom) -> verin_core::CharSet {
 
 fn clause_charset(first: &CharAtom, rest: &[CharAtom]) -> verin_core::CharSet {
     rest.iter().fold(char_atom_charset(first), |set, atom| set.union(char_atom_charset(atom)))
+}
+
+const UNSATISFIABLE_STR_LENGTHS_MSG: &str =
+    "combined string length constraints leave no valid string";
+const SAFE_32BIT_CHAR_LIMIT: usize = (u32::MAX as usize) / 4;
+
+#[derive(Clone)]
+enum ExactNonAscii {
+    All,
+    Only(Vec<char>),
+}
+
+#[derive(Clone)]
+struct ExactCharset {
+    ascii_mask: u128,
+    non_ascii: ExactNonAscii,
+}
+
+impl ExactCharset {
+    fn from_domain(args: &StrDomainArgs, case: Option<EffectiveCase>) -> Self {
+        let mut cs = Self { ascii_mask: u128::MAX, non_ascii: ExactNonAscii::All };
+        for pred in args.predicates() {
+            match pred {
+                StrPredSpec::EachChar(first, rest) => {
+                    let mut clause_ascii = 0_u128;
+                    let mut clause_non_ascii = Vec::new();
+                    for atom in core::iter::once(first).chain(rest) {
+                        match atom {
+                            CharAtom::Literal(ch) if !ch.is_ascii() => {
+                                if !clause_non_ascii.contains(ch) {
+                                    clause_non_ascii.push(*ch);
+                                }
+                            }
+                            other => clause_ascii |= char_atom_charset(other).ascii_mask,
+                        }
+                    }
+                    cs.ascii_mask &= clause_ascii;
+                    cs.non_ascii = match cs.non_ascii {
+                        ExactNonAscii::All => ExactNonAscii::Only(clause_non_ascii),
+                        ExactNonAscii::Only(prev) => ExactNonAscii::Only(
+                            prev.into_iter().filter(|c| clause_non_ascii.contains(c)).collect(),
+                        ),
+                    };
+                }
+                StrPredSpec::PrintableLine => {
+                    cs.ascii_mask &= verin_core::CharSet::PRINTABLE_LINE.ascii_mask;
+                    cs.non_ascii = ExactNonAscii::Only(Vec::new());
+                }
+                _ => {}
+            }
+        }
+        match case {
+            Some(EffectiveCase::Upper) => {
+                cs.ascii_mask &= !verin_core::CharSet::ASCII_LOWERCASE.ascii_mask;
+            }
+            Some(EffectiveCase::Lower) => {
+                cs.ascii_mask &= !verin_core::CharSet::ASCII_UPPERCASE.ascii_mask;
+            }
+            None => {}
+        }
+        cs
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ascii_mask == 0
+            && matches!(&self.non_ascii, ExactNonAscii::Only(chars) if chars.is_empty())
+    }
+
+    fn all_stripped_by(&self, trim: EffectiveTrim) -> bool {
+        const ASCII_WS: u128 = (1 << 0x09) | (1 << 0x0a) | (1 << 0x0c) | (1 << 0x0d) | (1 << 0x20);
+        const UNICODE_ASCII_WS: u128 = ASCII_WS | (1 << 0x0b);
+        match trim {
+            EffectiveTrim::Ascii => {
+                (self.ascii_mask & !ASCII_WS) == 0
+                    && matches!(&self.non_ascii, ExactNonAscii::Only(chars) if chars.is_empty())
+            }
+            EffectiveTrim::Unicode => {
+                (self.ascii_mask & !UNICODE_ASCII_WS) == 0
+                    && matches!(
+                        &self.non_ascii,
+                        ExactNonAscii::Only(chars) if chars.iter().all(|c| c.is_whitespace())
+                    )
+            }
+        }
+    }
+
+    fn utf8_width_mask(&self) -> u8 {
+        let mut mask = u8::from(self.ascii_mask != 0);
+        match &self.non_ascii {
+            ExactNonAscii::All => mask |= 0b1110,
+            ExactNonAscii::Only(chars) => {
+                for &ch in chars {
+                    mask |= 1_u8 << (ch.len_utf8() - 1);
+                }
+            }
+        }
+        mask
+    }
+}
+
+fn effective_path_min_and_width_mask(
+    exact_charset: &ExactCharset,
+    trim: Option<EffectiveTrim>,
+    is_path_domain: bool,
+) -> (usize, u8) {
+    let path_allowed_ascii = verin_core::CharSet::PRINTABLE_LINE.ascii_mask & !(1_u128 << b'\\');
+    let path_min_len = if is_path_domain {
+        let non_slash_ascii = (exact_charset.ascii_mask & path_allowed_ascii) & !(1_u128 << b'/');
+        if non_slash_ascii == (1_u128 << b'.')
+            && matches!(&exact_charset.non_ascii, ExactNonAscii::Only(v) if v.is_empty())
+        {
+            3_usize
+        } else {
+            1_usize
+        }
+    } else {
+        0_usize
+    };
+    let mut eff_charset = exact_charset.clone();
+    if is_path_domain {
+        eff_charset.ascii_mask &= path_allowed_ascii;
+    }
+    let width_mask = if trim.is_some_and(|t| eff_charset.all_stripped_by(t)) {
+        0_u8
+    } else {
+        eff_charset.utf8_width_mask()
+    };
+    (path_min_len, width_mask)
+}
+
+#[derive(Default)]
+struct StrBoundLists {
+    lit_mins: Vec<usize>,
+    lit_maxs: Vec<usize>,
+    const_mins: Vec<TokenStream>,
+    const_maxs: Vec<TokenStream>,
+}
+
+impl StrBoundLists {
+    fn push_range(
+        &mut self,
+        name: &Ident,
+        lo: &UsizeBound,
+        hi: &UsizeBound,
+        range_order_checks: &mut Vec<TokenStream>,
+        has_const_bound: &mut bool,
+        has_wide_lit_bound: &mut bool,
+    ) {
+        let lo_expr = lo.const_usize_arg(name);
+        let hi_expr = hi.const_usize_arg(name);
+        self.const_mins.push(lo_expr.clone());
+        self.const_maxs.push(hi_expr.clone());
+        if let (Some(l), Some(h)) = (lo.lit_value(), hi.lit_value()) {
+            self.lit_mins.push(l);
+            self.lit_maxs.push(h);
+            if l > SAFE_32BIT_CHAR_LIMIT || h > SAFE_32BIT_CHAR_LIMIT {
+                *has_wide_lit_bound = true;
+            }
+        } else {
+            *has_const_bound = true;
+            range_order_checks.push(quote!((#lo_expr) <= (#hi_expr)));
+        }
+    }
+
+    fn push_min(&mut self, min: usize) {
+        self.lit_mins.push(min);
+        self.const_mins.push(quote!(#min));
+    }
+}
+
+fn check_str_length_satisfiability(
+    name: &Ident,
+    args: &StrDomainArgs,
+    discrete: &[usize],
+    exact_charset: &ExactCharset,
+    trim: Option<EffectiveTrim>,
+    is_path_domain: bool,
+) -> syn::Result<TokenStream> {
+    if exact_charset.is_empty() {
+        return Ok(TokenStream::new());
+    }
+    let single_lit_inverted = args.predicates().any(|p| match p {
+        StrPredSpec::Chars(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
+        | StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi)) => lo > hi,
+        _ => false,
+    });
+    if single_lit_inverted {
+        return Ok(TokenStream::new());
+    }
+
+    let (path_min_len, eff_width_mask) =
+        effective_path_min_and_width_mask(exact_charset, trim, is_path_domain);
+
+    let mut char_bounds = StrBoundLists::default();
+    let mut byte_bounds = StrBoundLists::default();
+    let mut range_order_checks = Vec::new();
+    let mut has_const_bound = false;
+    let mut has_wide_lit_bound = discrete.iter().any(|&b| b > SAFE_32BIT_CHAR_LIMIT);
+
+    for pred in args.predicates() {
+        match pred {
+            StrPredSpec::Chars(lo, hi) => char_bounds.push_range(
+                name,
+                lo,
+                hi,
+                &mut range_order_checks,
+                &mut has_const_bound,
+                &mut has_wide_lit_bound,
+            ),
+            StrPredSpec::Bytes(lo, hi) => byte_bounds.push_range(
+                name,
+                lo,
+                hi,
+                &mut range_order_checks,
+                &mut has_const_bound,
+                &mut has_wide_lit_bound,
+            ),
+            StrPredSpec::NonEmpty => {
+                char_bounds.push_min(1);
+                byte_bounds.push_min(1);
+            }
+            StrPredSpec::NormalRelativePath => {
+                char_bounds.push_min(path_min_len);
+                byte_bounds.push_min(path_min_len);
+            }
+            _ => {}
+        }
+    }
+
+    if has_const_bound || has_wide_lit_bound {
+        let char_mins = &char_bounds.const_mins;
+        let char_maxs = &char_bounds.const_maxs;
+        let byte_mins = &byte_bounds.const_mins;
+        let byte_maxs = &byte_bounds.const_maxs;
+        let sat_call = quote! {
+            ::verin::__private::str_lengths_satisfiable(
+                &[#(#char_mins),*],
+                &[#(#char_maxs),*],
+                &[#(#byte_mins),*],
+                &[#(#byte_maxs),*],
+                &[#(#discrete),*],
+                #eff_width_mask,
+            )
+        };
+        let cond = if range_order_checks.is_empty() {
+            sat_call
+        } else {
+            quote!(!(#(#range_order_checks)&&*) || #sat_call)
+        };
+        return Ok(quote! {
+            const _: () = ::core::assert!(#cond, #UNSATISFIABLE_STR_LENGTHS_MSG);
+        });
+    }
+
+    if !verin_core::str_lengths_satisfiable(
+        &char_bounds.lit_mins,
+        &char_bounds.lit_maxs,
+        &byte_bounds.lit_mins,
+        &byte_bounds.lit_maxs,
+        discrete,
+        eff_width_mask,
+    ) {
+        return Err(syn::Error::new(name.span(), UNSATISFIABLE_STR_LENGTHS_MSG));
+    }
+    Ok(TokenStream::new())
 }
 
 /// ASCII characters that can cause a non-empty `NormalRelativePath` to fail:
@@ -1606,26 +1872,87 @@ pub fn expand_string_domain_with_emit(
                 .collect()
         })
     };
-    let schema_impls = emit.apply_schemars(match discrete_ascii_lens.as_deref() {
-        Some(lens) => emit_str_discrete_json_schema(name, lens),
-        None => emit_domain_json_schema(name),
+    let schema_impls = emit.apply_schemars(if let Some(np) = &norm_plan {
+        let discrete = bytes_either_lens.as_deref().unwrap_or(&[]);
+        let byte_ranges: Vec<TokenStream> = args
+            .predicates()
+            .filter_map(|p| match p {
+                StrPredSpec::Bytes(lo, hi) => {
+                    let lo = lo.runtime_usize_expr(name);
+                    let hi = hi.runtime_usize_expr(name);
+                    Some(quote!((#lo, #hi)))
+                }
+                _ => None,
+            })
+            .collect();
+        let char_ranges: Vec<TokenStream> = args
+            .predicates()
+            .filter_map(|p| match p {
+                StrPredSpec::Chars(lo, hi) => {
+                    let lo = lo.runtime_usize_expr(name);
+                    let hi = hi.runtime_usize_expr(name);
+                    Some(quote!((#lo, #hi)))
+                }
+                _ => None,
+            })
+            .collect();
+        emit_str_normalized_json_schema(
+            name,
+            &byte_ranges,
+            &char_ranges,
+            discrete,
+            np.trim,
+            np.case,
+        )
+    } else {
+        match discrete_ascii_lens.as_deref() {
+            Some(lens) => emit_str_discrete_json_schema(name, lens),
+            None => emit_domain_json_schema(name),
+        }
     });
     let manual_schemars = emit.apply_manual_schemars_check(name);
     let schema_impls = quote! { #schema_impls #manual_schemars };
-    if combined_charset.is_empty() {
+    let exact_charset = ExactCharset::from_domain(args, norm_plan.as_ref().and_then(|p| p.case));
+    if exact_charset.is_empty() {
         let message = "combined `each_char` clauses leave an empty character set for a non-empty string domain";
-        if plan.empty.is_some() {
-            return syn::Error::new(name.span(), message).into_compile_error();
-        }
-        // Only the empty string can satisfy the alphabet; require every named minimum to be zero.
-        for pred in args.predicates() {
-            if let StrPredSpec::Chars(min @ UsizeBound::Const(_), _)
-            | StrPredSpec::Bytes(min @ UsizeBound::Const(_), _) = pred
-            {
-                let min = min.const_usize_arg(name);
+        let has_lit_inverted = args.predicates().any(|pred| match pred {
+            StrPredSpec::Chars(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
+            | StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi)) => lo > hi,
+            _ => false,
+        });
+        if !has_lit_inverted {
+            let mut has_const_range = false;
+            let mut range_checks = Vec::new();
+            for pred in args.predicates() {
+                if let StrPredSpec::Chars(lo, hi) | StrPredSpec::Bytes(lo, hi) = pred {
+                    if lo.lit_value().is_none() || hi.lit_value().is_none() {
+                        has_const_range = true;
+                    }
+                    let lo_expr = lo.const_usize_arg(name);
+                    let hi_expr = hi.const_usize_arg(name);
+                    range_checks.push(quote!((#lo_expr) <= (#hi_expr)));
+                }
+            }
+            if !has_const_range {
+                if plan.empty.is_some() {
+                    return syn::Error::new(name.span(), message).into_compile_error();
+                }
+            } else if plan.empty.is_some() {
                 gate_asserts.extend(quote! {
-                    const _: () = ::core::assert!(#min == 0, #message);
+                    const _: () = ::core::assert!(!(#(#range_checks)&&*), #message);
                 });
+            } else {
+                // Only the empty string can satisfy the alphabet; require every valid named minimum to be zero.
+                for pred in args.predicates() {
+                    if let StrPredSpec::Chars(min @ UsizeBound::Const(_), _)
+                    | StrPredSpec::Bytes(min @ UsizeBound::Const(_), _) = pred
+                    {
+                        let min = min.const_usize_arg(name);
+                        gate_asserts.extend(quote! {
+                            const _: () = ::core::assert!(!(#(#range_checks)&&*) || #min == 0, #message);
+                        });
+                    }
+                }
             }
         }
     }
@@ -1633,14 +1960,25 @@ pub fn expand_string_domain_with_emit(
         .union(verin_core::CharSet::literal('.'))
         .union(verin_core::CharSet::literal(':'));
     if is_path_domain
-        && !combined_charset.allow_non_ascii
-        && combined_charset.intersect(path_segment_possible).is_empty()
+        && matches!(&exact_charset.non_ascii, ExactNonAscii::Only(chars) if chars.is_empty())
+        && (exact_charset.ascii_mask & path_segment_possible.ascii_mask) == 0
     {
         return syn::Error::new(
             name.span(),
             "`normal_relative_path` combined with `each_char` leaves no valid path segment characters",
         )
         .into_compile_error();
+    }
+    match check_str_length_satisfiability(
+        name,
+        args,
+        bytes_either_lens.as_deref().unwrap_or(&[]),
+        &exact_charset,
+        norm_plan.as_ref().and_then(|p| p.trim),
+        is_path_domain,
+    ) {
+        Ok(sat_assert) => gate_asserts.extend(sat_assert),
+        Err(err) => return err.into_compile_error(),
     }
     let has_non_ascii_only_each_char =
         combined_charset.ascii_mask == 0 && combined_charset.allow_non_ascii;
@@ -3641,8 +3979,9 @@ mod tests {
             #[cfg(feature = "proptest")]
             assert!(dot_plus_unicode_path.contains("Arbitrary for Check"));
 
-            // Discrete ASCII lengths filtered by Chars, Bytes, NonEmpty, and empty charset.
-            let discrete_filtered = expand_string_domain(
+            // Unsatisfiable discrete lengths are rejected at compile time, while
+            // satisfiable filtered discrete lengths emit `str_discrete_lens_schemars`.
+            let discrete_unsat = expand_string_domain(
                 &vis,
                 &name,
                 &[],
@@ -3651,6 +3990,29 @@ mod tests {
                     normalizers: vec![],
                     first_pred: StrPredSpec::BytesEither(
                         crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
+                    ),
+                    rest_preds: vec![
+                        StrPredSpec::chars_lit(2, 3),
+                        StrPredSpec::bytes_lit(1, 3),
+                        StrPredSpec::NonEmpty,
+                        StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                    ],
+                    borrowed: None,
+                    error_copy: false,
+                },
+            )
+            .to_string();
+            assert!(discrete_unsat.contains("compile_error !"));
+
+            let discrete_filtered = expand_string_domain(
+                &vis,
+                &name,
+                &[],
+                &str_ty,
+                &StrDomainArgs {
+                    normalizers: vec![],
+                    first_pred: StrPredSpec::BytesEither(
+                        crate::bounds::DistinctPair::try_new(0, 3).unwrap(),
                     ),
                     rest_preds: vec![
                         StrPredSpec::chars_lit(2, 3),
@@ -4009,6 +4371,301 @@ mod tests {
                     expand_string_domain(&vis, &name, &[], &str_ty, &ineligible_args).to_string();
                 assert!(!rendered.contains(":: verin :: __private :: verus !"));
             }
+        }
+
+        #[test]
+        fn rejects_disjoint_non_ascii_each_char_literals() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Token");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_one = |first_pred: StrPredSpec, rest_preds: Vec<StrPredSpec>| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred,
+                        rest_preds,
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            let dup_non_ascii_disjoint = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![CharAtom::Literal('é')]),
+                vec![StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]), StrPredSpec::NonEmpty],
+            );
+            assert!(dup_non_ascii_disjoint.contains("compile_error !"));
+
+            let overlapping_non_ascii = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![CharAtom::Literal('猫')]),
+                vec![StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]), StrPredSpec::NonEmpty],
+            );
+            assert!(!overlapping_non_ascii.contains("compile_error !"));
+
+            let empty_allowed = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                    StrPredSpec::chars_lit(0, 2),
+                ],
+            );
+            assert!(!empty_allowed.contains("compile_error !"));
+
+            let named_non_empty = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                    StrPredSpec::Chars(
+                        crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ONE))),
+                        crate::bounds::UsizeBound::Lit(2),
+                    ),
+                ],
+            );
+            assert!(!named_non_empty.contains("compile_error !"));
+            assert!(named_non_empty.contains("<="));
+
+            let named_bytes_non_empty = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                    StrPredSpec::Bytes(
+                        crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ONE))),
+                        crate::bounds::UsizeBound::Lit(2),
+                    ),
+                ],
+            );
+            assert!(!named_bytes_non_empty.contains("compile_error !"));
+            assert!(named_bytes_non_empty.contains("<="));
+        }
+
+        #[test]
+        fn defers_empty_alphabet_for_inverted_ranges() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Token");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_disjoint = |extra_pred: StrPredSpec| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                        rest_preds: vec![
+                            StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                            extra_pred,
+                        ],
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            let lit_inverted_chars = expand_disjoint(StrPredSpec::chars_lit(1, 0));
+            assert!(!lit_inverted_chars.contains("compile_error !"));
+            assert!(!lit_inverted_chars.contains("empty character set"));
+
+            let lit_inverted_bytes = expand_disjoint(StrPredSpec::bytes_lit(1, 0));
+            assert!(!lit_inverted_bytes.contains("compile_error !"));
+            assert!(!lit_inverted_bytes.contains("empty character set"));
+
+            let named_upper_chars = expand_disjoint(StrPredSpec::Chars(
+                crate::bounds::UsizeBound::Lit(1),
+                crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ZERO))),
+            ));
+            assert!(!named_upper_chars.contains("compile_error !"));
+            assert!(named_upper_chars.contains("<="));
+
+            let named_upper_bytes = expand_disjoint(StrPredSpec::Bytes(
+                crate::bounds::UsizeBound::Lit(1),
+                crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ZERO))),
+            ));
+            assert!(!named_upper_bytes.contains("compile_error !"));
+            assert!(named_upper_bytes.contains("<="));
+        }
+
+        #[test]
+        fn rejects_disjoint_non_ascii_path_segment_chars() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("PathToken");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_path = |rest_preds: Vec<StrPredSpec>| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds,
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            let disjoint_path_slash = expand_path(vec![
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('é')]),
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('猫')]),
+            ]);
+            assert!(
+                disjoint_path_slash.contains("leaves no valid path segment characters"),
+                "{disjoint_path_slash}"
+            );
+
+            let overlapping_path_non_ascii = expand_path(vec![
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('é')]),
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('é')]),
+            ]);
+            assert!(!overlapping_path_non_ascii.contains("compile_error !"));
+        }
+
+        #[test]
+        fn checks_unsatisfiable_and_const_stacked_str_lengths() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Token");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_one = |normalizers: Vec<StrNorm>,
+                              first_pred: StrPredSpec,
+                              rest_preds: Vec<StrPredSpec>| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers,
+                        first_pred,
+                        rest_preds,
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            // Exact UTF-8 width mismatch (2-byte literal vs 3 bytes).
+            let width_mismatch = expand_one(
+                vec![],
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                vec![StrPredSpec::chars_lit(1, 1), StrPredSpec::bytes_lit(3, 3)],
+            );
+            assert!(width_mismatch.contains("compile_error !"));
+
+            // All-whitespace trimmed non-empty domain (Unicode and ASCII).
+            let trim_ws = expand_one(
+                vec![StrNorm::Trim],
+                StrPredSpec::EachChar(CharAtom::Literal('\u{3000}'), vec![]),
+                vec![StrPredSpec::NonEmpty],
+            );
+            assert!(trim_ws.contains("compile_error !"));
+
+            let trim_ascii_ws = expand_one(
+                vec![StrNorm::TrimAscii],
+                StrPredSpec::EachChar(CharAtom::Literal('\t'), vec![]),
+                vec![StrPredSpec::chars_lit(1, 1)],
+            );
+            assert!(trim_ascii_ws.contains("compile_error !"));
+
+            let trim_ascii_with_non_ascii = expand_one(
+                vec![StrNorm::TrimAscii],
+                StrPredSpec::EachChar(CharAtom::Literal(' '), vec![CharAtom::Literal('é')]),
+                vec![StrPredSpec::chars_lit(1, 1)],
+            );
+            assert!(!trim_ascii_with_non_ascii.contains("compile_error !"));
+
+            // Trimmed path where the only non-whitespace ASCII char is forbidden `\`.
+            let trim_path_backslash = expand_one(
+                vec![StrNorm::Trim],
+                StrPredSpec::NormalRelativePath,
+                vec![StrPredSpec::EachChar(CharAtom::Literal(' '), vec![CharAtom::Literal('\\')])],
+            );
+            assert!(trim_path_backslash.contains("compile_error !"));
+
+            // Path restricted to `.` with max < 3 is rejected; max == 3 is accepted.
+            let short_dot_path = expand_one(
+                vec![],
+                StrPredSpec::NormalRelativePath,
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
+                    StrPredSpec::chars_lit(1, 2),
+                ],
+            );
+            assert!(short_dot_path.contains("compile_error !"));
+
+            let ok_dot_path = expand_one(
+                vec![],
+                StrPredSpec::NormalRelativePath,
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('.'), vec![]),
+                    StrPredSpec::chars_lit(3, 3),
+                ],
+            );
+            assert!(!ok_dot_path.contains("compile_error !"));
+        }
+
+        #[test]
+        fn defers_wide_and_const_stacked_str_lengths() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Token");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_one = |first_pred: StrPredSpec, rest_preds: Vec<StrPredSpec>| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred,
+                        rest_preds,
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            // Wide literals (> u32::MAX / 4) defer to a target-side const assert.
+            let wide_chars = expand_one(
+                StrPredSpec::chars_lit(1_500_000_000, 1_500_000_000),
+                vec![StrPredSpec::bytes_lit(1, 2_000_000_000)],
+            );
+            assert!(!wide_chars.contains("compile_error !"));
+            assert!(wide_chars.contains("str_lengths_satisfiable"));
+
+            let wide_bytes =
+                expand_one(StrPredSpec::bytes_lit(1, 1_500_000_000), vec![StrPredSpec::NonEmpty]);
+            assert!(wide_bytes.contains("str_lengths_satisfiable"));
+
+            // Single literal inverted range defers to LenGate without duplicate compile_error.
+            let lit_inv = expand_one(StrPredSpec::chars_lit(5, 2), vec![]);
+            assert!(!lit_inv.contains("compile_error !"));
+
+            // Named-const bounds emit order-gated str_lengths_satisfiable assert.
+            let const_bound = expand_one(
+                StrPredSpec::Chars(
+                    crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(FIVE))),
+                    crate::bounds::UsizeBound::Lit(3),
+                ),
+                vec![StrPredSpec::bytes_lit(1, 9)],
+            );
+            assert!(const_bound.contains("str_lengths_satisfiable"));
+            assert!(const_bound.contains("<="));
         }
     }
 }
@@ -4616,7 +5273,7 @@ mod proptests {
                 prop_assert!(!dot_path.contains("compile_error"));
                 prop_assert!(!dot_path.contains("Arbitrary for"));
 
-                let discrete_filtered = expand_string_domain(
+                let discrete_unsat = expand_string_domain(
                     &vis,
                     &name,
                     &[],
@@ -4625,6 +5282,29 @@ mod proptests {
                         normalizers: vec![],
                         first_pred: StrPredSpec::BytesEither(
                             crate::bounds::DistinctPair::try_new(0, 4).unwrap(),
+                        ),
+                        rest_preds: vec![
+                            StrPredSpec::chars_lit(2, 3),
+                            StrPredSpec::bytes_lit(1, 3),
+                            StrPredSpec::NonEmpty,
+                            StrPredSpec::EachChar(CharAtom::AsciiLowercase, vec![]),
+                        ],
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string();
+                prop_assert!(discrete_unsat.contains("compile_error !"));
+
+                let discrete_filtered = expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::BytesEither(
+                            crate::bounds::DistinctPair::try_new(0, 3).unwrap(),
                         ),
                         rest_preds: vec![
                             StrPredSpec::chars_lit(2, 3),

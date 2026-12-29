@@ -1,0 +1,5 @@
+error: duplicate `finite` clause in `#[verin::domain]`
+ --> tests/ui/reject_duplicate_finite.rs:1:25
+  |
+1 | #[verin::domain(finite, finite)]
+  |                         ^^^^^^

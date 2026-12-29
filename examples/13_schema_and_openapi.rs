@@ -40,9 +40,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(port_json["minimum"], 1024);
     assert_eq!(port_json["maximum"], 49_151);
 
-    let flight_json_schema = schemars::schema_for!(FlightCode);
-    let flight_json = serde_json::to_value(&flight_json_schema)?;
-    assert_eq!(flight_json["minLength"], 3);
-    assert_eq!(flight_json["maxLength"], 8);
+    // Normalizing string domains honor schemars' contract:
+    // - Default `Contract::Deserialize` admits raw wire input (padded + mixed case).
+    // - `Contract::Serialize` emits the canonical post-normalization constraints.
+    let flight_de_schema = schemars::schema_for!(FlightCode);
+    let flight_de_json = serde_json::to_value(&flight_de_schema)?;
+    assert_eq!(flight_de_json["minLength"], 3);
+    assert_eq!(flight_de_json["maxLength"], 72);
+
+    let ser_gen = schemars::generate::SchemaSettings::default()
+        .with(|s| s.contract = schemars::generate::Contract::Serialize)
+        .into_generator();
+    let flight_ser_json = serde_json::to_value(ser_gen.into_root_schema_for::<FlightCode>())?;
+    assert_eq!(flight_ser_json["minLength"], 3);
+    assert_eq!(flight_ser_json["maxLength"], 8);
+    assert_eq!(flight_ser_json["pattern"], "^[0-9A-Z]*$");
     Ok(())
 }

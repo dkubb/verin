@@ -102,14 +102,16 @@ Reach for the smallest tool that expresses your invariant:
     `borrowed = FooRef`, `no_proptest`, `manual_proptest`, and `error_copy`.
     Checks run in order: a positive literal
     length before a path check drops `Empty`, and `chars(1), bytes(1..=4)` drops
-    `ByteLen` because a Unicode scalar occupies one to four bytes. Borrowed
-    views omit `NotNormalized` whenever the macro proves the checks imply
-    normalization (some cases keep it even when unreachable, such as Unicode
-    `trim` on `chars(0..=CAP)` where `CAP` is a named constant of zero). In
-    generated JSON Schemas, `each_char(...)` is exact for ASCII characters, but
-    any non-ASCII literal widens the schema pattern to accept every non-ASCII
-    Unicode scalar while Rust `try_new` and `Deserialize` still enforce the
-    exact literal set.
+    `ByteLen` because a Unicode scalar occupies one to four bytes. Stacked
+    length and character-width clauses that admit no valid string are rejected
+    at compile time (positional trim or path interactions may still defer to
+    `try_new`). Borrowed views omit `NotNormalized` whenever the macro proves
+    the checks imply normalization (some cases keep it even when unreachable,
+    such as Unicode `trim` on `chars(0..=CAP)` where `CAP` is a named constant
+    of zero). In generated JSON Schemas, `each_char(...)` is exact for ASCII
+    characters, but any non-ASCII literal widens the schema pattern to accept
+    every non-ASCII Unicode scalar while Rust `try_new` and `Deserialize` still
+    enforce the exact literal set.
 1. **Durations & collections:** `#[verin::domain(250ms..=30s)]`,
     `#[verin::domain(len(1..=20), distinct_by(Item::sku, wire_key_preserving))]`,
     `#[verin::domain(len_entries(1..=16))]` (or exact `len(N)` /
@@ -176,6 +178,19 @@ Reach for the smallest tool that expresses your invariant:
     Per-type `no_serde`, `manual_serde`, `no_schemars`, `manual_schemars`,
     `serde_cfg(...)`, and `schemars_cfg(...)` controls isolate workspace
     feature unification across `domain`, `closed_set`, and `model`.
+    For non-generic declarations (`domain`, `closed_set`, `model`, and concrete
+    collections), `manual_serde`, `manual_schemars`, and `manual_proptest` check
+    the promised external trait at the declaration site only when the matching
+    `verin` Cargo feature (`serde`, `schemars`, or `proptest`) is enabled
+    (generic collections defer checking until use), because `verin` cannot name
+    an external trait without that feature. Do not gate a handwritten `manual_*`
+    impl behind a crate-local optional feature: workspace feature unification
+    enabling `verin/serde`, `verin/schemars`, or `verin/proptest` will fail to
+    compile when that local feature is off. Use `serde_cfg(feature = "...")` or
+    `schemars_cfg(feature = "...")` to gate generated `serde` or `schemars`
+    impls on a crate-local feature; for `manual_proptest` (which has no
+    `proptest_cfg`), keep the handwritten `Arbitrary` impl and `proptest`
+    dependency available whenever `verin/proptest` can be enabled.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),
@@ -208,7 +223,12 @@ Reach for the smallest tool that expresses your invariant:
 > uses `normalize(...)`, deserialization enforces a deliberate pre-normalization
 > ingress cap of at most 64 bytes or characters of slack beyond the configured
 > length bound (blocking whitespace bombs), whereas in-memory `try_new` /
-> `try_from` has no pre-normalization slack cap. Bounded collection
+> `try_from` has no pre-normalization slack cap. Under `schemars`, normalizing
+> string domains honor `generator.contract()`: `Contract::Deserialize` (the
+> default) emits a sound pre-normalization schema admitting padded or
+> case-folded raw wire strings up to the 64-unit ingress slack cap, while
+> `Contract::Serialize` emits the canonical post-normalization schema (matching
+> `DomainType::schema()`). Bounded collection
 > and model deserializers materialize at most the permitted prefix (`<= MAX`
 > items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
 > field before the enclosing domain `try_new` or cross-field model check runs.
@@ -484,6 +504,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     module suffices for a `pub` domain). After `chars` or `bytes` with a
     positive literal minimum, the macro drops a redundant `non_empty`; a named
     minimum alone leaves the trailing check and its `Empty` variant in place.
+    Stacked length and character-width clauses that admit no valid string are
+    rejected at compile time (positional trim or path interactions may still
+    defer to `try_new`).
 1. **Durations:** Use literal units (`ns`, `us`, `ms`, `s`, `m`, `h`, `d`) such
     as `#[verin::domain(250ms..=30s)]`. Bounds covering every duration keep
     their errors, including `BelowMin` for `0ms..` and `AboveMax` for an
@@ -642,11 +665,32 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `VALUE_FLAG_NO_*` bit on behalf of their elements and own any element
     bounds their handwritten impls need, while raw foreign carriers and
     borrowed elements still require a concrete collection or enclosing
-    opt-out).
+    opt-out). On non-generic declarations (`domain`, `closed_set`, `model`,
+    and concrete collections), `manual_serde`, `manual_schemars`, and
+    `manual_proptest` verify the promised trait at the declaration site only
+    when the matching `verin` Cargo feature (`serde`, `schemars`, or
+    `proptest`) is enabled (generic collections defer trait checking until
+    use), because `verin` cannot name that external trait without its feature.
+    Never gate a handwritten `manual_*` impl behind a crate-local optional
+    feature, or workspace feature unification enabling `verin/serde`,
+    `verin/schemars`, or `verin/proptest` will fail to compile when that local
+    feature is off: use `serde_cfg(feature = "...")` /
+    `schemars_cfg(feature = "...")` for crate-feature-gated generated impls,
+    and for `manual_proptest` (no `proptest_cfg`), keep the handwritten
+    `Arbitrary` impl and `proptest` dependency available whenever
+    `verin/proptest` can be enabled.
 - **OpenAPI / JSON Schema:** Enable `features = ["schemars"]`. Domain types
     (numeric, string, path, float, decimal, URL, UUID, duration, collection,
     closed-set) and `#[verin::model]` structs implement `schemars::JsonSchema`
-    for canonical outputs (strict closed objects for models, exact `"const"` for
+    honoring `generator.contract()`: `Contract::Serialize` emits canonical
+    outputs, and for normalizing string domains (`normalize(...)`),
+    `Contract::Deserialize` (the default) emits a sound pre-normalization JSON
+    Schema admitting raw wire inputs (widening ASCII case classes, wrapping
+    trimmed patterns linearly without ReDoS backtracking, and expanding
+    `maxLength` by the 64-unit ingress slack cap for bounded trimming while
+    case-only normalization keeps the canonical maximum and uncapped trimming
+    omits `maxLength`), while `DomainType::schema()` stays canonical. Generated
+    JSON Schemas emit strict closed objects for models, exact `"const"` for
     singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
     `propertyNames` for constrained map keys (exact-or-drop: emitted only when
     every constraint on the key schema translates faithfully — string schemas,
@@ -668,7 +712,7 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     decoding requires a lowercase `http://` or `https://` prefix, no trailing
     ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every
     accepted wire string satisfies the schema while the schema conservatively
-    over-approximates trailing spaces and control bytes). For
+    over-approximates trailing spaces and control bytes. For
     `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
     characters, while any non-ASCII literal widens the schema pattern to accept
     every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still
@@ -1559,10 +1603,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(port_json["minimum"], 1024);
     assert_eq!(port_json["maximum"], 49_151);
 
-    let flight_json_schema = schemars::schema_for!(FlightCode);
-    let flight_json = serde_json::to_value(&flight_json_schema)?;
-    assert_eq!(flight_json["minLength"], 3);
-    assert_eq!(flight_json["maxLength"], 8);
+    // Normalizing string domains honor schemars' contract:
+    // - Default `Contract::Deserialize` admits raw wire input (padded + mixed case).
+    // - `Contract::Serialize` emits the canonical post-normalization constraints.
+    let flight_de_schema = schemars::schema_for!(FlightCode);
+    let flight_de_json = serde_json::to_value(&flight_de_schema)?;
+    assert_eq!(flight_de_json["minLength"], 3);
+    assert_eq!(flight_de_json["maxLength"], 72);
+
+    let ser_gen = schemars::generate::SchemaSettings::default()
+        .with(|s| s.contract = schemars::generate::Contract::Serialize)
+        .into_generator();
+    let flight_ser_json = serde_json::to_value(ser_gen.into_root_schema_for::<FlightCode>())?;
+    assert_eq!(flight_ser_json["minLength"], 3);
+    assert_eq!(flight_ser_json["maxLength"], 8);
+    assert_eq!(flight_ser_json["pattern"], "^[0-9A-Z]*$");
     Ok(())
 }
 ```

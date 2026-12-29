@@ -1,0 +1,111 @@
+error: combined string length constraints leave no valid string
+ --> tests/ui/reject_unsatisfiable_str_lengths.rs:7:12
+  |
+7 | pub struct DisjointChars(String);
+  |            ^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:11:12
+   |
+11 | pub struct DisjointBytes(String);
+   |            ^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:15:12
+   |
+15 | pub struct CharsExceedBytes(String);
+   |            ^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:19:12
+   |
+19 | pub struct BytesExceedFourChars(String);
+   |            ^^^^^^^^^^^^^^^^^^^^
+
+error: combined `bytes(a | b)` clauses have no byte length in common
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:23:12
+   |
+23 | pub struct DisjointBytesEither(String);
+   |            ^^^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:27:12
+   |
+27 | pub struct ZeroCharsNonEmpty(String);
+   |            ^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:31:12
+   |
+31 | pub struct AsciiBytesExceedChars(String);
+   |            ^^^^^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:35:12
+   |
+35 | pub struct TwoByteLiteralThreeBytes(String);
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:39:12
+   |
+39 | pub struct TwoByteLiteralDiscrete(String);
+   |            ^^^^^^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:47:12
+   |
+47 | pub struct OneOrThreeByteLiteralTwoBytes(String);
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:51:12
+   |
+51 | pub struct TrimAllWhitespace(String);
+   |            ^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:55:12
+   |
+55 | pub struct TrimAsciiAllWhitespace(String);
+   |            ^^^^^^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:59:12
+   |
+59 | pub struct TrimPathBackslashAndSpace(String);
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:63:12
+   |
+63 | pub struct PathDotTooShort(String);
+   |            ^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:41:1
+   |
+41 | #[verin::domain(each_char('é'), chars(1), bytes(THREE))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: combined string length constraints leave no valid string
+  --> tests/ui/reject_unsatisfiable_str_lengths.rs:65:1
+   |
+65 | #[verin::domain(chars(1..=2), chars(FOUR..=5))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: length range MIN must be <= MAX
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `<verin::__private::LenGate<5, 3> as verin::__private::Gate>::VALID` failed here
+  |
+ ::: crates/verin-core/src/primitive/string.rs
+  |
+  |         assert!(MIN <= MAX, "length range MIN must be <= MAX");
+  |         ------------------------------------------------------ in this macro invocation
+
+note: erroneous constant encountered
+ --> crates/verin-core/src/kernel/traits.rs
+  |
+  |     let () = G::VALID;
+  |              ^^^^^^^^

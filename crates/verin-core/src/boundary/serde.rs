@@ -126,8 +126,8 @@ impl StrCap {
     pub const fn with_normalization_slack(self) -> Self {
         match self {
             Self::Uncapped => Self::Uncapped,
-            Self::Bytes(n) => Self::Bytes(n.saturating_add(64)),
-            Self::Chars(n) => Self::Chars(n.saturating_add(64)),
+            Self::Bytes(n) => Self::Bytes(n.saturating_add(crate::boundary::STR_NORM_SLACK)),
+            Self::Chars(n) => Self::Chars(n.saturating_add(crate::boundary::STR_NORM_SLACK)),
         }
     }
 
@@ -324,8 +324,12 @@ mod verus_cap_policy {
             {
                 match self {
                     Self::Uncapped => Self::Uncapped,
-                    Self::Bytes(n) => Self::Bytes(n.saturating_add(64)),
-                    Self::Chars(n) => Self::Chars(n.saturating_add(64)),
+                    Self::Bytes(n) => {
+                        Self::Bytes(n.saturating_add(crate::boundary::STR_NORM_SLACK))
+                    }
+                    Self::Chars(n) => {
+                        Self::Chars(n.saturating_add(crate::boundary::STR_NORM_SLACK))
+                    }
                 }
             }
 

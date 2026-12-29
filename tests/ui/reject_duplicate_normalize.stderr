@@ -1,0 +1,5 @@
+error: duplicate `normalize(...)` clause in `#[verin::domain]`; list normalizers in one `normalize(...)` clause
+ --> tests/ui/reject_duplicate_normalize.rs:1:34
+  |
+1 | #[verin::domain(normalize(trim), normalize(ascii_lowercase), chars(1..=4))]
+  |                                  ^^^^^^^^^

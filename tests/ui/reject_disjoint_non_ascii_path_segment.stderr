@@ -1,0 +1,5 @@
+error: `normal_relative_path` combined with `each_char` leaves no valid path segment characters
+ --> tests/ui/reject_disjoint_non_ascii_path_segment.rs:3:8
+  |
+3 | struct PathDisjointNonAsciiSlashOnly(String);
+  |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
