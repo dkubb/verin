@@ -99,12 +99,12 @@ pub use boundary::schemars::uuid_version_schemars;
 #[cfg(feature = "schemars")]
 pub use boundary::schemars::{
     StrSchemaCase, StrSchemaTrim, date_field_schemars, decimal_domain_schemars,
-    domain_seq_schemars, duration_domain_schemars, extended_date_field_schemars,
-    field_map_schemars, field_rule_schemars, field_schemars, field_seq_schemars,
-    float_domain_schemars, http_url_schemars, model_map_schemars, model_map_schemars_for,
-    model_object_schemars, model_schema_guarded, model_seq_schemars, schema_to_schemars,
-    singleton_date_field_schemars, str_discrete_lens_schemars, str_normalized_schemars,
-    type_schema_id,
+    domain_seq_schemars, domain_seq_schemars_with_unique, duration_domain_schemars,
+    extended_date_field_schemars, field_map_schemars, field_rule_schemars, field_schemars,
+    field_seq_schemars, float_domain_schemars, http_url_schemars, model_map_schemars,
+    model_map_schemars_for, model_object_schemars, model_schema_guarded, model_seq_schemars,
+    schema_to_schemars, singleton_date_field_schemars, str_discrete_lens_schemars,
+    str_normalized_schemars, type_schema_id,
 };
 #[cfg(feature = "serde")]
 pub use boundary::serde::{

@@ -2164,6 +2164,19 @@ fn domain_seq_schemars_impl(
     )
 }
 
+/// Build a JSON Schema array object carrying optional `maxItems`, an explicit
+/// `uniqueItems` flag supplied by a caller that has already proved element JSON
+/// uniqueness, and an explicit `items` subschema.
+#[must_use]
+pub fn domain_seq_schemars_with_unique(
+    min_items: usize,
+    max_items: Option<usize>,
+    unique_items: bool,
+    items: JsonSchemaVal,
+) -> JsonSchemaVal {
+    build_seq_schemars(min_items, max_items, unique_items, items)
+}
+
 /// Build a JSON Schema array object carrying optional `maxItems`, optional
 /// `uniqueItems` (emitted only when `T` is a proved JSON-injective built-in
 /// carrier), and an explicit `items` subschema.
@@ -3519,6 +3532,41 @@ mod tests {
                 ns_map["propertyNames"]["anyOf"][1]["$ref"],
                 Value::from("#/$defs/SharedCollide2")
             );
+        }
+    }
+
+    mod domain_seq_schemars_with_unique {
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::domain_seq_schemars_with_unique;
+
+        #[test]
+        fn emits_or_omits_unique_items_as_requested() {
+            let unique = Value::from(domain_seq_schemars_with_unique(
+                1,
+                Some(4),
+                true,
+                JsonSchemaVal::from(true),
+            ));
+            let obj = unique.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("array")));
+            assert_eq!(obj.get("minItems"), Some(&Value::from(1)));
+            assert_eq!(obj.get("maxItems"), Some(&Value::from(4)));
+            assert_eq!(obj.get("uniqueItems"), Some(&Value::from(true)));
+            assert_eq!(obj.get("items"), Some(&Value::from(true)));
+
+            let plain = Value::from(domain_seq_schemars_with_unique(
+                0,
+                None,
+                false,
+                JsonSchemaVal::from(false),
+            ));
+            let obj2 = plain.as_object().unwrap();
+            assert_eq!(obj2.get("minItems"), Some(&Value::from(0)));
+            assert_eq!(obj2.get("maxItems"), None);
+            assert_eq!(obj2.get("uniqueItems"), None);
+            assert_eq!(obj2.get("items"), Some(&Value::from(false)));
         }
     }
 
@@ -7302,6 +7350,52 @@ mod proptests {
                     &ns_map["propertyNames"]["anyOf"][1]["$ref"],
                     &Value::from("#/$defs/PropSharedCol2")
                 );
+            }
+        }
+    }
+
+    mod domain_seq_schemars_with_unique {
+        use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::domain_seq_schemars_with_unique;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_bounds_uniqueness_and_item_schema(
+                min in 0_usize..16,
+                span in 0_usize..16,
+                bounded in any::<bool>(),
+                flag in any::<bool>(),
+            ) {
+                let max = bounded.then_some(min + span);
+                let item_schema = JsonSchemaVal::from(flag);
+                for unique in [false, true] {
+                    let val = Value::from(domain_seq_schemars_with_unique(
+                        min,
+                        max,
+                        unique,
+                        item_schema.clone(),
+                    ));
+                    let obj = val.as_object().unwrap();
+                    prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
+                    prop_assert_eq!(
+                        obj.get("minItems"),
+                        Some(&Value::from(u32::try_from(min).unwrap()))
+                    );
+                    let expected_max = max.map(|m| Value::from(u32::try_from(m).unwrap()));
+                    let expected_unique = unique.then(|| Value::from(true));
+                    prop_assert_eq!(obj.get("maxItems"), expected_max.as_ref());
+                    prop_assert_eq!(obj.get("uniqueItems"), expected_unique.as_ref());
+                    prop_assert_eq!(obj.get("items"), Some(&Value::from(item_schema.clone())));
+                }
             }
         }
     }
