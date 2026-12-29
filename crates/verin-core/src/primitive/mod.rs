@@ -37,6 +37,6 @@ pub use string::{
     IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither,
     LenChars, LenEitherGate, LenGate, NonEmpty, NotNormalizedError, PrintableLine,
     PrintableLineChar, StrCarrier, StrImpliesHere, StrImpliesLeft, StrImpliesPair, StrImpliesPost,
-    StrImpliesRight, StrRule,
+    StrImpliesRight, StrRule, str_lengths_satisfiable,
 };
 pub use total_map::{TotalMap, TotalMapError};

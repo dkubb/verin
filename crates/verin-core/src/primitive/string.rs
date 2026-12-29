@@ -62,6 +62,121 @@ impl<S: StrCarrier, P: Predicate<str>> Predicate<S> for StrRule<P> {
     }
 }
 
+/// Exact satisfiability check for a single intersected `(min_c..=max_c,
+/// min_b..=max_b)` box under a 4-bit UTF-8 width mask (`mask & 0b1111`).
+const fn str_box_satisfiable(
+    min_c: usize,
+    max_c: usize,
+    min_b: usize,
+    max_b: usize,
+    mask: u8,
+) -> bool {
+    if min_c == 0 && min_b == 0 {
+        return true;
+    }
+    if mask == 0 {
+        return false;
+    }
+    let min_w = (mask.trailing_zeros() + 1) as usize;
+    let max_w = (8 - mask.leading_zeros()) as usize;
+    let base_nc = if min_c >= 1 { min_c } else { 1 };
+    let nc_from_b = min_b.div_ceil(max_w);
+    let nc_lo = if nc_from_b > base_nc { nc_from_b } else { base_nc };
+    let nc_from_max_b = max_b / min_w;
+    let nc_hi = if nc_from_max_b < max_c { nc_from_max_b } else { max_c };
+    if nc_lo > nc_hi {
+        return false;
+    }
+    match mask {
+        0b0101 | 0b1010 | 0b1001 => {
+            let step = if mask == 0b1001 { 3 } else { 2 };
+            let span = nc_hi - nc_lo;
+            let mut offset = 0;
+            while offset < step && offset <= span {
+                let nc = nc_lo + offset;
+                let min_for_nc = nc * min_w;
+                let max_for_nc = nc.saturating_mul(max_w);
+                let lo_b = if min_b > min_for_nc { min_b } else { min_for_nc };
+                let hi_b = if max_b < max_for_nc { max_b } else { max_for_nc };
+                let rem = (lo_b - min_for_nc) % step;
+                let bump = if rem == 0 { 0 } else { step - rem };
+                if bump <= hi_b - lo_b {
+                    return true;
+                }
+                offset += 1;
+            }
+            false
+        }
+        0b1011 => nc_lo < nc_hi || min_b < max_b || min_b % 4 != 3 || min_b / 4 + 1 != nc_lo,
+        0b1101 => nc_lo < nc_hi || min_b < max_b || min_b - 1 != nc_lo,
+        _ => true,
+    }
+}
+
+/// Return `true` iff at least one UTF-8 string exists whose Unicode scalar
+/// count, UTF-8 byte length, discrete byte-length set (when non-empty), and
+/// per-character UTF-8 byte widths (encoded as a 4-bit `width_mask`, where
+/// bit `k` permits `(k + 1)`-byte scalars for `k in 0..4`) satisfy all given
+/// bounds simultaneously.
+#[must_use]
+pub const fn str_lengths_satisfiable(
+    char_mins: &[usize],
+    char_maxs: &[usize],
+    byte_mins: &[usize],
+    byte_maxs: &[usize],
+    discrete_bytes: &[usize],
+    width_mask: u8,
+) -> bool {
+    let mut min_c = 0_usize;
+    let mut i = 0;
+    while i < char_mins.len() {
+        if char_mins[i] > min_c {
+            min_c = char_mins[i];
+        }
+        i += 1;
+    }
+    let mut max_c = usize::MAX;
+    i = 0;
+    while i < char_maxs.len() {
+        if char_maxs[i] < max_c {
+            max_c = char_maxs[i];
+        }
+        i += 1;
+    }
+    let mut min_b = 0_usize;
+    i = 0;
+    while i < byte_mins.len() {
+        if byte_mins[i] > min_b {
+            min_b = byte_mins[i];
+        }
+        i += 1;
+    }
+    let mut max_b = usize::MAX;
+    i = 0;
+    while i < byte_maxs.len() {
+        if byte_maxs[i] < max_b {
+            max_b = byte_maxs[i];
+        }
+        i += 1;
+    }
+    if min_c > max_c || min_b > max_b {
+        return false;
+    }
+    let mask = width_mask & 0b1111;
+    if discrete_bytes.is_empty() {
+        return str_box_satisfiable(min_c, max_c, min_b, max_b, mask);
+    }
+    i = 0;
+    while i < discrete_bytes.len() {
+        let b = discrete_bytes[i];
+        if b >= min_b && b <= max_b && str_box_satisfiable(min_c, max_c, b, b, mask) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Compile-time gate validating `MIN <= MAX` for length predicates.
 pub struct LenGate<const MIN: usize, const MAX: usize>;
 
@@ -1372,6 +1487,60 @@ mod tests {
             }
         }
     }
+
+    mod str_lengths_satisfiable {
+        use super::super::str_lengths_satisfiable;
+
+        #[test]
+        fn covers_all_width_masks_discrete_sets_and_usize_max_boundaries() {
+            assert!(str_lengths_satisfiable(&[0], &[0], &[0], &[0], &[], 0));
+            assert!(!str_lengths_satisfiable(&[1], &[2], &[], &[], &[], 0));
+            assert!(!str_lengths_satisfiable(&[4, 2], &[3, 5], &[], &[], &[], 0b1111));
+            assert!(!str_lengths_satisfiable(&[], &[], &[5, 1], &[4, 8], &[], 0b1111));
+
+            assert!(!str_lengths_satisfiable(&[1], &[1], &[3], &[3], &[], 0b0010));
+            assert!(!str_lengths_satisfiable(&[1], &[1], &[], &[], &[3, 4], 0b0010));
+            assert!(str_lengths_satisfiable(&[1], &[2], &[], &[], &[3, 4], 0b0010));
+            assert!(!str_lengths_satisfiable(&[1], &[1], &[2], &[2], &[], 0b0101));
+            assert!(str_lengths_satisfiable(&[1], &[2], &[2], &[2], &[], 0b0101));
+            assert!(!str_lengths_satisfiable(&[1], &[2], &[3], &[3], &[], 0b1010));
+            assert!(!str_lengths_satisfiable(&[2], &[3], &[7], &[7], &[], 0b1010));
+            assert!(str_lengths_satisfiable(&[1], &[2], &[4], &[4], &[], 0b1010));
+            assert!(!str_lengths_satisfiable(&[1], &[1], &[2], &[3], &[], 0b1001));
+            assert!(str_lengths_satisfiable(&[1], &[2], &[2], &[3], &[], 0b1001));
+            assert!(str_lengths_satisfiable(&[1], &[3], &[3], &[3], &[], 0b1001));
+            assert!(!str_lengths_satisfiable(&[1], &[1], &[3], &[3], &[], 0b1011));
+            assert!(str_lengths_satisfiable(&[1], &[2], &[3], &[3], &[], 0b1011));
+            assert!(str_lengths_satisfiable(&[1], &[1], &[2], &[3], &[], 0b1011));
+            assert!(str_lengths_satisfiable(&[1], &[1], &[4], &[4], &[], 0b1011));
+            assert!(str_lengths_satisfiable(&[2], &[2], &[3], &[3], &[], 0b1011));
+            assert!(!str_lengths_satisfiable(&[1], &[1], &[2], &[2], &[], 0b1101));
+            assert!(str_lengths_satisfiable(&[1], &[2], &[2], &[2], &[], 0b1101));
+            assert!(str_lengths_satisfiable(&[1], &[1], &[2], &[3], &[], 0b1101));
+            assert!(str_lengths_satisfiable(&[1], &[1], &[3], &[3], &[], 0b1101));
+
+            let q = usize::MAX / 4 + 1;
+            assert!(!str_lengths_satisfiable(
+                &[q],
+                &[q],
+                &[usize::MAX],
+                &[usize::MAX],
+                &[],
+                0b1011
+            ));
+            assert!(str_lengths_satisfiable(&[q], &[q], &[usize::MAX], &[usize::MAX], &[], 0b1111));
+            assert!(str_lengths_satisfiable(
+                &[usize::MAX],
+                &[usize::MAX],
+                &[usize::MAX],
+                &[usize::MAX],
+                &[],
+                0b1101,
+            ));
+            assert!(!str_lengths_satisfiable(&[2], &[4], &[2], &[3], &[1, 5], 0b1111));
+            assert!(str_lengths_satisfiable(&[], &[2], &[2], &[4], &[], 0b0010));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2419,6 +2588,87 @@ mod proptests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    mod str_lengths_satisfiable {
+        use super::super::str_lengths_satisfiable;
+
+        fn brute_satisfiable(
+            char_mins: &[usize],
+            char_maxs: &[usize],
+            byte_mins: &[usize],
+            byte_maxs: &[usize],
+            discrete_bytes: &[usize],
+            width_mask: u8,
+        ) -> bool {
+            let min_c = char_mins.iter().copied().max().unwrap_or(0);
+            let max_c = char_maxs.iter().copied().min().unwrap_or(usize::MAX);
+            let min_b = byte_mins.iter().copied().max().unwrap_or(0);
+            let max_b = byte_maxs.iter().copied().min().unwrap_or(usize::MAX);
+            if min_c > max_c || min_b > max_b {
+                return false;
+            }
+            let widths: alloc::vec::Vec<usize> =
+                (1..=4).filter(|&w| (width_mask & (1 << (w - 1))) != 0).collect();
+            let mut reachable = alloc::vec![alloc::vec![false; max_b + 1]; max_c + 1];
+            reachable[0][0] = true;
+            for c in 0..max_c {
+                for b in 0..=max_b {
+                    if !reachable[c][b] {
+                        continue;
+                    }
+                    for &w in &widths {
+                        if b + w <= max_b {
+                            reachable[c + 1][b + w] = true;
+                        }
+                    }
+                }
+            }
+            for row in &reachable[min_c..=max_c] {
+                for (b, &ok) in row.iter().enumerate().take(max_b + 1).skip(min_b) {
+                    if ok && (discrete_bytes.is_empty() || discrete_bytes.contains(&b)) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+
+        proptest::proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 512,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn agrees_with_exact_dp_witness_across_all_masks_and_discrete_sets(
+                char_mins in proptest::collection::vec(0_usize..=10, 0..=2),
+                char_maxs in proptest::collection::vec(0_usize..=10, 1..=2),
+                byte_mins in proptest::collection::vec(0_usize..=24, 0..=2),
+                byte_maxs in proptest::collection::vec(0_usize..=24, 1..=2),
+                discrete in proptest::collection::vec(0_usize..=24, 0..=3),
+                width_mask in 0_u8..=15_u8,
+            ) {
+                let actual = str_lengths_satisfiable(
+                    &char_mins,
+                    &char_maxs,
+                    &byte_mins,
+                    &byte_maxs,
+                    &discrete,
+                    width_mask,
+                );
+                let expected = brute_satisfiable(
+                    &char_mins,
+                    &char_maxs,
+                    &byte_mins,
+                    &byte_maxs,
+                    &discrete,
+                    width_mask,
+                );
+                proptest::prop_assert_eq!(actual, expected);
             }
         }
     }

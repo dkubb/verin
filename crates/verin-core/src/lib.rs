@@ -173,6 +173,7 @@ pub use primitive::{
     PrintableLineChar, RangeError, SeqCarrier, StrCarrier, StrRule, ToAsciiLowercase,
     ToAsciiUppercase, TotalMap, TotalMapError, Trim, TrimAscii, ValidationCollector,
     ValidationReport, Within, bytes_eq, check_distinct_by, check_distinct_last_by,
+    str_lengths_satisfiable,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};
