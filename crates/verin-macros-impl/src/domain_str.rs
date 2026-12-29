@@ -1021,6 +1021,67 @@ fn clause_charset(first: &CharAtom, rest: &[CharAtom]) -> verin_core::CharSet {
     rest.iter().fold(char_atom_charset(first), |set, atom| set.union(char_atom_charset(atom)))
 }
 
+enum ExactNonAscii {
+    All,
+    Only(Vec<char>),
+}
+
+struct ExactCharset {
+    ascii_mask: u128,
+    non_ascii: ExactNonAscii,
+}
+
+impl ExactCharset {
+    fn from_domain(args: &StrDomainArgs, case: Option<EffectiveCase>) -> Self {
+        let mut cs = Self { ascii_mask: u128::MAX, non_ascii: ExactNonAscii::All };
+        for pred in args.predicates() {
+            match pred {
+                StrPredSpec::EachChar(first, rest) => {
+                    let mut clause_ascii = 0_u128;
+                    let mut clause_non_ascii = Vec::new();
+                    for atom in core::iter::once(first).chain(rest) {
+                        match atom {
+                            CharAtom::Literal(ch) if !ch.is_ascii() => {
+                                if !clause_non_ascii.contains(ch) {
+                                    clause_non_ascii.push(*ch);
+                                }
+                            }
+                            other => clause_ascii |= char_atom_charset(other).ascii_mask,
+                        }
+                    }
+                    cs.ascii_mask &= clause_ascii;
+                    cs.non_ascii = match cs.non_ascii {
+                        ExactNonAscii::All => ExactNonAscii::Only(clause_non_ascii),
+                        ExactNonAscii::Only(prev) => ExactNonAscii::Only(
+                            prev.into_iter().filter(|c| clause_non_ascii.contains(c)).collect(),
+                        ),
+                    };
+                }
+                StrPredSpec::PrintableLine => {
+                    cs.ascii_mask &= verin_core::CharSet::PRINTABLE_LINE.ascii_mask;
+                    cs.non_ascii = ExactNonAscii::Only(Vec::new());
+                }
+                _ => {}
+            }
+        }
+        match case {
+            Some(EffectiveCase::Upper) => {
+                cs.ascii_mask &= !verin_core::CharSet::ASCII_LOWERCASE.ascii_mask;
+            }
+            Some(EffectiveCase::Lower) => {
+                cs.ascii_mask &= !verin_core::CharSet::ASCII_UPPERCASE.ascii_mask;
+            }
+            None => {}
+        }
+        cs
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ascii_mask == 0
+            && matches!(&self.non_ascii, ExactNonAscii::Only(chars) if chars.is_empty())
+    }
+}
+
 /// ASCII characters that can cause a non-empty `NormalRelativePath` to fail:
 /// control/DEL bytes, `\`, `/`, `:`, and `.`.
 const PATH_SPECIAL: verin_core::CharSet = verin_core::CharSet {
@@ -1612,20 +1673,47 @@ pub fn expand_string_domain_with_emit(
     });
     let manual_schemars = emit.apply_manual_schemars_check(name);
     let schema_impls = quote! { #schema_impls #manual_schemars };
-    if combined_charset.is_empty() {
+    let exact_charset = ExactCharset::from_domain(args, norm_plan.as_ref().and_then(|p| p.case));
+    if exact_charset.is_empty() {
         let message = "combined `each_char` clauses leave an empty character set for a non-empty string domain";
-        if plan.empty.is_some() {
-            return syn::Error::new(name.span(), message).into_compile_error();
-        }
-        // Only the empty string can satisfy the alphabet; require every named minimum to be zero.
-        for pred in args.predicates() {
-            if let StrPredSpec::Chars(min @ UsizeBound::Const(_), _)
-            | StrPredSpec::Bytes(min @ UsizeBound::Const(_), _) = pred
-            {
-                let min = min.const_usize_arg(name);
+        let has_lit_inverted = args.predicates().any(|pred| match pred {
+            StrPredSpec::Chars(UsizeBound::Lit(lo), UsizeBound::Lit(hi))
+            | StrPredSpec::Bytes(UsizeBound::Lit(lo), UsizeBound::Lit(hi)) => lo > hi,
+            _ => false,
+        });
+        if !has_lit_inverted {
+            let mut has_const_range = false;
+            let mut range_checks = Vec::new();
+            for pred in args.predicates() {
+                if let StrPredSpec::Chars(lo, hi) | StrPredSpec::Bytes(lo, hi) = pred {
+                    if lo.lit_value().is_none() || hi.lit_value().is_none() {
+                        has_const_range = true;
+                    }
+                    let lo_expr = lo.const_usize_arg(name);
+                    let hi_expr = hi.const_usize_arg(name);
+                    range_checks.push(quote!((#lo_expr) <= (#hi_expr)));
+                }
+            }
+            if !has_const_range {
+                if plan.empty.is_some() {
+                    return syn::Error::new(name.span(), message).into_compile_error();
+                }
+            } else if plan.empty.is_some() {
                 gate_asserts.extend(quote! {
-                    const _: () = ::core::assert!(#min == 0, #message);
+                    const _: () = ::core::assert!(!(#(#range_checks)&&*), #message);
                 });
+            } else {
+                // Only the empty string can satisfy the alphabet; require every valid named minimum to be zero.
+                for pred in args.predicates() {
+                    if let StrPredSpec::Chars(min @ UsizeBound::Const(_), _)
+                    | StrPredSpec::Bytes(min @ UsizeBound::Const(_), _) = pred
+                    {
+                        let min = min.const_usize_arg(name);
+                        gate_asserts.extend(quote! {
+                            const _: () = ::core::assert!(!(#(#range_checks)&&*) || #min == 0, #message);
+                        });
+                    }
+                }
             }
         }
     }
@@ -4009,6 +4097,126 @@ mod tests {
                     expand_string_domain(&vis, &name, &[], &str_ty, &ineligible_args).to_string();
                 assert!(!rendered.contains(":: verin :: __private :: verus !"));
             }
+        }
+
+        #[test]
+        fn rejects_disjoint_non_ascii_each_char_literals() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Token");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_one = |first_pred: StrPredSpec, rest_preds: Vec<StrPredSpec>| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred,
+                        rest_preds,
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            let dup_non_ascii_disjoint = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![CharAtom::Literal('é')]),
+                vec![StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]), StrPredSpec::NonEmpty],
+            );
+            assert!(dup_non_ascii_disjoint.contains("compile_error !"));
+
+            let overlapping_non_ascii = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![CharAtom::Literal('猫')]),
+                vec![StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]), StrPredSpec::NonEmpty],
+            );
+            assert!(!overlapping_non_ascii.contains("compile_error !"));
+
+            let empty_allowed = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                    StrPredSpec::chars_lit(0, 2),
+                ],
+            );
+            assert!(!empty_allowed.contains("compile_error !"));
+
+            let named_non_empty = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                    StrPredSpec::Chars(
+                        crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ONE))),
+                        crate::bounds::UsizeBound::Lit(2),
+                    ),
+                ],
+            );
+            assert!(!named_non_empty.contains("compile_error !"));
+            assert!(named_non_empty.contains("<="));
+
+            let named_bytes_non_empty = expand_one(
+                StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                vec![
+                    StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                    StrPredSpec::Bytes(
+                        crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ONE))),
+                        crate::bounds::UsizeBound::Lit(2),
+                    ),
+                ],
+            );
+            assert!(!named_bytes_non_empty.contains("compile_error !"));
+            assert!(named_bytes_non_empty.contains("<="));
+        }
+
+        #[test]
+        fn defers_empty_alphabet_for_inverted_ranges() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("Token");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_disjoint = |extra_pred: StrPredSpec| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::EachChar(CharAtom::Literal('é'), vec![]),
+                        rest_preds: vec![
+                            StrPredSpec::EachChar(CharAtom::Literal('猫'), vec![]),
+                            extra_pred,
+                        ],
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            let lit_inverted_chars = expand_disjoint(StrPredSpec::chars_lit(1, 0));
+            assert!(!lit_inverted_chars.contains("compile_error !"));
+            assert!(!lit_inverted_chars.contains("empty character set"));
+
+            let lit_inverted_bytes = expand_disjoint(StrPredSpec::bytes_lit(1, 0));
+            assert!(!lit_inverted_bytes.contains("compile_error !"));
+            assert!(!lit_inverted_bytes.contains("empty character set"));
+
+            let named_upper_chars = expand_disjoint(StrPredSpec::Chars(
+                crate::bounds::UsizeBound::Lit(1),
+                crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ZERO))),
+            ));
+            assert!(!named_upper_chars.contains("compile_error !"));
+            assert!(named_upper_chars.contains("<="));
+
+            let named_upper_bytes = expand_disjoint(StrPredSpec::Bytes(
+                crate::bounds::UsizeBound::Lit(1),
+                crate::bounds::UsizeBound::Const(Box::new(syn::parse_quote!(ZERO))),
+            ));
+            assert!(!named_upper_bytes.contains("compile_error !"));
+            assert!(named_upper_bytes.contains("<="));
         }
     }
 }
