@@ -83,6 +83,11 @@ All notable changes to `verin` are documented in this file.
     Cargo (erasing calls to `::assume_new()` and patterns to `Ghost { .. }` /
     `Tracked { .. }`). To match or bind a user-defined variant with those names,
     qualify it with its type path (such as `Kind::Ghost(x)`).
+- `FloatRangeError::BelowMin` and `FloatRangeError::AboveMax` now include
+    `bound: f64` (the declared bound rounded to nearest-even `f64`) and
+    `effective_f32: Option<f32>` (breaking for exhaustive struct patterns or
+    constructors on those variants: bind the new fields or add `..`), and
+    `Display` prints both the bound and any inward-rounded `f32` endpoint.
 
 ### Fixed
 

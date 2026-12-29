@@ -912,10 +912,10 @@ fn expand_float_range(
                         ::core::result::Result::Err(::verin::FloatRangeError::IsInfinite) => {
                             ::core::result::Result::Err(#err_name::IsInfinite)
                         }
-                        ::core::result::Result::Err(::verin::FloatRangeError::BelowMin { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::FloatRangeError::BelowMin { value: #val_var, .. }) => {
                             ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
                         }
-                        ::core::result::Result::Err(::verin::FloatRangeError::AboveMax { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::FloatRangeError::AboveMax { value: #val_var, .. }) => {
                             ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
                         }
                     }

@@ -58,11 +58,17 @@ fn kani_float_in_range_f32_unit_interval_all_bit_patterns() {
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
-        Err(FloatRangeError::BelowMin { value }) => {
+        Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && value < 0.0_f32);
+            assert!(bound.to_bits() == 0.0_f64.to_bits());
+            assert!(effective_f32.is_none());
         }
-        Err(FloatRangeError::AboveMax { value }) => {
+        Err(FloatRangeError::AboveMax { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && value > 1.0_f32);
+            assert!(bound.to_bits() == 1.0_f64.to_bits());
+            assert!(effective_f32.is_none());
         }
     }
     // Verify `-0.0` is accepted cleanly as `== 0.0`.
@@ -81,11 +87,17 @@ fn kani_float_in_range_f32_non_dyadic_all_bit_patterns() {
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
-        Err(FloatRangeError::BelowMin { value }) => {
+        Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && f64::from(value) < 0.0_f64);
+            assert!(bound.to_bits() == 0.0_f64.to_bits());
+            assert!(effective_f32.is_none());
         }
-        Err(FloatRangeError::AboveMax { value }) => {
+        Err(FloatRangeError::AboveMax { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && f64::from(value) > hi_tenth);
+            assert!(bound.to_bits() == hi_tenth.to_bits());
+            assert!(effective_f32 == Some(0.1_f32.next_down()));
         }
     }
 
@@ -99,11 +111,17 @@ fn kani_float_in_range_f32_non_dyadic_all_bit_patterns() {
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
-        Err(FloatRangeError::BelowMin { value }) => {
+        Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && f64::from(value) < lo_tenth);
+            assert!(bound.to_bits() == lo_tenth.to_bits());
+            assert!(effective_f32 == Some(0.1_f32));
         }
-        Err(FloatRangeError::AboveMax { value }) => {
+        Err(FloatRangeError::AboveMax { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && f64::from(value) > hi_three_tenths);
+            assert!(bound.to_bits() == hi_three_tenths.to_bits());
+            assert!(effective_f32 == Some(0.299_999_98_f32));
         }
     }
 }
@@ -120,11 +138,17 @@ fn kani_float_in_range_f64_signed_rational_all_bit_patterns() {
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
-        Err(FloatRangeError::BelowMin { value }) => {
+        Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && value < -1.5_f64);
+            assert!(bound.to_bits() == (-1.5_f64).to_bits());
+            assert!(effective_f32.is_none());
         }
-        Err(FloatRangeError::AboveMax { value }) => {
+        Err(FloatRangeError::AboveMax { value, bound, effective_f32 }) => {
+            assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && value > 2.25_f64);
+            assert!(bound.to_bits() == 2.25_f64.to_bits());
+            assert!(effective_f32.is_none());
         }
     }
 }

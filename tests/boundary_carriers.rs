@@ -356,9 +356,23 @@ fn float_alias_domain_macros() {
     assert_eq!(*Fraction::try_new(1.0).unwrap().as_inner(), 1.0);
     assert_eq!("0.5".parse::<Fraction>().unwrap().into_inner(), 0.5);
     assert_eq!(Fraction::try_new(f64::NAN), Err(FractionError::IsNan));
-    assert_eq!(Fraction::try_new(-0.1), Err(FractionError::BelowMin { value: -0.1 }));
+    assert_eq!(
+        Fraction::try_new(-0.1),
+        Err(FractionError::BelowMin { value: -0.1, bound: 0.0, effective_f32: None })
+    );
+    assert_eq!(
+        Fraction::try_new(-0.1).unwrap_err().to_string(),
+        "value -0.1 is below the allowed minimum 0"
+    );
     assert_eq!(*Fraction32::try_new(-1.5).unwrap().as_inner(), -1.5);
-    assert_eq!(Fraction32::try_new(3.0), Err(Fraction32Error::AboveMax { value: 3.0 }));
+    assert_eq!(
+        Fraction32::try_new(3.0),
+        Err(Fraction32Error::AboveMax { value: 3.0, bound: 2.5, effective_f32: None })
+    );
+    assert_eq!(
+        Fraction32::try_new(3.0).unwrap_err().to_string(),
+        "value 3 exceeds the allowed maximum 2.5"
+    );
 
     #[cfg(feature = "schemars")]
     {
