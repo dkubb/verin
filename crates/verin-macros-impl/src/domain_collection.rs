@@ -2007,7 +2007,8 @@ mod tests {
                 &crate::EmitControls::default(),
             )
             .to_string();
-            assert!(default_out.contains("true , :: verin :: __private :: schemars"));
+            assert!(default_out.contains("domain_seq_schemars_with_unique"));
+            assert!(default_out.contains("__VERIN_JSON_UNIQUE"));
         }
 
         #[test]

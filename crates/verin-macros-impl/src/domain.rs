@@ -1324,6 +1324,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let schema_impls = quote! { #schema_impls #manual_schemars };
     let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
     let value_flags = args.emit.value_flags_body(false, None);
+    let value_json_unique = args.emit.value_json_unique_body(crate::ValueJsonUnique::Key);
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
         Some(0 | 1) => (
             IntSignedness::Unsigned,
@@ -1506,6 +1507,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
                 impl ::verin::Value for #name {
                     #value_flags
+                    #value_json_unique
                 }
 
                 impl ::core::convert::AsRef<#raw_alias> for #name {

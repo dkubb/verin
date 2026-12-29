@@ -2023,6 +2023,7 @@ pub fn expand_string_domain_with_emit(
         crate::ProptestControl::Default => (emit_str_arbitrary_from_pred(name, is_trimmed), false),
     };
     let value_flags = emit.value_flags_body(omit_proptest, None);
+    let value_json_unique = emit.value_json_unique_body(crate::ValueJsonUnique::Key);
 
     let base_schema_expr =
         args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred, name), |acc, pred| {
@@ -2483,6 +2484,7 @@ pub fn expand_string_domain_with_emit(
 
                 impl ::verin::Value for #name {
                     #value_flags
+                    #value_json_unique
                 }
             };
 

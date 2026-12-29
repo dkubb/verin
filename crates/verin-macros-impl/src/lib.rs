@@ -198,6 +198,19 @@ impl ProptestControl {
     }
 }
 
+/// How a macro-generated `impl ::verin::Value` populates its hidden
+/// JSON-uniqueness constants when `serde` emission is verin-owned.
+pub(crate) enum ValueJsonUnique {
+    /// Leave all JSON-uniqueness constants at their conservative `false` default.
+    None,
+    /// Distinct values serialize to unique, non-null JSON scalars and map keys.
+    Key,
+    /// Distinct values serialize to unique, non-null JSON values (not map keys).
+    NonNull,
+    /// Delegate all three JSON-uniqueness constants to the underlying carrier type.
+    DelegateKey(proc_macro2::TokenStream),
+}
+
 /// Per-type `serde`, `schemars`, and `proptest` emission controls parsed from
 /// macro attributes.
 #[derive(Clone, Default)]
@@ -263,6 +276,45 @@ impl EmitControls {
         tokens: proc_macro2::TokenStream,
     ) -> proc_macro2::TokenStream {
         self.serde.apply_cfg(tokens)
+    }
+
+    /// Emit hidden JSON-uniqueness associated constants for a generated
+    /// `impl ::verin::Value`, respecting `no_serde`, `manual_serde`, and
+    /// `serde_cfg(...)`.
+    pub(crate) fn value_json_unique_body(&self, mode: ValueJsonUnique) -> proc_macro2::TokenStream {
+        let cfg_attr = match &self.serde {
+            EmitControl::Default => proc_macro2::TokenStream::new(),
+            EmitControl::Cfg(meta) => quote::quote! { #[cfg(#meta)] },
+            EmitControl::Never | EmitControl::Manual => return proc_macro2::TokenStream::new(),
+        };
+        match mode {
+            ValueJsonUnique::None => proc_macro2::TokenStream::new(),
+            ValueJsonUnique::Key => quote::quote! {
+                #cfg_attr
+                const __VERIN_JSON_UNIQUE: ::core::primitive::bool = true;
+                #cfg_attr
+                const __VERIN_NON_NULL_JSON_UNIQUE: ::core::primitive::bool = true;
+                #cfg_attr
+                const __VERIN_JSON_KEY_UNIQUE: ::core::primitive::bool = true;
+            },
+            ValueJsonUnique::NonNull => quote::quote! {
+                #cfg_attr
+                const __VERIN_JSON_UNIQUE: ::core::primitive::bool = true;
+                #cfg_attr
+                const __VERIN_NON_NULL_JSON_UNIQUE: ::core::primitive::bool = true;
+            },
+            ValueJsonUnique::DelegateKey(ty) => quote::quote! {
+                #cfg_attr
+                const __VERIN_JSON_UNIQUE: ::core::primitive::bool =
+                    <#ty as ::verin::Value>::__VERIN_JSON_UNIQUE;
+                #cfg_attr
+                const __VERIN_NON_NULL_JSON_UNIQUE: ::core::primitive::bool =
+                    <#ty as ::verin::Value>::__VERIN_NON_NULL_JSON_UNIQUE;
+                #cfg_attr
+                const __VERIN_JSON_KEY_UNIQUE: ::core::primitive::bool =
+                    <#ty as ::verin::Value>::__VERIN_JSON_KEY_UNIQUE;
+            },
+        }
     }
 
     /// Emit `const __VERIN_BOUNDARY_FLAGS: u8 = ...;` for a generated type's
@@ -1107,6 +1159,43 @@ mod tests {
             assert!(manual_schema_field.contains("FieldSupportsSerde < MyField"));
             assert!(!manual_schema_field.contains("NoRawBoundaryCarrier"));
             assert!(!manual_schema_field.contains("FieldSupportsSchemars"));
+        }
+
+        #[test]
+        fn emits_value_json_unique_body_for_all_modes_and_serde_controls() {
+            use crate::ValueJsonUnique;
+
+            let default_ec = EmitControls::default();
+            let no_serde = EmitControls::parse_attr_options(&quote!(no_serde), "#[m]").unwrap();
+            let manual_serde =
+                EmitControls::parse_attr_options(&quote!(manual_serde), "#[m]").unwrap();
+            let cfg_serde =
+                EmitControls::parse_attr_options(&quote!(serde_cfg(feature = "s")), "#[m]")
+                    .unwrap();
+
+            assert!(default_ec.value_json_unique_body(ValueJsonUnique::None).is_empty());
+            assert!(no_serde.value_json_unique_body(ValueJsonUnique::Key).is_empty());
+            assert!(manual_serde.value_json_unique_body(ValueJsonUnique::Key).is_empty());
+
+            let key_out = default_ec.value_json_unique_body(ValueJsonUnique::Key).to_string();
+            assert!(key_out.contains("__VERIN_JSON_UNIQUE"));
+            assert!(key_out.contains("__VERIN_NON_NULL_JSON_UNIQUE"));
+            assert!(key_out.contains("__VERIN_JSON_KEY_UNIQUE"));
+
+            let non_null_out =
+                default_ec.value_json_unique_body(ValueJsonUnique::NonNull).to_string();
+            assert!(non_null_out.contains("__VERIN_JSON_UNIQUE"));
+            assert!(non_null_out.contains("__VERIN_NON_NULL_JSON_UNIQUE"));
+            assert!(!non_null_out.contains("__VERIN_JSON_KEY_UNIQUE"));
+
+            let del_key = default_ec
+                .value_json_unique_body(ValueJsonUnique::DelegateKey(quote!(Raw)))
+                .to_string();
+            assert!(del_key.contains("< Raw as :: verin :: Value > :: __VERIN_JSON_KEY_UNIQUE"));
+
+            let cfg_out = cfg_serde.value_json_unique_body(ValueJsonUnique::Key).to_string();
+            assert!(cfg_out.contains("# [cfg (feature = \"s\")]"));
+            assert!(cfg_out.contains("__VERIN_JSON_UNIQUE"));
         }
     }
 }

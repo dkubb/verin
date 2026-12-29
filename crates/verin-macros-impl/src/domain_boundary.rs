@@ -694,9 +694,11 @@ fn emit_domain_standard_impls(
     pred_ty: &TokenStream,
     allow_dep: &TokenStream,
     emit: &crate::EmitControls,
+    json_unique: crate::ValueJsonUnique,
 ) -> TokenStream {
     let BoundaryHeader { name, inner_ty, err_name, .. } = header;
     let value_flags = emit.value_flags_body(false, None);
+    let value_json_unique = emit.value_json_unique_body(json_unique);
     let manual_serde = crate::wrap_with_attrs(allow_dep, emit.apply_manual_serde_check(name));
     let manual_schemars = crate::wrap_with_attrs(allow_dep, emit.apply_manual_schemars_check(name));
     let mut reserved = std::collections::BTreeSet::new();
@@ -763,6 +765,7 @@ fn emit_domain_standard_impls(
 
             impl ::verin::Value for #name {
                 #value_flags
+                #value_json_unique
             }
 
             impl ::core::convert::AsRef<#raw_ty> for #name {
@@ -825,7 +828,13 @@ fn expand_float_range(
     };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
@@ -962,7 +971,13 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
     let pred_ty = quote! { ::verin::Finite };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
@@ -1217,7 +1232,13 @@ fn expand_decimal(
 
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_decimal_serde(name, inner_ty, &pred_ty)),
@@ -1355,7 +1376,13 @@ fn expand_int_or_decimal_range(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let pred_proj = quote!(<#name as ::verin::DomainType>::Predicate);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::DelegateKey(raw_ty.clone()),
+    );
     let wire_impls = emit.apply_wire_injective(emit_delegated_wire_injective(
         name,
         &syn::Generics::default(),
@@ -1501,7 +1528,13 @@ fn expand_float_or_decimal_range(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let pred_proj = quote!(<#name as ::verin::DomainType>::Predicate);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
     let range_serde = quote! { ::verin::__verin_if_range_serde! { #refined_serde } };
     let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(range_serde));
@@ -1595,7 +1628,8 @@ fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> To
     let pred_ty = quote! { ::verin::HttpUrl };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls =
+        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let url_serde = emit.apply_serde(emit_url_serde(name));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #url_serde });
@@ -1779,7 +1813,8 @@ fn expand_uuid_version(
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls =
+        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let uuid_serde = emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #uuid_serde });
@@ -2035,7 +2070,8 @@ fn expand_date_range(
         date_range_tokens(header, constraint, &val_var, &fmt_var, &err_var);
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls =
+        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let date_serde = emit.apply_serde(emit_date_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #date_serde });
