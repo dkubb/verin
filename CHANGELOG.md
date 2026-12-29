@@ -88,6 +88,8 @@ All notable changes to `verin` are documented in this file.
     `effective_f32: Option<f32>` (breaking for exhaustive struct patterns or
     constructors on those variants: bind the new fields or add `..`), and
     `Display` prints both the bound and any inward-rounded `f32` endpoint.
+    Generated `#[verin::domain]` float error `Display` text (including Serde
+    errors) now formats through `FloatRangeError`.
 
 ### Fixed
 

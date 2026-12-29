@@ -782,7 +782,9 @@ impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: 
 impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: u64>
     FloatRangeGate<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
 {
-    pub(crate) const MIN_F64: f64 = {
+    /// Declared inclusive minimum rounded to nearest `f64`.
+    #[doc(hidden)]
+    pub const MIN_F64: f64 = {
         let () = Self::VALID;
         let Some(den) = NonZeroU64::new(MIN_DEN) else {
             panic!("float rational denominator must be > 0");
@@ -790,7 +792,9 @@ impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: 
         rational_to_f64_exact(MIN_NUM, den)
     };
 
-    pub(crate) const MAX_F64: f64 = {
+    /// Declared inclusive maximum rounded to nearest `f64`.
+    #[doc(hidden)]
+    pub const MAX_F64: f64 = {
         let () = Self::VALID;
         let Some(den) = NonZeroU64::new(MAX_DEN) else {
             panic!("float rational denominator must be > 0");
@@ -849,7 +853,8 @@ impl<
 {
     /// Smallest representable `f32` inside the interval when `T` is `f32` and
     /// `MIN_F64` is not itself an exact `f32` value.
-    pub(crate) const EFFECTIVE_MIN_F32: Option<f32> = {
+    #[doc(hidden)]
+    pub const EFFECTIVE_MIN_F32: Option<f32> = {
         let () = Self::VALID;
         if T::IS_F32 {
             let min = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64;
@@ -863,7 +868,8 @@ impl<
 
     /// Largest representable `f32` inside the interval when `T` is `f32` and
     /// `MAX_F64` is not itself an exact `f32` value.
-    pub(crate) const EFFECTIVE_MAX_F32: Option<f32> = {
+    #[doc(hidden)]
+    pub const EFFECTIVE_MAX_F32: Option<f32> = {
         let () = Self::VALID;
         if T::IS_F32 {
             let min = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64;

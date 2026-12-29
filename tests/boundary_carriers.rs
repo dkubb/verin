@@ -400,6 +400,149 @@ fn float_alias_domain_macros() {
     }
 }
 
+#[test]
+fn f32_inward_bounds_error_messages() {
+    #[verin::domain(0.1..=0.3)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct LowRatio32(f32);
+
+    #[verin::domain(0.7..=0.9)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct HighRatio32(f32);
+
+    #[verin::domain(-0.3..=-0.1)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct NegLowRatio32(f32);
+
+    #[verin::domain(-0.9..=-0.7)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct NegHighRatio32(f32);
+
+    #[verin::domain(0.0..=1.0000000596046448)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Midpoint32(f32);
+
+    #[verin::domain(0.25..=0.75)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct DyadicRatio32(f32);
+
+    #[verin::domain(0.1..=0.3)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct LowRatio64(f64);
+
+    assert!(LowRatio32::try_new(0.1_f32).is_ok());
+    assert!(LowRatio32::try_new(0.299_999_98_f32).is_ok());
+    assert_eq!(
+        LowRatio32::try_new(0.3_f32).unwrap_err().to_string(),
+        "value 0.3 exceeds the allowed maximum 0.3 (largest representable f32: 0.29999998)"
+    );
+    assert_eq!(
+        LowRatio32::try_new(0.09_f32).unwrap_err().to_string(),
+        "value 0.09 is below the allowed minimum 0.1 (smallest representable f32: 0.1)"
+    );
+
+    assert!(HighRatio32::try_new(0.700_000_05_f32).is_ok());
+    assert!(HighRatio32::try_new(0.9_f32).is_ok());
+    assert_eq!(
+        HighRatio32::try_new(0.7_f32).unwrap_err().to_string(),
+        "value 0.7 is below the allowed minimum 0.7 (smallest representable f32: 0.70000005)"
+    );
+    assert_eq!(
+        HighRatio32::try_new(0.95_f32).unwrap_err().to_string(),
+        "value 0.95 exceeds the allowed maximum 0.9 (largest representable f32: 0.9)"
+    );
+
+    assert!(NegLowRatio32::try_new(-0.299_999_98_f32).is_ok());
+    assert_eq!(
+        NegLowRatio32::try_new(-0.3_f32).unwrap_err().to_string(),
+        "value -0.3 is below the allowed minimum -0.3 (smallest representable f32: -0.29999998)"
+    );
+    assert!(NegHighRatio32::try_new(-0.700_000_05_f32).is_ok());
+    assert_eq!(
+        NegHighRatio32::try_new(-0.7_f32).unwrap_err().to_string(),
+        "value -0.7 exceeds the allowed maximum -0.7 (largest representable f32: -0.70000005)"
+    );
+
+    assert!(Midpoint32::try_new(1.0_f32).is_ok());
+    assert_eq!(
+        Midpoint32::try_new(1.0_f32.next_up()).unwrap_err().to_string(),
+        "value 1.0000001 exceeds the allowed maximum 1.0000000596046448 \
+         (largest representable f32: 1)"
+    );
+    assert_eq!(
+        Midpoint32::try_new(-0.1_f32).unwrap_err().to_string(),
+        "value -0.1 is below the allowed minimum 0"
+    );
+
+    assert_eq!(
+        DyadicRatio32::try_new(0.24_f32).unwrap_err().to_string(),
+        "value 0.24 is below the allowed minimum 0.25"
+    );
+    assert_eq!(
+        DyadicRatio32::try_new(0.76_f32).unwrap_err().to_string(),
+        "value 0.76 exceeds the allowed maximum 0.75"
+    );
+
+    assert!(LowRatio64::try_new(0.3_f64).is_ok());
+    assert_eq!(
+        LowRatio64::try_new(0.31_f64).unwrap_err().to_string(),
+        "value 0.31 exceeds the allowed maximum 0.3"
+    );
+}
+
+#[test]
+fn f32_inward_bounds_error_messages_serde_and_shadowed_primitives() {
+    #[cfg(feature = "serde")]
+    {
+        #[verin::domain(0.1..=0.3)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct LowRatio32(f32);
+
+        #[verin::domain(0.7..=0.9)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct HighRatio32(f32);
+
+        assert_eq!(
+            serde_json::from_str::<LowRatio32>("0.3").unwrap_err().to_string(),
+            "value 0.3 exceeds the allowed maximum 0.3 (largest representable f32: 0.29999998)"
+        );
+        assert_eq!(
+            serde_json::from_str::<HighRatio32>("0.7").unwrap_err().to_string(),
+            "value 0.7 is below the allowed minimum 0.7 (smallest representable f32: 0.70000005)"
+        );
+    }
+
+    // Shadowed `f64 as f32` resolves to f64 at the carrier level (no f32 hint).
+    {
+        use core::primitive::f64 as f32;
+
+        #[verin::domain(0.1..=0.3)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct ShadowedF64(f32);
+
+        assert!(ShadowedF64::try_new(0.3_f64).is_ok());
+        assert_eq!(
+            ShadowedF64::try_new(0.31_f64).unwrap_err().to_string(),
+            "value 0.31 exceeds the allowed maximum 0.3"
+        );
+    }
+
+    // Reverse primitive shadow `f32 as f64` resolves to f32 (emits f32 inward hint).
+    {
+        use core::primitive::f32 as f64;
+
+        #[verin::domain(0.1..=0.3)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct ShadowedF32(f64);
+
+        assert!(ShadowedF32::try_new(0.299_999_98_f32).is_ok());
+        assert_eq!(
+            ShadowedF32::try_new(0.3_f32).unwrap_err().to_string(),
+            "value 0.3 exceeds the allowed maximum 0.3 (largest representable f32: 0.29999998)"
+        );
+    }
+}
+
 #[cfg(feature = "decimal")]
 #[test]
 fn decimal_ranges_with_integer_endpoints() {
