@@ -264,6 +264,64 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - AR-3b
+- id: AR-3d
+  title: Compare string domain expansion verdicts with string enumeration
+  description: |-
+    Problem: two differentials of expansion verdicts against enumeration
+    of canonical strings over 12,000 random string domains found the 27
+    declarations below accepted at expansion with no value, and no
+    inhabited domain refused. AR-3 and AR-3b fix them; nothing in the
+    repository keeps the comparison running.
+
+    Change: add the 27 declarations as expansion regressions and the
+    differential as a repository test. A disagreement is a defect in AR-3
+    or AR-3b: fix it with the test.
+
+    Acceptance: these 27 recorded false acceptances are fixed expansion
+    regressions, each asserted refused (10 have discrete byte pairs):
+      normalize(trim), chars(3..=3), bytes(1 | 6), each_char('\x0b' | '中' | '😀')
+      normalize(trim), chars(3..=4), bytes(1..=3), each_char('\x0b' | ' ' | '😀')
+      normalize(trim), chars(3..=4), bytes(2 | 7), each_char('A' | '\u{a0}')
+      normalize(trim), chars(3..=4), bytes(6..=6), each_char(' ' | '中' | '😀')
+      normalize(trim), chars(2..=4), bytes(2 | 4), each_char('\u{a0}' | '😀'), each_char(' ' | '\u{a0}' | '😀')
+      normalize(trim), chars(1..=3), bytes(4 | 10), each_char('\u{a0}' | '中')
+      normalize(trim_ascii), chars(3..=5), bytes(1..=3), each_char(' ' | '😀')
+      normalize(trim), chars(1..=2), bytes(3..=3), each_char('\x0b' | ' ' | '\u{a0}' | 'é')
+      normalize(trim), chars(3..=3), bytes(4..=9), each_char('\u{a0}' | '😀')
+      normalize(trim_ascii), chars(2..=2), bytes(1 | 2), each_char(' ' | 'é' | '中')
+      normalize(trim), chars(3..=4), bytes(8..=12), each_char('\x0b' | 'A' | '\u{a0}' | '中'), each_char('A' | '\u{a0}' | 'é' | '中'), each_char('\x0b' | 'A' | '\u{a0}')
+      normalize(trim_ascii), chars(2..=2), bytes(1..=3), each_char(' ' | 'é')
+      normalize(trim_ascii), chars(1..=2), bytes(1 | 2), each_char(' ' | '😀')
+      normalize(trim), chars(1..=2), bytes(4 | 7), each_char('0' | 'a' | '\u{a0}')
+      normalize(trim), chars(2..=4), bytes(7 | 8), each_char('0' | '\u{a0}')
+      normalize(trim_ascii), chars(2..=2), bytes(2 | 7), each_char(' ' | 'é' | '中')
+      normalize(trim_ascii), chars(2..=3), bytes(4 | 5), each_char(' ' | '😀')
+      normalize(trim), chars(0..=2), bytes(5..=7), non_empty, each_char('\x0b' | '\u{a0}' | '😀'), each_char('\x0b' | '\u{a0}' | 'é' | '😀')
+      normalize(trim), normal_relative_path, chars(1..=2), bytes(2..=2), each_char(' ' | '.')
+      normalize(trim_ascii), normal_relative_path, printable_line, chars(2..=4), each_char(' ' | '/')
+      normal_relative_path, chars(1..=1), bytes(1..=2), each_char('\t' | '.' | '中')
+      normalize(trim), normal_relative_path, chars(3..=4), each_char('\t' | ' ' | '/' | 'a'), each_char(' ' | '.' | '/')
+      normalize(trim_ascii), normal_relative_path, printable_line, chars(0..=1), each_char('\t' | ' ' | '.' | '中')
+      normalize(trim_ascii), normal_relative_path, chars(1..=1), bytes(0..=1), each_char(' ' | 'é' | '中')
+      normalize(trim), normal_relative_path, chars(3..=3), each_char(' ' | '/')
+      normalize(trim_ascii), normal_relative_path, chars(2..=4), bytes(0..=4), each_char(' ' | '中')
+      normalize(trim), normal_relative_path, printable_line, chars(0..=2), each_char('\t' | ' ' | '.' | '/')
+    A test in the repository compares domain::expand verdicts with
+    independent enumeration of canonical strings: a seeded random sample
+    over literal alphabets of widths 1 to 4 (including ' ', '\x0b',
+    '\u{a0}', '\u{3000}', '/' and '.'), both trim modes, both ASCII case
+    normalizers, normal_relative_path, printable_line, intersected
+    each_char clauses, character and byte ranges and discrete byte
+    pairs, with character lengths up to 5 and byte lengths up to 10;
+    and, exhaustively, every non-empty subset of {' ', '/', '.', 'a',
+    'é', '中'} with no trim, trim and trim_ascii, with and without
+    normal_relative_path, for every chars(n), bytes(m) with n <= 5 and
+    m <= 10. It asserts zero disagreements and the counts of refused
+    and inhabited domains, and fails if either is zero. Gates as AR-1.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - AR-3b
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
