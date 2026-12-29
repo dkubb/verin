@@ -1,0 +1,35 @@
+error: integer literal suffix `u8` does not match expected type `usize` in length bound
+ --> tests/ui/reject_length_bound_suffix.rs:3:23
+  |
+3 | #[verin::domain(chars(1u8..=4))]
+  |                       ^^^
+
+error: integer literal suffix `u8` does not match expected type `usize` in `bytes(...)`
+ --> tests/ui/reject_length_bound_suffix.rs:6:23
+  |
+6 | #[verin::domain(bytes(2u8 | 4))]
+  |                       ^^^
+
+error: integer literal suffix `u16` does not match expected type `usize` in length bound
+ --> tests/ui/reject_length_bound_suffix.rs:9:21
+  |
+9 | #[verin::domain(len(1u16..=3))]
+  |                     ^^^^
+
+error: integer literal suffix `u8` does not match expected type `usize` in length bound
+  --> tests/ui/reject_length_bound_suffix.rs:12:29
+   |
+12 | #[verin::domain(len_entries(1u8..=3))]
+   |                             ^^^
+
+error: integer literal suffix `u8` does not match expected type `usize` in `index_below(...)`
+  --> tests/ui/reject_length_bound_suffix.rs:15:29
+   |
+15 | #[verin::domain(index_below(4u8))]
+   |                             ^^^
+
+error: integer literal suffix `u8` does not match expected type `usize` in length bound
+  --> tests/ui/reject_length_bound_suffix.rs:20:19
+   |
+20 |     #[verin(chars(1u8..=4))]
+   |                   ^^^

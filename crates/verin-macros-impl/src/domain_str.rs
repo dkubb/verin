@@ -216,11 +216,21 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
         && fork.parse::<Token![|]>().is_ok()
     {
         syn::parse::discouraged::Speculative::advance_to(&content, &fork);
-        crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
+        crate::validate_exact_int_suffix(
+            first.suffix(),
+            crate::IntSuffix::Usize,
+            first.span(),
+            "`bytes(...)`",
+        )?;
         let a: usize = first.base10_parse()?;
         let second: syn::LitInt =
             content.parse().map_err(|err| syn::Error::new(err.span(), BYTES_EITHER_LITERALS))?;
-        crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
+        crate::validate_exact_int_suffix(
+            second.suffix(),
+            crate::IntSuffix::Usize,
+            second.span(),
+            "`bytes(...)`",
+        )?;
         let b: usize = second.base10_parse()?;
         if !content.is_empty() {
             return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
@@ -336,7 +346,12 @@ where
     crate::reject_literal_attrs(expr)?;
     match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-            crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), ctx)?;
+            crate::validate_exact_int_suffix(
+                lit.suffix(),
+                crate::IntSuffix::Usize,
+                lit.span(),
+                ctx,
+            )?;
             Ok(UsizeBound::Lit(lit.base10_parse::<T>()?))
         }
         Expr::Path(path) if path.qself.is_none() && path.attrs.is_empty() => {
@@ -352,7 +367,12 @@ where
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
     crate::reject_literal_attrs(expr)?;
     if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(expr) {
-        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "length bound")?;
+        crate::validate_exact_int_suffix(
+            lit.suffix(),
+            crate::IntSuffix::Usize,
+            lit.span(),
+            "length bound",
+        )?;
         lit.base10_parse::<usize>()
     } else {
         Err(syn::Error::new(expr.span(), "expected a non-negative integer literal"))
@@ -2970,6 +2990,10 @@ mod tests {
                 quote!((999999999999999999999999999999999999 | 64)),
                 quote!((40 | 64foo)),
                 quote!((1foo..=16)),
+                quote!((40u8)),
+                quote!((40u8 | 64)),
+                quote!((40 | 64u8)),
+                quote!((1u8..=16)),
             ] {
                 assert!(parse_bytes_spec.parse2(bad).is_err());
             }
@@ -3034,6 +3058,8 @@ mod tests {
                 quote!((1..=10 extra)),
                 quote!(("bad")),
                 quote!((1foo..=10)),
+                quote!((1u8..=10)),
+                quote!((3u8)),
             ] {
                 assert!(parse_usize_range.parse2(bad).is_err());
             }
