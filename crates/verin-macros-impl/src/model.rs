@@ -110,7 +110,12 @@ enum FieldConstraint {
     NumAtMost(i128),
 }
 
-fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<i128> {
+struct ParsedFieldConstraint {
+    constraint: FieldConstraint,
+    suffixes: crate::RangeIntSuffixes,
+}
+
+fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<(i128, Option<crate::IntSuffixSpan>)> {
     let negative = input.parse::<Token![-]>().is_ok();
     let lit: LitInt = input.parse()?;
     let val = if negative {
@@ -120,20 +125,21 @@ fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<i128> {
     } else {
         lit.base10_parse::<i128>()?
     };
-    let _ =
+    let suffix =
         crate::validate_int_lit_suffix(val, negative, lit.suffix(), lit.span(), "numeric bound")?;
-    Ok(val)
+    Ok((val, suffix.map(|suffix| crate::IntSuffixSpan { suffix, span: lit.span() })))
 }
 
-impl Parse for FieldConstraint {
+impl Parse for ParsedFieldConstraint {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut suffixes = crate::RangeIntSuffixes::default();
         let constraint = if let Ok(ident) = input.parse::<Ident>() {
             match ident.to_string().as_str() {
-                "len" => Self::LenItems(parse_usize_range(input)?),
-                "len_entries" => Self::LenEntries(parse_usize_range(input)?),
-                "bytes" => Self::Bytes(parse_usize_range(input)?),
-                "chars" => Self::Chars(parse_usize_range(input)?),
-                "non_empty" => Self::NonEmpty,
+                "len" => FieldConstraint::LenItems(parse_usize_range(input)?),
+                "len_entries" => FieldConstraint::LenEntries(parse_usize_range(input)?),
+                "bytes" => FieldConstraint::Bytes(parse_usize_range(input)?),
+                "chars" => FieldConstraint::Chars(parse_usize_range(input)?),
+                "non_empty" => FieldConstraint::NonEmpty,
                 other => {
                     return Err(syn::Error::new(
                         ident.span(),
@@ -143,27 +149,30 @@ impl Parse for FieldConstraint {
             }
         } else if looks_like_date_range(input) {
             match parse_date_range(input)? {
-                DateRangeConstraint::InRange(ordered) => Self::DateRange(ordered),
-                DateRangeConstraint::AtLeast(min_days) => Self::DateAtLeast(min_days),
-                DateRangeConstraint::AtMost(max_days) => Self::DateAtMost(max_days),
+                DateRangeConstraint::InRange(ordered) => FieldConstraint::DateRange(ordered),
+                DateRangeConstraint::AtLeast(min_days) => FieldConstraint::DateAtLeast(min_days),
+                DateRangeConstraint::AtMost(max_days) => FieldConstraint::DateAtMost(max_days),
             }
         } else if input.parse::<Token![..=]>().is_ok() {
-            let max = parse_signed_i128(input)?;
-            Self::NumAtMost(max)
+            let (max, max_suffix) = parse_signed_i128(input)?;
+            suffixes = crate::RangeIntSuffixes::new(None, max_suffix);
+            FieldConstraint::NumAtMost(max)
         } else {
             let span = input.span();
-            let min = parse_signed_i128(input)?;
+            let (min, min_suffix) = parse_signed_i128(input)?;
             if input.parse::<Token![..=]>().is_ok() {
-                let max = parse_signed_i128(input)?;
+                let (max, max_suffix) = parse_signed_i128(input)?;
+                suffixes = crate::RangeIntSuffixes::new(min_suffix, max_suffix);
                 let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
                     syn::Error::new(span, "numeric range minimum must be <= maximum")
                 })?;
-                Self::NumWithin(ordered)
+                FieldConstraint::NumWithin(ordered)
             } else if input.parse::<Token![..]>().is_ok() {
                 if !input.is_empty() && !input.peek(Token![,]) {
                     return Err(input.error("use inclusive `..=` numeric ranges like `0..=100`"));
                 }
-                Self::NumAtLeast(min)
+                suffixes = crate::RangeIntSuffixes::new(min_suffix, None);
+                FieldConstraint::NumAtLeast(min)
             } else {
                 return Err(input.error("expected `..=` or `..` after numeric bound"));
             }
@@ -175,7 +184,14 @@ impl Parse for FieldConstraint {
                 input.error("unexpected trailing tokens in `#[verin(...)]` field constraint")
             );
         }
-        Ok(constraint)
+        Ok(Self { constraint, suffixes })
+    }
+}
+
+#[cfg(test)]
+impl Parse for FieldConstraint {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        ParsedFieldConstraint::parse(input).map(|parsed| parsed.constraint)
     }
 }
 
@@ -1013,8 +1029,11 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         "inline `#[verin(...)]` constraints are not supported on `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type and use `Option<Domain>`",
                     ));
                 }
-                let parsed_constraint: FieldConstraint = attr.parse_args()?;
-                field_constraint = Some(match parsed_constraint {
+                let parsed: ParsedFieldConstraint = attr.parse_args()?;
+                for entry in parsed.suffixes.iter() {
+                    gates.push(crate::emit_int_suffix_guard(entry, &resolved_ty));
+                }
+                field_constraint = Some(match parsed.constraint {
                     FieldConstraint::NumWithin(range) => {
                         let (known_min, known_max) = crate::domain::known_int_bounds(ty);
                         match (known_min == Some(range.min()), known_max == Some(range.max())) {
@@ -2077,6 +2096,7 @@ mod tests {
             #[test]
             fn parses_all_valid_field_constraints() {
                 let parse = |ts| summarize(&syn::parse2::<FieldConstraint>(ts).unwrap());
+                assert_eq!(parse(quote!(-5i8..=5i8)), "NumWithin(-5,5)");
                 assert_eq!(parse(quote!(0000 - 01 - 01..=0001 - 01 - 01)), "DateRange(-365,1)");
                 assert_eq!(parse(quote!(-0001 - 01 - 01..=+0001 - 01 - 01)), "DateRange(-730,1)");
                 assert_eq!(parse(quote!(0001 - 02 - 28..=0400 - 02 - 29)), "DateRange(59,145791)");
@@ -2520,6 +2540,25 @@ mod tests {
             );
             assert!(out.contains(&steps));
             assert_eq!(out.matches(LAW).count(), 4);
+        }
+
+        #[test]
+        fn emits_int_suffix_carrier_guard_for_suffixed_numeric_field() {
+            let out = expand(
+                &quote!(no_proptest),
+                quote! {
+                    pub struct Suffixed {
+                        #[verin(1u8..=5u8)]
+                        count: u8,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                out.contains("assert_int_suffix_carrier :: < u8 , :: core :: primitive :: u8"),
+                "{out}"
+            );
         }
 
         #[test]

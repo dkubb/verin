@@ -1411,6 +1411,15 @@ fn suffixed_integer_bounds_support_matching_carriers_shadowed_aliases_and_deprec
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct ShadowedCount(NonZeroU8);
 
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SuffixedModel {
+        #[verin(2u16..=10)]
+        shadowed: NonZeroU8,
+        #[verin(-5i32..=5i32)]
+        aliased: AliasI32,
+    }
+
     assert_eq!(*MatchingU8::try_new(3).unwrap().as_inner(), 3);
     assert_eq!(
         MatchingNzU16::try_new(core::num::NonZeroU16::new(4).unwrap()).unwrap().as_inner().get(),
@@ -1418,6 +1427,9 @@ fn suffixed_integer_bounds_support_matching_carriers_shadowed_aliases_and_deprec
     );
     assert_eq!(*MatchingAlias::try_new(-2).unwrap().as_inner(), -2);
     assert_eq!(*ShadowedCount::try_new(5).unwrap().as_inner(), 5);
+    let model = SuffixedModel::try_new(5, -2).unwrap();
+    assert_eq!(*model.shadowed(), 5);
+    assert_eq!(*model.aliased(), -2);
 
     #[deny(deprecated)]
     {
