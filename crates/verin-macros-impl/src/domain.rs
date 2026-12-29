@@ -163,6 +163,12 @@ impl Parse for DomainArgs {
                             }
                         }
                         "normalize" => {
+                            if !str_norms.is_empty() {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `normalize(...)` clause in `#[verin::domain]`; list normalizers in one `normalize(...)` clause",
+                                ));
+                            }
                             let (first, rest) = parse_normalizers(input)?;
                             str_norms.push(first);
                             str_norms.extend(rest);
@@ -3198,6 +3204,37 @@ mod tests {
             .unwrap_err();
             assert_eq!(separated.to_string(), expected);
         }
+
+        #[test]
+        fn rejects_duplicate_normalize_clauses() {
+            let expected = "duplicate `normalize(...)` clause in `#[verin::domain]`; list normalizers in one `normalize(...)` clause";
+            let err = expand(
+                quote!(normalize(trim), normalize(ascii_lowercase), chars(1..=4)),
+                quote!(
+                    pub struct DupNormalize(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(normalize(trim), chars(1..=4), normalize(trim_ascii)),
+                quote!(
+                    pub struct DupNormalizeSep(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+
+            let multi_first = expand(
+                quote!(normalize(trim, ascii_lowercase), chars(1..=4), normalize(trim_ascii)),
+                quote!(
+                    pub struct DupNormalizeMulti(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(multi_first.to_string(), expected);
+        }
     }
 }
 
@@ -4318,6 +4355,72 @@ mod proptests {
                     );
                     Ok(())
                 })
+                .unwrap();
+        }
+
+        #[test]
+        fn duplicate_normalize_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let norms = proptest::sample::select(&[
+                "trim",
+                "trim_ascii",
+                "ascii_lowercase",
+                "ascii_uppercase",
+            ]);
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(
+                    &(norms.clone(), norms.clone(), norms, 1_u8..=16, 0_u8..=4),
+                    |(first, first_extra, second, max_len, variant)| {
+                        let name = format_ident!("NormDup{max_len}_{variant}");
+                        let first_id = format_ident!("{first}");
+                        let first_extra_id = format_ident!("{first_extra}");
+                        let second_id = format_ident!("{second}");
+                        let max_lit = proc_macro2::Literal::u8_unsuffixed(max_len);
+                        let attr = match variant {
+                            0 => quote!(
+                                normalize(#first_id),
+                                normalize(#second_id),
+                                chars(1..=#max_lit)
+                            ),
+                            1 => quote!(
+                                normalize(#first_id),
+                                chars(1..=#max_lit),
+                                normalize(#second_id)
+                            ),
+                            2 => quote!(
+                                chars(1..=#max_lit),
+                                normalize(#first_id),
+                                non_empty,
+                                normalize(#second_id)
+                            ),
+                            3 => quote!(
+                                normalize(#first_id),
+                                non_empty,
+                                chars(1..=#max_lit),
+                                normalize(#second_id)
+                            ),
+                            _ => quote!(
+                                normalize(#first_id, #first_extra_id),
+                                chars(1..=#max_lit),
+                                normalize(#second_id)
+                            ),
+                        };
+                        let err = expand(attr, quote!(pub struct #name(String);)).unwrap_err();
+                        prop_assert_eq!(
+                            err.to_string(),
+                            "duplicate `normalize(...)` clause in `#[verin::domain]`; list normalizers in one `normalize(...)` clause"
+                        );
+                        Ok(())
+                    },
+                )
                 .unwrap();
         }
 
