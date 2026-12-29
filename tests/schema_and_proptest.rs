@@ -8798,3 +8798,177 @@ fn wide_each_char_domain_compiles_validates_schemas_and_generates() {
         assert_eq!(WideAlphabet::try_new(drawn.as_str().to_owned()), Ok(drawn));
     }
 }
+
+mod wide_model_arbitrary {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct SmallField(u8);
+
+    #[verin::model]
+    #[derive(Debug)]
+    struct WideCompositeModel {
+        f00: SmallField,
+        f01: SmallField,
+        f02: SmallField,
+        f03: SmallField,
+        f04: SmallField,
+        f05: SmallField,
+        f06: SmallField,
+        f07: SmallField,
+        f08: SmallField,
+        f09: SmallField,
+        f10: SmallField,
+        f11: SmallField,
+        f12: SmallField,
+        f13: SmallField,
+        f14: SmallField,
+        f15: SmallField,
+        f16: SmallField,
+        f17: SmallField,
+        f18: SmallField,
+        f19: SmallField,
+        f20: SmallField,
+        f21: SmallField,
+        f22: SmallField,
+        f23: SmallField,
+        f24: SmallField,
+        f25: SmallField,
+        f26: SmallField,
+        f27: SmallField,
+        f28: SmallField,
+        f29: SmallField,
+        f30: SmallField,
+        f31: SmallField,
+        f32: SmallField,
+        f33: SmallField,
+        f34: SmallField,
+        f35: SmallField,
+        f36: SmallField,
+        f37: SmallField,
+        f38: SmallField,
+        f39: SmallField,
+        f40: SmallField,
+        f41: SmallField,
+        f42: SmallField,
+        f43: SmallField,
+        f44: SmallField,
+        f45: SmallField,
+        f46: SmallField,
+        f47: SmallField,
+        f48: SmallField,
+        f49: SmallField,
+        f50: SmallField,
+        f51: SmallField,
+        f52: SmallField,
+        f53: SmallField,
+        f54: SmallField,
+        f55: SmallField,
+        f56: SmallField,
+        f57: SmallField,
+        f58: SmallField,
+        f59: SmallField,
+        f60: SmallField,
+        f61: SmallField,
+        f62: SmallField,
+        f63: SmallField,
+        f64: SmallField,
+        f65: SmallField,
+        f66: SmallField,
+        f67: SmallField,
+        f68: SmallField,
+        f69: SmallField,
+    }
+
+    #[verin::model]
+    #[verin::check(OutOfOrder, "f00 <= f63", Self::ordered)]
+    #[derive(Debug)]
+    struct WideCheckedModel {
+        f00: SmallField,
+        f01: SmallField,
+        f02: SmallField,
+        f03: SmallField,
+        f04: SmallField,
+        f05: SmallField,
+        f06: SmallField,
+        f07: SmallField,
+        f08: SmallField,
+        f09: SmallField,
+        f10: SmallField,
+        f11: SmallField,
+        f12: SmallField,
+        f13: SmallField,
+        f14: SmallField,
+        f15: SmallField,
+        f16: SmallField,
+        f17: SmallField,
+        f18: SmallField,
+        f19: SmallField,
+        f20: SmallField,
+        f21: SmallField,
+        f22: SmallField,
+        f23: SmallField,
+        f24: SmallField,
+        f25: SmallField,
+        f26: SmallField,
+        f27: SmallField,
+        f28: SmallField,
+        f29: SmallField,
+        f30: SmallField,
+        f31: SmallField,
+        f32: SmallField,
+        f33: SmallField,
+        f34: SmallField,
+        f35: SmallField,
+        f36: SmallField,
+        f37: SmallField,
+        f38: SmallField,
+        f39: SmallField,
+        f40: SmallField,
+        f41: SmallField,
+        f42: SmallField,
+        f43: SmallField,
+        f44: SmallField,
+        f45: SmallField,
+        f46: SmallField,
+        f47: SmallField,
+        f48: SmallField,
+        f49: SmallField,
+        f50: SmallField,
+        f51: SmallField,
+        f52: SmallField,
+        f53: SmallField,
+        f54: SmallField,
+        f55: SmallField,
+        f56: SmallField,
+        f57: SmallField,
+        f58: SmallField,
+        f59: SmallField,
+        f60: SmallField,
+        f61: SmallField,
+        f62: SmallField,
+        f63: SmallField,
+    }
+
+    impl WideCheckedModel {
+        fn ordered(&self) -> bool {
+            self.f00 <= self.f63
+        }
+    }
+
+    #[test]
+    fn generates_infallible_and_checked_wide_models() {
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let composite = proptest::arbitrary::any::<WideCompositeModel>()
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        assert!((1..=10).contains(composite.f00().as_inner()));
+        assert!((1..=10).contains(composite.f69().as_inner()));
+
+        let checked =
+            proptest::arbitrary::any::<WideCheckedModel>().new_tree(&mut runner).unwrap().current();
+        assert!(checked.f00().as_inner() <= checked.f63().as_inner());
+    }
+}

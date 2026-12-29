@@ -951,6 +951,21 @@ pub struct ModelArbField {
     pub strat_expr: TokenStream,
 }
 
+#[cfg(feature = "proptest")]
+fn combine_balanced_pairs(
+    first: &(TokenStream, Ident),
+    rest: &[(TokenStream, Ident)],
+) -> (TokenStream, TokenStream) {
+    if rest.is_empty() {
+        let (strat, arg) = first;
+        return (strat.clone(), quote! { #arg });
+    }
+    let mid = rest.len() / 2;
+    let (left_strat, left_pat) = combine_balanced_pairs(first, &rest[..mid]);
+    let (right_strat, right_pat) = combine_balanced_pairs(&rest[mid], &rest[mid + 1..]);
+    (quote! { (#left_strat, #right_strat) }, quote! { (#left_pat, #right_pat) })
+}
+
 /// Emit constructive `impl proptest::arbitrary::Arbitrary` for `#[verin::model]`.
 #[cfg(feature = "proptest")]
 pub fn emit_model_arbitrary(
@@ -965,17 +980,17 @@ pub fn emit_model_arbitrary(
     for field in rest {
         crate::verus_emit::collect_token_idents(field.strat_expr.clone(), &mut reserved);
     }
-    let mut combined_strat = first.strat_expr.clone();
     let first_arg = crate::fresh_hygienic_ident("__verin_arg_0", &reserved);
-    let mut combined_pat = quote! { #first_arg };
-    let mut args = vec![first_arg];
+    let first_pair = (first.strat_expr.clone(), first_arg.clone());
+    let mut args = Vec::with_capacity(1 + rest.len());
+    args.push(first_arg);
+    let mut rest_pairs = Vec::with_capacity(rest.len());
     for (idx, field) in rest.iter().enumerate() {
-        let strat = &field.strat_expr;
         let arg = crate::fresh_hygienic_ident(&format!("__verin_arg_{}", idx + 1), &reserved);
-        combined_strat = quote! { (#combined_strat, #strat) };
-        combined_pat = quote! { (#combined_pat, #arg) };
-        args.push(arg);
+        args.push(arg.clone());
+        rest_pairs.push((field.strat_expr.clone(), arg));
     }
+    let (combined_strat, combined_pat) = combine_balanced_pairs(&first_pair, &rest_pairs);
     let arg_refs: Vec<&Ident> = args.iter().collect();
     let arg_masks = crate::emit_local_masks(&arg_refs);
     let mapped_strat = if is_infallible {
@@ -1021,6 +1036,29 @@ pub fn emit_model_arbitrary(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[cfg(feature = "proptest")]
+    pub(super) fn inspect_pair_tree(tree: &str, leaf_close_parens: usize) -> (usize, Vec<&str>) {
+        let mut cur_depth = 0_usize;
+        let mut max_depth = 0_usize;
+        let mut leaves = Vec::new();
+        for mut piece in tree.split(" , ") {
+            while let Some(rest) = piece.strip_prefix('(') {
+                piece = rest;
+                cur_depth += 1;
+                max_depth = max_depth.max(cur_depth);
+            }
+            let closes = piece.matches(')').count() - leaf_close_parens;
+            for _ in 0..closes {
+                piece =
+                    piece.strip_suffix(')').expect("balanced pair leaf must end with closing `)`");
+                cur_depth -= 1;
+            }
+            leaves.push(piece);
+        }
+        assert_eq!(cur_depth, 0);
+        (max_depth, leaves)
+    }
+
     mod emit_domain_json_schema {
         use quote::format_ident;
 
@@ -1682,6 +1720,67 @@ mod tests {
                 assert_eq!(single, "");
                 assert_eq!(multi, "");
                 assert_eq!(composite, "");
+            }
+        }
+
+        #[test]
+        fn emits_balanced_strategy_and_pattern_pairs_for_wide_models() {
+            let name = format_ident!("WideModel");
+            let emit = |count: usize, is_infallible: bool| -> String {
+                let fields: Vec<ModelArbField> = (0..count)
+                    .map(|idx| {
+                        let fn_ident = format_ident!("s{idx}");
+                        ModelArbField { strat_expr: quote!(#fn_ident()) }
+                    })
+                    .collect();
+                emit_model_arbitrary(&name, &fields[0], &fields[1..], is_infallible).to_string()
+            };
+
+            let three = emit(3, true);
+            let four = emit(4, true);
+            let five = emit(5, false);
+            let wide = emit(64, true);
+
+            #[cfg(feature = "proptest")]
+            {
+                assert!(three.contains("((s0 () , s1 ()) , s2 ())"));
+                assert!(three.contains("| ((__verin_arg_0 , __verin_arg_1) , __verin_arg_2) |"));
+                assert!(four.contains("((s0 () , s1 ()) , (s2 () , s3 ()))"));
+                assert!(four.contains(
+                    "| ((__verin_arg_0 , __verin_arg_1) , (__verin_arg_2 , __verin_arg_3)) |"
+                ));
+                assert!(five.contains("(((s0 () , s1 ()) , s2 ()) , (s3 () , s4 ()))"));
+                assert!(five.contains(
+                    "| (((__verin_arg_0 , __verin_arg_1) , __verin_arg_2) , (__verin_arg_3 , __verin_arg_4)) |"
+                ));
+
+                // Measure strategy and pattern nesting depth for 64 fields (log2(64) == 6).
+                let strat_start = wide.find("prop_map (").unwrap() + "prop_map (".len();
+                let strat_end = wide[strat_start..].find(" , {").unwrap() + strat_start;
+                let (strat_depth, strat_leaves) =
+                    super::inspect_pair_tree(&wide[strat_start..strat_end], 1);
+                let expected_strats: Vec<String> = (0..64).map(|i| format!("s{i} ()")).collect();
+                assert_eq!(strat_depth, 6);
+                assert_eq!(strat_leaves, expected_strats);
+
+                let pat_start = wide[strat_end..].find("| ").unwrap() + strat_end + "| ".len();
+                let pat_end = wide[pat_start..].find(" |").unwrap() + pat_start;
+                let (pat_depth, pat_leaves) =
+                    super::inspect_pair_tree(&wide[pat_start..pat_end], 0);
+                let expected_args: Vec<String> =
+                    (0..64).map(|i| format!("__verin_arg_{i}")).collect();
+                assert_eq!(pat_depth, 6);
+                assert_eq!(pat_leaves, expected_args);
+
+                let expected_ctor = format!("Self :: new ({})", expected_args.join(" , "));
+                assert!(wide.contains(&expected_ctor));
+            }
+            #[cfg(not(feature = "proptest"))]
+            {
+                assert_eq!(three, "");
+                assert_eq!(four, "");
+                assert_eq!(five, "");
+                assert_eq!(wide, "");
             }
         }
     }
@@ -2528,6 +2627,77 @@ mod proptests {
                     prop_assert!(single.is_empty());
                     prop_assert!(multi.is_empty());
                     prop_assert!(composite.is_empty());
+                }
+            }
+
+            #[test]
+            fn emits_balanced_pairs_preserving_order_and_depth(
+                small in 2usize..=64usize,
+                wide in 65usize..=130usize,
+            ) {
+                let name = format_ident!("WideMod");
+                for count in [1_usize, small, wide] {
+                    let fields: Vec<ModelArbField> = (0..count)
+                        .map(|idx| {
+                            let fn_ident = format_ident!("s{idx}");
+                            ModelArbField { strat_expr: quote!(#fn_ident()) }
+                        })
+                        .collect();
+                    let expected_depth = (count - 1).bit_width() as usize;
+                    let expected_strats: Vec<String> =
+                        (0..count).map(|i| format!("s{i} ()")).collect();
+                    let expected_args: Vec<String> =
+                        (0..count).map(|i| format!("__verin_arg_{i}")).collect();
+                    for is_infallible in [false, true] {
+                        let rendered =
+                            emit_model_arbitrary(&name, &fields[0], &fields[1..], is_infallible)
+                                .to_string();
+                        #[cfg(feature = "proptest")]
+                        {
+                            let (strat_open, strat_close, ctor_prefix) = if is_infallible {
+                                ("prop_map (", " , {", "Self :: new (")
+                            } else {
+                                (
+                                    "prop_filter_map (",
+                                    " , \"admissible model\"",
+                                    "Self :: try_new (",
+                                )
+                            };
+                            let strat_start =
+                                rendered.find(strat_open).unwrap() + strat_open.len();
+                            let strat_end =
+                                rendered[strat_start..].find(strat_close).unwrap() + strat_start;
+                            let (strat_depth, strat_leaves) = super::super::tests::inspect_pair_tree(
+                                &rendered[strat_start..strat_end],
+                                1,
+                            );
+                            prop_assert_eq!(strat_depth, expected_depth);
+                            prop_assert_eq!(&strat_leaves, &expected_strats);
+
+                            let pat_start =
+                                rendered[strat_end..].find("| ").unwrap() + strat_end + "| ".len();
+                            let pat_end = rendered[pat_start..].find(" |").unwrap() + pat_start;
+                            let (pat_depth, pat_leaves) = super::super::tests::inspect_pair_tree(
+                                &rendered[pat_start..pat_end],
+                                0,
+                            );
+                            prop_assert_eq!(pat_depth, expected_depth);
+                            prop_assert_eq!(&pat_leaves, &expected_args);
+
+                            let args_start = rendered[pat_end..].find(ctor_prefix).unwrap()
+                                + pat_end
+                                + ctor_prefix.len();
+                            let args_end = rendered[args_start..].find(')').unwrap() + args_start;
+                            let ctor_args: Vec<&str> =
+                                rendered[args_start..args_end].split(" , ").collect();
+                            prop_assert_eq!(&ctor_args, &expected_args);
+                        }
+                        #[cfg(not(feature = "proptest"))]
+                        {
+                            let _ = (expected_depth, &expected_strats, &expected_args);
+                            prop_assert!(rendered.is_empty());
+                        }
+                    }
                 }
             }
         }
