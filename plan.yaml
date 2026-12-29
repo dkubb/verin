@@ -4495,10 +4495,3 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-439
-- id: NH-462
-  title: Reject duplicate map keys in unbounded BTreeMap model fields
-  description: Reject duplicate keys during Serde decoding for unbounded BTreeMap<K, V> fields in models and nested containers (Vec, Option, maps of maps, string/integer/closed-set keys, and escaped repeats), matching bounded len_entries maps and struct fields.
-  status: pending
-  assignee: https://github.com/dkubb
-  depends_on:
-  - NH-449
