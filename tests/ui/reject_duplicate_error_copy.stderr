@@ -1,0 +1,5 @@
+error: duplicate `error_copy` clause in `#[verin::domain]`
+ --> tests/ui/reject_duplicate_error_copy.rs:1:43
+  |
+1 | #[verin::domain(chars(1..=4), error_copy, error_copy)]
+  |                                           ^^^^^^^^^^

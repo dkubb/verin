@@ -200,6 +200,12 @@ impl Parse for DomainArgs {
                             borrowed = Some(input.parse::<Ident>()?);
                         }
                         "error_copy" => {
+                            if error_copy {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `error_copy` clause in `#[verin::domain]`",
+                                ));
+                            }
                             error_copy = true;
                         }
                         "len" => {
@@ -3114,6 +3120,28 @@ mod tests {
                 assert_eq!(error_clone_sources(&out, "ItemError"), (true, 0, 0, 0));
             }
         }
+
+        #[test]
+        fn rejects_duplicate_error_copy_clauses() {
+            let expected = "duplicate `error_copy` clause in `#[verin::domain]`";
+            let err = expand(
+                quote!(chars(1..=4), error_copy, error_copy),
+                quote!(
+                    pub struct DupErrorCopy(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(error_copy, chars(1..=4), error_copy),
+                quote!(
+                    pub struct DupErrorCopySep(String);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+        }
     }
 }
 
@@ -4144,6 +4172,37 @@ mod proptests {
                     prop_assert!(expand(attr, item).is_err());
                 }
             }
+        }
+
+        #[test]
+        fn duplicate_error_copy_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(1_u8..=16, 0_u8..=3), |(max_len, variant)| {
+                    let name = format_ident!("ErrCopyDup{max_len}_{variant}");
+                    let max_lit = proc_macro2::Literal::u8_unsuffixed(max_len);
+                    let attr = match variant {
+                        0 => quote!(chars(1..=#max_lit), error_copy, error_copy),
+                        1 => quote!(error_copy, chars(1..=#max_lit), error_copy),
+                        2 => quote!(error_copy, non_empty, chars(1..=#max_lit), error_copy),
+                        _ => quote!(chars(1..=#max_lit), error_copy, non_empty, error_copy),
+                    };
+                    let err = expand(attr, quote!(pub struct #name(String);)).unwrap_err();
+                    prop_assert_eq!(
+                        err.to_string(),
+                        "duplicate `error_copy` clause in `#[verin::domain]`"
+                    );
+                    Ok(())
+                })
+                .unwrap();
         }
 
         #[test]
