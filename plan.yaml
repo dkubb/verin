@@ -4393,11 +4393,12 @@ tasks:
 - id: NH-448
   title: Emit uniqueItems on distinct Vec schemas for WireInjective domains
   description: 'Emit uniqueItems: true on distinct Vec JSON Schemas whenever the element type implements WireInjective rather than restricting to hardcoded built-in TypeIds.'
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-435
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commit 337f8d8c): Value JSON-uniqueness consts + domain_seq_schemars_with_unique; 12/12 CI green; dual-seed 100.00% 4-axis coverage (68404R/5097F/60459L/5528B); tri-model review clean'
 - id: NH-449
   title: Reject duplicate elements when decoding BTreeSet model fields
   description: Reject duplicate BTreeSet elements during Serde deserialization with an index diagnostic so decode agrees with maps and the uniqueItems JSON Schema.
@@ -4416,11 +4417,12 @@ tasks:
 - id: NH-451
   title: Validate integer bound literal suffixes against carrier types
   description: Reject integer domain bound suffixes that overflow their suffix type or disagree with the carrier type, improve each_char parse diagnostics, and document JSON Schema integer-float semantics.
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-439
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commits 8e98df99..da6b36b9): FloatSuffixCarrier + IntSuffixCarrier + literal suffix validation; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-452
   title: Check Decimal max_scale against normalized scale without trailing zeros
   description: Evaluate max_scale against normalized Decimal scale so equal values like 1 and 1.0 or JSON string 1.230 and number 1.230 receive consistent verdicts.
@@ -4475,19 +4477,21 @@ tasks:
 - id: NH-459
   title: Fix each_char string-literal parsing and index_below Drop compilation
   description: 'Reject string literals in each_char(...) instead of silently skipping them, and allow impl Drop on #[verin::domain(index_below(N))] types without E0493.'
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-439
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commits acaf2bed, b82241d5): each_char non-char rejection + index_below Drop support; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-460
   title: Include TypeId in TotalMap schema_id to prevent block-local collisions
   description: Use type_schema_id (incorporating TypeId) in total_map_schema_id so identically named block-local closed sets do not collide in JSON Schema $defs.
-  status: active
+  status: completed
   assignee: antigravity://lane-l/1
   depends_on:
   - NH-438
   git_branch: dkubb/fix/next-batch-9
+  evidence: 'PR #23 (7bca647c, commit 5be43786): TotalMap schema ID includes TypeId; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-461
   title: Reject distinct Vec domains longer than a small element domain allows
   description: Diagnose distinct Vec domains whose min length exceeds a small element domain cardinality. The trim and normal_relative_path endpoint and dot-segment rules, with the macro-expansion differential over small alphabets, moved to AR-3 through AR-3d.
