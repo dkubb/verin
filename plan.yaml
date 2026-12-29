@@ -381,6 +381,61 @@ tasks:
     tests/domain_numeric.rs:956 stay). Gates as AR-1.
   status: pending
   assignee: https://github.com/dkubb
+- id: AR-4b
+  title: Keep wide length literals in schema, strategy, Verus and feasibility emission
+  description: |-
+    Problem: AR-4 keeps written length literals as u64 and checks them
+    on the target. The discrete JSON Schema emitter, the
+    LenBytesEither arguments, inline length strategies, the Verus branch
+    of inline expansions, the target-side feasibility call and the
+    str_normalized_schemars arguments each receive lengths on their own
+    path, so each needs its own check that a wide literal survives.
+
+    Change: add the checks below to the verin-macros-impl unit tests (run
+    in the 32-bit process too) and the integration tests, and fix any
+    path that still narrows a written length to the host usize. Keep
+    AR-4's constraints: no new cfg(target_pointer_width) branches (the
+    test guards at verin-core/src/boundary/schemars.rs:2625 and
+    tests/domain_numeric.rs:956 stay), no change to the public StrLenCap
+    fields, and named const paths and target-side caps preserved.
+
+    Acceptance: for bytes(2 | 4294967296) and its reverse with
+    each_char(ascii_uppercase), the discrete JSON Schema emitter
+    (domain_str.rs:1818-1827, 1855-1912, schema_emit.rs:119-136)
+    receives both original lengths, and on a 64-bit target the exported
+    schema keeps both exact-length branches; with an unrestricted
+    alphabet the discrete emitter is not used (domain_str.rs:1855-1856)
+    and the emitted LenBytesEither<A, B> arguments (domain_str.rs:955-957)
+    keep both original lengths while the exported conservative schema
+    still accepts "é"; each inline length strategy's arguments
+    (model.rs:487-525) keep the original bounds, asserted separately from
+    the predicate, schema and Verus expressions; the Verus branch of
+    eligible inline expansions (discarded by ordinary builds, verin-core
+    lib.rs:31-46) is inspected on its own for the preserved bounds in its
+    specification and executable checks, including len_entries, and a
+    matching literal elsewhere cannot satisfy it; in the 32-bit expansion
+    process the target-side length feasibility call
+    (str_lengths_satisfiable, or the function AR-3 adds;
+    domain_str.rs:1153-1191, 1257-1266) is inspected on its own and keeps
+    4294967296 in each of its character minimum, character maximum, byte
+    minimum and byte maximum lists (one declaration each) and in both
+    positions of its discrete argument, and on a 64-bit target
+    bytes(1..=4294967296) constructs "a"; the discrete_bytes argument of
+    str_normalized_schemars (schema_emit.rs:175-183) keeps both lengths
+    of normalize(trim), bytes(2 | 4294967296),
+    each_char(ascii_uppercase), in both orders, behind the fit
+    assertion, and on a 64-bit target both Serialize alternatives are
+    kept; byte_ranges and char_ranges passed to str_normalized_schemars
+    (domain_str.rs:1877-1898, schema_emit.rs:175-179) are inspected on
+    their own and keep 4294967296 in both endpoint positions of each
+    range kind, and for normalize(trim) with bytes(1..=4294967296) and
+    with chars(1..=4294967296) the 64-bit Deserialize schema has
+    maxLength 4294967360 and accepts a 65-character ASCII input the
+    decoder accepts. Gates as AR-1.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - AR-4
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
