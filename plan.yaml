@@ -519,6 +519,53 @@ tasks:
   status: active
   assignee: antigravity://lane-m/1
   git_branch: dkubb/fix/ci-fuzz-and-flakes
+- id: NH-464
+  title: Balance emit_model_arbitrary pair tree for wide models
+  description: Combine model field strategies and destructuring patterns as a balanced binary tree of pairs so 64+-field models compile with any::<T>() under the default recursion limit.
+  status: completed
+  assignee: https://github.com/dkubb
+  evidence: 'PR #24 (fc73f0e0, commit 2fe0ff62): balanced strategy/pattern pair tree; 12/12 CI green; dual-seed 100.00% 4-axis coverage (68634R/5113F/60655L/5546B); tri-model review clean'
+- id: NH-465
+  title: Balance CharOr tree for wide each_char clauses
+  description: Build a balanced binary CharOr tree in char_pred_tokens so 125+-alternative each_char domains compile under the default trait-solver recursion limit.
+  status: completed
+  assignee: https://github.com/dkubb
+  evidence: 'PR #24 (fc73f0e0, commit 0c4cc929): balanced CharOr tree; 12/12 CI green; dual-seed 100.00% 4-axis coverage (68634R/5113F/60655L/5546B); tri-model review clean'
+- id: NH-466
+  title: Seal Value against hand-written interior-mutable impls
+  description: Prevent safe hand-written impl verin::Value for interior-mutable types like RefCell<u8> by sealing Value behind a hidden derive/core-only supertrait (or documenting the safety contract if external impls must remain open) with a compile-fail regression.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-467
+  title: Document same-carrier widens_to rule and improve diagnostic
+  description: Document that widens_to requires source and target domains to share the same integer carrier type, and emit a clearer compile-time diagnostic naming both types when carriers differ.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-468
+  title: Surface try_clone hint on distinct_by Clone diagnostics
+  description: Put the Copy requirement on ClonePreservingFor<DistinctBy<C>> behind a sealed helper trait with an on_unimplemented hint naming try_clone(), pin with a UI test, and mention try_clone beside distinct_by in SKILL.md.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-469
+  title: Clarify supported inline model field constraints in docs and diagnostics
+  description: 'Update README.md, SKILL.md, and Value diagnostics to clarify that Uuid, Url, and Decimal require domain newtypes rather than inline #[verin(...)] clauses, list supported inline clauses, and give clearer errors for domain-only clauses on model fields.'
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-470
+  title: Check reversed string/Decimal and out-of-range integer bounds in macros
+  description: Reject reversed chars/bytes/Decimal literal ranges and integer bounds outside the carrier range in the proc macros with user-spanned errors while keeping const assertions as backstops for named constants.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-471
+  title: Implement Value for core::net IP and socket address types
+  description: Add Value impls for core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6, SocketAddr} so their existing WireInjective and NonNullWire impls are usable inside verin domains and models.
+  status: pending
+  assignee: https://github.com/dkubb
+- id: NH-472
+  title: Update stale Kani and MSRV numbers in docs/PLAN.md
+  description: Update docs/PLAN.md S9 gate from Kani 9/9 to Kani 16/16 and S17 gate from MSRV 1.85.0 to MSRV 1.100.1 to match Cargo.toml and CI.
+  status: pending
+  assignee: https://github.com/dkubb
 - id: S16-C2
   title: Replace child proof modules with caller-scope const blocks and fix fmt-check
   description: |-
