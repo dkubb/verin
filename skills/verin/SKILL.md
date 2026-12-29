@@ -173,9 +173,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, closed two-sided float
     (`f32`/`f64`, e.g. `0.0..=1.0`) and `Decimal` ranges (`lo..=hi`, e.g.
-    `0.00..=1000000.00, max_scale = 2`; half-open ranges such as `0.5..` or
-    `..=10.0` are rejected, unlike integer and `Duration` domains — note
-    validation runs on the
+    `0.00..=1000000.00, max_scale = 2`; `max_scale` checks
+    `value.normalize().scale()` so trailing zeros such as `1.230` or `1.0`
+    are ignored while preserving the stored `Decimal`; half-open ranges such as
+    `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains —
+    note validation runs on the
     parsed `Decimal` carrier — `serde_json` passes unquoted `i64`/`u64`
     integers exactly, while unquoted fractions, exponents, and out-of-range
     integers pass through `f64`, and quoted JSON strings bypass `f64`;

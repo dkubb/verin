@@ -189,7 +189,9 @@ Reach for the smallest tool that expresses your invariant:
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains),
-    `max_scale = N`, `http_url`, RFC 9562 `uuid_v1`, `uuid_v3`, `uuid_v4`,
+    `max_scale = N` (validated against `value.normalize().scale()` so trailing
+    zeros such as `1.230` or `1.0` are ignored while preserving the stored
+    `Decimal`), `http_url`, RFC 9562 `uuid_v1`, `uuid_v3`, `uuid_v4`,
     `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`, `chrono` date ranges
     (`lo..=hi`, `lo..`, `..=hi` in `#[verin::domain]` and `#[verin::model]`),
     `regex`, `unicode` NFC. `Decimal` domain JSON Schemas emit
