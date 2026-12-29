@@ -8340,3 +8340,34 @@ fn normalized_string_constructive_proptest_soundness() {
         )
         .unwrap();
 }
+
+#[test]
+fn manual_serde_distinct_vec_schema_omits_unique_items() {
+    #[verin::domain(len(2..=2), distinct, manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ManualBytes(Vec<u8>);
+
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for ManualBytes {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.as_inner().serialize(serializer)
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for ManualBytes {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let raw = Vec::<u8>::deserialize(deserializer)?;
+            Self::try_new(raw).map_err(serde::de::Error::custom)
+        }
+    }
+
+    let schema = serde_json::to_value(schemars::schema_for!(ManualBytes)).unwrap();
+    assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("array"));
+    assert_eq!(schema.get("minItems").and_then(serde_json::Value::as_u64), Some(2));
+    assert_eq!(schema.get("maxItems").and_then(serde_json::Value::as_u64), Some(2));
+    assert!(
+        schema.get("uniqueItems").is_none(),
+        "manual_serde distinct vector must not emit uniqueItems: {schema}"
+    );
+}
