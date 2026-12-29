@@ -2280,11 +2280,7 @@ fn total_map_schema_name<K: ClosedSet, V: schemars::JsonSchema>() -> Cow<'static
 }
 
 fn total_map_schema_id<K: ClosedSet, V: schemars::JsonSchema>() -> Cow<'static, str> {
-    Cow::Owned(alloc::format!(
-        "verin::TotalMap<{}, {}>",
-        core::any::type_name::<K>(),
-        V::schema_id()
-    ))
+    Cow::Owned(alloc::format!("verin::TotalMap<{}, {}>", type_schema_id::<K>(), V::schema_id()))
 }
 
 fn total_map_json_schema<K: ClosedSet, V: schemars::JsonSchema>(
@@ -5758,6 +5754,69 @@ mod tests {
             assert_ne!(first, second);
             assert!(first.contains("Entry#TypeId"));
             assert!(second.contains("Entry#TypeId"));
+        }
+    }
+
+    mod total_map {
+        use schemars::JsonSchema;
+        use serde_json::Value;
+
+        use crate::kernel::Value as VerinValue;
+        use crate::primitive::{ClosedSet, TotalMap};
+
+        #[test]
+        fn disambiguates_block_local_closed_sets_sharing_type_name() {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum Key {
+                A,
+            }
+            impl VerinValue for Key {}
+            impl ClosedSet for Key {
+                const COUNT: usize = 1;
+                fn index(self) -> usize {
+                    0
+                }
+                fn as_str(self) -> &'static str {
+                    ""
+                }
+                fn members() -> &'static [Self] {
+                    &[Self::A]
+                }
+            }
+            type Left = Result<TotalMap<Key, u8>, u8>;
+            assert_eq!(Key::A.index(), 0);
+            let left_id = TotalMap::<Key, u8>::schema_id();
+            assert!(left_id.contains("#TypeId"));
+            {
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                enum Key {
+                    B,
+                }
+                impl VerinValue for Key {}
+                impl ClosedSet for Key {
+                    const COUNT: usize = 1;
+                    fn index(self) -> usize {
+                        0
+                    }
+                    fn as_str(self) -> &'static str {
+                        "é"
+                    }
+                    fn members() -> &'static [Self] {
+                        &[Self::B]
+                    }
+                }
+                type Right = Result<TotalMap<Key, u8>, u8>;
+                assert_eq!(Key::B.index(), 0);
+                let right_id = TotalMap::<Key, u8>::schema_id();
+                assert_ne!(left_id, right_id);
+
+                let schema = Value::from(schemars::schema_for!((Left, Right)));
+                let defs = schema["$defs"].as_object().unwrap();
+                assert_eq!(defs.len(), 2);
+                let rendered = serde_json::to_string(&schema).unwrap();
+                assert!(rendered.contains("\"\""));
+                assert!(rendered.contains("\"é\""));
+            }
         }
     }
 

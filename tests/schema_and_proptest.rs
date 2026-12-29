@@ -2334,6 +2334,38 @@ fn block_local_containers_preserve_distinct_json_schemas_in_both_orders() {
 
 #[cfg(all(feature = "schemars", feature = "serde"))]
 #[test]
+fn block_local_total_map_closed_sets_preserve_distinct_json_schemas() {
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Key {
+        #[verin(wire = "")]
+        A,
+    }
+    type Left = Result<verin::TotalMap<Key, u8>, u8>;
+    {
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Key {
+            #[verin(wire = "é")]
+            B,
+        }
+        type Right = Result<verin::TotalMap<Key, u8>, u8>;
+        let schema_val = serde_json::to_value(schemars::schema_for!((Left, Right))).unwrap();
+        let defs = schema_val["$defs"].as_object().unwrap();
+        assert_eq!(defs.len(), 2);
+        let validator = jsonschema::validator_for(&schema_val).unwrap();
+        let valid = serde_json::json!([{"Ok": {"": 1}}, {"Ok": {"é": 2}}]);
+        let invalid = serde_json::json!([{"Ok": {"": 1}}, {"Ok": {"": 2}}]);
+        assert!(validator.is_valid(&valid));
+        assert!(!validator.is_valid(&invalid));
+        let decoded: (Left, Right) = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), valid);
+        assert!(serde_json::from_value::<(Left, Right)>(invalid).is_err());
+    }
+}
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
 fn i128_json_schema_tokens_enclose_exact_singleton_values() {
     use core::cmp::Ordering;
 
