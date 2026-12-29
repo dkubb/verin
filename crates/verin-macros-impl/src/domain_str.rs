@@ -1721,8 +1721,8 @@ pub fn expand_string_domain_with_emit(
         .union(verin_core::CharSet::literal('.'))
         .union(verin_core::CharSet::literal(':'));
     if is_path_domain
-        && !combined_charset.allow_non_ascii
-        && combined_charset.intersect(path_segment_possible).is_empty()
+        && matches!(&exact_charset.non_ascii, ExactNonAscii::Only(chars) if chars.is_empty())
+        && (exact_charset.ascii_mask & path_segment_possible.ascii_mask) == 0
     {
         return syn::Error::new(
             name.span(),
@@ -4217,6 +4217,45 @@ mod tests {
             ));
             assert!(!named_upper_bytes.contains("compile_error !"));
             assert!(named_upper_bytes.contains("<="));
+        }
+
+        #[test]
+        fn rejects_disjoint_non_ascii_path_segment_chars() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("PathToken");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_path = |rest_preds: Vec<StrPredSpec>| {
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::NormalRelativePath,
+                        rest_preds,
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            let disjoint_path_slash = expand_path(vec![
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('é')]),
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('猫')]),
+            ]);
+            assert!(
+                disjoint_path_slash.contains("leaves no valid path segment characters"),
+                "{disjoint_path_slash}"
+            );
+
+            let overlapping_path_non_ascii = expand_path(vec![
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('é')]),
+                StrPredSpec::EachChar(CharAtom::Literal('/'), vec![CharAtom::Literal('é')]),
+            ]);
+            assert!(!overlapping_path_non_ascii.contains("compile_error !"));
         }
     }
 }
