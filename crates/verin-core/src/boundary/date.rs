@@ -23,6 +23,9 @@ use crate::primitive::numeric::{AboveMax, BelowMin, RangeError};
 #[cfg(feature = "chrono")]
 impl Value for NaiveDate {
     const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
+    const __VERIN_JSON_UNIQUE: bool = true;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
+    const __VERIN_JSON_KEY_UNIQUE: bool = true;
 }
 
 /// Minimum CE day number representable by `chrono::NaiveDate` (`-262143-01-01`).

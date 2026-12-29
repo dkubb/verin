@@ -180,6 +180,9 @@ vstd::prelude::verus! {
 impl<T: Value, P> Value for Refined<T, P> {
     const __VERIN_BOUNDARY_FLAGS: u8 =
         T::__VERIN_BOUNDARY_FLAGS & !crate::kernel::VALUE_FLAG_RAW_CARRIER;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
+    const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
 }
 
 impl<T: Value, P> Refined<T, P> {
