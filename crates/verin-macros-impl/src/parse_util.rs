@@ -974,6 +974,11 @@ impl IntSuffix {
         }
     }
 
+    /// Return the primitive integer type identifier positioned at `span`.
+    pub fn ident(self, span: Span) -> syn::Ident {
+        syn::Ident::new(self.as_str(), span)
+    }
+
     /// Returns `true` for unsigned integer suffixes (`u8`..=`u128`, `usize`).
     pub const fn is_unsigned(self) -> bool {
         matches!(self, Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::U128 | Self::Usize)
@@ -1076,6 +1081,51 @@ pub fn validate_exact_int_suffix(
         ));
     }
     Ok(())
+}
+
+/// A validated integer literal suffix paired with its source token span.
+#[derive(Clone, Copy)]
+pub struct IntSuffixSpan {
+    /// Parsed integer literal suffix.
+    pub suffix: IntSuffix,
+    /// Source span of the literal token.
+    pub span: Span,
+}
+
+/// Optional lower and upper endpoint suffixes parsed from a numeric range.
+#[derive(Clone, Copy, Default)]
+pub struct RangeIntSuffixes {
+    min: Option<IntSuffixSpan>,
+    max: Option<IntSuffixSpan>,
+}
+
+impl RangeIntSuffixes {
+    /// Construct range endpoint suffixes from optional lower and upper bounds.
+    pub const fn new(min: Option<IntSuffixSpan>, max: Option<IntSuffixSpan>) -> Self {
+        Self { min, max }
+    }
+
+    /// Return the first recorded endpoint suffix, preferring the lower bound.
+    pub fn first(self) -> Option<IntSuffixSpan> {
+        self.min.or(self.max)
+    }
+
+    /// Iterate over recorded endpoint suffixes in lower-then-upper order.
+    pub fn iter(self) -> impl Iterator<Item = IntSuffixSpan> {
+        self.min.into_iter().chain(self.max)
+    }
+}
+
+/// Emit a compile-time `IntSuffixCarrier` guard verifying that `resolved_ty`'s
+/// underlying primitive integer matches `entry.suffix`.
+pub fn emit_int_suffix_guard(entry: IntSuffixSpan, resolved_ty: &TokenStream) -> TokenStream {
+    let suffix_ident = entry.suffix.ident(entry.span);
+    quote::quote! {
+        const _: () = ::verin::__private::assert_int_suffix_carrier::<
+            #resolved_ty,
+            ::core::primitive::#suffix_ident,
+        >();
+    }
 }
 
 /// Reject literal suffixes other than empty or standard Rust float suffixes (`f32`, `f64`).
@@ -2651,6 +2701,63 @@ mod tests {
             assert!(err.to_string().contains("does not match expected type `u32`"));
             assert!(
                 validate_exact_int_suffix("foo", IntSuffix::U32, Span::call_site(), "ctx").is_err()
+            );
+        }
+    }
+
+    mod range_int_suffixes {
+        use proc_macro2::Span;
+        use quote::quote;
+
+        use super::super::{IntSuffix, IntSuffixSpan, RangeIntSuffixes, emit_int_suffix_guard};
+
+        #[test]
+        fn preserves_endpoint_order_and_emits_typed_guards() {
+            let lo = IntSuffixSpan { suffix: IntSuffix::U8, span: Span::call_site() };
+            let hi = IntSuffixSpan { suffix: IntSuffix::U16, span: Span::call_site() };
+
+            let empty = RangeIntSuffixes::default();
+            assert!(empty.first().is_none());
+            assert_eq!(empty.iter().count(), 0);
+
+            let upper_only = RangeIntSuffixes::new(None, Some(hi));
+            assert_eq!(upper_only.first().map(|e| e.suffix), Some(IntSuffix::U16));
+            assert_eq!(
+                upper_only.iter().map(|e| e.suffix).collect::<Vec<_>>(),
+                vec![IntSuffix::U16]
+            );
+
+            let both = RangeIntSuffixes::new(Some(lo), Some(hi));
+            assert_eq!(both.first().map(|e| e.suffix), Some(IntSuffix::U8));
+            assert_eq!(
+                both.iter().map(|e| e.suffix).collect::<Vec<_>>(),
+                vec![IntSuffix::U8, IntSuffix::U16]
+            );
+
+            let guard = emit_int_suffix_guard(lo, &quote!(u16)).to_string();
+            assert!(
+                guard.contains("assert_int_suffix_carrier :: < u16 , :: core :: primitive :: u8"),
+                "{guard}"
+            );
+        }
+    }
+
+    mod emit_int_suffix_guard {
+        use proc_macro2::Span;
+        use quote::quote;
+
+        use super::super::{IntSuffix, IntSuffixSpan, emit_int_suffix_guard};
+
+        #[test]
+        fn emits_assert_int_suffix_carrier_const_guard() {
+            let carrier = quote!(AliasU16);
+            let entry = IntSuffixSpan { suffix: IntSuffix::U16, span: Span::call_site() };
+            let rendered = emit_int_suffix_guard(entry, &carrier).to_string();
+            assert!(
+                rendered.contains(
+                    "assert_int_suffix_carrier :: < AliasU16 , :: core :: primitive :: u16"
+                ),
+                "{rendered}"
             );
         }
     }

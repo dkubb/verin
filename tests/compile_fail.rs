@@ -60,7 +60,9 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             }
             let requires_decimal_feature = matches!(
                 name,
-                "reject_non_injective_wire_markers.rs" | "reject_decimal_float_bound_suffix.rs"
+                "reject_non_injective_wire_markers.rs"
+                    | "reject_decimal_float_bound_suffix.rs"
+                    | "reject_decimal_int_bound_suffix.rs"
             );
             if requires_decimal_feature && !cfg!(feature = "decimal") {
                 return None;

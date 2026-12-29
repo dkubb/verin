@@ -1,0 +1,469 @@
+error: integer bound suffix `u8` cannot be used with decimal or float carrier
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:39:17
+   |
+39 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   |                 ^^^
+
+error[E0277]: the trait bound `f64: Numeric` is not satisfied
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
+   |
+42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Numeric` is not implemented for `f64`
+   |
+   = help: the following other types implement trait `Numeric`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u16
+             u32
+           and $N others
+   = note: required for `Within<1, 5>` to implement `Predicate<f64>`
+note: required by a bound in `verin::DomainType::Predicate`
+  --> crates/verin-core/src/kernel/traits.rs
+   |
+   | pub trait DomainType: Sized + Value {
+...
+   |     type Predicate: Predicate<Self::Raw>;
+   |                     ^^^^^^^^^^^^^^^^^^^^ required by this bound in `DomainType::Predicate`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `i64` does not match carrier `i32`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:10:17
+   |
+10 | struct I64OnI32(i32);
+   |                 ^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<i64>` is not implemented for `i32`
+      but trait `IntSuffixCarrier<i32>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `i32`, found `i64`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `usize` does not match carrier `u32`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:13:19
+   |
+13 | struct UsizeOnU32(u32);
+   |                   ^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<usize>` is not implemented for `u32`
+      but trait `IntSuffixCarrier<u32>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u32`, found `usize`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `u16`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:16:16
+   |
+16 | struct U8OnU16(u16);
+   |                ^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `u16`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `u16`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:19:21
+   |
+19 | struct U8UpperOnU16(u16);
+   |                     ^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `u16`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `u16`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:22:23
+   |
+22 | struct U8AtLeastOnU16(u16);
+   |                       ^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `u16`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `u16`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:25:22
+   |
+25 | struct U8AtMostOnU16(u16);
+   |                      ^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `u16`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `NonZero<u16>`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:28:18
+   |
+28 | struct U8OnNzU16(NonZeroU16);
+   |                  ^^^^^^^^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `NonZero<u16>`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $nz {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `u16`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:31:21
+   |
+31 | struct U8OnAliasU16(AliasU16);
+   |                     ^^^^^^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `u16`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `u16`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:34:29
+   |
+34 | struct U8OnBareDecimalAlias(Decimal);
+   |                             ^^^^^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `u16`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `u16`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:37:34
+   |
+37 | struct U8UpperOnBareDecimalAlias(Decimal);
+   |                                  ^^^^^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+help: the trait `IntSuffixCarrier<u8>` is not implemented for `u16`
+      but trait `IntSuffixCarrier<u16>` is implemented for it
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+   = help: for that trait implementation, expected `u16`, found `u8`
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `f64`
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:43:22
+   |
+43 | struct U8OnRealAlias(Real);
+   |                      ^^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+   = help: the trait `verin::__private::IntSuffixCarrier<u8>` is not implemented for `f64`
+help: the trait `verin::__private::IntSuffixCarrier<u8>` is implemented for `u8`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `f64: Numeric` is not satisfied
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
+   |
+42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Numeric` is not implemented for `f64`
+   |
+   = help: the following other types implement trait `Numeric`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u16
+             u32
+           and $N others
+note: required by a bound in `verin::__private::WithinGate`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub struct WithinGate<T: Numeric, const MIN: i128, const MAX: i128>(PhantomData<fn() -> T>);
+   |                          ^^^^^^^ required by this bound in `WithinGate`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `f64: Eq` is not satisfied
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
+   |
+42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Eq` is not implemented for `f64`
+   |
+   = help: the following other types implement trait `Eq`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u128
+             u16
+           and $N others
+note: required by a bound in `std::cmp::AssertParamIsEq`
+  --> $RUST/core/src/cmp.rs
+
+error[E0277]: the trait bound `f64: Hash` is not satisfied
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
+   |
+42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Hash` is not implemented for `f64`
+   |
+   = help: the following other types implement trait `Hash`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u128
+             u16
+           and $N others
+
+error[E0599]: no associated function or constant named `const_try_new` found for struct `Refined<f64, Within<1, 5>>` in the current scope
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
+   |
+42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ associated function or constant not found in `Refined<f64, Within<1, 5>>`
+   |
+note: if you're trying to build a new `Refined<f64, Within<1, 5>>` consider using one of the following associated functions:
+      Refined::<T, P>::try_new
+      Refined::<T, P>::try_new_normalized
+  --> crates/verin-core/src/kernel/carrier.rs
+   |
+   | /     pub fn try_new(raw: T) -> Result<Self, P::Error>
+   | |     where
+   | |         P: Predicate<T>,
+   | |________________________^
+...
+   | /     pub fn try_new_normalized<N: Normalize<T>>(raw: T) -> Result<Self, P::Error>
+   | |     where
+   | |         P: Predicate<T>,
+   | |________________________^
+   = note: the associated function or constant was found for
+           - `Refined<Duration, DurationAtLeast<MIN_NANOS>>`
+           - `Refined<Duration, DurationAtMost<MAX_NANOS>>`
+           - `Refined<Duration, DurationInRange<MIN_NANOS, MAX_NANOS>>`
+           - `Refined<NonZero<i128>, AtLeast<MIN>>`
+           and 66 more types
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: no associated function or constant named `try_from_i128` found for struct `verin::__private::ConstCtor<f64>` in the current scope
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
+   |
+42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ associated function or constant not found in `verin::__private::ConstCtor<f64>`
+   |
+   = note: the associated function or constant was found for
+           - `verin::__private::ConstCtor<NonZero<i128>>`
+           - `verin::__private::ConstCtor<NonZero<i16>>`
+           - `verin::__private::ConstCtor<NonZero<i32>>`
+           - `verin::__private::ConstCtor<NonZero<i64>>`
+           and 18 more types
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `f64: Numeric` is not satisfied
+  --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
+   |
+42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Numeric` is not implemented for `f64`
+   |
+   = help: the following other types implement trait `Numeric`:
+             i128
+             i16
+             i32
+             i64
+             i8
+             isize
+             u16
+             u32
+           and $N others
+   = note: required for `Within<1, 5>` to implement `PredicateSchema<f64>`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

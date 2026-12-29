@@ -1388,3 +1388,47 @@ fn integer_alias_named_decimal_supports_closed_and_one_sided_ranges() {
         assert!(serde_json::from_str::<Digit>("10").is_err());
     }
 }
+
+#[test]
+fn suffixed_integer_bounds_support_matching_carriers_shadowed_aliases_and_deprecated_decimal() {
+    type AliasI32 = i32;
+    type NonZeroU8 = u16;
+
+    #[verin::domain(1u8..=5u8)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MatchingU8(u8);
+
+    #[verin::domain(2u16..=10u16)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MatchingNzU16(core::num::NonZeroU16);
+
+    #[verin::domain(-5i32..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MatchingAlias(AliasI32);
+
+    // Shadowed `type NonZeroU8 = u16` resolves via `IntSuffixCarrier`, not syntactic name.
+    #[verin::domain(2u16..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ShadowedCount(NonZeroU8);
+
+    assert_eq!(*MatchingU8::try_new(3).unwrap().as_inner(), 3);
+    assert_eq!(
+        MatchingNzU16::try_new(core::num::NonZeroU16::new(4).unwrap()).unwrap().as_inner().get(),
+        4
+    );
+    assert_eq!(*MatchingAlias::try_new(-2).unwrap().as_inner(), -2);
+    assert_eq!(*ShadowedCount::try_new(5).unwrap().as_inner(), 5);
+
+    #[deny(deprecated)]
+    {
+        #[deprecated]
+        type Decimal = u8;
+
+        #[allow(deprecated)]
+        #[verin::domain(1u8..=5u8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct DepDecimalInt(Decimal);
+
+        assert_eq!(*DepDecimalInt::try_new(3).unwrap().as_inner(), 3);
+    }
+}
