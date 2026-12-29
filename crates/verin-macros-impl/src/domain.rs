@@ -35,11 +35,19 @@ use crate::serde_emit::{emit_refined_serde, emit_wire_injective};
 use crate::verus_emit::{IntSignedness, emit_numeric_verus, plan_widen_helper_names};
 
 enum DomainKind {
-    Numeric { constraint: NumericConstraint, widens_to: Vec<Type> },
-    Duration { constraint: DurationConstraint },
+    Numeric {
+        constraint: NumericConstraint,
+        widens_to: Vec<Type>,
+        suffixes: crate::RangeIntSuffixes,
+    },
+    Duration {
+        constraint: DurationConstraint,
+    },
     String(StrDomainArgs),
     Collection(CollectionDomainArgs),
-    Boundary { args: BoundaryDomainArgs },
+    Boundary {
+        args: BoundaryDomainArgs,
+    },
 }
 
 pub(crate) enum NumericConstraint {
@@ -73,6 +81,7 @@ impl Parse for DomainArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut const_param = None;
         let mut num_constraint: Option<NumericConstraint> = None;
+        let mut num_suffixes = crate::RangeIntSuffixes::default();
         let mut dur_constraint: Option<DurationConstraint> = None;
         let mut widens_to: Vec<Type> = Vec::new();
         let mut widens_to_keys = std::collections::BTreeSet::<String>::new();
@@ -279,8 +288,9 @@ impl Parse for DomainArgs {
                             }
                             let _: Token![=] = input.parse()?;
                             let lit: syn::LitInt = input.parse()?;
-                            crate::reject_non_rust_int_suffix(
+                            crate::validate_exact_int_suffix(
                                 lit.suffix(),
+                                crate::IntSuffix::U32,
                                 lit.span(),
                                 "`max_scale`",
                             )?;
@@ -348,7 +358,9 @@ impl Parse for DomainArgs {
                     } else if looks_like_float_or_decimal_range(&range_expr) {
                         dec_range = Some(parse_decimal_or_float_range(&range_expr)?);
                     } else {
-                        num_constraint = Some(parse_numeric_range(&range_expr)?);
+                        let (constraint, suffixes) = parse_numeric_range(&range_expr)?;
+                        num_constraint = Some(constraint);
+                        num_suffixes = suffixes;
                     }
                 }
             }
@@ -388,7 +400,7 @@ impl Parse for DomainArgs {
             (
                 Some(NumericConstraint::Within { min, max }),
                 Some(BoundaryDomainArgs::DecimalScaleOnly(ms)),
-            ) => (None, Some(decimal_range(&min, &max, Some(ms))?)),
+            ) => (None, Some(decimal_range(&min, &max, num_suffixes, Some(ms))?)),
             other => other,
         };
         let kind = match (num_constraint, dur_constraint, has_str, vec_kind, map_len, boundary_kind)
@@ -400,7 +412,7 @@ impl Parse for DomainArgs {
                         "`error_copy` is only valid on string `#[verin::domain]` types",
                     ));
                 }
-                DomainKind::Numeric { constraint, widens_to }
+                DomainKind::Numeric { constraint, widens_to, suffixes: num_suffixes }
             }
             (None, Some(constraint), false, None, None, None) => {
                 if !widens_to.is_empty() || error_copy {
@@ -507,8 +519,18 @@ fn reject_second_distinct(first: Option<&VecDistinct>, ident: &Ident) -> syn::Re
 fn decimal_range(
     min: &IntBound,
     max: &IntBound,
+    suffixes: crate::RangeIntSuffixes,
     max_scale: Option<DecimalScale>,
 ) -> syn::Result<BoundaryDomainArgs> {
+    if let Some(entry) = suffixes.first() {
+        return Err(syn::Error::new(
+            entry.span,
+            format!(
+                "integer bound suffix `{}` cannot be used with decimal or float carrier",
+                entry.suffix.as_str(),
+            ),
+        ));
+    }
     let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value()) else {
         return Err(syn::Error::new(
             Span::call_site(),
@@ -516,8 +538,12 @@ fn decimal_range(
         ));
     };
     // Integer bounds do not carry a per-literal span here.
-    let bound =
-        |mantissa| DecimalLit { mantissa, scale: DECIMAL_SCALE_ZERO, span: Span::call_site() };
+    let bound = |mantissa| DecimalLit {
+        mantissa,
+        scale: DECIMAL_SCALE_ZERO,
+        suffix: None,
+        span: Span::call_site(),
+    };
     Ok(BoundaryDomainArgs::DecimalRange { min: bound(lo), max: bound(hi), max_scale })
 }
 
@@ -528,7 +554,7 @@ fn resolve_boundary_literal_range(
     const_param: Option<&str>,
     inner_ty: &Type,
 ) -> syn::Result<DomainKind> {
-    let DomainKind::Numeric { constraint, widens_to } = &kind else {
+    let DomainKind::Numeric { constraint, widens_to, suffixes } = &kind else {
         return Ok(kind);
     };
     let label = if is_qualified_decimal_type(inner_ty) {
@@ -553,7 +579,7 @@ fn resolve_boundary_literal_range(
             format!("{label} domains require a closed inclusive range `MIN..=MAX`"),
         ));
     };
-    Ok(DomainKind::Boundary { args: decimal_range(min, max, None)? })
+    Ok(DomainKind::Boundary { args: decimal_range(min, max, *suffixes, None)? })
 }
 
 fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn::Result<()> {
@@ -584,11 +610,13 @@ fn validate_str_pred_variants(first: &StrPredSpec, rest: &[StrPredSpec]) -> syn:
     Ok(())
 }
 
-fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
+fn parse_numeric_range(
+    range: &ExprRange,
+) -> syn::Result<(NumericConstraint, crate::RangeIntSuffixes)> {
     match (&range.start, &range.limits, &range.end) {
         (Some(start), RangeLimits::Closed(_), Some(end)) => {
-            let min = parse_int_bound(start)?;
-            let max = parse_int_bound(end)?;
+            let (min, min_suffix) = parse_int_bound(start)?;
+            let (max, max_suffix) = parse_int_bound(end)?;
             if let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value())
                 && lo > hi
             {
@@ -597,13 +625,18 @@ fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
                     "numeric range minimum must be <= maximum",
                 ));
             }
-            Ok(NumericConstraint::Within { min, max })
+            Ok((
+                NumericConstraint::Within { min, max },
+                crate::RangeIntSuffixes::new(min_suffix, max_suffix),
+            ))
         }
         (None, RangeLimits::Closed(_), Some(end)) => {
-            Ok(NumericConstraint::AtMost(parse_int_bound(end)?))
+            let (max, max_suffix) = parse_int_bound(end)?;
+            Ok((NumericConstraint::AtMost(max), crate::RangeIntSuffixes::new(None, max_suffix)))
         }
         (Some(start), RangeLimits::HalfOpen(_), None) => {
-            Ok(NumericConstraint::AtLeast(parse_int_bound(start)?))
+            let (min, min_suffix) = parse_int_bound(start)?;
+            Ok((NumericConstraint::AtLeast(min), crate::RangeIntSuffixes::new(min_suffix, None)))
         }
         (_, RangeLimits::HalfOpen(_), Some(_)) => Err(syn::Error::new(
             range.span(),
@@ -615,22 +648,43 @@ fn parse_numeric_range(range: &ExprRange) -> syn::Result<NumericConstraint> {
     }
 }
 
-fn parse_int_bound(expr: &Expr) -> syn::Result<IntBound> {
+fn parse_int_bound(expr: &Expr) -> syn::Result<(IntBound, Option<crate::IntSuffixSpan>)> {
     match crate::peel_expr_group(expr) {
         // Positive `Lit::Int` endpoints with non-Rust suffixes are already
         // routed to `parse_duration_range` by `looks_like_duration_range`.
-        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => lit
-            .base10_digits()
-            .parse::<i128>()
-            .map(IntBound::Lit)
-            .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))),
+        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
+            let val = lit.base10_digits().parse::<i128>().map_err(|err| {
+                syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))
+            })?;
+            let suffix = crate::validate_int_lit_suffix(
+                val,
+                false,
+                lit.suffix(),
+                lit.span(),
+                "numeric bound",
+            )?;
+            Ok((
+                IntBound::Lit(val),
+                suffix.map(|suffix| crate::IntSuffixSpan { suffix, span: lit.span() }),
+            ))
+        }
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(inner) {
-                crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
                 let neg = format!("-{}", lit.base10_digits());
-                neg.parse::<i128>().map(IntBound::Lit).map_err(|err| {
+                let val = neg.parse::<i128>().map_err(|err| {
                     syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))
-                })
+                })?;
+                let suffix = crate::validate_int_lit_suffix(
+                    val,
+                    true,
+                    lit.suffix(),
+                    lit.span(),
+                    "numeric bound",
+                )?;
+                Ok((
+                    IntBound::Lit(val),
+                    suffix.map(|suffix| crate::IntSuffixSpan { suffix, span: lit.span() }),
+                ))
             } else {
                 Err(syn::Error::new(
                     expr.span(),
@@ -639,7 +693,7 @@ fn parse_int_bound(expr: &Expr) -> syn::Result<IntBound> {
             }
         }
         Expr::Path(path) if path.qself.is_none() && path.attrs.is_empty() => {
-            Ok(IntBound::Const(Box::new(path.clone())))
+            Ok((IntBound::Const(Box::new(path.clone())), None))
         }
         _ => Err(syn::Error::new(expr.span(), "expected an integer literal or `const` path bound")),
     }
@@ -768,18 +822,28 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let inner_ty = crate::peel_type_group(&field.ty);
     if is_bare_decimal_type(inner_ty)
         && args.const_param.is_none()
-        && let DomainKind::Numeric { constraint: NumericConstraint::Within { min, max }, widens_to } =
-            &args.kind
+        && let DomainKind::Numeric {
+            constraint: NumericConstraint::Within { min, max },
+            widens_to,
+            suffixes,
+        } = &args.kind
         && widens_to.is_empty()
         && let (Some(lo), Some(hi)) = (min.lit_value(), max.lit_value())
     {
-        return Ok(expand_int_or_decimal_range_with_emit(
-            vis, name, attrs, inner_ty, lo, hi, &args.emit,
-        ));
+        let carrier_tokens = quote!(#inner_ty);
+        let allow_dep = crate::domain_allow(attrs);
+        let suffix_guards: Vec<TokenStream> = suffixes
+            .iter()
+            .map(|entry| crate::emit_int_suffix_guard(entry, &carrier_tokens))
+            .collect();
+        let suffix_guards = crate::wrap_with_attrs(&allow_dep, quote! { #(#suffix_guards)* });
+        let body =
+            expand_int_or_decimal_range_with_emit(vis, name, attrs, inner_ty, lo, hi, &args.emit);
+        return Ok(quote! { #suffix_guards #body });
     }
     let kind = resolve_boundary_literal_range(args.kind, args.const_param, inner_ty)?;
 
-    let (raw_constraint, widens_to) = match kind {
+    let (raw_constraint, widens_to, suffixes) = match kind {
         DomainKind::String(mut str_args) => {
             str_args.resolve_owner(name)?;
             return Ok(expand_string_domain_with_emit(
@@ -807,11 +871,15 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 vis, name, attrs, inner_ty, &boundary, &args.emit,
             );
         }
-        DomainKind::Numeric { constraint, widens_to } => {
+        DomainKind::Numeric { constraint, widens_to, suffixes } => {
             constraint.check_owner(name)?;
-            (constraint, widens_to)
+            (constraint, widens_to, suffixes)
         }
     };
+
+    let carrier_tokens = quote!(#inner_ty);
+    let suffix_guards: Vec<TokenStream> =
+        suffixes.iter().map(|entry| crate::emit_int_suffix_guard(entry, &carrier_tokens)).collect();
 
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
 
@@ -1142,7 +1210,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     #[must_use]
                     #vis const fn checked_add(
-                        self,
+                        &self,
                         #rhs_var: ::core::primitive::usize,
                     ) -> ::core::option::Option<Self> {
                         match ::verin::Refined::checked_add(self.0, #rhs_var) {
@@ -1155,7 +1223,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     #[must_use]
                     #vis const fn checked_sub(
-                        self,
+                        &self,
                         #rhs_var: ::core::primitive::usize,
                     ) -> ::core::option::Option<Self> {
                         match ::verin::Refined::checked_sub(self.0, #rhs_var) {
@@ -1256,6 +1324,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let schema_impls = quote! { #schema_impls #manual_schemars };
     let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
     let value_flags = args.emit.value_flags_body(false, None);
+    let value_json_unique = args.emit.value_json_unique_body(crate::ValueJsonUnique::Key);
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
         Some(0 | 1) => (
             IntSignedness::Unsigned,
@@ -1317,6 +1386,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &allow_dep,
         quote! {
             #bound_guards
+            #(#suffix_guards)*
             const _: () = ::verin::__private::force_gate::<#gate_ty>();
             #unsigned_guard
             #canon_guard
@@ -1437,6 +1507,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
                 impl ::verin::Value for #name {
                     #value_flags
+                    #value_json_unique
                 }
 
                 impl ::core::convert::AsRef<#raw_alias> for #name {
@@ -1688,7 +1759,7 @@ mod test_support {
     pub(super) fn summarize(args: &DomainArgs) -> String {
         let no_proptest = args.emit.proptest.skips_emit();
         match &args.kind {
-            DomainKind::Numeric { constraint, widens_to } => {
+            DomainKind::Numeric { constraint, widens_to, .. } => {
                 let c = match constraint {
                     NumericConstraint::AtMost(hi) => format!("AtMost({})", fmt_int(hi)),
                     NumericConstraint::AtLeast(lo) => format!("AtLeast({})", fmt_int(lo)),
@@ -1966,6 +2037,10 @@ mod tests {
                     (quote!(len(1..=4 extra)), "unexpected extra tokens inside length range"),
                     (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
                     (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
+                    (quote!(300u8..=400), "overflows"),
+                    (quote!(-1u8..=5), "unary `-`"),
+                    (quote!(1u8..=5, max_scale = 2), "integer bound suffix `u8` cannot be used"),
+                    (quote!(max_scale = 2u8), "does not match expected type `u32`"),
                     (quote!(0..="bad"), "expected an integer literal or `const` path bound"),
                     (quote!(..="bad"), "expected an integer literal or `const` path bound"),
                     (quote!("bad"..), "expected an integer literal or `const` path bound"),
@@ -2452,8 +2527,8 @@ mod tests {
             assert!(idx.contains("OutOfRange"));
             assert!(idx.contains("fn get_from"));
             assert!(idx.contains("fn get_mut_from"));
-            assert!(idx.contains("fn checked_add"));
-            assert!(idx.contains("fn checked_sub"));
+            assert!(idx.contains("const fn checked_add (& self"));
+            assert!(idx.contains("const fn checked_sub (& self"));
 
             let one = expand(
                 quote!(1..=5, widens_to(A)),

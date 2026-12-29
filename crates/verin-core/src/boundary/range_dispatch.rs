@@ -265,6 +265,10 @@ impl<
 /// Carrier-based dispatch for closed decimal-point ranges (`MIN..=MAX`) when
 /// the field type spelling is an alias that may resolve to `f32`, `f64`, or
 /// `rust_decimal::Decimal`.
+#[diagnostic::on_unimplemented(
+    message = "float or decimal range bounds require an `f32`, `f64`, or `Decimal` carrier, not `{Self}`",
+    label = "use integer bounds for integer carriers or a float/`Decimal` carrier for decimal bounds"
+)]
 pub trait FloatOrDecimalRange<
     const MIN_M: i128,
     const MIN_S: u32,

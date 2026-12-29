@@ -12,6 +12,9 @@ use crate::kernel::{Gate, Predicate, Refined, Value, force_gate};
 
 impl Value for Uuid {
     const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
+    const __VERIN_JSON_UNIQUE: bool = true;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
+    const __VERIN_JSON_KEY_UNIQUE: bool = true;
 }
 
 /// Exact byte length of a canonical hyphenated RFC 9562 UUID string

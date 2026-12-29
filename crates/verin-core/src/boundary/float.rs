@@ -559,6 +559,22 @@ vstd::prelude::verus! {
     }
 }
 
+/// Sealed compile-time guard asserting that a float domain's resolved carrier
+/// matches the primitive float suffix written on a bound literal.
+#[diagnostic::on_unimplemented(
+    message = "float bound suffix `{S}` does not match carrier `{Self}`",
+    label = "use unsuffixed literals or match the carrier's float type"
+)]
+pub trait FloatSuffixCarrier<S>: Sealed {}
+
+impl FloatSuffixCarrier<f32> for f32 {}
+impl FloatSuffixCarrier<f64> for f64 {}
+
+/// Compile-time assertion that `T` matches float literal suffix `S`.
+#[doc(hidden)]
+#[inline]
+pub const fn assert_float_suffix_carrier<T: FloatSuffixCarrier<S>, S>() {}
+
 /// Sealed helper trait exposing finite checks and `f64` widening for `f32`/`f64`.
 pub trait FloatCarrier: Sealed + Copy + Debug + Display {
     /// Whether `Self` is `f32` (used by compile-time range inhabitedness gates).
@@ -996,6 +1012,18 @@ mod tests {
             let big_den = nz(13_835_058_055_282_163_712);
             assert_eq!(rational_to_f64_exact(5, big_den).to_bits(), 0x3c1a_aaaa_aaaa_aaab);
             assert_eq!(rational_to_f64_exact(-5, big_den).to_bits(), 0xbc1a_aaaa_aaaa_aaab);
+        }
+    }
+
+    mod assert_float_suffix_carrier {
+        use crate::boundary::float::assert_float_suffix_carrier;
+
+        #[test]
+        fn accepts_matching_float_carriers_in_const_and_runtime_contexts() {
+            const _: () = assert_float_suffix_carrier::<f32, f32>();
+            const _: () = assert_float_suffix_carrier::<f64, f64>();
+            assert_float_suffix_carrier::<f32, f32>();
+            assert_float_suffix_carrier::<f64, f64>();
         }
     }
 

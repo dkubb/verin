@@ -665,7 +665,10 @@ fn consume_verus_spec_type(input: ParseStream<'_>) -> syn::Result<()> {
         } else if try_parse_keyword(input, "unsafe").is_some() {
             // Bare fn pointer safety prefix.
         } else if input.parse::<Token![extern]>().is_ok() {
-            drop(input.parse::<syn::LitStr>());
+            let abi_fork = input.fork();
+            if abi_fork.parse::<syn::LitStr>().is_ok() {
+                input.advance_to(&abi_fork);
+            }
         } else {
             break;
         }
@@ -2895,7 +2898,9 @@ fn rewrite_nested_fn(
                 } else if let Some(tok) = try_parse_keyword(input, "unsafe") {
                     rust_quals.push(quote!(#tok));
                 } else if let Ok(tok) = input.parse::<Token![extern]>() {
-                    if let Ok(abi) = input.parse::<syn::LitStr>() {
+                    let abi_fork = input.fork();
+                    if let Ok(abi) = abi_fork.parse::<syn::LitStr>() {
+                        input.advance_to(&abi_fork);
                         rust_quals.push(quote!(#tok #abi));
                     } else {
                         rust_quals.push(quote!(#tok));
@@ -4102,7 +4107,9 @@ fn parse_verus_vis_item(
         } else if let Some(tok) = try_parse_keyword(input, "unsafe") {
             rust_quals.push(quote!(#tok));
         } else if let Ok(tok) = input.parse::<Token![extern]>() {
-            if let Ok(abi) = input.parse::<syn::LitStr>() {
+            let abi_fork = input.fork();
+            if let Ok(abi) = abi_fork.parse::<syn::LitStr>() {
+                input.advance_to(&abi_fork);
                 rust_quals.push(quote!(#tok #abi));
             } else {
                 rust_quals.push(quote!(#tok));
@@ -9216,6 +9223,31 @@ mod tests {
             assert!(plain.contains("pub (crate) fn third () { }"), "{plain}");
             assert!(plain.contains("extern \"C\" fn fourth () { }"), "{plain}");
             assert!(plain.contains("fn braced_clause () { }"), "{plain}");
+
+            // Non-string literals after `extern` must not be silently consumed.
+            assert!(expand(&quote!(extern 123 fn bad() {})).is_err());
+            assert!(expand(&quote!(extern 'c' fn bad() {})).is_err());
+            let nested_bad = expand(&quote!(
+                fn outer() {
+                    extern 123 fn bad() {}
+                }
+            ))
+            .unwrap()
+            .to_string();
+            let (nested_plain, _) =
+                nested_bad.split_once(":: verin :: __verin_if_verus !").unwrap();
+            assert!(nested_plain.contains("extern 123 fn bad"), "{nested_plain}");
+            assert!(
+                expand(&quote!(spec fn ok(g: extern "C" fn(u8)) -> extern fn(u8) { g })).is_ok()
+            );
+            assert!(
+                expand(&quote!(spec fn b(g: extern 123 fn(u8)) -> extern 'c' fn(u8) { g }))
+                    .is_err()
+            );
+            assert!(
+                expand(&quote!(spec fn c(g: extern "C" fn(u8)) -> extern 'c' fn(u8) { g }))
+                    .is_err()
+            );
         }
 
         #[test]

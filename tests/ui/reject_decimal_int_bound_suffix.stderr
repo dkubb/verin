@@ -1,0 +1,59 @@
+error[E0277]: integer bound suffix `u8` does not match carrier `Decimal`
+ --> tests/ui/reject_decimal_int_bound_suffix.rs:7:27
+  |
+7 | struct U8LowOnBareDecimal(Decimal);
+  |                           ^^^^^^^ use unsuffixed literals or match the carrier's primitive integer type
+  |
+  = help: the trait `verin::__private::IntSuffixCarrier<u8>` is not implemented for `Decimal`
+help: the following other types implement trait `verin::__private::IntSuffixCarrier<S>`
+ --> crates/verin-core/src/primitive/numeric.rs
+  |
+  |               impl IntSuffixCarrier<$prim> for $prim {}
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `u8`
+  |               impl IntSuffixCarrier<$prim> for $nz {}
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NonZero<u8>`
+...
+  | / impl_int_suffix_carrier!(
+  | |     i8 => core::num::NonZeroI8,
+  | |     i16 => core::num::NonZeroI16,
+  | |     i32 => core::num::NonZeroI32,
+... |
+  | |     usize => core::num::NonZeroUsize,
+  | | );
+  | |_- in this macro invocation
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+ --> crates/verin-core/src/primitive/numeric.rs
+  |
+  | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+  |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+  = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: integer bound suffix `u8` does not match carrier `Decimal`
+  --> tests/ui/reject_decimal_int_bound_suffix.rs:10:28
+   |
+10 | struct U8HighOnBareDecimal(Decimal);
+   |                            ^^^^^^^ use unsuffixed literals or match the carrier's primitive integer type
+   |
+   = help: the trait `verin::__private::IntSuffixCarrier<u8>` is not implemented for `Decimal`
+help: the following other types implement trait `verin::__private::IntSuffixCarrier<S>`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   |               impl IntSuffixCarrier<$prim> for $prim {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `u8`
+   |               impl IntSuffixCarrier<$prim> for $nz {}
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NonZero<u8>`
+...
+   | / impl_int_suffix_carrier!(
+   | |     i8 => core::num::NonZeroI8,
+   | |     i16 => core::num::NonZeroI16,
+   | |     i32 => core::num::NonZeroI32,
+...  |
+   | |     usize => core::num::NonZeroUsize,
+   | | );
+   | |_- in this macro invocation
+note: required by a bound in `verin::__private::assert_int_suffix_carrier`
+  --> crates/verin-core/src/primitive/numeric.rs
+   |
+   | pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+   |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
+   = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)

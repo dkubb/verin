@@ -2334,6 +2334,38 @@ fn block_local_containers_preserve_distinct_json_schemas_in_both_orders() {
 
 #[cfg(all(feature = "schemars", feature = "serde"))]
 #[test]
+fn block_local_total_map_closed_sets_preserve_distinct_json_schemas() {
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Key {
+        #[verin(wire = "")]
+        A,
+    }
+    type Left = Result<verin::TotalMap<Key, u8>, u8>;
+    {
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Key {
+            #[verin(wire = "é")]
+            B,
+        }
+        type Right = Result<verin::TotalMap<Key, u8>, u8>;
+        let schema_val = serde_json::to_value(schemars::schema_for!((Left, Right))).unwrap();
+        let defs = schema_val["$defs"].as_object().unwrap();
+        assert_eq!(defs.len(), 2);
+        let validator = jsonschema::validator_for(&schema_val).unwrap();
+        let valid = serde_json::json!([{"Ok": {"": 1}}, {"Ok": {"é": 2}}]);
+        let invalid = serde_json::json!([{"Ok": {"": 1}}, {"Ok": {"": 2}}]);
+        assert!(validator.is_valid(&valid));
+        assert!(!validator.is_valid(&invalid));
+        let decoded: (Left, Right) = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), valid);
+        assert!(serde_json::from_value::<(Left, Right)>(invalid).is_err());
+    }
+}
+
+#[cfg(all(feature = "schemars", feature = "serde"))]
+#[test]
 fn i128_json_schema_tokens_enclose_exact_singleton_values() {
     use core::cmp::Ordering;
 
@@ -8307,4 +8339,413 @@ fn normalized_string_constructive_proptest_soundness() {
             },
         )
         .unwrap();
+}
+
+#[test]
+fn manual_serde_distinct_vec_schema_omits_unique_items() {
+    #[verin::domain(len(2..=2), distinct, manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ManualBytes(Vec<u8>);
+
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for ManualBytes {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.as_inner().serialize(serializer)
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for ManualBytes {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let raw = Vec::<u8>::deserialize(deserializer)?;
+            Self::try_new(raw).map_err(serde::de::Error::custom)
+        }
+    }
+
+    let schema = serde_json::to_value(schemars::schema_for!(ManualBytes)).unwrap();
+    assert_eq!(schema.get("type").and_then(|v| v.as_str()), Some("array"));
+    assert_eq!(schema.get("minItems").and_then(serde_json::Value::as_u64), Some(2));
+    assert_eq!(schema.get("maxItems").and_then(serde_json::Value::as_u64), Some(2));
+    assert!(
+        schema.get("uniqueItems").is_none(),
+        "manual_serde distinct vector must not emit uniqueItems: {schema}"
+    );
+}
+
+mod distinct_vec_json_uniqueness {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct BoundedNum(u8);
+
+    #[verin::domain(chars(1..=8), each_char(ascii_lowercase))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct Slug(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Tag {
+        Alpha,
+        Beta,
+    }
+
+    #[verin::domain(len(2..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct DistinctNums(Vec<BoundedNum>);
+
+    #[verin::domain(len(2..=4), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueSlugs(Vec<Slug>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueTags(Vec<Tag>);
+
+    #[verin::domain(len(2..=3), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueOptNums(Vec<Option<BoundedNum>>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueClosedKeyMaps(Vec<BTreeMap<Tag, BoundedNum>>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueKeyedMaps(Vec<BTreeMap<Slug, BoundedNum>>);
+
+    #[verin::domain(1s..=60s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct ShortDur(Duration);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueDurations(Vec<ShortDur>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueRawNestedVecs(Vec<Vec<BoundedNum>>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueSets(Vec<BTreeSet<BoundedNum>>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NestedConcreteVecDomain(Vec<DistinctNums>);
+
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecTree(Vec<RecTree>);
+
+    #[verin::domain(len_entries(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecMapTree(BTreeMap<u8, RecMapTree>);
+
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecTreeA(Vec<RecTreeB>);
+
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecTreeB(Vec<RecTreeA>);
+
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenVec<T>(Vec<T>);
+
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecGenTree(Vec<GenVec<RecGenTree>>);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecModel {
+        children: Vec<RecModel>,
+    }
+
+    type Decimal = u8;
+
+    #[verin::domain(1..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct BareDecInt(Decimal);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct UniqueBareDecInts(Vec<BareDecInt>);
+
+    #[verin::domain(len(2..=4), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericDistinct<T>(Vec<T>);
+
+    #[verin::domain(1..=10, serde_cfg(all()))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct CfgOnNum(u8);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CfgOnDistinct(Vec<CfgOnNum>);
+
+    #[verin::domain(len(2..=2), distinct, no_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NoSerdeBytes(Vec<u8>);
+
+    #[derive(verin::Value, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Sign {
+        NegZero,
+        PosZero,
+    }
+
+    impl verin::WireInjective for Sign {}
+
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for Sign {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Self::NegZero => (-0.0_f64).serialize(serializer),
+                Self::PosZero => 0.0_f64.serialize(serializer),
+            }
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for Sign {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let v = f64::deserialize(deserializer)?;
+            if v == 0.0 && v.is_sign_negative() {
+                Ok(Self::NegZero)
+            } else if v == 0.0 {
+                Ok(Self::PosZero)
+            } else {
+                Err(serde::de::Error::custom("expected signed zero"))
+            }
+        }
+    }
+
+    impl schemars::JsonSchema for Sign {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("Sign")
+        }
+
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({ "type": "number" })
+        }
+    }
+
+    #[derive(verin::Value, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    enum UntaggedKey {
+        Num(u8),
+        Text(String),
+    }
+
+    impl verin::WireInjective for UntaggedKey {}
+
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for UntaggedKey {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Self::Num(n) => serializer.serialize_str(&n.to_string()),
+                Self::Text(s) => serializer.serialize_str(s),
+            }
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for UntaggedKey {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let s = String::deserialize(deserializer)?;
+            Ok(s.parse::<u8>().map_or(Self::Text(s), Self::Num))
+        }
+    }
+
+    impl schemars::JsonSchema for UntaggedKey {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("UntaggedKey")
+        }
+
+        fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({ "type": "string" })
+        }
+    }
+
+    #[verin::domain(1..=10, manual_serde)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct ManualNum(u8);
+
+    impl verin::WireInjective for ManualNum {}
+
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for ManualNum {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.as_inner().serialize(serializer)
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for ManualNum {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let raw = u8::deserialize(deserializer)?;
+            Self::try_new(raw).map_err(serde::de::Error::custom)
+        }
+    }
+
+    #[verin::domain(1..=10, serde_cfg(any()))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct CfgOffNum(u8);
+
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctSigns(Vec<Sign>);
+
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctUntaggedMaps(Vec<BTreeMap<UntaggedKey, u8>>);
+
+    #[verin::domain(len(2..=2), distinct, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctManualElem(Vec<ManualNum>);
+
+    #[verin::domain(len(2..=2), distinct, no_serde, no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CfgOffDistinct(Vec<CfgOffNum>);
+
+    #[test]
+    fn emits_unique_items_for_proved_json_unique_elements() {
+        for (label, schema) in [
+            ("DistinctNums", serde_json::to_value(schemars::schema_for!(DistinctNums)).unwrap()),
+            ("UniqueSlugs", serde_json::to_value(schemars::schema_for!(UniqueSlugs)).unwrap()),
+            ("UniqueTags", serde_json::to_value(schemars::schema_for!(UniqueTags)).unwrap()),
+            ("UniqueOptNums", serde_json::to_value(schemars::schema_for!(UniqueOptNums)).unwrap()),
+            (
+                "UniqueClosedKeyMaps",
+                serde_json::to_value(schemars::schema_for!(UniqueClosedKeyMaps)).unwrap(),
+            ),
+            (
+                "UniqueKeyedMaps",
+                serde_json::to_value(schemars::schema_for!(UniqueKeyedMaps)).unwrap(),
+            ),
+            (
+                "UniqueDurations",
+                serde_json::to_value(schemars::schema_for!(UniqueDurations)).unwrap(),
+            ),
+            (
+                "UniqueRawNestedVecs",
+                serde_json::to_value(schemars::schema_for!(UniqueRawNestedVecs)).unwrap(),
+            ),
+            ("UniqueSets", serde_json::to_value(schemars::schema_for!(UniqueSets)).unwrap()),
+            (
+                "UniqueBareDecInts",
+                serde_json::to_value(schemars::schema_for!(UniqueBareDecInts)).unwrap(),
+            ),
+            (
+                "GenericDistinct<BoundedNum>",
+                serde_json::to_value(schemars::schema_for!(GenericDistinct<BoundedNum>)).unwrap(),
+            ),
+            ("CfgOnDistinct", serde_json::to_value(schemars::schema_for!(CfgOnDistinct)).unwrap()),
+            ("NoSerdeBytes", serde_json::to_value(schemars::schema_for!(NoSerdeBytes)).unwrap()),
+        ] {
+            assert_eq!(
+                schema.get("uniqueItems"),
+                Some(&json!(true)),
+                "{label} must emit uniqueItems: true: {schema}"
+            );
+        }
+
+        let validator = jsonschema::validator_for(
+            &serde_json::to_value(schemars::schema_for!(DistinctNums)).unwrap(),
+        )
+        .unwrap();
+        assert!(validator.is_valid(&json!([1, 2, 3])));
+        assert!(!validator.is_valid(&json!([1, 1, 2])));
+
+        let generic_validator = jsonschema::validator_for(
+            &serde_json::to_value(schemars::schema_for!(GenericDistinct<BoundedNum>)).unwrap(),
+        )
+        .unwrap();
+        assert!(generic_validator.is_valid(&json!([1, 2])));
+        assert!(!generic_validator.is_valid(&json!([2, 2])));
+    }
+
+    #[test]
+    fn omits_unique_items_for_unproved_or_colliding_wire_elements() {
+        let sign_schema = serde_json::to_value(schemars::schema_for!(DistinctSigns)).unwrap();
+        let generic_sign_schema =
+            serde_json::to_value(schemars::schema_for!(GenericDistinct<Sign>)).unwrap();
+        let untagged_schema =
+            serde_json::to_value(schemars::schema_for!(DistinctUntaggedMaps)).unwrap();
+        let manual_elem_schema =
+            serde_json::to_value(schemars::schema_for!(DistinctManualElem)).unwrap();
+        let cfg_off_schema = serde_json::to_value(schemars::schema_for!(CfgOffDistinct)).unwrap();
+        let nested_concrete_schema =
+            serde_json::to_value(schemars::schema_for!(NestedConcreteVecDomain)).unwrap();
+
+        for (label, schema) in [
+            ("DistinctSigns", &sign_schema),
+            ("GenericDistinct<Sign>", &generic_sign_schema),
+            ("DistinctUntaggedMaps", &untagged_schema),
+            ("DistinctManualElem", &manual_elem_schema),
+            ("CfgOffDistinct", &cfg_off_schema),
+            ("NestedConcreteVecDomain", &nested_concrete_schema),
+        ] {
+            assert!(schema.get("uniqueItems").is_none(), "{label} must omit uniqueItems: {schema}");
+        }
+
+        let sign_pair = DistinctSigns::try_new(vec![Sign::NegZero, Sign::PosZero]).unwrap();
+        assert_eq!(sign_pair.as_inner(), &[Sign::NegZero, Sign::PosZero]);
+        let pair = DistinctUntaggedMaps::try_new(vec![
+            BTreeMap::from([(UntaggedKey::Num(1), 7)]),
+            BTreeMap::from([(UntaggedKey::Text(String::from("1")), 7)]),
+        ])
+        .unwrap();
+        assert_eq!(pair.as_inner().len(), 2);
+
+        let sign_validator = jsonschema::validator_for(&sign_schema).unwrap();
+        let signed_zeros = json!([-0.0, 0.0]);
+        assert!(sign_validator.is_valid(&signed_zeros));
+        #[cfg(feature = "serde")]
+        {
+            let decoded: DistinctSigns = serde_json::from_value(signed_zeros).unwrap();
+            assert_eq!(decoded, sign_pair);
+
+            let untagged_validator = jsonschema::validator_for(&untagged_schema).unwrap();
+            let wire = serde_json::to_value(&pair).unwrap();
+            assert!(untagged_validator.is_valid(&wire));
+        }
+    }
+
+    #[test]
+    fn recursive_collection_domains_compile_without_const_cycles() {
+        let leaf = RecTree::try_new(vec![]).unwrap();
+        let tree = RecTree::try_new(vec![leaf]).unwrap();
+        assert_eq!(tree.as_inner().len(), 1);
+
+        let empty_map = RecMapTree::try_new(BTreeMap::new()).unwrap();
+        let map_tree = RecMapTree::try_new(BTreeMap::from([(1, empty_map)])).unwrap();
+        assert_eq!(map_tree.as_inner().len(), 1);
+
+        let b_leaf = RecTreeB::try_new(vec![]).unwrap();
+        let a_node = RecTreeA::try_new(vec![b_leaf]).unwrap();
+        assert_eq!(a_node.as_inner().len(), 1);
+
+        let gen_leaf = GenVec::try_new(vec![]).unwrap();
+        let gen_tree = RecGenTree::try_new(vec![gen_leaf]).unwrap();
+        assert_eq!(gen_tree.as_inner().len(), 1);
+
+        let model_leaf = RecModel::new(vec![]);
+        let model_node = RecModel::new(vec![model_leaf]);
+        assert_eq!(model_node.children().len(), 1);
+
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(RecTree)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(RecMapTree)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(RecTreeA)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(RecGenTree)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(RecModel)).unwrap(),
+        ] {
+            assert!(schema.is_object(), "expected object schema: {schema}");
+        }
+    }
 }

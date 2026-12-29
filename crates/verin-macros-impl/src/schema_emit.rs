@@ -377,6 +377,11 @@ pub fn emit_vec_json_schema(
         || quote! { ::core::option::Option::None },
         |max| quote! { ::core::option::Option::Some(#max) },
     );
+    let unique_expr = if unique_items {
+        quote! { <#elem_ty as ::verin::Value>::__VERIN_JSON_UNIQUE }
+    } else {
+        quote! { false }
+    };
     let mut extra_where = struct_extra_where.to_vec();
     if !generics.params.is_empty() {
         extra_where.push(quote! { #elem_ty: ::verin::__private::schemars::JsonSchema + 'static });
@@ -388,10 +393,10 @@ pub fn emit_vec_json_schema(
         Some(&owner),
         &quote! {
             ::verin::__private::model_schema_guarded::<Self>(#owner, |#owner| {
-                ::verin::__private::domain_seq_schemars::<#elem_ty>(
+                ::verin::__private::domain_seq_schemars_with_unique(
                     #min_items,
                     #max_items,
-                    #unique_items,
+                    #unique_expr,
                     ::verin::__private::schemars::SchemaGenerator::subschema_for::<#elem_ty>(#owner),
                 )
             })
@@ -1358,10 +1363,12 @@ mod tests {
             #[cfg(feature = "schemars")]
             {
                 assert!(bounded.contains("model_schema_guarded"));
-                assert!(bounded.contains("domain_seq_schemars"));
+                assert!(bounded.contains("domain_seq_schemars_with_unique"));
+                assert!(bounded.contains("__VERIN_JSON_UNIQUE"));
                 assert!(bounded.contains("Some (5usize)"));
                 assert!(bounded.contains("subschema_for :: < u16 >"));
                 assert!(unbounded.contains("Option :: None"));
+                assert!(!unbounded.contains("__VERIN_JSON_UNIQUE"));
                 assert!(generic.contains("Ids_for_{}"));
                 assert!(generic.contains("MAX_ITEMS"));
                 assert!(generic.contains("T : :: verin :: __private :: schemars :: JsonSchema"));
@@ -2145,9 +2152,11 @@ mod proptests {
                 {
                     let needle = "_for_{}";
                     prop_assert!(rendered.contains("model_schema_guarded"));
-                    prop_assert!(rendered.contains("domain_seq_schemars"));
+                    prop_assert!(rendered.contains("domain_seq_schemars_with_unique"));
+                    prop_assert_eq!(rendered.contains("__VERIN_JSON_UNIQUE"), unique);
                     prop_assert!(rendered.contains("subschema_for :: < u16 >"));
                     prop_assert!(generic.contains(needle));
+                    prop_assert_eq!(generic.contains("__VERIN_JSON_UNIQUE"), unique);
                 }
                 #[cfg(not(feature = "schemars"))]
                 {

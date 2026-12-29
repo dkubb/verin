@@ -355,6 +355,7 @@ pub fn expand_duration_domain_with_emit(
     };
     let arb_impl = emit.proptest.apply(name, emit_duration_arbitrary(name, arb_min, arb_max));
     let value_flags = emit.value_flags_body(false, None);
+    let value_json_unique = emit.value_json_unique_body(crate::ValueJsonUnique::NonNull);
 
     let allow_dep = crate::domain_allow(attrs);
     let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
@@ -476,6 +477,7 @@ pub fn expand_duration_domain_with_emit(
 
             impl ::verin::Value for #name {
                 #value_flags
+                #value_json_unique
             }
 
             impl ::verin::DomainType for #name {

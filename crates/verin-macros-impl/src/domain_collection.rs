@@ -892,7 +892,7 @@ fn expand_vec_domain(
     } else {
         manual_serde
     };
-    let (schema_min, schema_max, schema_unique) = match spec {
+    let (schema_min, schema_max, schema_distinct) = match spec {
         VecSpec::Len(min, max, distinct) => (
             min.runtime_usize_expr(name),
             Some(max.runtime_usize_expr(name)),
@@ -902,6 +902,7 @@ fn expand_vec_domain(
             (quote!(0usize), None, matches!(distinct, VecDistinct::Ord))
         }
     };
+    let schema_unique = schema_distinct && !matches!(emit.serde, crate::EmitControl::Manual);
     let schema_impls = emit.apply_schemars(emit_vec_json_schema(
         name,
         generics,
@@ -1961,6 +1962,53 @@ mod tests {
             .to_string();
             assert!(gen_kv_map_out.contains("struct Items < K , V >"));
             assert!(!gen_kv_map_out.contains(":: verin :: __private :: verus !"));
+        }
+
+        #[cfg(feature = "schemars")]
+        #[test]
+        fn manual_serde_distinct_vec_omits_unique_items_in_schema() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("ManualBytes");
+            let no_gen = syn::Generics::default();
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
+            let args = CollectionDomainArgs {
+                kind: CollectionKind::VecLen {
+                    len: crate::bounds::UsizeRange::try_new(
+                        crate::bounds::UsizeBound::Lit(2),
+                        crate::bounds::UsizeBound::Lit(2),
+                    )
+                    .unwrap(),
+                    distinct: Some(VecDistinct::Ord),
+                },
+            };
+            let manual_emit = crate::EmitControls {
+                serde: crate::EmitControl::Manual,
+                ..crate::EmitControls::default()
+            };
+            let manual_out = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &[],
+                &vec_ty,
+                &args,
+                &manual_emit,
+            )
+            .to_string();
+            assert!(manual_out.contains("false , :: verin :: __private :: schemars"));
+
+            let default_out = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &no_gen,
+                &[],
+                &vec_ty,
+                &args,
+                &crate::EmitControls::default(),
+            )
+            .to_string();
+            assert!(default_out.contains("domain_seq_schemars_with_unique"));
+            assert!(default_out.contains("__VERIN_JSON_UNIQUE"));
         }
 
         #[test]

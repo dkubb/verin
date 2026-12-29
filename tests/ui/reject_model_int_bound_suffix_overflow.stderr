@@ -1,0 +1,23 @@
+error: integer literal `300u8` overflows its suffix type `u8` in numeric bound
+ --> tests/ui/reject_model_int_bound_suffix_overflow.rs:6:13
+  |
+6 |     #[verin(300u8..=400)]
+  |             ^^^^^
+
+error: cannot apply unary `-` to unsigned integer suffix `u8` in numeric bound
+  --> tests/ui/reject_model_int_bound_suffix_overflow.rs:12:14
+   |
+12 |     #[verin(-1u8..=5)]
+   |              ^^^
+
+error: cannot apply unary `-` to unsigned integer suffix `usize` in numeric bound
+  --> tests/ui/reject_model_int_bound_suffix_overflow.rs:18:14
+   |
+18 |     #[verin(-0usize..=5)]
+   |              ^^^^^^
+
+error: integer literal `128i8` overflows its suffix type `i8` in numeric bound
+  --> tests/ui/reject_model_int_bound_suffix_overflow.rs:24:16
+   |
+24 |     #[verin(..=128i8)]
+   |                ^^^^^

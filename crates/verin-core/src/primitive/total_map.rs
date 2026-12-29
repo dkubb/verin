@@ -91,6 +91,8 @@ impl<K: ClosedSet, V: Hash> Hash for TotalMap<K, V> {
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {
     const __VERIN_BOUNDARY_FLAGS: u8 = V::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -731,6 +733,8 @@ vstd::prelude::verus! {
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {
     const __VERIN_BOUNDARY_FLAGS: u8 = V::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
 }
 
 #[cfg(test)]
@@ -783,6 +787,14 @@ mod tests {
                 assert_eq!(*map.get(Axis::X), (0, "x"));
                 assert_eq!(*map.get(Axis::Y), (10, "y"));
                 assert_eq!(*map.get(Axis::Z), (20, "z"));
+                const {
+                    assert!(<TotalMap<Axis, u8> as super::super::Value>::__VERIN_JSON_UNIQUE);
+                    assert!(
+                        <TotalMap<Axis, u8> as super::super::Value>::__VERIN_NON_NULL_JSON_UNIQUE
+                    );
+                    assert!(!<TotalMap<Axis, u8> as super::super::Value>::__VERIN_JSON_KEY_UNIQUE);
+                    assert!(!<TotalMap<Axis, f64> as super::super::Value>::__VERIN_JSON_UNIQUE);
+                }
             }
         }
 

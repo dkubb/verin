@@ -71,6 +71,21 @@ pub trait Value {
     /// implementations remain backwards-compatible.
     #[doc(hidden)]
     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
+
+    /// Internal flag indicating that distinct Rust values of `Self` serialize
+    /// to JSON values distinct under JSON Schema equality (`uniqueItems`).
+    #[doc(hidden)]
+    const __VERIN_JSON_UNIQUE: bool = false;
+
+    /// Internal flag indicating that `Self` is JSON-unique and never serializes
+    /// to JSON `null`, so `Option<Self>` remains JSON-unique.
+    #[doc(hidden)]
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = false;
+
+    /// Internal flag indicating that distinct Rust values of `Self` serialize
+    /// to distinct JSON object keys in `BTreeMap<Self, V>`.
+    #[doc(hidden)]
+    const __VERIN_JSON_KEY_UNIQUE: bool = false;
 }
 
 /// Hidden trait implemented by `#[derive(verin::Value)]` to type-check every
@@ -206,14 +221,29 @@ pub trait FieldSupportsSchemars<T: ?Sized, const FLAGS: u8> {
 
 impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
 
-macro_rules! impl_value_primitives {
+macro_rules! impl_value_json_key_primitives {
     ($($ty:ty),* $(,)?) => {
-        $(impl Value for $ty {})*
+        $(
+            impl Value for $ty {
+                const __VERIN_JSON_UNIQUE: bool = true;
+                const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
+                const __VERIN_JSON_KEY_UNIQUE: bool = true;
+            }
+        )*
     };
 }
 
-impl_value_primitives!(
-    (),
+impl Value for () {
+    const __VERIN_JSON_UNIQUE: bool = true;
+}
+impl Value for f32 {}
+impl Value for f64 {}
+impl Value for Duration {
+    const __VERIN_JSON_UNIQUE: bool = true;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
+}
+
+impl_value_json_key_primitives!(
     bool,
     char,
     i8,
@@ -228,8 +258,6 @@ impl_value_primitives!(
     u64,
     u128,
     usize,
-    f32,
-    f64,
     NonZeroI8,
     NonZeroI16,
     NonZeroI32,
@@ -242,7 +270,6 @@ impl_value_primitives!(
     NonZeroU64,
     NonZeroU128,
     NonZeroUsize,
-    Duration,
     str,
     String,
 );
@@ -250,33 +277,55 @@ impl_value_primitives!(
 impl<T: ?Sized> Value for PhantomData<T> {}
 impl<T: Value + ?Sized> Value for &T {
     const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_BORROWED | T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
+    const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
 }
 impl<T: Value> Value for [T] {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
 impl<T: Value, const N: usize> Value for [T; N] {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
 impl<T: Value + ?Sized> Value for Box<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
+    const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
 }
 impl<B: ToOwned + Value + ?Sized> Value for Cow<'_, B>
 where
     B::Owned: Value,
 {
     const __VERIN_BOUNDARY_FLAGS: u8 = B::__VERIN_BOUNDARY_FLAGS | B::Owned::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = B::__VERIN_JSON_UNIQUE && B::Owned::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool =
+        B::__VERIN_NON_NULL_JSON_UNIQUE && B::Owned::__VERIN_NON_NULL_JSON_UNIQUE;
+    const __VERIN_JSON_KEY_UNIQUE: bool =
+        B::__VERIN_JSON_KEY_UNIQUE && B::Owned::__VERIN_JSON_KEY_UNIQUE;
 }
 impl<T: Value> Value for Vec<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
 impl<K: Value, V: Value> Value for BTreeMap<K, V> {
     const __VERIN_BOUNDARY_FLAGS: u8 = K::__VERIN_BOUNDARY_FLAGS | V::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
 }
 impl<T: Value> Value for BTreeSet<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
 impl<T: Value> Value for Option<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
 }
 impl<T: Value, E: Value> Value for Result<T, E> {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS | E::__VERIN_BOUNDARY_FLAGS;
@@ -287,6 +336,8 @@ macro_rules! impl_value_tuples {
         $(
             impl<$($name: Value),+> Value for ($($name,)+) {
                 const __VERIN_BOUNDARY_FLAGS: u8 = $($name::__VERIN_BOUNDARY_FLAGS)|*;
+                const __VERIN_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
+                const __VERIN_NON_NULL_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
             }
         )+
     };
@@ -1032,6 +1083,79 @@ mod tests {
                 <(NoSchemarsCarrier, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_NO_SCHEMARS | VALUE_FLAG_BORROWED
             );
+        }
+
+        #[test]
+        fn computes_json_uniqueness_constants_for_builtin_and_custom_carriers() {
+            use core::marker::PhantomData;
+            use core::num::NonZeroU8;
+            use core::time::Duration;
+
+            type OptU8 = Option<u8>;
+
+            struct CustomSign;
+            impl Value for CustomSign {}
+
+            struct UntaggedKey;
+            impl Value for UntaggedKey {}
+
+            const {
+                assert!(<u8 as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<u8 as Value>::__VERIN_NON_NULL_JSON_UNIQUE);
+                assert!(<u8 as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<String as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<String as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<str as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<bool as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<char as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<NonZeroU8 as Value>::__VERIN_JSON_KEY_UNIQUE);
+
+                assert!(<() as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<() as Value>::__VERIN_NON_NULL_JSON_UNIQUE);
+                assert!(!<() as Value>::__VERIN_JSON_KEY_UNIQUE);
+
+                assert!(<Duration as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<Duration as Value>::__VERIN_NON_NULL_JSON_UNIQUE);
+                assert!(!<Duration as Value>::__VERIN_JSON_KEY_UNIQUE);
+
+                assert!(!<f32 as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<f64 as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<PhantomData<u8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<Result<u8, u8> as Value>::__VERIN_JSON_UNIQUE);
+
+                assert!(<Option<u8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<Option<u8> as Value>::__VERIN_NON_NULL_JSON_UNIQUE);
+                assert!(!<Option<OptU8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<Option<()> as Value>::__VERIN_JSON_UNIQUE);
+
+                assert!(<&u8 as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<Box<u8> as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<Cow<'static, str> as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<[u8] as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<[u8; 2] as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<Vec<u8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<BTreeSet<u8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<(u8, String) as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<(u8, f64) as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<Refined<u8, ()> as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(!<Refined<f64, ()> as Value>::__VERIN_JSON_UNIQUE);
+
+                assert!(<BTreeMap<String, u8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<BTreeMap<u8, Option<u8>> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<BTreeMap<u8, f64> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<BTreeMap<Duration, u8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<CustomSign as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<BTreeMap<UntaggedKey, u8> as Value>::__VERIN_JSON_UNIQUE);
+
+                #[cfg(feature = "chrono")]
+                assert!(<chrono::NaiveDate as Value>::__VERIN_JSON_KEY_UNIQUE);
+                #[cfg(feature = "uuid")]
+                assert!(<uuid::Uuid as Value>::__VERIN_JSON_KEY_UNIQUE);
+                #[cfg(feature = "decimal")]
+                assert!(!<rust_decimal::Decimal as Value>::__VERIN_JSON_UNIQUE);
+                #[cfg(feature = "url")]
+                assert!(!<url::Url as Value>::__VERIN_JSON_UNIQUE);
+            }
         }
     }
 }

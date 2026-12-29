@@ -2130,11 +2130,10 @@ pub fn model_schema_guarded<T: schemars::JsonSchema>(
     )
 }
 
-fn domain_seq_schemars_impl(
+fn build_seq_schemars(
     min_items: usize,
     max_items: Option<usize>,
     unique_items: bool,
-    elem_type_id: TypeId,
     items: JsonSchemaVal,
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
@@ -2143,11 +2142,39 @@ fn domain_seq_schemars_impl(
     if let Some(max_i) = max_items {
         obj.insert(String::from("maxItems"), Value::from(max_i));
     }
-    if unique_items && is_proved_injective_json_type_id(elem_type_id) {
+    if unique_items {
         obj.insert(String::from("uniqueItems"), Value::from(true));
     }
     obj.insert(String::from("items"), Value::from(items));
     JsonSchemaVal::from(obj)
+}
+
+fn domain_seq_schemars_impl(
+    min_items: usize,
+    max_items: Option<usize>,
+    unique_items: bool,
+    elem_type_id: TypeId,
+    items: JsonSchemaVal,
+) -> JsonSchemaVal {
+    build_seq_schemars(
+        min_items,
+        max_items,
+        unique_items && is_proved_injective_json_type_id(elem_type_id),
+        items,
+    )
+}
+
+/// Build a JSON Schema array object carrying optional `maxItems`, an explicit
+/// `uniqueItems` flag supplied by a caller that has already proved element JSON
+/// uniqueness, and an explicit `items` subschema.
+#[must_use]
+pub fn domain_seq_schemars_with_unique(
+    min_items: usize,
+    max_items: Option<usize>,
+    unique_items: bool,
+    items: JsonSchemaVal,
+) -> JsonSchemaVal {
+    build_seq_schemars(min_items, max_items, unique_items, items)
 }
 
 /// Build a JSON Schema array object carrying optional `maxItems`, optional
@@ -2280,11 +2307,7 @@ fn total_map_schema_name<K: ClosedSet, V: schemars::JsonSchema>() -> Cow<'static
 }
 
 fn total_map_schema_id<K: ClosedSet, V: schemars::JsonSchema>() -> Cow<'static, str> {
-    Cow::Owned(alloc::format!(
-        "verin::TotalMap<{}, {}>",
-        core::any::type_name::<K>(),
-        V::schema_id()
-    ))
+    Cow::Owned(alloc::format!("verin::TotalMap<{}, {}>", type_schema_id::<K>(), V::schema_id()))
 }
 
 fn total_map_json_schema<K: ClosedSet, V: schemars::JsonSchema>(
@@ -3509,6 +3532,41 @@ mod tests {
                 ns_map["propertyNames"]["anyOf"][1]["$ref"],
                 Value::from("#/$defs/SharedCollide2")
             );
+        }
+    }
+
+    mod domain_seq_schemars_with_unique {
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::domain_seq_schemars_with_unique;
+
+        #[test]
+        fn emits_or_omits_unique_items_as_requested() {
+            let unique = Value::from(domain_seq_schemars_with_unique(
+                1,
+                Some(4),
+                true,
+                JsonSchemaVal::from(true),
+            ));
+            let obj = unique.as_object().unwrap();
+            assert_eq!(obj.get("type"), Some(&Value::from("array")));
+            assert_eq!(obj.get("minItems"), Some(&Value::from(1)));
+            assert_eq!(obj.get("maxItems"), Some(&Value::from(4)));
+            assert_eq!(obj.get("uniqueItems"), Some(&Value::from(true)));
+            assert_eq!(obj.get("items"), Some(&Value::from(true)));
+
+            let plain = Value::from(domain_seq_schemars_with_unique(
+                0,
+                None,
+                false,
+                JsonSchemaVal::from(false),
+            ));
+            let obj2 = plain.as_object().unwrap();
+            assert_eq!(obj2.get("minItems"), Some(&Value::from(0)));
+            assert_eq!(obj2.get("maxItems"), None);
+            assert_eq!(obj2.get("uniqueItems"), None);
+            assert_eq!(obj2.get("items"), Some(&Value::from(false)));
         }
     }
 
@@ -5761,6 +5819,69 @@ mod tests {
         }
     }
 
+    mod total_map {
+        use schemars::JsonSchema;
+        use serde_json::Value;
+
+        use crate::kernel::Value as VerinValue;
+        use crate::primitive::{ClosedSet, TotalMap};
+
+        #[test]
+        fn disambiguates_block_local_closed_sets_sharing_type_name() {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum Key {
+                A,
+            }
+            impl VerinValue for Key {}
+            impl ClosedSet for Key {
+                const COUNT: usize = 1;
+                fn index(self) -> usize {
+                    0
+                }
+                fn as_str(self) -> &'static str {
+                    ""
+                }
+                fn members() -> &'static [Self] {
+                    &[Self::A]
+                }
+            }
+            type Left = Result<TotalMap<Key, u8>, u8>;
+            assert_eq!(Key::A.index(), 0);
+            let left_id = TotalMap::<Key, u8>::schema_id();
+            assert!(left_id.contains("#TypeId"));
+            {
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                enum Key {
+                    B,
+                }
+                impl VerinValue for Key {}
+                impl ClosedSet for Key {
+                    const COUNT: usize = 1;
+                    fn index(self) -> usize {
+                        0
+                    }
+                    fn as_str(self) -> &'static str {
+                        "é"
+                    }
+                    fn members() -> &'static [Self] {
+                        &[Self::B]
+                    }
+                }
+                type Right = Result<TotalMap<Key, u8>, u8>;
+                assert_eq!(Key::B.index(), 0);
+                let right_id = TotalMap::<Key, u8>::schema_id();
+                assert_ne!(left_id, right_id);
+
+                let schema = Value::from(schemars::schema_for!((Left, Right)));
+                let defs = schema["$defs"].as_object().unwrap();
+                assert_eq!(defs.len(), 2);
+                let rendered = serde_json::to_string(&schema).unwrap();
+                assert!(rendered.contains("\"\""));
+                assert!(rendered.contains("\"é\""));
+            }
+        }
+    }
+
     mod str_normalized {
         use schemars::generate::{Contract, SchemaSettings};
         use serde_json::{Value, json};
@@ -7229,6 +7350,52 @@ mod proptests {
                     &ns_map["propertyNames"]["anyOf"][1]["$ref"],
                     &Value::from("#/$defs/PropSharedCol2")
                 );
+            }
+        }
+    }
+
+    mod domain_seq_schemars_with_unique {
+        use proptest::prelude::*;
+        use schemars::Schema as JsonSchemaVal;
+        use serde_json::Value;
+
+        use super::super::domain_seq_schemars_with_unique;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 16,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn preserves_bounds_uniqueness_and_item_schema(
+                min in 0_usize..16,
+                span in 0_usize..16,
+                bounded in any::<bool>(),
+                flag in any::<bool>(),
+            ) {
+                let max = bounded.then_some(min + span);
+                let item_schema = JsonSchemaVal::from(flag);
+                for unique in [false, true] {
+                    let val = Value::from(domain_seq_schemars_with_unique(
+                        min,
+                        max,
+                        unique,
+                        item_schema.clone(),
+                    ));
+                    let obj = val.as_object().unwrap();
+                    prop_assert_eq!(obj.get("type"), Some(&Value::from("array")));
+                    prop_assert_eq!(
+                        obj.get("minItems"),
+                        Some(&Value::from(u32::try_from(min).unwrap()))
+                    );
+                    let expected_max = max.map(|m| Value::from(u32::try_from(m).unwrap()));
+                    let expected_unique = unique.then(|| Value::from(true));
+                    prop_assert_eq!(obj.get("maxItems"), expected_max.as_ref());
+                    prop_assert_eq!(obj.get("uniqueItems"), expected_unique.as_ref());
+                    prop_assert_eq!(obj.get("items"), Some(&Value::from(item_schema.clone())));
+                }
             }
         }
     }

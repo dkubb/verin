@@ -145,6 +145,8 @@ fn value_impls_cover_std_immutable_carriers() {
 #[test]
 fn index_below_domain_and_derive_value() {
     fn assert_value<T: Value>() {}
+    const NEXT: Option<TriIndex> = TriIndex::const_new::<1>().checked_add(1);
+    const PREV: Option<TriIndex> = TriIndex::const_new::<1>().checked_sub(1);
 
     let idx = TriIndex::const_new::<1>();
     let mut arr = [10, 20, 30];
@@ -153,6 +155,8 @@ fn index_below_domain_and_derive_value() {
     assert_eq!(arr[1], 42);
     *idx.get_mut_from(&mut arr) = 22;
     assert_eq!(arr[1], 22);
+    assert_eq!(NEXT, Some(TriIndex::const_new::<2>()));
+    assert_eq!(PREV, Some(TriIndex::const_new::<0>()));
     assert_eq!(idx.checked_add(1), Some(TriIndex::const_new::<2>()));
     assert_eq!(idx.checked_add(2), None);
     assert_eq!(idx.checked_sub(1), Some(TriIndex::const_new::<0>()));
@@ -1382,5 +1386,61 @@ fn integer_alias_named_decimal_supports_closed_and_one_sided_ranges() {
         let d: Digit = serde_json::from_str("4").unwrap();
         assert_eq!(d.into_inner(), 4);
         assert!(serde_json::from_str::<Digit>("10").is_err());
+    }
+}
+
+#[test]
+fn suffixed_integer_bounds_support_matching_carriers_shadowed_aliases_and_deprecated_decimal() {
+    type AliasI32 = i32;
+    type NonZeroU8 = u16;
+
+    #[verin::domain(1u8..=5u8)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MatchingU8(u8);
+
+    #[verin::domain(2u16..=10u16)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MatchingNzU16(core::num::NonZeroU16);
+
+    #[verin::domain(-5i32..=5)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct MatchingAlias(AliasI32);
+
+    // Shadowed `type NonZeroU8 = u16` resolves via `IntSuffixCarrier`, not syntactic name.
+    #[verin::domain(2u16..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ShadowedCount(NonZeroU8);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SuffixedModel {
+        #[verin(2u16..=10)]
+        shadowed: NonZeroU8,
+        #[verin(-5i32..=5i32)]
+        aliased: AliasI32,
+    }
+
+    assert_eq!(*MatchingU8::try_new(3).unwrap().as_inner(), 3);
+    assert_eq!(
+        MatchingNzU16::try_new(core::num::NonZeroU16::new(4).unwrap()).unwrap().as_inner().get(),
+        4
+    );
+    assert_eq!(*MatchingAlias::try_new(-2).unwrap().as_inner(), -2);
+    assert_eq!(*ShadowedCount::try_new(5).unwrap().as_inner(), 5);
+    let model = SuffixedModel::try_new(5, -2).unwrap();
+    assert_eq!(*model.shadowed(), 5);
+    assert_eq!(*model.aliased(), -2);
+
+    #[deny(deprecated)]
+    {
+        #[deprecated]
+        type Decimal = u8;
+
+        #[allow(deprecated)]
+        #[verin::domain(1u8..=5u8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct DepDecimalInt(Decimal);
+
+        assert_eq!(*DepDecimalInt::try_new(3).unwrap().as_inner(), 3);
     }
 }

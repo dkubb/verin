@@ -216,11 +216,21 @@ pub fn parse_bytes_spec(input: ParseStream<'_>) -> syn::Result<StrPredSpec> {
         && fork.parse::<Token![|]>().is_ok()
     {
         syn::parse::discouraged::Speculative::advance_to(&content, &fork);
-        crate::reject_non_rust_int_suffix(first.suffix(), first.span(), "`bytes(...)`")?;
+        crate::validate_exact_int_suffix(
+            first.suffix(),
+            crate::IntSuffix::Usize,
+            first.span(),
+            "`bytes(...)`",
+        )?;
         let a: usize = first.base10_parse()?;
         let second: syn::LitInt =
             content.parse().map_err(|err| syn::Error::new(err.span(), BYTES_EITHER_LITERALS))?;
-        crate::reject_non_rust_int_suffix(second.suffix(), second.span(), "`bytes(...)`")?;
+        crate::validate_exact_int_suffix(
+            second.suffix(),
+            crate::IntSuffix::Usize,
+            second.span(),
+            "`bytes(...)`",
+        )?;
         let b: usize = second.base10_parse()?;
         if !content.is_empty() {
             return Err(content.error("unexpected extra tokens inside `bytes(A | B)`"));
@@ -336,7 +346,12 @@ where
     crate::reject_literal_attrs(expr)?;
     match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-            crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), ctx)?;
+            crate::validate_exact_int_suffix(
+                lit.suffix(),
+                crate::IntSuffix::Usize,
+                lit.span(),
+                ctx,
+            )?;
             Ok(UsizeBound::Lit(lit.base10_parse::<T>()?))
         }
         Expr::Path(path) if path.qself.is_none() && path.attrs.is_empty() => {
@@ -352,7 +367,12 @@ where
 fn parse_usize_expr(expr: &Expr) -> syn::Result<usize> {
     crate::reject_literal_attrs(expr)?;
     if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(expr) {
-        crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "length bound")?;
+        crate::validate_exact_int_suffix(
+            lit.suffix(),
+            crate::IntSuffix::Usize,
+            lit.span(),
+            "length bound",
+        )?;
         lit.base10_parse::<usize>()
     } else {
         Err(syn::Error::new(expr.span(), "expected a non-negative integer literal"))
@@ -364,9 +384,15 @@ pub fn parse_each_char(input: ParseStream<'_>) -> syn::Result<(CharAtom, Vec<Cha
     parenthesized!(content in input);
     let mut atoms = Vec::new();
     while !content.is_empty() {
-        if let Ok(lit) = content.parse::<syn::LitChar>() {
+        let fork = content.fork();
+        if let Ok(lit) = fork.parse::<syn::LitChar>() {
+            syn::parse::discouraged::Speculative::advance_to(&content, &fork);
             crate::reject_lit_suffix(lit.suffix(), lit.span(), "`each_char(...)`")?;
             atoms.push(CharAtom::Literal(lit.value()));
+        } else if content.peek(syn::LitStr) {
+            return Err(content.error(
+                "`each_char(...)` expects character literals like `'-'`, not string literals",
+            ));
         } else {
             let id: Ident = content.parse()?;
             let atom = match id.to_string().as_str() {
@@ -1997,6 +2023,7 @@ pub fn expand_string_domain_with_emit(
         crate::ProptestControl::Default => (emit_str_arbitrary_from_pred(name, is_trimmed), false),
     };
     let value_flags = emit.value_flags_body(omit_proptest, None);
+    let value_json_unique = emit.value_json_unique_body(crate::ValueJsonUnique::Key);
 
     let base_schema_expr =
         args.rest_preds.iter().fold(pred_schema_expr(&args.first_pred, name), |acc, pred| {
@@ -2457,6 +2484,7 @@ pub fn expand_string_domain_with_emit(
 
                 impl ::verin::Value for #name {
                     #value_flags
+                    #value_json_unique
                 }
             };
 
@@ -2964,6 +2992,10 @@ mod tests {
                 quote!((999999999999999999999999999999999999 | 64)),
                 quote!((40 | 64foo)),
                 quote!((1foo..=16)),
+                quote!((40u8)),
+                quote!((40u8 | 64)),
+                quote!((40 | 64u8)),
+                quote!((1u8..=16)),
             ] {
                 assert!(parse_bytes_spec.parse2(bad).is_err());
             }
@@ -3028,6 +3060,8 @@ mod tests {
                 quote!((1..=10 extra)),
                 quote!(("bad")),
                 quote!((1foo..=10)),
+                quote!((1u8..=10)),
+                quote!((3u8)),
             ] {
                 assert!(parse_usize_range.parse2(bad).is_err());
             }
@@ -3096,11 +3130,20 @@ mod tests {
                 )
             );
 
+            let str_err =
+                parse_each_char.parse2(quote!(("-" ascii_digit))).unwrap_err().to_string();
+            assert!(str_err.contains(
+                "`each_char(...)` expects character literals like `'-'`, not string literals"
+            ));
+
             for bad in [
                 quote!(ascii_digit),
                 quote!(()),
                 quote!((bogus)),
+                quote!(("-")),
+                quote!(("-" ascii_digit)),
                 quote!((123)),
+                quote!((123 ascii_digit)),
                 quote!((ascii_digit ascii_uppercase)),
                 quote!(('X'unknown)),
             ] {
@@ -4961,8 +5004,11 @@ mod proptests {
                     prop_assert_eq!(rest.len(), 8);
 
                     let bad_id = format_ident!("class_{suffix}");
+                    let bad_str = ch.to_string();
                     prop_assert!(parse_each_char.parse2(quote!((#bad_id))).is_err());
                     prop_assert!(parse_each_char.parse2(quote!((#ch | #bad_id))).is_err());
+                    prop_assert!(parse_each_char.parse2(quote!((#bad_str ascii_digit))).is_err());
+                    prop_assert!(parse_each_char.parse2(quote!((#suffix ascii_digit))).is_err());
                     Ok(())
                 })
                 .unwrap();

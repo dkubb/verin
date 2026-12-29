@@ -240,6 +240,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let schema_impls = quote! { #schema_impls #manual_schemars };
     let arb_impls = emit.proptest.apply(name, emit_closed_set_arbitrary(name));
     let value_flags = emit.value_flags_body(false, None);
+    let value_json_unique = emit.value_json_unique_body(crate::ValueJsonUnique::Key);
     let imp = verus_implies();
     let ext_eq = verus_ext_eq();
     let anon_traits = verus_anon_trait_imports();
@@ -504,6 +505,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         #allow_dep
         impl ::verin::Value for #name {
             #value_flags
+            #value_json_unique
         }
 
         #allow_dep

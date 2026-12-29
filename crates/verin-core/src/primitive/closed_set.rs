@@ -77,6 +77,9 @@ impl<K: Debug> Error for ClosedSetError<K> {}
 /// - `Self::members().len() == Self::COUNT`,
 /// - for every `k: Self`, `k.index() < Self::COUNT` and
 ///   `Self::members()[k.index()] == k`,
+/// - for every distinct pair `a != b`, `a.as_str() != b.as_str()` so wire
+///   strings are bijective and JSON object keys remain unique in
+///   [`crate::TotalMap`],
 /// - when `verin/verus` is used with [`crate::TotalMap`], `COUNT`, `index`,
 ///   `members`, and `as_str` must agree identically with `VerusClosedSet`
 ///   (`spec_count`, `spec_index`, `spec_member`, and `spec_wire_bytes`).

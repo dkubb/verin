@@ -124,6 +124,36 @@ fn float_domain_macros() {
     }
 }
 
+#[test]
+fn suffixed_float_bounds_support_aliases_and_shadowed_primitives() {
+    type Real = f64;
+
+    #[deprecated]
+    type DepReal = f64;
+
+    #[verin::domain(1.0f64..=5.0f64)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct SuffixedAlias(Real);
+
+    #[allow(deprecated)]
+    #[verin::domain(1.0f64..=5.0f64)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct SuffixedDepAlias(DepReal);
+
+    assert!(SuffixedAlias::try_new(3.0).is_ok());
+    assert!(SuffixedDepAlias::try_new(3.0).is_ok());
+
+    {
+        use core::primitive::f64 as f32;
+
+        #[verin::domain(1.0f64..=5.0f64)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct SuffixedF64ViaF32Alias(f32);
+
+        assert!(SuffixedF64ViaF32Alias::try_new(2.5_f64).is_ok());
+    }
+}
+
 #[cfg(feature = "decimal")]
 #[test]
 fn decimal_domain_macros() {

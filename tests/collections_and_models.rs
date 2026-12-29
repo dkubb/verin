@@ -6507,3 +6507,31 @@ fn expected_numeric_key_preserves_syntax_category() {
     let err = serde_json::from_str::<NumericKeys>(r#"{"m":{"abc":1}}"#).unwrap_err();
     assert!(err.is_syntax(), "expected Category::Syntax, got {:?}: {err}", err.classify());
 }
+
+#[test]
+fn recursive_collection_domains_compile_and_construct_without_const_cycles() {
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Tree(Vec<Tree>);
+
+    #[verin::domain(len_entries(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MapTree(BTreeMap<u8, MapTree>);
+
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TreeA(Vec<TreeB>);
+
+    #[verin::domain(len(0..=4), no_proptest)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TreeB(Vec<TreeA>);
+
+    let leaf = Tree::try_new(vec![]).unwrap();
+    assert_eq!(Tree::try_new(vec![leaf]).unwrap().as_inner().len(), 1);
+
+    let empty = MapTree::try_new(BTreeMap::new()).unwrap();
+    assert_eq!(MapTree::try_new(BTreeMap::from([(7, empty)])).unwrap().as_inner().len(), 1);
+
+    let b = TreeB::try_new(vec![]).unwrap();
+    assert_eq!(TreeA::try_new(vec![b]).unwrap().as_inner().len(), 1);
+}

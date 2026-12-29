@@ -125,7 +125,7 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
         drop(input.parse::<Token![+]>());
     }
     let year_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
+    crate::reject_lit_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
     let span = year_lit.span();
     let year: i32 = if negative {
         format!("-{}", year_lit.base10_digits())
@@ -136,11 +136,11 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
     };
     let _: Token![-] = input.parse()?;
     let month_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
+    crate::reject_lit_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
     let month: u32 = month_lit.base10_parse()?;
     let _: Token![-] = input.parse()?;
     let day_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
+    crate::reject_lit_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
     let day: u32 = day_lit.base10_parse()?;
     if !is_valid_gregorian_ymd(year, month, day) {
         // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.
@@ -256,12 +256,44 @@ pub const DECIMAL_SCALE_ZERO: DecimalScale = match DecimalScale::const_try_new(0
     Err(_) => panic!("0 <= DECIMAL_MAX_SCALE"),
 };
 
+/// Standard Rust primitive floating-point literal suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatSuffix {
+    F32,
+    F64,
+}
+
+impl FloatSuffix {
+    /// Parse a standard Rust float literal suffix (`"f32"` or `"f64"`).
+    pub fn parse(suffix: &str) -> Option<Self> {
+        match suffix {
+            "f32" => Some(Self::F32),
+            "f64" => Some(Self::F64),
+            _ => None,
+        }
+    }
+
+    /// Return the canonical primitive float suffix text.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
+
+    /// Return the primitive float type identifier positioned at `span`.
+    pub fn ident(self, span: Span) -> Ident {
+        Ident::new(self.as_str(), span)
+    }
+}
+
 /// Exact base-10 decimal literal `(mantissa, scale)` parsed from a float or
 /// integer literal token.
 #[derive(Clone, Copy)]
 pub struct DecimalLit {
     pub mantissa: i128,
     pub scale: DecimalScale,
+    pub suffix: Option<FloatSuffix>,
     pub span: proc_macro2::Span,
 }
 
@@ -301,6 +333,7 @@ pub fn looks_like_float_or_decimal_range(range: &ExprRange) -> bool {
 fn parse_decimal_lit_str(
     raw: &str,
     negative: bool,
+    suffix: Option<FloatSuffix>,
     span: proc_macro2::Span,
 ) -> syn::Result<DecimalLit> {
     let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
@@ -329,7 +362,7 @@ fn parse_decimal_lit_str(
         let mantissa = combined.parse::<i128>().map_err(|err| {
             syn::Error::new(span, format!("invalid decimal literal bound: {err}"))
         })?;
-        Ok(DecimalLit { mantissa, scale, span })
+        Ok(DecimalLit { mantissa, scale, suffix, span })
     };
     match build(raw_frac) {
         Ok(lit) if lit.mantissa.unsigned_abs() <= verin_core::DECIMAL_MAX_MANTISSA => Ok(lit),
@@ -337,11 +370,20 @@ fn parse_decimal_lit_str(
     }
 }
 
-fn reject_non_rust_float_or_int_suffix(suffix: &str, span: proc_macro2::Span) -> syn::Result<()> {
-    if crate::is_rust_float_suffix(suffix) {
-        Ok(())
+fn parse_decimal_int_suffix(
+    suffix: &str,
+    span: proc_macro2::Span,
+) -> syn::Result<Option<FloatSuffix>> {
+    if let Some(float_suffix) = FloatSuffix::parse(suffix) {
+        Ok(Some(float_suffix))
+    } else if suffix.is_empty() {
+        Ok(None)
     } else {
-        crate::reject_non_rust_int_suffix(suffix, span, "float/decimal bound")
+        crate::reject_non_rust_int_suffix(suffix, span, "float/decimal bound")?;
+        Err(syn::Error::new(
+            span,
+            format!("integer literal suffix `{suffix}` cannot be used in float/decimal bound"),
+        ))
     }
 }
 
@@ -349,11 +391,16 @@ fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
     match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => {
             crate::reject_non_rust_float_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
-            parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
+            parse_decimal_lit_str(
+                lit.base10_digits(),
+                false,
+                FloatSuffix::parse(lit.suffix()),
+                lit.span(),
+            )
         }
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-            reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
-            parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
+            let suffix = parse_decimal_int_suffix(lit.suffix(), lit.span())?;
+            parse_decimal_lit_str(lit.base10_digits(), false, suffix, lit.span())
         }
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             match crate::peel_expr_group(inner) {
@@ -363,11 +410,16 @@ fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
                         lit.span(),
                         "float/decimal bound",
                     )?;
-                    parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
+                    parse_decimal_lit_str(
+                        lit.base10_digits(),
+                        true,
+                        FloatSuffix::parse(lit.suffix()),
+                        lit.span(),
+                    )
                 }
                 Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
-                    reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
-                    parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
+                    let suffix = parse_decimal_int_suffix(lit.suffix(), lit.span())?;
+                    parse_decimal_lit_str(lit.base10_digits(), true, suffix, lit.span())
                 }
                 _ => Err(syn::Error::new(expr.span(), "expected a numeric bound literal")),
             }
@@ -447,6 +499,20 @@ pub fn expand_boundary_domain(
     expand_boundary_domain_with_emit(vis, name, attrs, inner_ty, args, &emit)
 }
 
+fn emit_float_suffix_guard(
+    suffix: FloatSuffix,
+    span: proc_macro2::Span,
+    inner_ty: &Type,
+) -> TokenStream {
+    let suffix_ident = suffix.ident(span);
+    quote! {
+        const _: () = ::verin::__private::assert_float_suffix_carrier::<
+            #inner_ty,
+            ::core::primitive::#suffix_ident,
+        >();
+    }
+}
+
 #[derive(Clone, Copy)]
 struct BoundaryHeader<'a> {
     vis: &'a Visibility,
@@ -468,6 +534,8 @@ pub fn expand_boundary_domain_with_emit(
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
     let header = BoundaryHeader { vis, name, attrs, inner_ty, err_name: &err_name };
 
+    let allow_dep = crate::domain_allow(attrs);
+    let mut suffix_guards = TokenStream::new();
     let (body, arb_impl) = match args {
         BoundaryDomainArgs::DateRange(constraint) => {
             let (min_days, max_days) = constraint.bounds_ce_days();
@@ -499,6 +567,23 @@ pub fn expand_boundary_domain_with_emit(
             )
         }
         BoundaryDomainArgs::DecimalRange { min, max, max_scale } => {
+            if let (Some(lo_s), Some(hi_s)) = (min.suffix, max.suffix)
+                && lo_s != hi_s
+            {
+                return Err(syn::Error::new(
+                    max.span,
+                    format!(
+                        "conflicting float bound suffixes `{}` and `{}`",
+                        lo_s.as_str(),
+                        hi_s.as_str(),
+                    ),
+                ));
+            }
+            for bound in [min, max] {
+                if let Some(suffix) = bound.suffix {
+                    suffix_guards.extend(emit_float_suffix_guard(suffix, bound.span, inner_ty));
+                }
+            }
             if is_binary_float_type(inner_ty) {
                 if max_scale.is_some() {
                     return Err(syn::Error::new(
@@ -582,9 +667,10 @@ pub fn expand_boundary_domain_with_emit(
         }
     };
 
-    let allow_dep = crate::domain_allow(attrs);
+    let suffix_guards = crate::wrap_with_attrs(&allow_dep, suffix_guards);
     let arb_impl = crate::wrap_with_attrs(&allow_dep, emit.proptest.apply(name, arb_impl));
     Ok(quote! {
+        #suffix_guards
         #body
         #arb_impl
     })
@@ -608,9 +694,11 @@ fn emit_domain_standard_impls(
     pred_ty: &TokenStream,
     allow_dep: &TokenStream,
     emit: &crate::EmitControls,
+    json_unique: crate::ValueJsonUnique,
 ) -> TokenStream {
     let BoundaryHeader { name, inner_ty, err_name, .. } = header;
     let value_flags = emit.value_flags_body(false, None);
+    let value_json_unique = emit.value_json_unique_body(json_unique);
     let manual_serde = crate::wrap_with_attrs(allow_dep, emit.apply_manual_serde_check(name));
     let manual_schemars = crate::wrap_with_attrs(allow_dep, emit.apply_manual_schemars_check(name));
     let mut reserved = std::collections::BTreeSet::new();
@@ -677,6 +765,7 @@ fn emit_domain_standard_impls(
 
             impl ::verin::Value for #name {
                 #value_flags
+                #value_json_unique
             }
 
             impl ::core::convert::AsRef<#raw_ty> for #name {
@@ -739,7 +828,13 @@ fn expand_float_range(
     };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
@@ -876,7 +971,13 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
     let pred_ty = quote! { ::verin::Finite };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
@@ -1131,7 +1232,13 @@ fn expand_decimal(
 
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_serde(emit_decimal_serde(name, inner_ty, &pred_ty)),
@@ -1269,7 +1376,13 @@ fn expand_int_or_decimal_range(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let pred_proj = quote!(<#name as ::verin::DomainType>::Predicate);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::DelegateKey(raw_ty.clone()),
+    );
     let wire_impls = emit.apply_wire_injective(emit_delegated_wire_injective(
         name,
         &syn::Generics::default(),
@@ -1415,7 +1528,13 @@ fn expand_float_or_decimal_range(
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
     let pred_proj = quote!(<#name as ::verin::DomainType>::Predicate);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::None,
+    );
     let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
     let range_serde = quote! { ::verin::__verin_if_range_serde! { #refined_serde } };
     let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(range_serde));
@@ -1509,7 +1628,8 @@ fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> To
     let pred_ty = quote! { ::verin::HttpUrl };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls =
+        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let url_serde = emit.apply_serde(emit_url_serde(name));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #url_serde });
@@ -1693,7 +1813,8 @@ fn expand_uuid_version(
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls =
+        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let uuid_serde = emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #uuid_serde });
@@ -1949,7 +2070,8 @@ fn expand_date_range(
         date_range_tokens(header, constraint, &val_var, &fmt_var, &err_var);
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls = emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit);
+    let standard_impls =
+        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let date_serde = emit.apply_serde(emit_date_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #date_serde });
@@ -2141,8 +2263,27 @@ mod tests {
 
             let r_undotted: ExprRange = syn::parse2(quote!(-1f64..=2f32)).unwrap();
             let (lo_u, hi_u) = parse_decimal_or_float_range(&r_undotted).unwrap();
-            assert_eq!((lo_u.mantissa, *lo_u.scale.as_inner()), (-1, 0));
-            assert_eq!((hi_u.mantissa, *hi_u.scale.as_inner()), (2, 0));
+            assert_eq!(
+                (lo_u.mantissa, *lo_u.scale.as_inner(), lo_u.suffix),
+                (-1, 0, Some(super::super::FloatSuffix::F64))
+            );
+            assert_eq!(
+                (hi_u.mantissa, *hi_u.scale.as_inner(), hi_u.suffix),
+                (2, 0, Some(super::super::FloatSuffix::F32))
+            );
+            assert_eq!(format!("{:?}", super::super::FloatSuffix::F32), "F32");
+            assert_eq!(format!("{:?}", super::super::FloatSuffix::F64), "F64");
+
+            let r_dotted_suffix: ExprRange = syn::parse2(quote!(-1.5f32..=2.5f64)).unwrap();
+            let (lo_d, hi_d) = parse_decimal_or_float_range(&r_dotted_suffix).unwrap();
+            assert_eq!(
+                (lo_d.mantissa, *lo_d.scale.as_inner(), lo_d.suffix),
+                (-15, 1, Some(super::super::FloatSuffix::F32))
+            );
+            assert_eq!(
+                (hi_d.mantissa, *hi_d.scale.as_inner(), hi_d.suffix),
+                (25, 1, Some(super::super::FloatSuffix::F64))
+            );
 
             let r28: ExprRange = syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
             let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
@@ -2177,6 +2318,9 @@ mod tests {
                 (quote!(0foo..=1.0), "unexpected literal suffix"),
                 (quote!(-0.5foo..=1.0), "unexpected literal suffix"),
                 (quote!(-1foo..=1.0), "unexpected literal suffix"),
+                (quote!(1u8..=2.0), "integer literal suffix `u8` cannot be used"),
+                (quote!(-1u8..=2.0), "integer literal suffix `u8` cannot be used"),
+                (quote!(1.0..=5usize), "integer literal suffix `usize` cannot be used"),
             ] {
                 let range: ExprRange = syn::parse2(bad).unwrap();
                 let err = parse_decimal_or_float_range(&range).err().unwrap().to_string();
@@ -2197,7 +2341,12 @@ mod tests {
         }
 
         fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
-            DecimalLit { mantissa, scale: dscale(scale), span: proc_macro2::Span::call_site() }
+            DecimalLit {
+                mantissa,
+                scale: dscale(scale),
+                suffix: None,
+                span: proc_macro2::Span::call_site(),
+            }
         }
 
         #[test]
@@ -2350,6 +2499,46 @@ mod tests {
             assert!(
                 float_int_tens
                     .contains(":: verin :: FloatInRange < - 20i64 , 1u64 , 10i64 , 1u64 >")
+            );
+
+            let same_suffix = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { suffix: Some(super::super::FloatSuffix::F64), ..dlit(10, 1) },
+                    max: DecimalLit { suffix: Some(super::super::FloatSuffix::F64), ..dlit(50, 1) },
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                same_suffix.contains(
+                    "assert_float_suffix_carrier :: < f64 , :: core :: primitive :: f64 ,"
+                ),
+                "{same_suffix}"
+            );
+
+            let conflicting_suffix = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { suffix: Some(super::super::FloatSuffix::F32), ..dlit(10, 1) },
+                    max: DecimalLit { suffix: Some(super::super::FloatSuffix::F64), ..dlit(50, 1) },
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                conflicting_suffix.contains("conflicting float bound suffixes `f32` and `f64`"),
+                "{conflicting_suffix}"
             );
 
             let float_neg_reducible = expand_boundary_domain(
@@ -3004,14 +3193,16 @@ mod proptests {
                 prop_assert_eq!(hi.mantissa, i128::from(b) * 100 + i128::from(frac));
                 prop_assert_eq!(*hi.scale.as_inner(), 2);
 
-                let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#b)).unwrap();
+                let la = proc_macro2::Literal::i64_unsuffixed(a);
+                let lb = proc_macro2::Literal::i64_unsuffixed(b);
+                let r_neg: ExprRange = syn::parse2(quote!(-#fa..=#lb)).unwrap();
                 let (nlo, nhi) = parse_decimal_or_float_range(&r_neg).unwrap();
                 prop_assert_eq!(nlo.mantissa, -(i128::from(a) * 100 + i128::from(frac)));
                 prop_assert_eq!(*nlo.scale.as_inner(), 2);
                 prop_assert_eq!(nhi.mantissa, i128::from(b));
                 prop_assert_eq!(*nhi.scale.as_inner(), 0);
 
-                let r_neg_int: ExprRange = syn::parse2(quote!(-#a..=#fb)).unwrap();
+                let r_neg_int: ExprRange = syn::parse2(quote!(-#la..=#fb)).unwrap();
                 let (ilo, ihi) = parse_decimal_or_float_range(&r_neg_int).unwrap();
                 prop_assert_eq!(ilo.mantissa, -i128::from(a));
                 prop_assert_eq!(*ilo.scale.as_inner(), 0);
@@ -3054,7 +3245,12 @@ mod proptests {
         }
 
         fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
-            DecimalLit { mantissa, scale: dscale(scale), span: proc_macro2::Span::call_site() }
+            DecimalLit {
+                mantissa,
+                scale: dscale(scale),
+                suffix: None,
+                span: proc_macro2::Span::call_site(),
+            }
         }
 
         proptest! {
