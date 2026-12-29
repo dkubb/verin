@@ -516,8 +516,9 @@ tasks:
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-m/1
+  git_branch: dkubb/fix/ci-fuzz-and-flakes
 - id: S16-C2
   title: Replace child proof modules with caller-scope const blocks and fix fmt-check
   description: |-
@@ -4386,10 +4387,11 @@ tasks:
 - id: NH-447
   title: Keep f32 inward rounding and clarify docs and error messages
   description: 'Per Dan decision: keep exact-decimal inward rounding on f32 domains (e.g. 0.1..=0.3 admits 0.1_f32..=0.29999998_f32), document the inward-rounding contract explicitly in README and SKILL, and include the written bound and effective f32 endpoint in FloatRangeError messages.'
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-o/1
   depends_on:
   - NH-436
+  git_branch: dkubb/fix/numeric-bounds
 - id: NH-448
   title: Emit uniqueItems on distinct Vec schemas for WireInjective domains
   description: 'Emit uniqueItems: true on distinct Vec JSON Schemas whenever the element type implements WireInjective rather than restricting to hardcoded built-in TypeIds.'
@@ -4426,10 +4428,11 @@ tasks:
 - id: NH-452
   title: Check Decimal max_scale against normalized scale without trailing zeros
   description: Evaluate max_scale against normalized Decimal scale so equal values like 1 and 1.0 or JSON string 1.230 and number 1.230 receive consistent verdicts.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-o/1
   depends_on:
   - NH-436
+  git_branch: dkubb/fix/numeric-bounds
 - id: NH-453
   title: Reject lossy Option payloads in models and collections at compile time
   description: Reject Option<Option<T>> and Option<()> payloads (not implementing NonNullWire) in models and collections so generated values always round-trip cleanly across wire formats.
