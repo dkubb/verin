@@ -2130,11 +2130,10 @@ pub fn model_schema_guarded<T: schemars::JsonSchema>(
     )
 }
 
-fn domain_seq_schemars_impl(
+fn build_seq_schemars(
     min_items: usize,
     max_items: Option<usize>,
     unique_items: bool,
-    elem_type_id: TypeId,
     items: JsonSchemaVal,
 ) -> JsonSchemaVal {
     let mut obj = Map::new();
@@ -2143,11 +2142,26 @@ fn domain_seq_schemars_impl(
     if let Some(max_i) = max_items {
         obj.insert(String::from("maxItems"), Value::from(max_i));
     }
-    if unique_items && is_proved_injective_json_type_id(elem_type_id) {
+    if unique_items {
         obj.insert(String::from("uniqueItems"), Value::from(true));
     }
     obj.insert(String::from("items"), Value::from(items));
     JsonSchemaVal::from(obj)
+}
+
+fn domain_seq_schemars_impl(
+    min_items: usize,
+    max_items: Option<usize>,
+    unique_items: bool,
+    elem_type_id: TypeId,
+    items: JsonSchemaVal,
+) -> JsonSchemaVal {
+    build_seq_schemars(
+        min_items,
+        max_items,
+        unique_items && is_proved_injective_json_type_id(elem_type_id),
+        items,
+    )
 }
 
 /// Build a JSON Schema array object carrying optional `maxItems`, optional
