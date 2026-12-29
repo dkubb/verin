@@ -256,12 +256,39 @@ pub const DECIMAL_SCALE_ZERO: DecimalScale = match DecimalScale::const_try_new(0
     Err(_) => panic!("0 <= DECIMAL_MAX_SCALE"),
 };
 
+/// Standard Rust primitive floating-point literal suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatSuffix {
+    F32,
+    F64,
+}
+
+impl FloatSuffix {
+    /// Parse a standard Rust float literal suffix (`"f32"` or `"f64"`).
+    pub fn parse(suffix: &str) -> Option<Self> {
+        match suffix {
+            "f32" => Some(Self::F32),
+            "f64" => Some(Self::F64),
+            _ => None,
+        }
+    }
+
+    /// Return the canonical primitive float suffix text.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
+}
+
 /// Exact base-10 decimal literal `(mantissa, scale)` parsed from a float or
 /// integer literal token.
 #[derive(Clone, Copy)]
 pub struct DecimalLit {
     pub mantissa: i128,
     pub scale: DecimalScale,
+    pub suffix: Option<FloatSuffix>,
     pub span: proc_macro2::Span,
 }
 
@@ -301,6 +328,7 @@ pub fn looks_like_float_or_decimal_range(range: &ExprRange) -> bool {
 fn parse_decimal_lit_str(
     raw: &str,
     negative: bool,
+    suffix: Option<FloatSuffix>,
     span: proc_macro2::Span,
 ) -> syn::Result<DecimalLit> {
     let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
@@ -329,7 +357,7 @@ fn parse_decimal_lit_str(
         let mantissa = combined.parse::<i128>().map_err(|err| {
             syn::Error::new(span, format!("invalid decimal literal bound: {err}"))
         })?;
-        Ok(DecimalLit { mantissa, scale, span })
+        Ok(DecimalLit { mantissa, scale, suffix, span })
     };
     match build(raw_frac) {
         Ok(lit) if lit.mantissa.unsigned_abs() <= verin_core::DECIMAL_MAX_MANTISSA => Ok(lit),
@@ -349,11 +377,21 @@ fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
     match crate::peel_expr_group(expr) {
         Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => {
             crate::reject_non_rust_float_suffix(lit.suffix(), lit.span(), "float/decimal bound")?;
-            parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
+            parse_decimal_lit_str(
+                lit.base10_digits(),
+                false,
+                FloatSuffix::parse(lit.suffix()),
+                lit.span(),
+            )
         }
         Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
             reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
-            parse_decimal_lit_str(lit.base10_digits(), false, lit.span())
+            parse_decimal_lit_str(
+                lit.base10_digits(),
+                false,
+                FloatSuffix::parse(lit.suffix()),
+                lit.span(),
+            )
         }
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             match crate::peel_expr_group(inner) {
@@ -363,11 +401,21 @@ fn parse_decimal_expr(expr: &Expr) -> syn::Result<DecimalLit> {
                         lit.span(),
                         "float/decimal bound",
                     )?;
-                    parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
+                    parse_decimal_lit_str(
+                        lit.base10_digits(),
+                        true,
+                        FloatSuffix::parse(lit.suffix()),
+                        lit.span(),
+                    )
                 }
                 Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
                     reject_non_rust_float_or_int_suffix(lit.suffix(), lit.span())?;
-                    parse_decimal_lit_str(lit.base10_digits(), true, lit.span())
+                    parse_decimal_lit_str(
+                        lit.base10_digits(),
+                        true,
+                        FloatSuffix::parse(lit.suffix()),
+                        lit.span(),
+                    )
                 }
                 _ => Err(syn::Error::new(expr.span(), "expected a numeric bound literal")),
             }
@@ -499,6 +547,18 @@ pub fn expand_boundary_domain_with_emit(
             )
         }
         BoundaryDomainArgs::DecimalRange { min, max, max_scale } => {
+            if let (Some(lo_s), Some(hi_s)) = (min.suffix, max.suffix)
+                && lo_s != hi_s
+            {
+                return Err(syn::Error::new(
+                    max.span,
+                    format!(
+                        "conflicting float bound suffixes `{}` and `{}`",
+                        lo_s.as_str(),
+                        hi_s.as_str(),
+                    ),
+                ));
+            }
             if is_binary_float_type(inner_ty) {
                 if max_scale.is_some() {
                     return Err(syn::Error::new(
@@ -2141,8 +2201,27 @@ mod tests {
 
             let r_undotted: ExprRange = syn::parse2(quote!(-1f64..=2f32)).unwrap();
             let (lo_u, hi_u) = parse_decimal_or_float_range(&r_undotted).unwrap();
-            assert_eq!((lo_u.mantissa, *lo_u.scale.as_inner()), (-1, 0));
-            assert_eq!((hi_u.mantissa, *hi_u.scale.as_inner()), (2, 0));
+            assert_eq!(
+                (lo_u.mantissa, *lo_u.scale.as_inner(), lo_u.suffix),
+                (-1, 0, Some(super::super::FloatSuffix::F64))
+            );
+            assert_eq!(
+                (hi_u.mantissa, *hi_u.scale.as_inner(), hi_u.suffix),
+                (2, 0, Some(super::super::FloatSuffix::F32))
+            );
+            assert_eq!(format!("{:?}", super::super::FloatSuffix::F32), "F32");
+            assert_eq!(format!("{:?}", super::super::FloatSuffix::F64), "F64");
+
+            let r_dotted_suffix: ExprRange = syn::parse2(quote!(-1.5f32..=2.5f64)).unwrap();
+            let (lo_d, hi_d) = parse_decimal_or_float_range(&r_dotted_suffix).unwrap();
+            assert_eq!(
+                (lo_d.mantissa, *lo_d.scale.as_inner(), lo_d.suffix),
+                (-15, 1, Some(super::super::FloatSuffix::F32))
+            );
+            assert_eq!(
+                (hi_d.mantissa, *hi_d.scale.as_inner(), hi_d.suffix),
+                (25, 1, Some(super::super::FloatSuffix::F64))
+            );
 
             let r28: ExprRange = syn::parse2(quote!(0.0000000000000000000000000001..=1.0)).unwrap();
             let (lo28, hi28) = parse_decimal_or_float_range(&r28).unwrap();
@@ -2197,7 +2276,12 @@ mod tests {
         }
 
         fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
-            DecimalLit { mantissa, scale: dscale(scale), span: proc_macro2::Span::call_site() }
+            DecimalLit {
+                mantissa,
+                scale: dscale(scale),
+                suffix: None,
+                span: proc_macro2::Span::call_site(),
+            }
         }
 
         #[test]
@@ -2350,6 +2434,39 @@ mod tests {
             assert!(
                 float_int_tens
                     .contains(":: verin :: FloatInRange < - 20i64 , 1u64 , 10i64 , 1u64 >")
+            );
+
+            let same_suffix = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { suffix: Some(super::super::FloatSuffix::F64), ..dlit(10, 1) },
+                    max: DecimalLit { suffix: Some(super::super::FloatSuffix::F64), ..dlit(50, 1) },
+                    max_scale: None,
+                },
+                false,
+            );
+            assert!(same_suffix.is_ok());
+
+            let conflicting_suffix = expand_boundary_domain(
+                &vis,
+                &name,
+                &[],
+                &f64_ty,
+                &BoundaryDomainArgs::DecimalRange {
+                    min: DecimalLit { suffix: Some(super::super::FloatSuffix::F32), ..dlit(10, 1) },
+                    max: DecimalLit { suffix: Some(super::super::FloatSuffix::F64), ..dlit(50, 1) },
+                    max_scale: None,
+                },
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                conflicting_suffix.contains("conflicting float bound suffixes `f32` and `f64`"),
+                "{conflicting_suffix}"
             );
 
             let float_neg_reducible = expand_boundary_domain(
@@ -3054,7 +3171,12 @@ mod proptests {
         }
 
         fn dlit(mantissa: i128, scale: u32) -> DecimalLit {
-            DecimalLit { mantissa, scale: dscale(scale), span: proc_macro2::Span::call_site() }
+            DecimalLit {
+                mantissa,
+                scale: dscale(scale),
+                suffix: None,
+                span: proc_macro2::Span::call_site(),
+            }
         }
 
         proptest! {

@@ -1,0 +1,5 @@
+error: conflicting float bound suffixes `f32` and `f64`
+ --> tests/ui/reject_float_bound_conflicting_suffix.rs:1:26
+  |
+1 | #[verin::domain(1.0f32..=5.0f64)]
+  |                          ^^^^^^

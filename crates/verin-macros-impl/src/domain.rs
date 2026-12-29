@@ -516,8 +516,12 @@ fn decimal_range(
         ));
     };
     // Integer bounds do not carry a per-literal span here.
-    let bound =
-        |mantissa| DecimalLit { mantissa, scale: DECIMAL_SCALE_ZERO, span: Span::call_site() };
+    let bound = |mantissa| DecimalLit {
+        mantissa,
+        scale: DECIMAL_SCALE_ZERO,
+        suffix: None,
+        span: Span::call_site(),
+    };
     Ok(BoundaryDomainArgs::DecimalRange { min: bound(lo), max: bound(hi), max_scale })
 }
 
