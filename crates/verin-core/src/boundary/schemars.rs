@@ -1555,6 +1555,313 @@ pub fn str_discrete_lens_schemars(schema: &Schema, allowed_lens: &[usize]) -> Js
     apply_discrete_lens(obj, allowed_lens)
 }
 
+/// Trimming normalizer active on a string domain for contract-aware JSON Schema
+/// emission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrSchemaTrim {
+    /// `Trim` (`str::trim`, stripping Unicode `char::is_whitespace` scalars).
+    Unicode,
+    /// `TrimAscii` (`str::trim_ascii`, stripping `[ \t\n\x0C\r]`).
+    Ascii,
+}
+
+/// ASCII case-folding normalizer active on a string domain for contract-aware
+/// JSON Schema emission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrSchemaCase {
+    /// `ToAsciiLowercase` (`str::to_ascii_lowercase`).
+    Lower,
+    /// `ToAsciiUppercase` (`str::to_ascii_uppercase`).
+    Upper,
+}
+
+const ASCII_WS_MASK: u128 = (1 << 0x09) | (1 << 0x0a) | (1 << 0x0c) | (1 << 0x0d) | (1 << 0x20);
+const UNICODE_WS_ASCII_MASK: u128 = ASCII_WS_MASK | (1 << 0x0b);
+const ASCII_WS_CLASS: &str = r"[\x09\x0a\x0c\x0d ]";
+const NON_ASCII_WS_INNER: &str = r"\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000";
+const UNICODE_WS_CLASS: &str =
+    r"[\x09-\x0d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]";
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+fn push_ascii_regex_char(out: &mut String, byte: u8) {
+    if byte < 0x20 || byte == 0x7f {
+        out.push_str(r"\x");
+        out.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
+    } else {
+        let ch = char::from(byte);
+        if matches!(ch, '\\' | '-' | ']' | '^' | '[') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+}
+
+fn push_ascii_ranges(out: &mut String, mask: u128) {
+    let mut b = 0_u8;
+    while b < 128 {
+        if (mask & (1_u128 << b)) == 0 {
+            b += 1;
+            continue;
+        }
+        let start = b;
+        while b + 1 < 128 && (mask & (1_u128 << (b + 1))) != 0 {
+            b += 1;
+        }
+        push_ascii_regex_char(out, start);
+        if b > start + 1 {
+            out.push('-');
+            push_ascii_regex_char(out, b);
+        } else if b == start + 1 {
+            push_ascii_regex_char(out, b);
+        }
+        b += 1;
+    }
+}
+
+fn preimage_case_charset(
+    charset: crate::algebra::CharSet,
+    case: Option<StrSchemaCase>,
+) -> crate::algebra::CharSet {
+    let lower_mask = crate::algebra::CharSet::ASCII_LOWERCASE.ascii_mask;
+    let upper_mask = crate::algebra::CharSet::ASCII_UPPERCASE.ascii_mask;
+    let ascii_mask = match case {
+        Some(StrSchemaCase::Lower) => {
+            (charset.ascii_mask & !upper_mask) | ((charset.ascii_mask & lower_mask) >> 32)
+        }
+        Some(StrSchemaCase::Upper) => {
+            (charset.ascii_mask & !lower_mask) | ((charset.ascii_mask & upper_mask) << 32)
+        }
+        None => charset.ascii_mask,
+    };
+    crate::algebra::CharSet { ascii_mask, allow_non_ascii: charset.allow_non_ascii }
+}
+
+fn wrap_trim_pattern(body: crate::algebra::CharSet, trim: StrSchemaTrim) -> Option<String> {
+    if body.allow_non_ascii && body.ascii_mask == u128::MAX {
+        return None;
+    }
+    let (x_class, ws_ascii_mask, ws_has_non_ascii) = match trim {
+        StrSchemaTrim::Ascii => (ASCII_WS_CLASS, ASCII_WS_MASK, false),
+        StrSchemaTrim::Unicode => (UNICODE_WS_CLASS, UNICODE_WS_ASCII_MASK, true),
+    };
+    let y_ascii = body.ascii_mask & !ws_ascii_mask;
+    let z_ascii = body.ascii_mask & ws_ascii_mask;
+    let y_non_ascii = body.allow_non_ascii;
+    let z_non_ascii = body.allow_non_ascii && ws_has_non_ascii;
+
+    if y_ascii == 0 && !y_non_ascii {
+        return Some(alloc::format!("^{x_class}*$"));
+    }
+
+    let mut y_class = String::new();
+    if y_non_ascii {
+        y_class.push_str("[^");
+        push_ascii_ranges(&mut y_class, !y_ascii);
+        if ws_has_non_ascii {
+            y_class.push_str(NON_ASCII_WS_INNER);
+        }
+        y_class.push(']');
+    } else {
+        y_class.push('[');
+        push_ascii_ranges(&mut y_class, y_ascii);
+        y_class.push(']');
+    }
+
+    if z_ascii == 0 && !z_non_ascii {
+        return Some(alloc::format!("^{x_class}*(?:{y_class}+{x_class}*)?$"));
+    }
+
+    let mut z_class = String::from("[");
+    push_ascii_ranges(&mut z_class, z_ascii);
+    if z_non_ascii {
+        z_class.push_str(NON_ASCII_WS_INNER);
+    }
+    z_class.push(']');
+    Some(alloc::format!("^{x_class}*(?:{y_class}(?:{z_class}*{y_class})*{x_class}*)?$"))
+}
+
+const fn str_norm_raw_cap(
+    byte_ranges: &[(usize, usize)],
+    char_ranges: &[(usize, usize)],
+    discrete_bytes: &[usize],
+) -> Option<usize> {
+    let mut min_b = 0_usize;
+    let mut max_b: Option<usize> = None;
+    let mut i = 0;
+    while i < byte_ranges.len() {
+        let (lo, hi) = byte_ranges[i];
+        if lo > min_b {
+            min_b = lo;
+        }
+        max_b = match max_b {
+            Some(prev) if prev <= hi => Some(prev),
+            _ => Some(hi),
+        };
+        i += 1;
+    }
+    let mut min_c = 0_usize;
+    let mut max_c: Option<usize> = None;
+    let mut j = 0;
+    while j < char_ranges.len() {
+        let (lo, hi) = char_ranges[j];
+        if lo > min_c {
+            min_c = lo;
+        }
+        max_c = match max_c {
+            Some(prev) if prev <= hi => Some(prev),
+            _ => Some(hi),
+        };
+        j += 1;
+    }
+    if !discrete_bytes.is_empty() {
+        let mut hi_d = 0_usize;
+        let mut k = 0;
+        while k < discrete_bytes.len() {
+            let len = discrete_bytes[k];
+            let ok_b = len >= min_b
+                && match max_b {
+                    Some(hi) => len <= hi,
+                    None => true,
+                };
+            let ok_c = len >= min_c
+                && match max_c {
+                    Some(hi) => len <= hi.saturating_mul(4),
+                    None => true,
+                };
+            if ok_b && ok_c && len > hi_d {
+                hi_d = len;
+            }
+            k += 1;
+        }
+        max_b = Some(hi_d);
+    }
+    match (max_b, max_c) {
+        (None, None) => None,
+        (Some(b), None) => Some(if min_b > b { 0 } else { b }),
+        (None, Some(c)) => Some(if min_c > c { 0 } else { c }),
+        (Some(b), Some(c)) => {
+            Some(if min_b > b || min_c > c || min_b > c.saturating_mul(4) || min_c > b {
+                0
+            } else if b <= c.saturating_mul(4) {
+                b
+            } else {
+                c
+            })
+        }
+    }
+}
+
+/// Translate a normalizing string domain's canonical post-normalization
+/// [`Schema`] into a contract-aware `schemars` JSON Schema.
+///
+/// Under [`schemars::generate::Contract::Serialize`], emits the canonical
+/// post-normalization schema (identical to [`schema_to_schemars`] or
+/// [`str_discrete_lens_schemars`] when `discrete_bytes` applies to an
+/// ASCII-only domain). Under [`schemars::generate::Contract::Deserialize`],
+/// emits a sound over-approximation admitting every raw wire string accepted
+/// by the domain's normalizers and decoder.
+///
+/// # Preconditions
+///
+/// - `schema` must be the domain's canonical post-normalization
+///   [`Schema::Str`] (or [`Schema::Empty`] / [`Schema::Opaque`]).
+/// - `byte_ranges` and `char_ranges` must list the domain's declared
+///   `bytes(min..=max)` and `chars(min..=max)` bounds so the pre-slack
+///   wire-ingress cap matches `StrLenCap::into_str_cap` without requiring the
+///   `serde` feature.
+/// - `discrete_bytes`, when non-empty, must list the byte lengths surviving
+///   the intersection of all `bytes(a | b)` clauses on the domain; exact
+///   discrete `anyOf` emission under `Serialize` or untrimmed `Deserialize`
+///   applies only when the effective character set is ASCII-only (where UTF-8
+///   byte length equals Unicode scalar length).
+#[must_use]
+pub fn str_normalized_schemars(
+    schema: &Schema,
+    byte_ranges: &[(usize, usize)],
+    char_ranges: &[(usize, usize)],
+    discrete_bytes: &[usize],
+    trim: Option<StrSchemaTrim>,
+    case: Option<StrSchemaCase>,
+    generator: &SchemarsGenerator,
+) -> JsonSchemaVal {
+    let Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque: _ } = schema
+    else {
+        return schema_to_schemars(schema);
+    };
+    let min_bpc: usize = if charset.ascii_mask == 0 && charset.allow_non_ascii { 2 } else { 1 };
+    let max_bpc: usize = if charset.allow_non_ascii { 4 } else { 1 };
+    let mut eff_min = (*min_chars).max((*min_bytes).div_ceil(max_bpc));
+    let canon_max = if charset.is_empty() {
+        Some(0)
+    } else {
+        crate::algebra::schema::min_opt(*max_chars, max_bytes.map(|b| b / min_bpc))
+    };
+    let eff_charset =
+        if charset.allow_non_ascii && max_bytes.is_some_and(|mb| eff_min >= mb && mb > 0) {
+            crate::algebra::CharSet { ascii_mask: charset.ascii_mask, allow_non_ascii: false }
+        } else {
+            *charset
+        };
+
+    if generator.contract().is_serialize() {
+        if !discrete_bytes.is_empty() && !eff_charset.allow_non_ascii {
+            return str_discrete_lens_schemars(schema, discrete_bytes);
+        }
+        return schema_to_schemars(schema);
+    }
+
+    let pre_case_charset = preimage_case_charset(eff_charset, case);
+    let Some(trim_kind) = trim else {
+        let mut obj = Map::new();
+        obj.insert(String::from("type"), Value::from("string"));
+        obj.insert(String::from("minLength"), Value::from(eff_min));
+        if let Some(max_len) = canon_max {
+            obj.insert(String::from("maxLength"), Value::from(max_len));
+        }
+        if let Some(pattern) = pre_case_charset.to_regex_pattern() {
+            obj.insert(String::from("pattern"), Value::from(pattern));
+        }
+        if !discrete_bytes.is_empty() && !eff_charset.allow_non_ascii {
+            return apply_discrete_lens(obj, discrete_bytes);
+        }
+        return JsonSchemaVal::from(obj);
+    };
+
+    if !discrete_bytes.is_empty() {
+        let mut canon_lo: Option<usize> = None;
+        for &len in discrete_bytes {
+            let in_canon = len >= *min_bytes
+                && max_bytes.is_none_or(|hi| len <= hi)
+                && len >= *min_chars
+                && (len == 0 || !charset.is_empty())
+                && max_chars.is_none_or(|hi| len <= hi.saturating_mul(max_bpc))
+                && (charset.ascii_mask != 0 || len != 1);
+            if in_canon {
+                canon_lo = Some(canon_lo.map_or(len, |prev| prev.min(len)));
+            }
+        }
+        let Some(min_discrete) = canon_lo else {
+            return JsonSchemaVal::from(false);
+        };
+        eff_min = eff_min.max(min_discrete.div_ceil(max_bpc));
+    }
+
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("string"));
+    obj.insert(String::from("minLength"), Value::from(eff_min));
+    if let Some(cap) = str_norm_raw_cap(byte_ranges, char_ranges, discrete_bytes) {
+        obj.insert(
+            String::from("maxLength"),
+            Value::from(cap.saturating_add(crate::boundary::STR_NORM_SLACK)),
+        );
+    }
+    if let Some(pattern) = wrap_trim_pattern(pre_case_charset, trim_kind) {
+        obj.insert(String::from("pattern"), Value::from(pattern));
+    }
+    JsonSchemaVal::from(obj)
+}
+
 /// Build a conservative JSON Schema for `core::time::Duration` domains
 /// admitting both canonical `{"secs": u64, "nanos": u32}` objects and
 /// `[secs, nanos]` 2-element sequences accepted by `serde`, while rejecting
@@ -5453,6 +5760,550 @@ mod tests {
             assert!(second.contains("Entry#TypeId"));
         }
     }
+
+    mod str_normalized {
+        use schemars::generate::{Contract, SchemaSettings};
+        use serde_json::{Value, json};
+
+        use super::super::{
+            SchemarsGenerator, StrSchemaCase, StrSchemaTrim, str_normalized_schemars,
+        };
+        use crate::algebra::{CharSet, Schema};
+
+        fn ser_generator() -> SchemarsGenerator {
+            SchemaSettings::default().with(|s| s.contract = Contract::Serialize).into_generator()
+        }
+
+        fn de_generator() -> SchemarsGenerator {
+            SchemarsGenerator::default()
+        }
+
+        fn str_schema(
+            min_chars: usize,
+            max_chars: Option<usize>,
+            min_bytes: usize,
+            max_bytes: Option<usize>,
+            charset: CharSet,
+        ) -> Schema {
+            Schema::Str { min_chars, max_chars, min_bytes, max_bytes, charset, opaque: false }
+        }
+
+        #[test]
+        fn trim_deserialize_max_length_matches_stacked_and_inverted_bounds() {
+            let de = de_generator();
+            let unconstrained = str_schema(0, None, 0, None, CharSet::ANY);
+            let max_len = |byte_ranges: &[(usize, usize)],
+                           char_ranges: &[(usize, usize)],
+                           discrete_bytes: &[usize]| {
+                Value::from(str_normalized_schemars(
+                    &unconstrained,
+                    byte_ranges,
+                    char_ranges,
+                    discrete_bytes,
+                    Some(StrSchemaTrim::Unicode),
+                    None,
+                    &de,
+                ))
+                .get("maxLength")
+                .and_then(Value::as_u64)
+            };
+
+            assert_eq!(max_len(&[], &[], &[]), None);
+            assert_eq!(max_len(&[(1, 4), (2, 7)], &[], &[]), Some(68));
+            assert_eq!(max_len(&[(5, 2)], &[], &[]), Some(64));
+            assert_eq!(max_len(&[], &[(1, 3), (0, 5)], &[]), Some(67));
+            assert_eq!(max_len(&[], &[(5, 2)], &[]), Some(64));
+            assert_eq!(max_len(&[(1, 4)], &[(1, 2)], &[]), Some(68));
+            assert_eq!(max_len(&[(1, 9)], &[(1, 2)], &[]), Some(66));
+            assert_eq!(max_len(&[(5, 6)], &[(1, 1)], &[]), Some(64));
+            assert_eq!(max_len(&[(1, 2)], &[(3, 4)], &[]), Some(64));
+            assert_eq!(max_len(&[(5, 2)], &[(1, 2)], &[]), Some(64));
+            assert_eq!(max_len(&[(1, 4)], &[(5, 2)], &[]), Some(64));
+            assert_eq!(max_len(&[(1, 7)], &[], &[1, 8]), Some(65));
+            assert_eq!(max_len(&[], &[(1, 1)], &[2, 8]), Some(66));
+            assert_eq!(max_len(&[], &[(3, 8)], &[2, 8]), Some(72));
+            assert_eq!(max_len(&[], &[], &[2, 4]), Some(68));
+            assert_eq!(max_len(&[], &[], &[4, 2]), Some(68));
+        }
+
+        #[test]
+        fn handles_non_str_and_serialize_contracts() {
+            let de = de_generator();
+            let ser = ser_generator();
+            assert_eq!(
+                Value::from(str_normalized_schemars(
+                    &Schema::Empty,
+                    &[],
+                    &[],
+                    &[],
+                    Some(StrSchemaTrim::Unicode),
+                    None,
+                    &de,
+                )),
+                json!(false)
+            );
+            assert_eq!(
+                Value::from(str_normalized_schemars(
+                    &Schema::Opaque,
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                    Some(StrSchemaCase::Lower),
+                    &ser,
+                )),
+                json!(true)
+            );
+
+            let lower_schema = str_schema(1, Some(4), 0, None, CharSet::ASCII_LOWERCASE);
+            let ser_discrete = Value::from(str_normalized_schemars(
+                &lower_schema,
+                &[],
+                &[(1, 4)],
+                &[2, 4],
+                Some(StrSchemaTrim::Unicode),
+                Some(StrSchemaCase::Lower),
+                &ser,
+            ));
+            assert_eq!(ser_discrete["pattern"], json!("^[a-z]*$"));
+            assert_eq!(
+                ser_discrete["anyOf"],
+                json!([{"minLength": 2, "maxLength": 2}, {"minLength": 4, "maxLength": 4}])
+            );
+
+            let ser_plain = Value::from(str_normalized_schemars(
+                &lower_schema,
+                &[],
+                &[(1, 4)],
+                &[],
+                Some(StrSchemaTrim::Unicode),
+                Some(StrSchemaCase::Lower),
+                &ser,
+            ));
+            assert_eq!(ser_plain["minLength"], json!(1));
+            assert_eq!(ser_plain["maxLength"], json!(4));
+            assert_eq!(ser_plain["pattern"], json!("^[a-z]*$"));
+
+            let non_ascii_schema = str_schema(1, None, 1, Some(7), CharSet::ANY);
+            let ser_non_ascii_discrete = Value::from(str_normalized_schemars(
+                &non_ascii_schema,
+                &[(1, 7)],
+                &[],
+                &[1, 8],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &ser,
+            ));
+            assert_eq!(ser_non_ascii_discrete["minLength"], json!(1));
+            assert_eq!(ser_non_ascii_discrete["maxLength"], json!(7));
+            assert!(ser_non_ascii_discrete.get("anyOf").is_none());
+        }
+
+        #[test]
+        fn case_only_deserialize_widens_ascii_letters_and_preserves_lengths() {
+            let de = de_generator();
+
+            let lower_unconstrained = str_schema(
+                1,
+                Some(3),
+                0,
+                None,
+                CharSet { ascii_mask: !CharSet::ASCII_UPPERCASE.ascii_mask, allow_non_ascii: true },
+            );
+            let val = Value::from(str_normalized_schemars(
+                &lower_unconstrained,
+                &[],
+                &[(1, 3)],
+                &[],
+                None,
+                Some(StrSchemaCase::Lower),
+                &de,
+            ));
+            assert_eq!(val["minLength"], json!(1));
+            assert_eq!(val["maxLength"], json!(3));
+            assert!(val.get("pattern").is_none());
+
+            let val_non_ascii_discrete = Value::from(str_normalized_schemars(
+                &lower_unconstrained,
+                &[],
+                &[(1, 3)],
+                &[2, 4],
+                None,
+                Some(StrSchemaCase::Lower),
+                &de,
+            ));
+            assert_eq!(val_non_ascii_discrete["minLength"], json!(1));
+            assert!(val_non_ascii_discrete.get("anyOf").is_none());
+
+            let upper_discrete = str_schema(2, Some(4), 2, Some(4), CharSet::ASCII_UPPERCASE);
+            let val_upper = Value::from(str_normalized_schemars(
+                &upper_discrete,
+                &[(2, 4)],
+                &[(2, 4)],
+                &[2, 4],
+                None,
+                Some(StrSchemaCase::Upper),
+                &de,
+            ));
+            assert_eq!(val_upper["pattern"], json!("^[A-Za-z]*$"));
+            assert_eq!(
+                val_upper["anyOf"],
+                json!([{"minLength": 2, "maxLength": 2}, {"minLength": 4, "maxLength": 4}])
+            );
+
+            let uncapped = str_schema(1, None, 0, None, CharSet::ASCII_LOWERCASE);
+            let val_uncapped = Value::from(str_normalized_schemars(
+                &uncapped,
+                &[],
+                &[],
+                &[],
+                None,
+                Some(StrSchemaCase::Lower),
+                &de,
+            ));
+            assert_eq!(val_uncapped["minLength"], json!(1));
+            assert!(val_uncapped.get("maxLength").is_none());
+            assert_eq!(val_uncapped["pattern"], json!("^[A-Za-z]*$"));
+
+            let zero_max_bytes = str_schema(0, None, 0, Some(0), CharSet::ANY);
+            let val_zero = Value::from(str_normalized_schemars(
+                &zero_max_bytes,
+                &[(0, 0)],
+                &[],
+                &[],
+                None,
+                None,
+                &de,
+            ));
+            assert_eq!(val_zero["minLength"], json!(0));
+            assert_eq!(val_zero["maxLength"], json!(0));
+            assert!(val_zero.get("pattern").is_none());
+
+            let forced_ascii = str_schema(2, Some(2), 0, Some(2), CharSet::ANY);
+            let val_forced = Value::from(str_normalized_schemars(
+                &forced_ascii,
+                &[(0, 2)],
+                &[(2, 2)],
+                &[2],
+                None,
+                Some(StrSchemaCase::Lower),
+                &de,
+            ));
+            assert_eq!(val_forced["minLength"], json!(2));
+            assert_eq!(val_forced["maxLength"], json!(2));
+            assert!(val_forced["pattern"].as_str().is_some());
+        }
+
+        #[test]
+        fn trim_deserialize_caps_and_minima() {
+            let de = de_generator();
+
+            let empty_charset = str_schema(0, Some(0), 0, Some(0), CharSet::EMPTY);
+            let empty_val = Value::from(str_normalized_schemars(
+                &empty_charset,
+                &[],
+                &[(0, 2)],
+                &[],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(empty_val["minLength"], json!(0));
+            assert_eq!(empty_val["maxLength"], json!(66));
+            assert_eq!(
+                empty_val["pattern"],
+                json!(
+                    r"^[\x09-\x0d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+                )
+            );
+
+            let bytes_and_chars_byte_tight = str_schema(1, Some(2), 1, Some(4), CharSet::ANY);
+            let byte_tight_val = Value::from(str_normalized_schemars(
+                &bytes_and_chars_byte_tight,
+                &[(1, 4)],
+                &[(1, 2)],
+                &[],
+                Some(StrSchemaTrim::Ascii),
+                None,
+                &de,
+            ));
+            assert_eq!(byte_tight_val["minLength"], json!(1));
+            assert_eq!(byte_tight_val["maxLength"], json!(68));
+
+            let bytes_and_chars_char_tight = str_schema(1, Some(2), 1, Some(9), CharSet::ANY);
+            let char_tight_val = Value::from(str_normalized_schemars(
+                &bytes_and_chars_char_tight,
+                &[(1, 9)],
+                &[(1, 2)],
+                &[],
+                Some(StrSchemaTrim::Ascii),
+                None,
+                &de,
+            ));
+            assert_eq!(char_tight_val["minLength"], json!(1));
+            assert_eq!(char_tight_val["maxLength"], json!(66));
+
+            let uncapped = str_schema(1, None, 0, None, CharSet::ANY);
+            let uncapped_val = Value::from(str_normalized_schemars(
+                &uncapped,
+                &[],
+                &[],
+                &[],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(uncapped_val["minLength"], json!(1));
+            assert!(uncapped_val.get("maxLength").is_none());
+        }
+
+        #[test]
+        fn trim_deserialize_discrete_lengths() {
+            let de = de_generator();
+
+            let discrete_filtered = str_schema(0, None, 1, Some(7), CharSet::ANY);
+            let filt_val = Value::from(str_normalized_schemars(
+                &discrete_filtered,
+                &[(1, 7)],
+                &[],
+                &[1, 8],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(filt_val["minLength"], json!(1));
+            assert_eq!(filt_val["maxLength"], json!(65));
+            assert!(filt_val.get("pattern").is_none());
+
+            let discrete_min_raised = str_schema(3, Some(8), 2, Some(8), CharSet::ASCII_LOWERCASE);
+            let raised_val = Value::from(str_normalized_schemars(
+                &discrete_min_raised,
+                &[],
+                &[(3, 8)],
+                &[2, 8],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(raised_val["minLength"], json!(8));
+            assert_eq!(raised_val["maxLength"], json!(72));
+
+            let non_ascii_only =
+                str_schema(0, None, 2, Some(4), CharSet { ascii_mask: 0, allow_non_ascii: true });
+            let na_val = Value::from(str_normalized_schemars(
+                &non_ascii_only,
+                &[(2, 4)],
+                &[],
+                &[1, 2, 4],
+                Some(StrSchemaTrim::Ascii),
+                None,
+                &de,
+            ));
+            assert_eq!(na_val["minLength"], json!(1));
+            assert_eq!(na_val["maxLength"], json!(68));
+
+            let na_uni_val = Value::from(str_normalized_schemars(
+                &non_ascii_only,
+                &[(2, 4)],
+                &[],
+                &[],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert!(na_uni_val["pattern"].as_str().unwrap().contains("(?:["));
+
+            let ascii_chars_tight = str_schema(1, Some(1), 1, Some(4), CharSet::ASCII_LOWERCASE);
+            let act_val = Value::from(str_normalized_schemars(
+                &ascii_chars_tight,
+                &[(1, 4)],
+                &[(1, 1)],
+                &[1, 2],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(act_val["minLength"], json!(1));
+            assert_eq!(act_val["maxLength"], json!(66));
+
+            let empty_discrete_zero = str_schema(0, Some(2), 0, None, CharSet::EMPTY);
+            let ez_val = Value::from(str_normalized_schemars(
+                &empty_discrete_zero,
+                &[],
+                &[(0, 2)],
+                &[0, 2],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(ez_val["minLength"], json!(0));
+            assert_eq!(ez_val["maxLength"], json!(66));
+
+            let impossible_discrete = str_schema(2, Some(3), 1, Some(3), CharSet::ASCII_LOWERCASE);
+            let imp_val = Value::from(str_normalized_schemars(
+                &impossible_discrete,
+                &[(1, 3)],
+                &[(2, 3)],
+                &[0, 4],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(imp_val, json!(false));
+        }
+
+        #[test]
+        fn trim_patterns_are_unambiguous_and_escape_special_ascii_chars() {
+            let de = de_generator();
+
+            let printable = str_schema(1, Some(16), 0, None, CharSet::PRINTABLE_LINE);
+            let uni_p = Value::from(str_normalized_schemars(
+                &printable,
+                &[],
+                &[(1, 16)],
+                &[],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert_eq!(
+                uni_p["pattern"],
+                json!(
+                    r"^[\x09-\x0d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*(?:[!-~](?:[ ]*[!-~])*[\x09-\x0d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*)?$"
+                )
+            );
+
+            let ascii_p = Value::from(str_normalized_schemars(
+                &printable,
+                &[],
+                &[(1, 16)],
+                &[],
+                Some(StrSchemaTrim::Ascii),
+                None,
+                &de,
+            ));
+            assert_eq!(
+                ascii_p["pattern"],
+                json!(r"^[\x09\x0a\x0c\x0d ]*(?:[!-~](?:[ ]*[!-~])*[\x09\x0a\x0c\x0d ]*)?$")
+            );
+
+            let non_ascii_overlap = str_schema(
+                1,
+                Some(8),
+                0,
+                None,
+                CharSet { ascii_mask: !CharSet::ASCII_UPPERCASE.ascii_mask, allow_non_ascii: true },
+            );
+            let nao_uni = Value::from(str_normalized_schemars(
+                &non_ascii_overlap,
+                &[],
+                &[(1, 8)],
+                &[],
+                Some(StrSchemaTrim::Unicode),
+                None,
+                &de,
+            ));
+            assert!(nao_uni["pattern"].as_str().unwrap().contains("(?:["));
+
+            let bracket_chars = CharSet::literal('-')
+                .union(CharSet::literal('['))
+                .union(CharSet::literal(']'))
+                .union(CharSet::literal('\x01'))
+                .union(CharSet::literal('\x02'))
+                .union(CharSet::literal('\x7f'));
+            let bracket_val = Value::from(str_normalized_schemars(
+                &str_schema(0, Some(4), 0, None, bracket_chars),
+                &[],
+                &[(0, 4)],
+                &[],
+                Some(StrSchemaTrim::Ascii),
+                None,
+                &de,
+            ));
+            let bracket_pat = bracket_val["pattern"].as_str().unwrap();
+            assert!(bracket_pat.contains(r"\x01\x02"));
+            assert!(bracket_pat.contains(r"\-\[\]\x7f"));
+
+            let escape_chars = CharSet::literal('\\').union(CharSet::literal('^'));
+            let escape_val = Value::from(str_normalized_schemars(
+                &str_schema(0, Some(4), 0, None, escape_chars),
+                &[],
+                &[(0, 4)],
+                &[],
+                Some(StrSchemaTrim::Ascii),
+                None,
+                &de,
+            ));
+            let escape_pat = escape_val["pattern"].as_str().unwrap();
+            assert!(escape_pat.contains(r"\\\^"));
+        }
+
+        #[cfg(feature = "regex")]
+        #[test]
+        fn trim_pattern_matches_exact_trimmed_language_on_small_strings() {
+            use alloc::string::String;
+            use alloc::vec::Vec;
+
+            let de = de_generator();
+            let alphabet = [' ', '\t', '\u{000b}', '\u{0085}', 'a', 'A', '\x01', 'é'];
+            let cases = [
+                (CharSet::PRINTABLE_LINE, StrSchemaTrim::Unicode, None),
+                (CharSet::PRINTABLE_LINE, StrSchemaTrim::Ascii, None),
+                (CharSet::ASCII_LOWERCASE, StrSchemaTrim::Unicode, Some(StrSchemaCase::Lower)),
+                (CharSet::ASCII_UPPERCASE, StrSchemaTrim::Ascii, Some(StrSchemaCase::Upper)),
+                (
+                    CharSet {
+                        ascii_mask: !CharSet::ASCII_UPPERCASE.ascii_mask,
+                        allow_non_ascii: true,
+                    },
+                    StrSchemaTrim::Unicode,
+                    None,
+                ),
+                (CharSet { ascii_mask: 0, allow_non_ascii: true }, StrSchemaTrim::Ascii, None),
+                (CharSet::literal(' '), StrSchemaTrim::Unicode, None),
+            ];
+            let mut small_strings = alloc::vec![String::new()];
+            let mut frontier = alloc::vec![String::new()];
+            for _ in 0..4 {
+                let mut next = Vec::new();
+                for prefix in &frontier {
+                    for &ch in &alphabet {
+                        let mut s = prefix.clone();
+                        s.push(ch);
+                        small_strings.push(s.clone());
+                        next.push(s);
+                    }
+                }
+                frontier = next;
+            }
+            for (charset, trim, case) in cases {
+                let val = Value::from(str_normalized_schemars(
+                    &str_schema(0, Some(16), 0, None, charset),
+                    &[],
+                    &[(0, 16)],
+                    &[],
+                    Some(trim),
+                    case,
+                    &de,
+                ));
+                let pat = val["pattern"].as_str().unwrap();
+                let re = regex::Regex::new(pat).unwrap();
+                for s in &small_strings {
+                    let trimmed = match trim {
+                        StrSchemaTrim::Unicode => s.trim(),
+                        StrSchemaTrim::Ascii => s.trim_ascii(),
+                    };
+                    let folded = match case {
+                        Some(StrSchemaCase::Lower) => trimmed.to_ascii_lowercase(),
+                        Some(StrSchemaCase::Upper) => trimmed.to_ascii_uppercase(),
+                        None => String::from(trimmed),
+                    };
+                    let expected = folded.chars().all(|c| charset.contains(c));
+                    assert_eq!(re.is_match(s), expected, "pattern={pat} input={s:?}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -7454,6 +8305,106 @@ mod proptests {
                 Ok(())
             })
             .unwrap();
+        }
+    }
+
+    mod str_normalized {
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        use super::super::{
+            SchemarsGenerator, StrSchemaCase, StrSchemaTrim, str_normalized_schemars,
+        };
+        use crate::algebra::{CharSet, Schema};
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 64,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn normalized_deserialize_bounds_cover_all_trimmed_lengths(
+                min_c in 0_usize..=4,
+                span in 0_usize..=8,
+                use_ascii_trim in any::<bool>(),
+            ) {
+                let max_c = min_c + span;
+                let trim = if use_ascii_trim {
+                    StrSchemaTrim::Ascii
+                } else {
+                    StrSchemaTrim::Unicode
+                };
+                let schema = Schema::Str {
+                    min_chars: min_c,
+                    max_chars: Some(max_c),
+                    min_bytes: 0,
+                    max_bytes: None,
+                    charset: CharSet::ASCII_LOWERCASE,
+                    opaque: false,
+                };
+                let val = Value::from(str_normalized_schemars(
+                    &schema,
+                    &[],
+                    &[(min_c, max_c)],
+                    &[],
+                    Some(trim),
+                    Some(StrSchemaCase::Lower),
+                    &SchemarsGenerator::default(),
+                ));
+                prop_assert_eq!(val["minLength"].as_u64(), Some(min_c as u64));
+                prop_assert_eq!(val["maxLength"].as_u64(), Some((max_c + 64) as u64));
+                let pat = val["pattern"].as_str().unwrap();
+                prop_assert!(pat.contains("[A-Za-z]+"));
+            }
+
+            #[cfg(feature = "serde")]
+            #[test]
+            fn trim_deserialize_max_length_agrees_with_serde_str_len_cap(
+                byte_ranges in proptest::collection::vec((0_usize..=16, 0_usize..=16), 0..=3),
+                char_ranges in proptest::collection::vec((0_usize..=16, 0_usize..=16), 0..=3),
+                pair in proptest::option::of((0_usize..=16, 0_usize..=16)),
+            ) {
+                use crate::boundary::serde::{StrCap, StrLenCap};
+
+                let mut cap = StrLenCap::Uncapped;
+                for &(lo, hi) in &byte_ranges {
+                    cap = cap.intersect(StrLenCap::BytesRange { min: lo, max: hi });
+                }
+                for &(lo, hi) in &char_ranges {
+                    cap = cap.intersect(StrLenCap::CharsRange { min: lo, max: hi });
+                }
+                let discrete: alloc::vec::Vec<usize> = match pair {
+                    Some((a, b)) => {
+                        cap = cap.intersect(StrLenCap::bytes_pair(a, b));
+                        alloc::vec![a, b]
+                    }
+                    None => alloc::vec![],
+                };
+                let expected = match cap.into_str_cap() {
+                    StrCap::Uncapped => None,
+                    StrCap::Bytes(n) | StrCap::Chars(n) => Some((n + 64) as u64),
+                };
+                let schema = Schema::Str {
+                    min_chars: 0,
+                    max_chars: None,
+                    min_bytes: 0,
+                    max_bytes: None,
+                    charset: CharSet::ANY,
+                    opaque: false,
+                };
+                let val = Value::from(str_normalized_schemars(
+                    &schema,
+                    &byte_ranges,
+                    &char_ranges,
+                    &discrete,
+                    Some(StrSchemaTrim::Unicode),
+                    None,
+                    &SchemarsGenerator::default(),
+                ));
+                prop_assert_eq!(val.get("maxLength").and_then(Value::as_u64), expected);
+            }
         }
     }
 
