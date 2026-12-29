@@ -125,7 +125,7 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
         drop(input.parse::<Token![+]>());
     }
     let year_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
+    crate::reject_lit_suffix(year_lit.suffix(), year_lit.span(), "date literal")?;
     let span = year_lit.span();
     let year: i32 = if negative {
         format!("-{}", year_lit.base10_digits())
@@ -136,11 +136,11 @@ fn parse_date_literal(input: ParseStream<'_>) -> syn::Result<(NaiveDateCeDays, S
     };
     let _: Token![-] = input.parse()?;
     let month_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
+    crate::reject_lit_suffix(month_lit.suffix(), month_lit.span(), "date literal")?;
     let month: u32 = month_lit.base10_parse()?;
     let _: Token![-] = input.parse()?;
     let day_lit: LitInt = input.parse()?;
-    crate::reject_non_rust_int_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
+    crate::reject_lit_suffix(day_lit.suffix(), day_lit.span(), "date literal")?;
     let day: u32 = day_lit.base10_parse()?;
     if !is_valid_gregorian_ymd(year, month, day) {
         // Every `i32` year is valid in Gregorian calendar validation, so point at the month or day.

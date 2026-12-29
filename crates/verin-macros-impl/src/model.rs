@@ -2261,6 +2261,9 @@ mod tests {
                     (quote!(2025foo - 01 - 01..=2026 - 01 - 01), "unexpected literal suffix"),
                     (quote!(2025 - 01foo - 01..=2026 - 01 - 01), "unexpected literal suffix"),
                     (quote!(2025 - 01 - 01foo..=2026 - 01 - 01), "unexpected literal suffix"),
+                    (quote!(2025u8 - 01 - 01..=2026 - 01 - 01), "unexpected literal suffix"),
+                    (quote!(2025 - 01u8 - 01..=2026 - 01 - 01), "unexpected literal suffix"),
+                    (quote!(2025 - 01 - 01u8..=2026 - 01 - 01), "unexpected literal suffix"),
                     (quote!(-8s..=4), "unexpected literal suffix"),
                     (quote!(1foo..=4), "unexpected literal suffix"),
                 ] {
