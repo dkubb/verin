@@ -36,7 +36,7 @@ pub(crate) use parse_util::{
     peel_type_wrappers, preserve_expr_none_groups, reject_conditional_member_attr,
     reject_lit_suffix, reject_literal_attrs, reject_non_rust_float_suffix,
     reject_non_rust_int_suffix, reject_range_attrs, reject_where_clause, relax_deprecated_expect,
-    replace_self_tokens, wrap_deprecated_allow, wrap_with_attrs,
+    replace_self_tokens, validate_int_lit_suffix, wrap_deprecated_allow, wrap_with_attrs,
 };
 
 /// Return the identifier name with any leading `r#` raw-identifier prefix stripped.

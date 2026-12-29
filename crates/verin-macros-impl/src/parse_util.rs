@@ -919,6 +919,131 @@ pub fn reject_non_rust_int_suffix(suffix: &str, span: Span, context: &str) -> sy
     }
 }
 
+/// Standard Rust primitive integer literal suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntSuffix {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    Usize,
+}
+
+impl IntSuffix {
+    /// Parse a standard Rust integer literal suffix.
+    pub fn parse(suffix: &str) -> Option<Self> {
+        match suffix {
+            "i8" => Some(Self::I8),
+            "i16" => Some(Self::I16),
+            "i32" => Some(Self::I32),
+            "i64" => Some(Self::I64),
+            "i128" => Some(Self::I128),
+            "isize" => Some(Self::Isize),
+            "u8" => Some(Self::U8),
+            "u16" => Some(Self::U16),
+            "u32" => Some(Self::U32),
+            "u64" => Some(Self::U64),
+            "u128" => Some(Self::U128),
+            "usize" => Some(Self::Usize),
+            _ => None,
+        }
+    }
+
+    /// Return the canonical primitive integer suffix text.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::I128 => "i128",
+            Self::Isize => "isize",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::U128 => "u128",
+            Self::Usize => "usize",
+        }
+    }
+
+    /// Returns `true` for unsigned integer suffixes (`u8`..=`u128`, `usize`).
+    pub const fn is_unsigned(self) -> bool {
+        matches!(self, Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::U128 | Self::Usize)
+    }
+
+    /// Returns `true` when `value` fits in this fixed-width suffix type.
+    /// Pointer-width suffixes (`isize`, `usize`) defer range checks to
+    /// target-side numeric gates so cross-compilation is host-independent.
+    pub fn fits_i128(self, value: i128) -> bool {
+        match self {
+            Self::I8 => i8::try_from(value).is_ok(),
+            Self::I16 => i16::try_from(value).is_ok(),
+            Self::I32 => i32::try_from(value).is_ok(),
+            Self::I64 => i64::try_from(value).is_ok(),
+            Self::I128 | Self::Isize | Self::U128 | Self::Usize => true,
+            Self::U8 => u8::try_from(value).is_ok(),
+            Self::U16 => u16::try_from(value).is_ok(),
+            Self::U32 => u32::try_from(value).is_ok(),
+            Self::U64 => u64::try_from(value).is_ok(),
+        }
+    }
+}
+
+/// Validate a Rust integer literal's optional type suffix against its parsed
+/// value and unary sign.
+///
+/// Returns `Ok(None)` for unsuffixed literals or `Ok(Some(parsed_suffix))`
+/// when `value` (and `negative`) fits in the suffix type. Pointer-width
+/// suffixes (`isize`, `usize`) defer target-width bounds to target-side numeric
+/// gates so cross-compilation never depends on host pointer width.
+///
+/// # Errors
+///
+/// Returns a [`syn::Error`] when `suffix` is not a Rust integer suffix, when
+/// unary `-` is applied to an unsigned suffix, or when `value` overflows its
+/// declared fixed-width suffix type.
+pub fn validate_int_lit_suffix(
+    value: i128,
+    negative: bool,
+    suffix: &str,
+    span: Span,
+    context: &str,
+) -> syn::Result<Option<IntSuffix>> {
+    if suffix.is_empty() {
+        return Ok(None);
+    }
+    let Some(parsed) = IntSuffix::parse(suffix) else {
+        return Err(syn::Error::new(
+            span,
+            format!("unexpected literal suffix `{suffix}` in {context}"),
+        ));
+    };
+    let canonical = parsed.as_str();
+    if parsed.is_unsigned() && negative {
+        return Err(syn::Error::new(
+            span,
+            format!("cannot apply unary `-` to unsigned integer suffix `{canonical}` in {context}"),
+        ));
+    }
+    if !parsed.fits_i128(value) {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "integer literal `{value}{canonical}` overflows its suffix type `{canonical}` in {context}"
+            ),
+        ));
+    }
+    Ok(Some(parsed))
+}
+
 /// Reject literal suffixes other than empty or standard Rust float suffixes (`f32`, `f64`).
 ///
 /// # Errors
@@ -2410,6 +2535,70 @@ mod tests {
         }
     }
 
+    mod validate_int_lit_suffix {
+        use proc_macro2::Span;
+
+        use super::super::{IntSuffix, validate_int_lit_suffix};
+
+        #[test]
+        fn accepts_unsuffixed_and_in_range_and_rejects_overflow_neg_unsigned_and_unknown() {
+            assert_eq!(
+                validate_int_lit_suffix(0, false, "", Span::call_site(), "ctx").unwrap(),
+                None
+            );
+            assert_eq!(
+                validate_int_lit_suffix(0, true, "", Span::call_site(), "ctx").unwrap(),
+                None
+            );
+            for (val, neg, suffix, expected) in [
+                (i128::from(i8::MIN), true, "i8", IntSuffix::I8),
+                (i128::from(i8::MAX), false, "i8", IntSuffix::I8),
+                (i128::from(i16::MIN), true, "i16", IntSuffix::I16),
+                (i128::from(i32::MAX), false, "i32", IntSuffix::I32),
+                (i128::from(i64::MIN), true, "i64", IntSuffix::I64),
+                (i128::MIN, true, "i128", IntSuffix::I128),
+                (i128::from(i64::MAX), false, "isize", IntSuffix::Isize),
+                (i128::from(i64::MIN), true, "isize", IntSuffix::Isize),
+                (0, false, "u8", IntSuffix::U8),
+                (i128::from(u8::MAX), false, "u8", IntSuffix::U8),
+                (i128::from(u16::MAX), false, "u16", IntSuffix::U16),
+                (i128::from(u32::MAX), false, "u32", IntSuffix::U32),
+                (i128::from(u64::MAX), false, "u64", IntSuffix::U64),
+                (i128::MAX, false, "u128", IntSuffix::U128),
+                (i128::from(u64::MAX), false, "usize", IntSuffix::Usize),
+            ] {
+                let parsed = validate_int_lit_suffix(val, neg, suffix, Span::call_site(), "ctx")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(parsed, expected);
+                assert_eq!(parsed.as_str(), suffix);
+                assert_ne!(format!("{parsed:?}"), "");
+            }
+            for (val, neg, suffix, needle) in [
+                (300, false, "u8", "overflows"),
+                (128, false, "i8", "overflows"),
+                (-129, true, "i8", "overflows"),
+                (70_000, false, "u16", "overflows"),
+                (40_000, false, "i16", "overflows"),
+                (i128::from(u32::MAX) + 1, false, "u32", "overflows"),
+                (i128::from(i32::MAX) + 1, false, "i32", "overflows"),
+                (i128::from(u64::MAX) + 1, false, "u64", "overflows"),
+                (i128::from(i64::MAX) + 1, false, "i64", "overflows"),
+                (-1, true, "u8", "unary `-`"),
+                (0, true, "u8", "unary `-`"),
+                (0, true, "usize", "unary `-`"),
+                (-1, true, "usize", "unary `-`"),
+                (0, true, "u128", "unary `-`"),
+                (1, false, "foo", "unexpected literal suffix"),
+            ] {
+                let err = validate_int_lit_suffix(val, neg, suffix, Span::call_site(), "ctx")
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains(needle), "expected `{needle}` in `{err}`");
+            }
+        }
+    }
+
     mod reject_literal_attrs {
         use quote::quote;
 
@@ -3574,6 +3763,49 @@ mod proptests {
                 prop_assert!(reject_conditional_member_attr(&inert_cfg_attr, "fields").is_ok());
                 prop_assert!(reject_conditional_member_attr(&bare_cfg_attr, "fields").is_ok());
                 prop_assert!(reject_conditional_member_attr(&bad_tokens, "fields").is_ok());
+            }
+        }
+    }
+
+    mod validate_int_lit_suffix {
+        use proc_macro2::Span;
+        use proptest::prelude::*;
+
+        use super::super::{IntSuffix, validate_int_lit_suffix};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn validates_u8_i8_usize_and_unknown_suffixes(
+                ok_u8 in any::<u8>(),
+                over_u8 in 256_i128..100_000_i128,
+                ok_i8 in any::<i8>(),
+                bad_id in "[a-z]{3,6}",
+            ) {
+                prop_assert_eq!(
+                    validate_int_lit_suffix(i128::from(ok_u8), false, "u8", Span::call_site(), "ctx").unwrap(),
+                    Some(IntSuffix::U8)
+                );
+                prop_assert!(
+                    validate_int_lit_suffix(over_u8, false, "u8", Span::call_site(), "ctx").is_err()
+                );
+                prop_assert!(
+                    validate_int_lit_suffix(-i128::from(ok_u8), true, "u8", Span::call_site(), "ctx").is_err()
+                );
+                prop_assert!(
+                    validate_int_lit_suffix(-i128::from(ok_u8), true, "usize", Span::call_site(), "ctx").is_err()
+                );
+                prop_assert_eq!(
+                    validate_int_lit_suffix(i128::from(ok_i8), ok_i8 < 0, "i8", Span::call_site(), "ctx").unwrap(),
+                    Some(IntSuffix::I8)
+                );
+                let bad = format!("x{bad_id}");
+                prop_assert!(validate_int_lit_suffix(1, false, &bad, Span::call_site(), "ctx").is_err());
             }
         }
     }

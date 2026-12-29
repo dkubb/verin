@@ -623,18 +623,33 @@ fn parse_int_bound(expr: &Expr) -> syn::Result<IntBound> {
     match crate::peel_expr_group(expr) {
         // Positive `Lit::Int` endpoints with non-Rust suffixes are already
         // routed to `parse_duration_range` by `looks_like_duration_range`.
-        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => lit
-            .base10_digits()
-            .parse::<i128>()
-            .map(IntBound::Lit)
-            .map_err(|err| syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))),
+        Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) => {
+            let val = lit.base10_digits().parse::<i128>().map_err(|err| {
+                syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))
+            })?;
+            let _ = crate::validate_int_lit_suffix(
+                val,
+                false,
+                lit.suffix(),
+                lit.span(),
+                "numeric bound",
+            )?;
+            Ok(IntBound::Lit(val))
+        }
         Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr: inner, .. }) => {
             if let Expr::Lit(ExprLit { lit: Lit::Int(lit), .. }) = crate::peel_expr_group(inner) {
-                crate::reject_non_rust_int_suffix(lit.suffix(), lit.span(), "numeric bound")?;
                 let neg = format!("-{}", lit.base10_digits());
-                neg.parse::<i128>().map(IntBound::Lit).map_err(|err| {
+                let val = neg.parse::<i128>().map_err(|err| {
                     syn::Error::new(lit.span(), format!("invalid integer bound: {err}"))
-                })
+                })?;
+                let _ = crate::validate_int_lit_suffix(
+                    val,
+                    true,
+                    lit.suffix(),
+                    lit.span(),
+                    "numeric bound",
+                )?;
+                Ok(IntBound::Lit(val))
             } else {
                 Err(syn::Error::new(
                     expr.span(),
@@ -1970,6 +1985,8 @@ mod tests {
                     (quote!(len(1..=4 extra)), "unexpected extra tokens inside length range"),
                     (quote!(-9999999999999999999999999999999999999999999..=0), "invalid integer"),
                     (quote!(0..=9999999999999999999999999999999999999999999), "invalid integer"),
+                    (quote!(300u8..=400), "overflows"),
+                    (quote!(-1u8..=5), "unary `-`"),
                     (quote!(0..="bad"), "expected an integer literal or `const` path bound"),
                     (quote!(..="bad"), "expected an integer literal or `const` path bound"),
                     (quote!("bad"..), "expected an integer literal or `const` path bound"),
