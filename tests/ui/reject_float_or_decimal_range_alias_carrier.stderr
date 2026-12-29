@@ -1,0 +1,51 @@
+error[E0277]: float or decimal range bounds require an `f32`, `f64`, or `Decimal` carrier, not `u8`
+ --> tests/ui/reject_float_or_decimal_range_alias_carrier.rs:6:1
+  |
+6 | #[verin::domain(1.0..=5.0, no_serde, no_schemars, no_proptest)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use integer bounds for integer carriers or a float/`Decimal` carrier for decimal bounds
+  |
+  = help: the trait `verin::__private::FloatOrDecimalRange<10, 1, 50, 1, 1, 1, 5, 1>` is not implemented for `u8`
+help: the following other types implement trait `verin::__private::FloatOrDecimalRange<MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D>`
+ --> crates/verin-core/src/boundary/range_dispatch.rs
+  |
+  | /             impl<
+  | |                 const MIN_M: i128,
+  | |                 const MIN_S: u32,
+  | |                 const MAX_M: i128,
+... |
+  | |                 const MAX_D: u64,
+  | |             > FloatOrDecimalRange<MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D> for $ty
+  | |                                                                                                 ^
+  | |                                                                                                 |
+  | |_________________________________________________________________________________________________`f32`
+  |                                                                                                   `f64`
+...
+  |   impl_float_or_decimal_range_for_floats!(f32, f64);
+  |   ------------------------------------------------- in this macro invocation
+  = note: this error originates in the attribute macro `verin::domain` which comes from the expansion of the macro `impl_float_or_decimal_range_for_floats` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: float or decimal range bounds require an `f32`, `f64`, or `Decimal` carrier, not `u8`
+ --> tests/ui/reject_float_or_decimal_range_alias_carrier.rs:7:17
+  |
+7 | struct BadAlias(AliasU8);
+  |                 ^^^^^^^ use integer bounds for integer carriers or a float/`Decimal` carrier for decimal bounds
+  |
+  = help: the trait `verin::__private::FloatOrDecimalRange<10, 1, 50, 1, 1, 1, 5, 1>` is not implemented for `u8`
+help: the following other types implement trait `verin::__private::FloatOrDecimalRange<MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D>`
+ --> crates/verin-core/src/boundary/range_dispatch.rs
+  |
+  | /             impl<
+  | |                 const MIN_M: i128,
+  | |                 const MIN_S: u32,
+  | |                 const MAX_M: i128,
+... |
+  | |                 const MAX_D: u64,
+  | |             > FloatOrDecimalRange<MIN_M, MIN_S, MAX_M, MAX_S, MIN_N, MIN_D, MAX_N, MAX_D> for $ty
+  | |                                                                                                 ^
+  | |                                                                                                 |
+  | |_________________________________________________________________________________________________`f32`
+  |                                                                                                   `f64`
+...
+  |   impl_float_or_decimal_range_for_floats!(f32, f64);
+  |   ------------------------------------------------- in this macro invocation
+  = note: this error originates in the macro `impl_float_or_decimal_range_for_floats` (in Nightly builds, run with -Z macro-backtrace for more info)
