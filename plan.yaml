@@ -69,6 +69,62 @@ tasks:
     verus), kani, deny, msrv, skill-diff.
   status: pending
   assignee: https://github.com/dkubb
+- id: AR-1b
+  title: Add the refined, array, wrapper and opt-out feature cells
+  description: |-
+    Problem: AR-1 adds the downstream feature-transition inventory with
+    the chrono, f64 alias and -serde companion cells. These known escapes still need cells: Refined
+    model fields and refined-index maps under single features, a
+    [u8; 33] domain under serde, derived Value wrappers around distinct_by domains, the
+    model opt-outs, and a generic TotalMap whose unneeded JsonSchema
+    bound (schema_emit.rs:54-68) only bites for a key without JsonSchema.
+
+    Change: add these bins and inventory rows to the AR-1 fixture crate,
+    under AR-1's rules for cells, transitions and capability uses:
+    every single-feature reproducer below has its no-feature baseline
+    cell; for every transition that is not a manual_* refusal, a
+    declaration that compiles in the smaller feature set must compile in
+    the superset, and every required capability use of an accepted
+    declaration must compile, unless the cell is a known failure with an
+    owner (an expected diagnostic is never allowed for either).
+
+    Acceptance: a derived Value wrapper Wrapped(Names) and an
+    Option<Names> field, where Names is a distinct_by domain without
+    wire_key_preserving, are separate model cells with no features and
+    with serde (expected: both refused in both feature sets with the
+    Option diagnostic; today the wrapper compiles with no features and
+    fails only with serde, a known-failure cell that must not be
+    recorded as ok; NH-456 owns the fix); the inventory also holds the
+    len_entries(1) domain over BTreeMap<String, Refined<usize,
+    IndexBelow<4>>> under schemars, the len(2), distinct_by(first,
+    wire_key_preserving) domain over Vec<[u8; 33]> under serde and under
+    schemars, and all 15 raw Refined<C, P> model-field combinations
+    (u8 Within, i32 AtLeast, u16 AtMost, usize IndexBelow, f64 Finite,
+    Vec<u8> LenItems, BTreeMap LenEntries; String LenChars, LenBytes,
+    NonEmpty, IsTrimmed, IsAsciiLowercase, NormalRelativePath; Duration
+    DurationInRange, DurationAtLeast) with no features and with each of
+    serde, schemars and proptest alone, each declaration and capability
+    use pinned on its own; the two opt-out reproducers are separate
+    cells: #[verin::model(no_proptest, no_serde)] with
+    #[verin(chars(1..=2))] label: &'static str, with no features and with
+    schemars, schema_for! checked separately; and
+    #[verin::model(no_schemars)] with a Refined<Duration,
+    DurationAtMost<1_000_000>> field, with no features and with
+    proptest, any::<T>() checked separately; every cell in the Refined,
+    array, wrapper and opt-out groups failing today is a known-failure
+    cell owned by NH-456, not an expected diagnostic; the generic
+    Rows<K> fixture uses a Slot declared with
+    #[verin::closed_set(no_schemars)] and checks schema_for!(Rows<Slot>)
+    beside a passing concrete Vec<TotalMap<Slot, u8>> domain, and the
+    Rows<Slot> schema_for! failure is owned by NH-456; a control that
+    reclassifies the refined-index map's schemars failure from
+    known-failure to expected diagnostic fails the gate. Mark only
+    failures still present when the fixtures land (coordinate with the
+    worker's feature-additivity tasks). Gates as AR-1.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - AR-1
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
