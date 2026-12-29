@@ -289,6 +289,12 @@ impl Parse for DomainArgs {
                             max_scale = Some(refined_scale);
                         }
                         "finite" => {
+                            if finite {
+                                return Err(syn::Error::new(
+                                    ident.span(),
+                                    "duplicate `finite` clause in `#[verin::domain]`",
+                                ));
+                            }
                             finite = true;
                         }
                         "http_url" => {
@@ -3142,6 +3148,28 @@ mod tests {
             .unwrap_err();
             assert_eq!(separated.to_string(), expected);
         }
+
+        #[test]
+        fn rejects_duplicate_finite_clauses() {
+            let expected = "duplicate `finite` clause in `#[verin::domain]`";
+            let err = expand(
+                quote!(finite, finite),
+                quote!(
+                    pub struct DupFinite(f64);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+
+            let separated = expand(
+                quote!(finite, no_proptest, finite),
+                quote!(
+                    pub struct DupFiniteSep(f64);
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(separated.to_string(), expected);
+        }
     }
 }
 
@@ -4199,6 +4227,36 @@ mod proptests {
                     prop_assert_eq!(
                         err.to_string(),
                         "duplicate `error_copy` clause in `#[verin::domain]`"
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        #[test]
+        fn duplicate_finite_rejected_adjacent_and_separated() {
+            use proptest::test_runner::{Config, TestRunner};
+
+            let mut runner = TestRunner::new(Config {
+                cases: 32,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            });
+            runner
+                .run(&(0_u16..1000, 0_u8..=3), |(id, variant)| {
+                    let name = format_ident!("FiniteDup{id}_{variant}");
+                    let attr = match variant {
+                        0 => quote!(finite, finite),
+                        1 => quote!(finite, no_proptest, finite),
+                        2 => quote!(finite, no_serde, finite),
+                        _ => quote!(no_schemars, finite, no_proptest, finite),
+                    };
+                    let err = expand(attr, quote!(pub struct #name(f64);)).unwrap_err();
+                    prop_assert_eq!(
+                        err.to_string(),
+                        "duplicate `finite` clause in `#[verin::domain]`"
                     );
                     Ok(())
                 })
