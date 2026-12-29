@@ -394,6 +394,45 @@ pub const fn assert_int_bound<T: IntBoundScalar>(_val: T, as_i128: i128) {
     assert_int_bound_inner(T::IS_SIGNED, as_i128);
 }
 
+/// Sealed compile-time guard asserting that a numeric domain or model field's
+/// resolved integer carrier matches the primitive integer suffix written on a
+/// bound literal.
+#[diagnostic::on_unimplemented(
+    message = "integer bound suffix `{S}` does not match carrier `{Self}`",
+    label = "use unsuffixed literals or match the carrier's primitive integer type"
+)]
+pub trait IntSuffixCarrier<S>: Sealed {}
+
+macro_rules! impl_int_suffix_carrier {
+    ($($prim:ty => $nz:ty),+ $(,)?) => {
+        $(
+            impl IntSuffixCarrier<$prim> for $prim {}
+            impl IntSuffixCarrier<$prim> for $nz {}
+        )+
+    };
+}
+
+impl_int_suffix_carrier!(
+    i8 => core::num::NonZeroI8,
+    i16 => core::num::NonZeroI16,
+    i32 => core::num::NonZeroI32,
+    i64 => core::num::NonZeroI64,
+    i128 => core::num::NonZeroI128,
+    isize => core::num::NonZeroIsize,
+    u8 => core::num::NonZeroU8,
+    u16 => core::num::NonZeroU16,
+    u32 => core::num::NonZeroU32,
+    u64 => core::num::NonZeroU64,
+    usize => core::num::NonZeroUsize,
+);
+
+impl IntSuffixCarrier<u128> for u128 {}
+
+/// Compile-time assertion that `T` matches primitive integer literal suffix `S`.
+#[doc(hidden)]
+#[inline]
+pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
+
 #[cfg(test)]
 fn check_conversions(value: i128) {
     macro_rules! check {
@@ -428,6 +467,46 @@ mod tests {
             for value in [i128::MIN, i128::MIN + 1, i128::MAX - 1, i128::MAX] {
                 super::super::check_conversions(value);
             }
+        }
+    }
+
+    mod assert_int_suffix_carrier {
+        use core::num::{
+            NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+            NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+        };
+
+        use super::super::assert_int_suffix_carrier;
+
+        #[test]
+        fn accepts_matching_integer_and_nonzero_carriers_in_const_and_runtime_contexts() {
+            const _: () = assert_int_suffix_carrier::<i8, i8>();
+            const _: () = assert_int_suffix_carrier::<NonZeroI8, i8>();
+            const _: () = assert_int_suffix_carrier::<i16, i16>();
+            const _: () = assert_int_suffix_carrier::<NonZeroI16, i16>();
+            const _: () = assert_int_suffix_carrier::<i32, i32>();
+            const _: () = assert_int_suffix_carrier::<NonZeroI32, i32>();
+            const _: () = assert_int_suffix_carrier::<i64, i64>();
+            const _: () = assert_int_suffix_carrier::<NonZeroI64, i64>();
+            const _: () = assert_int_suffix_carrier::<i128, i128>();
+            const _: () = assert_int_suffix_carrier::<NonZeroI128, i128>();
+            const _: () = assert_int_suffix_carrier::<isize, isize>();
+            const _: () = assert_int_suffix_carrier::<NonZeroIsize, isize>();
+            const _: () = assert_int_suffix_carrier::<u8, u8>();
+            const _: () = assert_int_suffix_carrier::<NonZeroU8, u8>();
+            const _: () = assert_int_suffix_carrier::<u16, u16>();
+            const _: () = assert_int_suffix_carrier::<NonZeroU16, u16>();
+            const _: () = assert_int_suffix_carrier::<u32, u32>();
+            const _: () = assert_int_suffix_carrier::<NonZeroU32, u32>();
+            const _: () = assert_int_suffix_carrier::<u64, u64>();
+            const _: () = assert_int_suffix_carrier::<NonZeroU64, u64>();
+            const _: () = assert_int_suffix_carrier::<u128, u128>();
+            const _: () = assert_int_suffix_carrier::<usize, usize>();
+            const _: () = assert_int_suffix_carrier::<NonZeroUsize, usize>();
+            assert_int_suffix_carrier::<i32, i32>();
+            assert_int_suffix_carrier::<NonZeroI32, i32>();
+            assert_int_suffix_carrier::<u16, u16>();
+            assert_int_suffix_carrier::<NonZeroU16, u16>();
         }
     }
 
