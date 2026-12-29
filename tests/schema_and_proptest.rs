@@ -8749,3 +8749,52 @@ mod distinct_vec_json_uniqueness {
         }
     }
 }
+
+#[test]
+fn wide_each_char_domain_compiles_validates_schemas_and_generates() {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+
+    // 129 alternatives (odd width > 128) with non-sorted and repeated non-ASCII literals
+    // to pin both balanced CharOr compilation and first-occurrence Unicode sampling hints.
+    #[verin::domain(
+        chars(1..=3),
+        each_char(
+            ' ' | '!' | '"' | '#' | '$' | '%' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | '-'
+            | '.' | '/' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | ':' | ';'
+            | '<' | '=' | '>' | '?' | '@' | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I'
+            | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q' | 'R' | 'S' | 'T' | 'U' | 'V' | 'W'
+            | 'X' | 'Y' | 'Z' | '[' | '\\' | ']' | '^' | '_' | '`' | 'a' | 'b' | 'c' | 'd' | 'e'
+            | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' | 's'
+            | 't' | 'u' | 'v' | 'w' | 'x' | 'y' | 'z' | '{' | '|' | '}' | '~' | 'à' | 'ß' | 'Þ'
+            | 'Ý' | 'Ü' | 'Û' | 'Ú' | 'Ù' | 'Ø' | '×' | 'Ö' | 'Õ' | 'Ô' | 'Ó' | 'Ò' | 'Ñ' | 'Ð'
+            | 'Ï' | 'Î' | 'Í' | 'Ì' | 'Ë' | 'Ê' | 'É' | 'È' | 'Ç' | 'Æ' | 'Å' | 'Ä' | 'Ã' | 'Â'
+            | 'Á' | 'À' | 'à'
+        )
+    )]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct WideAlphabet(String);
+
+    let ascii = WideAlphabet::try_new(String::from(" ~!")).unwrap();
+    assert_eq!(ascii.as_str(), " ~!");
+    let non_ascii = WideAlphabet::try_new(String::from("Àßà")).unwrap();
+    assert_eq!(non_ascii.as_str(), "Àßà");
+    assert!(WideAlphabet::try_new(String::from("€")).is_err());
+
+    let schema = WideAlphabet::schema();
+    assert!(schema.denotes_str(" ~!"));
+    assert!(schema.denotes_str("Àßà"));
+    assert!(!schema.denotes_str(""));
+    let json_schema = serde_json::to_value(schemars::schema_for!(WideAlphabet)).unwrap();
+    assert_eq!(json_schema.get("type"), Some(&json!("string")));
+
+    let expected_non_ascii: Vec<char> = ('À'..='à').rev().collect();
+    assert_eq!(WideAlphabet::__str_sample_hint().non_ascii_literals, Some(expected_non_ascii));
+
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let strategy = proptest::arbitrary::any::<WideAlphabet>();
+    for _ in 0..16 {
+        let drawn = strategy.new_tree(&mut runner).unwrap().current();
+        assert!((1..=3).contains(&drawn.as_str().chars().count()));
+        assert_eq!(WideAlphabet::try_new(drawn.as_str().to_owned()), Ok(drawn));
+    }
+}

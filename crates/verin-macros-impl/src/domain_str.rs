@@ -477,10 +477,13 @@ fn char_atom_tokens(atom: &CharAtom) -> TokenStream {
 }
 
 fn char_pred_tokens(first: &CharAtom, rest: &[CharAtom]) -> TokenStream {
-    rest.iter().fold(char_atom_tokens(first), |acc, next| {
-        let next_ty = char_atom_tokens(next);
-        quote!(::verin::CharOr<#acc, #next_ty>)
-    })
+    if rest.is_empty() {
+        return char_atom_tokens(first);
+    }
+    let mid = rest.len() / 2;
+    let left = char_pred_tokens(first, &rest[..mid]);
+    let right = char_pred_tokens(&rest[mid], &rest[mid + 1..]);
+    quote!(::verin::CharOr<#left, #right>)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3214,21 +3217,14 @@ mod tests {
                 ":: verin :: CharOr < ",
                 ":: verin :: CharOr < ",
                 ":: verin :: CharOr < ",
-                ":: verin :: CharOr < ",
-                ":: verin :: CharOr < ",
-                ":: verin :: CharOr < ",
-                ":: verin :: CharOr < ",
-                ":: verin :: CharOr < ",
-                ":: verin :: CharOr < ",
-                ":: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
+                ":: verin :: CharOr < :: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
                 ":: verin :: AsciiDigit > , ",
-                ":: verin :: AsciiAlphabetic > , ",
-                ":: verin :: AsciiAlphanumeric > , ",
-                ":: verin :: AsciiHexDigit > , ",
-                ":: verin :: AsciiHexLower > , ",
+                ":: verin :: CharOr < :: verin :: AsciiAlphabetic , :: verin :: AsciiAlphanumeric > > , ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < ",
+                ":: verin :: CharOr < :: verin :: AsciiHexDigit , :: verin :: AsciiHexLower > , ",
                 ":: verin :: AsciiHexUpper > , ",
-                ":: verin :: AsciiByte < 45u8 > > , ",
-                ":: verin :: CharLiteral < 'é' > >"
+                ":: verin :: CharOr < :: verin :: AsciiByte < 45u8 > , :: verin :: CharLiteral < 'é' > > > >"
             );
             let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
             let expected_str_schema = format!(
@@ -4710,6 +4706,125 @@ mod tests {
             assert!(const_bound.contains("str_lengths_satisfiable"));
             assert!(const_bound.contains("<="));
         }
+
+        #[test]
+        fn emits_balanced_char_or_trees_for_wide_each_char() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("WideChar");
+            let str_ty: syn::Type = syn::parse_quote!(String);
+
+            let expand_chars = |atoms: &[CharAtom]| {
+                let (first, rest) = atoms.split_first().unwrap();
+                expand_string_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &str_ty,
+                    &StrDomainArgs {
+                        normalizers: vec![],
+                        first_pred: StrPredSpec::EachChar(first.clone(), rest.to_vec()),
+                        rest_preds: vec![],
+                        borrowed: None,
+                        error_copy: false,
+                    },
+                )
+                .to_string()
+            };
+
+            let one = expand_chars(&[CharAtom::Literal('a')]);
+            assert!(one.contains(":: verin :: EachChar < :: verin :: AsciiByte < 97u8 > >"));
+
+            let two = expand_chars(&[CharAtom::Literal('a'), CharAtom::Literal('b')]);
+            assert!(two.contains(
+                ":: verin :: EachChar < :: verin :: CharOr < :: verin :: AsciiByte < 97u8 > , :: verin :: AsciiByte < 98u8 > > >"
+            ));
+
+            let three = expand_chars(&[
+                CharAtom::Literal('a'),
+                CharAtom::Literal('b'),
+                CharAtom::Literal('c'),
+            ]);
+            assert!(three.contains(concat!(
+                ":: verin :: EachChar < :: verin :: CharOr < ",
+                ":: verin :: CharOr < :: verin :: AsciiByte < 97u8 > , :: verin :: AsciiByte < 98u8 > > , ",
+                ":: verin :: AsciiByte < 99u8 > > >"
+            )));
+
+            let four = expand_chars(&[
+                CharAtom::Literal('a'),
+                CharAtom::Literal('b'),
+                CharAtom::Literal('c'),
+                CharAtom::Literal('d'),
+            ]);
+            assert!(four.contains(concat!(
+                ":: verin :: EachChar < :: verin :: CharOr < ",
+                ":: verin :: CharOr < :: verin :: AsciiByte < 97u8 > , :: verin :: AsciiByte < 98u8 > > , ",
+                ":: verin :: CharOr < :: verin :: AsciiByte < 99u8 > , :: verin :: AsciiByte < 100u8 > > > >"
+            )));
+
+            let five = expand_chars(&[
+                CharAtom::Literal('a'),
+                CharAtom::Literal('b'),
+                CharAtom::Literal('c'),
+                CharAtom::Literal('d'),
+                CharAtom::Literal('e'),
+            ]);
+            assert!(five.contains(concat!(
+                ":: verin :: EachChar < :: verin :: CharOr < ",
+                ":: verin :: CharOr < :: verin :: CharOr < :: verin :: AsciiByte < 97u8 > , :: verin :: AsciiByte < 98u8 > > , :: verin :: AsciiByte < 99u8 > > , ",
+                ":: verin :: CharOr < :: verin :: AsciiByte < 100u8 > , :: verin :: AsciiByte < 101u8 > > > >"
+            )));
+
+            let wide_atoms: Vec<CharAtom> =
+                (0u8..128).map(|b| CharAtom::Literal(char::from(b))).collect();
+            let wide = expand_chars(&wide_atoms);
+            let (max_depth, leaves) = super::inspect_char_or_tree(&wide);
+            // 128 leaves form a balanced binary tree of 7 CharOr levels.
+            assert_eq!(max_depth, 7);
+            let expected_leaves: Vec<String> =
+                (0u8..128).map(|b| format!(":: verin :: AsciiByte < {b}u8 >")).collect();
+            assert_eq!(leaves, expected_leaves);
+        }
+    }
+
+    pub(super) fn inspect_char_or_tree(rendered: &str) -> (usize, Vec<&str>) {
+        let start = rendered
+            .find(":: verin :: EachChar < ")
+            .expect("expanded domain must contain EachChar<...>")
+            + ":: verin :: EachChar < ".len();
+        let tail = &rendered[start..];
+        let mut angle_depth = 0_usize;
+        let mut end = 0_usize;
+        for (idx, ch) in tail.char_indices() {
+            if ch == '<' {
+                angle_depth += 1;
+            } else if ch == '>' {
+                if angle_depth == 0 {
+                    end = idx;
+                    break;
+                }
+                angle_depth -= 1;
+            }
+        }
+        let inner = tail[..end].trim();
+        let mut cur_depth = 0_usize;
+        let mut max_depth = 0_usize;
+        let mut leaves = Vec::new();
+        for mut piece in inner.split(" , ") {
+            while let Some(rest) = piece.strip_prefix(":: verin :: CharOr < ") {
+                piece = rest;
+                cur_depth += 1;
+                max_depth = max_depth.max(cur_depth);
+            }
+            let closes = piece.matches('>').count() - 1;
+            for _ in 0..closes {
+                piece = piece.strip_suffix(" >").expect("CharOr leaf must end with closing ` >`");
+                cur_depth -= 1;
+            }
+            leaves.push(piece);
+        }
+        assert_eq!(cur_depth, 0);
+        (max_depth, leaves)
     }
 }
 
@@ -5133,21 +5248,14 @@ mod proptests {
                     ":: verin :: CharOr < ",
                     ":: verin :: CharOr < ",
                     ":: verin :: CharOr < ",
-                    ":: verin :: CharOr < ",
-                    ":: verin :: CharOr < ",
-                    ":: verin :: CharOr < ",
-                    ":: verin :: CharOr < ",
-                    ":: verin :: CharOr < ",
-                    ":: verin :: CharOr < ",
-                    ":: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
+                    ":: verin :: CharOr < :: verin :: AsciiUppercase , :: verin :: AsciiLowercase > , ",
                     ":: verin :: AsciiDigit > , ",
-                    ":: verin :: AsciiAlphabetic > , ",
-                    ":: verin :: AsciiAlphanumeric > , ",
-                    ":: verin :: AsciiHexDigit > , ",
-                    ":: verin :: AsciiHexLower > , ",
+                    ":: verin :: CharOr < :: verin :: AsciiAlphabetic , :: verin :: AsciiAlphanumeric > > , ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < ",
+                    ":: verin :: CharOr < :: verin :: AsciiHexDigit , :: verin :: AsciiHexLower > , ",
                     ":: verin :: AsciiHexUpper > , ",
-                    ":: verin :: AsciiByte < 45u8 > > , ",
-                    ":: verin :: CharLiteral < 'é' > >"
+                    ":: verin :: CharOr < :: verin :: AsciiByte < 45u8 > , :: verin :: CharLiteral < 'é' > > > >"
                 );
                 let expected_each_char = format!(":: verin :: EachChar < {expected_char_pred} >");
                 let expected_each_char_schema =
@@ -6214,6 +6322,64 @@ mod proptests {
                     .to_string();
                     prop_assert_eq!(rendered.contains("try_new_implied_post"), expect_implied);
                     prop_assert_eq!(!rendered.contains("NotNormalized"), expect_implied);
+                }
+            }
+
+            #[test]
+            fn emits_balanced_char_or_trees_preserving_order_and_depth(
+                small in 2usize..=128usize,
+                wide in 129usize..=260usize,
+                offset in 0u32..16u32,
+            ) {
+                let vis: syn::Visibility = syn::parse_quote!(pub);
+                let name = format_ident!("WideCharProp");
+                let str_ty: syn::Type = syn::parse_quote!(String);
+
+                for count in [1_usize, small, wide] {
+                    let chars: Vec<char> = (0..count)
+                        .map(|idx| {
+                            let code = if idx % 2 == 0 {
+                                u32::try_from(idx % 128).unwrap()
+                            } else {
+                                0x0180 + offset - u32::try_from(idx % 128).unwrap()
+                            };
+                            char::from_u32(code).unwrap()
+                        })
+                        .collect();
+                    let atoms: Vec<CharAtom> = chars.iter().copied().map(CharAtom::Literal).collect();
+                    let (first, rest) = atoms.split_first().unwrap();
+                    let rendered = expand_string_domain(
+                        &vis,
+                        &name,
+                        &[],
+                        &str_ty,
+                        &StrDomainArgs {
+                            normalizers: vec![],
+                            first_pred: StrPredSpec::EachChar(first.clone(), rest.to_vec()),
+                            rest_preds: vec![],
+                            borrowed: None,
+                            error_copy: false,
+                        },
+                    )
+                    .to_string();
+
+                    let (depth, leaves) = super::super::tests::inspect_char_or_tree(&rendered);
+                    let expected_depth = (count - 1).bit_width() as usize;
+                    prop_assert_eq!(depth, expected_depth);
+                    prop_assert_eq!(leaves.len(), count);
+
+                    let expected_leaves: Vec<String> = chars
+                        .iter()
+                        .map(|&ch| {
+                            if ch.is_ascii() {
+                                let b = ch as u8;
+                                format!(":: verin :: AsciiByte < {b}u8 >")
+                            } else {
+                                format!(":: verin :: CharLiteral < {ch:?} >")
+                            }
+                        })
+                        .collect();
+                    prop_assert_eq!(leaves, expected_leaves);
                 }
             }
         }
