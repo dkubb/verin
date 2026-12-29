@@ -3,6 +3,18 @@
 //! Boundary modules never call `Refined::from_proven`; they validate through
 //! pure [`crate::Predicate`] implementations and compose via Layer 0.
 
+/// Bounded pre-normalization ingress headroom (in UTF-8 bytes or Unicode
+/// scalar values) for normalized string wire caps.
+#[cfg(all(feature = "serde", not(all(feature = "verus", verus_keep_ghost))))]
+pub(crate) const STR_NORM_SLACK: usize = 64;
+
+#[cfg(all(feature = "serde", feature = "verus", verus_keep_ghost))]
+vstd::prelude::verus! {
+    /// Bounded pre-normalization ingress headroom (in UTF-8 bytes or Unicode
+    /// scalar values) for normalized string wire caps.
+    pub(crate) const STR_NORM_SLACK: usize = 64;
+}
+
 pub mod date;
 #[cfg(feature = "decimal")]
 pub mod decimal;
