@@ -192,6 +192,154 @@ fn decimal_domain_macros() {
     assert_eq!(Rate::try_new(Decimal::new(1234, 4)), Err(RateError::ScaleExceedsMax { actual: 4 }));
 }
 
+#[cfg(feature = "decimal")]
+#[test]
+fn decimal_max_scale_ignores_trailing_zeros() {
+    use rust_decimal::Decimal;
+
+    #[verin::domain(max_scale = 0)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct WholeDecimal(Decimal);
+
+    #[verin::domain(max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CentsDecimal(Decimal);
+
+    #[verin::domain(0.00..=100.00, max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct BoundedCents(Decimal);
+
+    assert_eq!(WholeDecimal::try_new(Decimal::from(1)).unwrap().into_inner(), Decimal::ONE);
+    let one_point_zero = Decimal::new(10, 1);
+    let whole_one = WholeDecimal::try_new(one_point_zero).unwrap();
+    assert_eq!(*whole_one.as_inner(), Decimal::ONE);
+    assert_eq!(whole_one.as_inner().scale(), 1);
+    let one_padded_28 =
+        WholeDecimal::try_new(Decimal::from_i128_with_scale(10_i128.pow(28), 28)).unwrap();
+    assert_eq!(*one_padded_28.as_inner(), Decimal::ONE);
+    assert_eq!(one_padded_28.as_inner().scale(), 28);
+    assert_eq!(
+        WholeDecimal::try_new(Decimal::new(15, 1)),
+        Err(WholeDecimalError::ScaleExceedsMax { actual: 1 })
+    );
+    assert_eq!(
+        WholeDecimal::try_new(Decimal::new(150, 2)),
+        Err(WholeDecimalError::ScaleExceedsMax { actual: 1 })
+    );
+
+    let trailing = "1.230".parse::<Decimal>().unwrap();
+    let cents = CentsDecimal::try_new(trailing).unwrap();
+    assert_eq!(*cents.as_inner(), Decimal::new(123, 2));
+    assert_eq!(cents.as_inner().scale(), 3);
+    let bounded = BoundedCents::try_new(trailing).unwrap();
+    assert_eq!(*bounded.as_inner(), Decimal::new(123, 2));
+    assert_eq!(bounded.as_inner().scale(), 3);
+    let one_trailing = CentsDecimal::try_new("1.000".parse().unwrap()).unwrap();
+    assert_eq!(*one_trailing.as_inner(), Decimal::ONE);
+    assert_eq!(one_trailing.as_inner().scale(), 3);
+    let zero_trailing = CentsDecimal::try_new("0.0000".parse().unwrap()).unwrap();
+    assert_eq!(*zero_trailing.as_inner(), Decimal::ZERO);
+    assert_eq!(zero_trailing.as_inner().scale(), 4);
+    let mut neg_zero = Decimal::new(0, 3);
+    neg_zero.set_sign_negative(true);
+    let accepted_neg_zero = CentsDecimal::try_new(neg_zero).unwrap();
+    assert!(accepted_neg_zero.as_inner().is_sign_negative());
+    assert_eq!(*accepted_neg_zero.as_inner(), Decimal::ZERO);
+    assert_eq!(accepted_neg_zero.as_inner().scale(), 3);
+    assert_eq!(
+        CentsDecimal::try_new("1.234".parse().unwrap()),
+        Err(CentsDecimalError::ScaleExceedsMax { actual: 3 })
+    );
+    assert_eq!(
+        CentsDecimal::try_new("1.2340".parse().unwrap()),
+        Err(CentsDecimalError::ScaleExceedsMax { actual: 3 })
+    );
+}
+
+#[cfg(all(feature = "decimal", any(feature = "decimal-serde", feature = "schemars")))]
+#[test]
+fn decimal_max_scale_serde_and_schema_ignore_trailing_zeros() {
+    use rust_decimal::Decimal;
+
+    #[verin::domain(max_scale = 0)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct WholeDecimal(Decimal);
+
+    #[verin::domain(max_scale = 2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct CentsDecimal(Decimal);
+
+    #[cfg(feature = "decimal-serde")]
+    {
+        let whole_num: WholeDecimal = serde_json::from_str("1").unwrap();
+        let whole_dec_num: WholeDecimal = serde_json::from_str("1.0").unwrap();
+        let whole_dec_str: WholeDecimal = serde_json::from_str(r#""1.0""#).unwrap();
+        assert_eq!(whole_num, whole_dec_num);
+        assert_eq!(whole_num, whole_dec_str);
+        assert_eq!(whole_dec_str.as_inner().scale(), 1);
+        assert_eq!(serde_json::to_string(&whole_dec_str).unwrap(), r#""1.0""#);
+        assert_eq!(
+            serde_json::from_str::<WholeDecimal>("1.5").unwrap_err().to_string(),
+            "decimal scale 1 exceeds allowed maximum"
+        );
+        assert_eq!(
+            serde_json::from_str::<WholeDecimal>(r#""1.5""#).unwrap_err().to_string(),
+            "decimal scale 1 exceeds allowed maximum"
+        );
+
+        let cents_str: CentsDecimal = serde_json::from_str(r#""1.230""#).unwrap();
+        let cents_num: CentsDecimal = serde_json::from_str("1.230").unwrap();
+        assert_eq!(cents_str, cents_num);
+        assert_eq!(*cents_str.as_inner(), Decimal::new(123, 2));
+        assert_eq!(cents_str.as_inner().scale(), 3);
+        assert_eq!(cents_num.as_inner().scale(), 2);
+        assert_eq!(serde_json::to_string(&cents_str).unwrap(), r#""1.230""#);
+        assert_eq!(serde_json::to_string(&cents_num).unwrap(), r#""1.23""#);
+
+        let one_str: CentsDecimal = serde_json::from_str(r#""1.000""#).unwrap();
+        let one_num: CentsDecimal = serde_json::from_str("1.000").unwrap();
+        assert_eq!(one_str, one_num);
+        assert_eq!(*one_str.as_inner(), Decimal::ONE);
+        assert_eq!(one_str.as_inner().scale(), 3);
+        assert_eq!(serde_json::to_string(&one_str).unwrap(), r#""1.000""#);
+
+        let zero_str: CentsDecimal = serde_json::from_str(r#""0.0000""#).unwrap();
+        let neg_zero_str: CentsDecimal = serde_json::from_str(r#""-0.000""#).unwrap();
+        assert_eq!(*zero_str.as_inner(), Decimal::ZERO);
+        assert_eq!(zero_str.as_inner().scale(), 4);
+        assert_eq!(serde_json::to_string(&zero_str).unwrap(), r#""0.0000""#);
+        assert_eq!(*neg_zero_str.as_inner(), Decimal::ZERO);
+        assert_eq!(neg_zero_str.as_inner().scale(), 3);
+        assert_eq!(serde_json::to_string(&neg_zero_str).unwrap(), r#""0.000""#);
+
+        assert_eq!(
+            serde_json::from_str::<CentsDecimal>(r#""1.234""#).unwrap_err().to_string(),
+            "decimal scale 3 exceeds allowed maximum"
+        );
+        assert_eq!(
+            serde_json::from_str::<CentsDecimal>("1.234").unwrap_err().to_string(),
+            "decimal scale 3 exceeds allowed maximum"
+        );
+    }
+
+    #[cfg(feature = "schemars")]
+    {
+        let whole_schema_json = serde_json::to_value(schemars::schema_for!(WholeDecimal)).unwrap();
+        let whole_validator = jsonschema::validator_for(&whole_schema_json).unwrap();
+        assert!(whole_validator.is_valid(&serde_json::json!("1")));
+        assert!(whole_validator.is_valid(&serde_json::json!(1)));
+        assert!(whole_validator.is_valid(&serde_json::json!("1.0")));
+        assert!(whole_validator.is_valid(&serde_json::json!(1.0)));
+
+        let schema_json = serde_json::to_value(schemars::schema_for!(CentsDecimal)).unwrap();
+        let validator = jsonschema::validator_for(&schema_json).unwrap();
+        assert!(validator.is_valid(&serde_json::json!("1.230")));
+        assert!(validator.is_valid(&serde_json::json!(1.230)));
+        assert!(validator.is_valid(&serde_json::json!("1.000")));
+        assert!(validator.is_valid(&serde_json::json!(1.000)));
+    }
+}
+
 #[test]
 fn float_alias_domain_macros() {
     type Real = f64;
@@ -593,22 +741,53 @@ fn all_boundary_strategies_satisfy_zero_rejection_and_shrink_invariants() {
         assert_zero_rejects_and_valid_shrinks(any::<PosHighScaleBound>(), 256, |d| {
             let v = *d.as_inner();
             assert_eq!(v, Decimal::new(101, 2));
-            assert!(v.scale() <= 2);
+            assert!(v.normalize().scale() <= 2);
         });
         assert_zero_rejects_and_valid_shrinks(any::<NegHighScaleBound>(), 256, |d| {
             let v = *d.as_inner();
             assert_eq!(v, Decimal::new(-101, 2));
-            assert!(v.scale() <= 2);
+            assert!(v.normalize().scale() <= 2);
         });
         let saw_nonzero_scale = std::cell::Cell::new(false);
         assert_zero_rejects_and_valid_shrinks(any::<ScaleOnly3>(), 256, |d| {
-            let s = d.as_inner().scale();
+            let s = d.as_inner().normalize().scale();
             assert!(s <= 3);
             if s > 0 {
                 saw_nonzero_scale.set(true);
             }
         });
         assert!(saw_nonzero_scale.get(), "DecimalScaleOnly must actually sample non-zero scales");
+
+        // `max_scale = 0` admits trailing-zero-padded values, so `distinct_by` observing
+        // raw `.scale()` succeeds without exhausting retries.
+        #[verin::domain(1..=1, max_scale = 0)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct WholeOne(Decimal);
+
+        const SCALE_TABLE: [u32; 29] = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            24, 25, 26, 27, 28,
+        ];
+
+        impl WholeOne {
+            fn raw_scale(&self) -> &u32 {
+                &SCALE_TABLE[self.as_inner().scale() as usize]
+            }
+        }
+
+        #[verin::domain(len(2..=3), distinct_by(WholeOne::raw_scale), no_serde)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct DistinctScaleOnes(Vec<WholeOne>);
+
+        assert_zero_rejects_and_valid_shrinks(any::<DistinctScaleOnes>(), 32, |items| {
+            let scales: std::collections::BTreeSet<u32> =
+                items.as_inner().iter().map(|d| d.as_inner().scale()).collect();
+            assert_eq!(scales.len(), items.as_inner().len());
+            for d in items.as_inner() {
+                assert_eq!(*d.as_inner(), Decimal::ONE);
+                assert_eq!(d.as_inner().normalize().scale(), 0);
+            }
+        });
     }
 
     #[cfg(feature = "chrono")]
@@ -819,7 +998,7 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
         for _ in 0..128 {
             let v = *any::<ZeroDec>().new_tree(&mut runner).unwrap().current().as_inner();
             assert!(v.is_zero());
-            assert!(v.scale() <= 2);
+            assert!(v.normalize().scale() <= 2);
             if v.is_sign_negative() {
                 saw_neg = true;
             } else {

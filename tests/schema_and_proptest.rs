@@ -1195,7 +1195,7 @@ fn all_domain_kinds_and_models_generate_arbitrary_values() {
         prop_total(proptest::prelude::any::<InvoicePrice>(), |p| {
             let v = *p.as_inner();
             assert!((Decimal::new(1, 2)..=Decimal::new(10_000, 2)).contains(&v));
-            assert!(v.scale() <= 2);
+            assert!(v.normalize().scale() <= 2);
         });
     }
 

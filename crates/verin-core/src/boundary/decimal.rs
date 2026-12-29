@@ -734,7 +734,7 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
 /// Error returned when a [`Decimal`] exceeds the allowed fractional scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DecimalScaleError {
-    /// Observed decimal scale (number of fractional digits).
+    /// Observed normalized decimal scale (fractional digits without trailing zeros).
     pub actual: u32,
 }
 
@@ -757,7 +757,7 @@ impl<const MAX_SCALE: u32> Gate for DecimalScaleGate<MAX_SCALE> {
     };
 }
 
-/// Predicate requiring `value.scale() <= MAX_SCALE`.
+/// Predicate requiring `value.normalize().scale() <= MAX_SCALE`.
 pub struct DecimalMaxScale<const MAX_SCALE: u32>;
 
 impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
@@ -766,7 +766,7 @@ impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
     #[inline]
     fn check(value: &Decimal) -> Result<(), Self::Error> {
         force_gate::<DecimalScaleGate<MAX_SCALE>>();
-        let actual = value.scale();
+        let actual = value.normalize().scale();
         if actual > MAX_SCALE {
             return Err(DecimalScaleError { actual });
         }
@@ -953,10 +953,38 @@ mod tests {
 
                     #[test]
                     fn accepts_scale_within_limit_and_rejects_excess() {
+                        let mut neg_zero = Decimal::new(0, 3);
+                        neg_zero.set_sign_negative(true);
+                        let padded_one_28 = Decimal::from_i128_with_scale(10_i128.pow(28), 28);
+
+                        assert!(DecimalMaxScale::<0>::check(&Decimal::new(1, 0)).is_ok());
+                        assert!(DecimalMaxScale::<0>::check(&Decimal::new(10, 1)).is_ok());
+                        assert!(DecimalMaxScale::<0>::check(&padded_one_28).is_ok());
+                        assert!(DecimalMaxScale::<0>::check(&Decimal::MAX).is_ok());
+                        assert!(DecimalMaxScale::<0>::check(&Decimal::MIN).is_ok());
+                        assert!(DecimalMaxScale::<0>::check(&Decimal::new(0, 4)).is_ok());
+                        assert!(DecimalMaxScale::<0>::check(&neg_zero).is_ok());
+                        assert_eq!(
+                            DecimalMaxScale::<0>::check(&Decimal::new(15, 1)),
+                            Err(DecimalScaleError { actual: 1 })
+                        );
+                        assert_eq!(
+                            DecimalMaxScale::<0>::check(&Decimal::new(150, 2)),
+                            Err(DecimalScaleError { actual: 1 })
+                        );
+
                         assert!(DecimalMaxScale::<2>::check(&Decimal::new(19, 0)).is_ok());
                         assert!(DecimalMaxScale::<2>::check(&Decimal::new(1_999, 2)).is_ok());
+                        assert!(DecimalMaxScale::<2>::check(&Decimal::new(1_230, 3)).is_ok());
+                        assert!(DecimalMaxScale::<2>::check(&Decimal::new(1_000, 3)).is_ok());
+                        assert!(DecimalMaxScale::<2>::check(&Decimal::new(0, 4)).is_ok());
+                        assert!(DecimalMaxScale::<2>::check(&neg_zero).is_ok());
                         assert_eq!(
                             DecimalMaxScale::<2>::check(&Decimal::new(19_995, 3)),
+                            Err(DecimalScaleError { actual: 3 })
+                        );
+                        assert_eq!(
+                            DecimalMaxScale::<2>::check(&Decimal::new(12_340, 4)),
                             Err(DecimalScaleError { actual: 3 })
                         );
                     }
@@ -1261,31 +1289,86 @@ mod proptests {
                     use rust_decimal::Decimal;
 
                     use crate::boundary::decimal::{
-                        DECIMAL_MAX_SCALE, DecimalMaxScale, DecimalScaleError,
+                        DECIMAL_MAX_MANTISSA, DECIMAL_MAX_SCALE, DecimalMaxScale, DecimalScaleError,
                     };
                     use crate::kernel::Predicate;
 
+                    const MAX_96: i128 = DECIMAL_MAX_MANTISSA.cast_signed();
+
+                    fn independent_normalized_scale(mut mant: i128, mut scale: u32) -> u32 {
+                        if mant == 0 {
+                            return 0;
+                        }
+                        while scale > 0 && mant % 10 == 0 {
+                            mant /= 10;
+                            scale -= 1;
+                        }
+                        scale
+                    }
+
                     proptest! {
                         #![proptest_config(proptest::test_runner::Config {
-                            cases: 32,
+                            cases: 64,
                             failure_persistence: None,
                             ..proptest::test_runner::Config::default()
                         })]
 
                         #[test]
                         fn accepts_scales_up_to_limit_and_rejects_above(
-                            mant in -10_000_i64..=10_000_i64,
+                            small_mant in -10_000_i64..=10_000_i64,
+                            wide_mant in prop_oneof![
+                                1 => Just(0_i128),
+                                1 => Just(10_i128.pow(28)),
+                                1 => Just(-10_i128.pow(28)),
+                                1 => Just(MAX_96),
+                                1 => Just(-MAX_96),
+                                4 => -MAX_96..=MAX_96,
+                            ],
                             ok_scale in 0_u32..=2_u32,
+                            pad in 1_u32..=4_u32,
+                            any_scale in 0_u32..=DECIMAL_MAX_SCALE,
                             bad_scale in 3_u32..=DECIMAL_MAX_SCALE,
                         ) {
-                            let ok_val = Decimal::new(mant, ok_scale);
-                            let bad_val = Decimal::new(mant, bad_scale);
-                            prop_assert!(DecimalMaxScale::<2>::check(&Decimal::new(mant, 2)).is_ok());
+                            let ok_val = Decimal::new(small_mant, ok_scale);
+                            let padded_ok =
+                                Decimal::new(small_mant * 10_i64.pow(pad), ok_scale + pad);
+                            prop_assert!(
+                                DecimalMaxScale::<2>::check(&Decimal::new(small_mant, 2)).is_ok()
+                            );
                             prop_assert!(DecimalMaxScale::<2>::check(&ok_val).is_ok());
+                            prop_assert!(DecimalMaxScale::<2>::check(&padded_ok).is_ok());
+                            prop_assert!(
+                                DecimalMaxScale::<0>::check(&Decimal::from_i128_with_scale(
+                                    10_i128.pow(28),
+                                    28
+                                ))
+                                .is_ok()
+                            );
+
+                            let arbitrary = Decimal::from_i128_with_scale(wide_mant, any_scale);
+                            let expected_scale = independent_normalized_scale(wide_mant, any_scale);
+                            let expected = if expected_scale > 2 {
+                                Err(DecimalScaleError { actual: expected_scale })
+                            } else {
+                                Ok(())
+                            };
+                            prop_assert_eq!(DecimalMaxScale::<2>::check(&arbitrary), expected);
+
+                            // A mantissa not divisible by 10 has exact normalized scale `bad_scale`.
+                            let non_zero_tail =
+                                if small_mant % 10 == 0 { small_mant + 1 } else { small_mant };
+                            let bad_val = Decimal::new(non_zero_tail, bad_scale);
                             prop_assert_eq!(
                                 DecimalMaxScale::<2>::check(&bad_val),
                                 Err(DecimalScaleError { actual: bad_scale })
                             );
+                            if bad_scale < DECIMAL_MAX_SCALE {
+                                let padded_bad = Decimal::new(non_zero_tail * 10, bad_scale + 1);
+                                prop_assert_eq!(
+                                    DecimalMaxScale::<2>::check(&padded_bad),
+                                    Err(DecimalScaleError { actual: bad_scale })
+                                );
+                            }
                         }
                     }
                 }

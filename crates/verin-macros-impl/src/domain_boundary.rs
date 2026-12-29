@@ -1156,7 +1156,7 @@ fn expand_decimal(
         err_variants.push(quote! {
             /// Value had more fractional decimal digits than allowed.
             ScaleExceedsMax {
-                /// Observed fractional scale.
+                /// Observed normalized decimal scale (fractional digits without trailing zeros).
                 actual: ::core::primitive::u32,
             },
         });
