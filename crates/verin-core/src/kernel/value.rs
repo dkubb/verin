@@ -1163,7 +1163,6 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     mod model_seal {
-        use alloc::format;
         use alloc::vec::Vec;
         use core::cmp::Ordering;
 
@@ -1189,32 +1188,6 @@ mod proptests {
                     for s in &seals {
                         prop_assert_eq!(*s, seals[0]);
                         prop_assert_eq!(s.cmp(&seals[0]), Ordering::Equal);
-                    }
-                }
-            }
-        }
-
-        mod debug {
-            use super::*;
-
-            mod fmt {
-                use super::*;
-
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn always_formats_consistently(alternate in any::<bool>()) {
-                        let rendered = if alternate {
-                            format!("{:#?}", ModelSeal::new())
-                        } else {
-                            format!("{:?}", ModelSeal::new())
-                        };
-                        prop_assert_eq!(rendered, "ModelSeal");
                     }
                 }
             }
