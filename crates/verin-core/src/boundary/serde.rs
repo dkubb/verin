@@ -3297,11 +3297,46 @@ impl<'de, T: Deserialize<'de>> LabeledSeed<'de> for LabeledItemSeed<'_, T, Plain
     }
 }
 
+/// Mode tag selecting duplicate-rejecting [`BTreeSet`] decoding for sets whose
+/// elements only implement `serde::Deserialize + Ord`.
+#[doc(hidden)]
+pub struct SetPlain;
+
+impl<'de, T: Deserialize<'de> + Ord> DeserializeSeed<'de>
+    for LabeledItemSeed<'_, BTreeSet<T>, SetPlain>
+{
+    type Value = BTreeSet<T>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserialize_set_with_seed(
+            deserializer,
+            self.label,
+            LabeledItemSeed::<T, Plain>::new(self.label),
+        )
+    }
+}
+
+impl<'de, T: Deserialize<'de> + Ord> LabeledSeed<'de>
+    for LabeledItemSeed<'_, BTreeSet<T>, SetPlain>
+{
+    type Value = BTreeSet<T>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_set_with_seed(deserializer, label, LabeledItemSeed::<T, Plain>::new(label))
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
-/// [`PlainDispatch`], selecting [`DeserializeLabeled`] when implemented before
-/// falling back to [`PlainDispatch`]'s general labeled deserializer adapter.
+/// [`PlainDispatch`], selecting [`DeserializeLabeled`] and duplicate-rejecting
+/// plain `BTreeSet` decoding before falling back to [`PlainDispatch`].
 #[doc(hidden)]
 pub struct MapDispatch<'de, T, Mode, Next>(Next, PhantomData<MapReader<'de, T, Mode>>);
 
@@ -3314,7 +3349,8 @@ impl<T, Mode, Next> core::ops::Deref for MapDispatch<'_, T, Mode, Next> {
     }
 }
 
-type FieldDispatch<'de, T> = MapDispatch<'de, T, Labeled, PlainDispatch<T>>;
+type FieldDispatch<'de, T> =
+    MapDispatch<'de, T, Labeled, MapDispatch<'de, T, SetPlain, PlainDispatch<T>>>;
 
 impl<'de, T, Mode, Next> core::ops::Index<()> for MapDispatch<'de, T, Mode, Next>
 where
@@ -3333,8 +3369,9 @@ where
 ///
 /// Indexing `carrier[()]` resolves through the `Index` and `Deref` lang items
 /// rather than method lookup, so traits imported in caller scope cannot hijack
-/// or shadow specialization steps. The chain tries seeded collection readers,
-/// [`DeserializeLabeled`], mixed-map seeds, then plain `serde::Deserialize`.
+/// or shadow specialization steps. The chain tries [`DeserializeLabeled`],
+/// duplicate-rejecting `BTreeSet` decoding for plain `Deserialize + Ord`
+/// elements, then plain `serde::Deserialize`.
 #[doc(hidden)]
 pub struct SpecDispatch<'de, T>(FieldDispatch<'de, T>);
 
@@ -8701,6 +8738,44 @@ mod tests {
                 );
             }
         }
+
+        #[test]
+        fn set_plain_dispatch_rejects_duplicate_elements() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledSeed, SpecDispatch};
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+            struct PlainOrd(u8);
+
+            impl crate::kernel::ValueSeal for PlainOrd {}
+            impl crate::Value for PlainOrd {}
+
+            impl<'de> serde::Deserialize<'de> for PlainOrd {
+                fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    u8::deserialize(d).map(Self)
+                }
+            }
+
+            fn dup_clone<T: Clone>(v: &T) -> T {
+                v.clone()
+            }
+
+            let root = FieldLabel::Single("outer");
+            let seed = SpecDispatch::<'_, BTreeSet<PlainOrd>>::new()[()](root);
+            assert_eq!(dup_clone(&seed).deserialize(serde_json::json!([1, 2])).unwrap().len(), 2);
+            assert_eq!(
+                seed.deserialize(serde_json::json!([3, 3])).unwrap_err().to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                seed.deserialize_at(serde_json::json!([4, 4]), root).unwrap_err().to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
     }
 }
 
@@ -8708,6 +8783,56 @@ mod tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
     mod deserialize_labeled {
+        #[test]
+        fn set_plain_matches_first_duplicate_oracle() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, SpecDispatch};
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+            struct PlainOrd(u8);
+
+            impl crate::kernel::ValueSeal for PlainOrd {}
+            impl crate::Value for PlainOrd {}
+
+            impl<'de> serde::Deserialize<'de> for PlainOrd {
+                fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    u8::deserialize(d).map(Self)
+                }
+            }
+
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::collection::vec(0_u8..=8, 0..=10), |raw| {
+                let mut seen = BTreeSet::new();
+                let first_dup = raw.iter().position(|&item| !seen.insert(item));
+                let json = serde_json::json!(raw);
+                let res =
+                    SpecDispatch::<'_, BTreeSet<PlainOrd>>::new()[()](FieldLabel::Single("s"))
+                        .deserialize(json);
+                if let Some(idx) = first_dup {
+                    let expected =
+                        alloc::format!("field `s`: duplicate set element at index {idx}");
+                    prop_assert_eq!(res.unwrap_err().to_string(), expected);
+                } else {
+                    let expected: BTreeSet<PlainOrd> = raw.into_iter().map(PlainOrd).collect();
+                    prop_assert_eq!(res.unwrap(), expected);
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+
         #[test]
         fn avoids_nested_array_buffers() {
             use proptest::test_runner::{Config, TestRunner};

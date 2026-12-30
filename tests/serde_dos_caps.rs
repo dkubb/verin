@@ -1445,4 +1445,59 @@ mod btree_set_duplicates {
             "{map_dom_dup}"
         );
     }
+
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        serde::Serialize,
+        serde::Deserialize,
+        verin::Value,
+    )]
+    #[serde(transparent)]
+    struct CustomId(u8);
+
+    type AliasSet = BTreeSet<CustomId>;
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct PlainCustomSets {
+        direct: BTreeSet<CustomId>,
+        alias: AliasSet,
+        pair: (u8, BTreeSet<CustomId>),
+    }
+
+    #[test]
+    fn plain_and_aliased_third_party_sets_reject_duplicates() {
+        let valid = serde_json::json!({
+            "direct": [1, 2],
+            "alias": [3, 4],
+            "pair": [7, [5, 6]]
+        });
+        let parsed: PlainCustomSets = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(parsed.direct().len(), 2);
+
+        for (field, val, prefix) in [
+            (
+                "direct",
+                serde_json::json!([1, 1]),
+                "field `direct`: duplicate set element at index 1",
+            ),
+            ("alias", serde_json::json!([2, 2]), "field `alias`: duplicate set element at index 1"),
+            (
+                "pair",
+                serde_json::json!([7, [3, 3]]),
+                "field `pair`: index 1: duplicate set element at index 1",
+            ),
+        ] {
+            let mut doc = valid.clone();
+            doc[field] = val;
+            let err = serde_json::from_value::<PlainCustomSets>(doc).unwrap_err().to_string();
+            assert!(err.starts_with(prefix), "field `{field}`: got `{err}`, expected `{prefix}`");
+        }
+    }
 }
