@@ -4547,6 +4547,79 @@ where
     }
 }
 
+/// Type-checked witness returned by `MatchSeed<SeedTagTupN, (T0, ...)>[()]`.
+#[doc(hidden)]
+pub struct MatchTupSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchTupSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+macro_rules! impl_seed_tag_tuple {
+    ($tag:ident, $(($ty:ident, $seed:ident)),+) => {
+        /// Tag matching a fixed-width tuple.
+        #[doc(hidden)]
+        #[derive(Clone, Copy)]
+        pub struct $tag;
+
+        impl SeedTag for $tag {
+            type Fallback<'de> = ($(impl_seed_tag_tuple!(@nomatch $ty),)+);
+        }
+
+        impl<'de, $($ty),+> core::ops::Index<()> for MatchSeed<'de, $tag, ($($ty,)+)> {
+            type Output = MatchTupSeed<'de, ($($ty,)+)>;
+
+            #[inline]
+            fn index(&self, (): ()) -> &Self::Output {
+                &MatchTupSeed::INSTANCE
+            }
+        }
+
+        impl<'de, $($ty, $seed: LabeledSeed<'de, Value = $ty>),+, F> SeedRun1<'de, F>
+            for MatchTupSeed<'de, ($($ty,)+)>
+        where
+            F: FnOnce(($(ComposedSeedDispatch<'de, $ty>,)+)) -> ($($seed,)+),
+        {
+            type Out = TupleLabeledSeed<($($seed,)+)>;
+
+            #[inline]
+            fn run(&self, f: F) -> Self::Out {
+                TupleLabeledSeed(f(($(ComposedSeedDispatch::<'de, $ty>::SELECT,)+)))
+            }
+        }
+    };
+    (@nomatch $ty:ident) => {
+        NoMatchSeed<'de>
+    };
+}
+
+impl_seed_tag_tuple!(SeedTagTup2, (T0, S0), (T1, S1));
+impl_seed_tag_tuple!(SeedTagTup3, (T0, S0), (T1, S1), (T2, S2));
+impl_seed_tag_tuple!(SeedTagTup4, (T0, S0), (T1, S1), (T2, S2), (T3, S3));
+impl_seed_tag_tuple!(SeedTagTup5, (T0, S0), (T1, S1), (T2, S2), (T3, S3), (T4, S4));
+impl_seed_tag_tuple!(SeedTagTup6, (T0, S0), (T1, S1), (T2, S2), (T3, S3), (T4, S4), (T5, S5));
+impl_seed_tag_tuple!(
+    SeedTagTup7,
+    (T0, S0),
+    (T1, S1),
+    (T2, S2),
+    (T3, S3),
+    (T4, S4),
+    (T5, S5),
+    (T6, S6)
+);
+impl_seed_tag_tuple!(
+    SeedTagTup8,
+    (T0, S0),
+    (T1, S1),
+    (T2, S2),
+    (T3, S3),
+    (T4, S4),
+    (T5, S5),
+    (T6, S6),
+    (T7, S7)
+);
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
@@ -10764,6 +10837,84 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn tuple_seed_tags_dispatch_arities_2_through_8() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagTup2, SeedTagTup3,
+                SeedTagTup4, SeedTagTup5, SeedTagTup6, SeedTagTup7, SeedTagTup8, seed_leaf,
+                seed_on, seed_run,
+            };
+
+            type S = BTreeSet<ComposableOrd>;
+            let root = FieldLabel::Single("outer");
+            macro_rules! check_tup {
+                ($ty:ty, $tag:ident, |($($v:ident),+)|, $json:expr, $err:expr) => {
+                    let s = seed_run(
+                        &seed_on(&ComposedSeedDispatch::<'_, $ty>::SELECT, $tag)[()],
+                        |($($v,)+)| ($(seed_leaf(&seed_on(&$v, SeedLeaf)[()]),)+),
+                    );
+                    assert_eq!(
+                        SeedAt(s, root).deserialize($json).unwrap_err().to_string(),
+                        $err
+                    );
+                };
+            }
+            check_tup!(
+                (u8, S),
+                SeedTagTup2,
+                |(a, b)|,
+                serde_json::json!([1, [2, 2]]),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, S),
+                SeedTagTup3,
+                |(a, b, c)|,
+                serde_json::json!([1, 2, [3, 3]]),
+                "field `outer`: index 2: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, S),
+                SeedTagTup4,
+                |(a, b, c, d)|,
+                serde_json::json!([1, 2, 3, [4, 4]]),
+                "field `outer`: index 3: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, S),
+                SeedTagTup5,
+                |(a, b, c, d, e)|,
+                serde_json::json!([1, 2, 3, 4, [5, 5]]),
+                "field `outer`: index 4: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, u8, S),
+                SeedTagTup6,
+                |(a, b, c, d, e, f)|,
+                serde_json::json!([1, 2, 3, 4, 5, [6, 6]]),
+                "field `outer`: index 5: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, u8, u8, S),
+                SeedTagTup7,
+                |(a, b, c, d, e, f, g)|,
+                serde_json::json!([1, 2, 3, 4, 5, 6, [7, 7]]),
+                "field `outer`: index 6: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, u8, u8, u8, S),
+                SeedTagTup8,
+                |(a, b, c, d, e, f, g, h)|,
+                serde_json::json!([1, 2, 3, 4, 5, 6, 7, [8, 8]]),
+                "field `outer`: index 7: duplicate set element at index 1"
             );
         }
     }
