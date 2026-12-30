@@ -5368,6 +5368,33 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
         port: Port,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    struct AltWrapped(u8);
+    impl<'de> Deserialize<'de> for AltWrapped {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            u8::deserialize(d)
+                .map(AltWrapped)
+                .map_err(|err| D::Error::custom(format!("alt: {err:#}")))
+        }
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for AltWrapped {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("AltWrapped")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for AltWrapped {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct AltWrappedModel {
+        payload: AltWrapped,
+        port: Port,
+    }
+
     // Bug 1: third-party Deserialize wrapping an inner deserializer error keeps the real cause text.
     let wrapped_type_err =
         serde_json::from_str::<WrappedModel>(r#"{"payload":"bad","port":1}"#).unwrap_err();
@@ -5381,6 +5408,14 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
     assert_eq!(
         wrapped_range_err.to_string(),
         "field `payload`: reading byte: invalid value: integer `256`, expected u8 at line 1 column 14"
+    );
+
+    // Formatting `{err:#}` inside a third-party `Deserialize` must stay plain text.
+    let alt_err =
+        serde_json::from_str::<AltWrappedModel>(r#"{"payload":"bad","port":1}"#).unwrap_err();
+    assert_eq!(
+        alt_err.to_string(),
+        "field `payload`: alt: invalid type: string \"bad\", expected u8 at line 1 column 16"
     );
 }
 
@@ -5682,11 +5717,54 @@ fn labeled_adapter_allows_arbitrary_field_names() {
         port: Port,
     }
 
+    #[derive(Debug, Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct StrictLeaf {
+        ok: u8,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for StrictLeaf {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("StrictLeaf")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for StrictLeaf {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct StrictLeafModel {
+        payload: StrictLeaf,
+        port: Port,
+    }
+
     let field_err =
         serde_json::from_str::<ProbeNamedFieldModel>(r#"{"payload":{},"port":1}"#).unwrap_err();
     assert_eq!(
         field_err.to_string(),
         "field `payload`: missing field `\0__verin_erased_probe__` at line 1 column 13"
+    );
+
+    // Wire keys resembling internal sentinels (including the live custom tag) must never be
+    // stripped or reinterpreted.
+    let spoof_err = serde_json::from_str::<StrictLeafModel>(
+        r#"{"payload":{"\u0000__verin_uf__3:abcxyz":1},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        spoof_err.to_string(),
+        "field `payload`: unknown field `\0__verin_uf__3:abcxyz`, expected `ok` at line 1 column 40"
+    );
+
+    let live_tag_err = serde_json::from_str::<StrictLeafModel>(
+        r#"{"payload":{"\u0000__verin_c0\u0000":1},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        live_tag_err.to_string(),
+        "field `payload`: unknown field `\0__verin_c0\0`, expected `ok` at line 1 column 36"
     );
 }
 

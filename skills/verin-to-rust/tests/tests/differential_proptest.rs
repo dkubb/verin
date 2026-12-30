@@ -1457,3 +1457,9 @@ mod try_from {
         .unwrap();
     }
 }
+
+#[test]
+fn fuzz_regression_order_lines_delegates_serde_json_float_and_null_errors() {
+    assert_raw_json_equiv("[[44444444444444444444444444444444");
+    assert_raw_json_equiv("[null]");
+}
