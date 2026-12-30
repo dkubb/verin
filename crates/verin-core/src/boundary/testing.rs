@@ -3273,6 +3273,46 @@ impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchOptFiel
     }
 }
 
+/// Container tag for `Result<T, E>`.
+#[doc(hidden)]
+pub struct FieldTagRes;
+
+impl FieldTag2 for FieldTagRes {}
+
+/// Witness for `Result<T, E>` container dispatch.
+#[doc(hidden)]
+pub struct MatchResField<T, E>(core::marker::PhantomData<fn() -> (T, E)>);
+
+impl<T, E> MatchResField<T, E> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static, E: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagRes, Result<T, E>>
+{
+    type Output = MatchResField<T, E>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchResField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static, E: core::fmt::Debug + 'static>
+    FieldRun2<BoxedStrategy<T>, BoxedStrategy<E>> for MatchResField<T, E>
+{
+    type Arg0 = ModelField<T>;
+    type Arg1 = ModelField<E>;
+    type Out = BoxedStrategy<Result<T, E>>;
+
+    fn run2(
+        &self,
+        ft: impl Fn(Self::Arg0) -> BoxedStrategy<T> + 'static,
+        fe: impl Fn(Self::Arg1) -> BoxedStrategy<E> + 'static,
+    ) -> Self::Out {
+        lazy_result_strategy(move || ft(ModelField::SELECT), move || fe(ModelField::SELECT))
+    }
+}
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15244,6 +15284,31 @@ mod tests {
                 field_leaf(&field_on(&d, FieldLeaf)[()])
             });
             let _ = strat.new_tree(&mut rng).unwrap().current();
+        }
+
+        #[test]
+        fn result_field_tag_dispatches_result_fields() {
+            use super::super::{
+                FieldLeaf, FieldTagRes, ModelField, field_leaf, field_on, field_run2,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let res = ModelField::<Result<PlainArb, u8>>::SELECT;
+            let strat = field_run2(
+                &field_on(&res, FieldTagRes)[()],
+                |dt| field_leaf(&field_on(&dt, FieldLeaf)[()]),
+                |de| field_leaf(&field_on(&de, FieldLeaf)[()]),
+            );
+            let mut saw_ok = false;
+            let mut saw_err = false;
+            for _ in 0..32 {
+                match strat.new_tree(&mut rng).unwrap().current() {
+                    Ok(_) => saw_ok = true,
+                    Err(_) => saw_err = true,
+                }
+            }
+            assert!(saw_ok);
+            assert!(saw_err);
         }
     }
 }
