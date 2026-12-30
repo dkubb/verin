@@ -77,12 +77,12 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Generated Serde decoding delegates to `try_new` for checked models, so both
 /// forms of `#[verin::check]` must still hold on decoded fields for a round
 /// trip to succeed. Check sequence contents rather than allocation capacity,
-/// since codecs do not preserve spare capacity. Logical equality also depends
-/// on the codec preserving distinctions meaningful to the model: even with
-/// infallible `new`, JSON encodes `Some(None)` and `Some(())` as `null`, which
-/// decodes as `None` (while a missing field remains an error). When presence
-/// matters, use `#[verin::model(no_serde)]` and decode a tagged format through
-/// the constructor.
+/// since codecs do not preserve spare capacity. Generated Serde boundaries
+/// also reject `Option<T>` payloads whose inner wire form encodes as JSON
+/// `null` (`Option<Option<T>>`, `Option<()>`, `Option<PhantomData<T>>`) at
+/// compile time so `Some(...)` cannot collapse onto `None` on the wire. Model
+/// explicit presence with a tagged enum, or opt out with
+/// `#[verin::model(no_serde)]` or `#[verin::model(manual_serde)]`.
 ///
 /// Models always ask Serde for a struct. A human-readable format that supports
 /// only maps therefore rejects the map it serialized for a model. Requesting a
@@ -104,15 +104,27 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// 65,536 characters when the window ends earlier. Collection maxima
 /// through 64 use the full interval; larger maxima use the first 17 counts.
 /// A model may expand four times on one path. Repeated models share eight
-/// expansions per root draw on the same runner. At either limit, collections
-/// with a length limit that allows zero draw empty. Total maps ending in an option
-/// fill every key with a leaf, recursively down to `None`. Length-constrained
-/// vectors of options or such maps draw their minimum length with those leaves.
-/// Other required fields, such as maps with a minimum size, keep drawing
-/// normally. A draw returns an error if eight draws of the same model are
-/// active and models under the root have repeated 32 times. Use a custom
-/// strategy for such cycles, and for a field `Vec<Self>` without a length
-/// limit, whose own strategy builds its child at once.
+/// expansions per root draw on the same runner. Standard recursive carriers
+/// (`Option`, `Box`, `Vec`, `BTreeMap`, `BTreeSet`, `Box<[T]>`, `Result`,
+/// tuples, fixed arrays, `Cow`, and `TotalMap`) build child strategies lazily
+/// so constructing `any::<Self>()` does not overflow the stack, including when
+/// paired with handwritten `Arbitrary` siblings or hidden behind type aliases.
+/// At either recursion limit, optional fields draw `None`, zero-minimum
+/// collections (constrained or unconstrained) draw empty, `Result` probes a
+/// non-recursive arm without changing arms during shrinking, and
+/// length-constrained vectors of leaf-capable elements draw their minimum
+/// length with those leaves. Opaque aliases combining a handwritten non-Verin
+/// `Arbitrary` sibling with a recursive collection (such as
+/// `type Pair = (Hand, Vec<Node>)`) or mixing `Result` with a recursive branch
+/// (such as `type Branch = Result<Box<Node>, Hand>`) still build `any::<Self>()`
+/// lazily without overflowing the stack, but fall back to ordinary `Arbitrary`
+/// so most collection draws return a recursion-limit error and mixed `Result`
+/// aliases do not get bounded-depth draws or arm-preserving shrinking; write
+/// the container or `Result` directly to get those guarantees. Uninhabited
+/// cycles (such as required `Box<Self>` or `Result<Box<Self>, Box<Self>>`)
+/// return an error if eight draws of the same model are active and models
+/// under the root have repeated 32 times; use `#[verin::model(no_proptest)]`
+/// and a custom strategy for such cycles.
 /// Handwritten calls to `bounded_vec_strategy` keep their usual length sampling.
 /// For selective checks, use `#[verin::model(manual_proptest)]` (or
 /// `no_proptest` when omitting `Arbitrary`) and implement `Arbitrary` with a

@@ -97,10 +97,12 @@ pub trait ValueSeal {}
 pub trait Value: ValueSeal {
     /// Internal bitmask tracking whether this carrier (or any contained type)
     /// is a raw foreign boundary carrier (`VALUE_FLAG_RAW_CARRIER`), a
-    /// borrowed reference (`VALUE_FLAG_BORROWED`), or a macro-generated type
+    /// borrowed reference (`VALUE_FLAG_BORROWED`), a macro-generated type
     /// that omits `proptest::Arbitrary` (`VALUE_FLAG_NO_PROPTEST`), `serde`
     /// (`VALUE_FLAG_NO_SERDE`), or `schemars::JsonSchema`
-    /// (`VALUE_FLAG_NO_SCHEMARS`). Defaults to `0`.
+    /// (`VALUE_FLAG_NO_SCHEMARS`), a wire-nullable payload
+    /// (`VALUE_FLAG_NULLABLE_WIRE`), or an `Option` wrapping a wire-nullable
+    /// payload (`VALUE_FLAG_LOSSY_OPTION`). Defaults to `0`.
     #[doc(hidden)]
     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
 
@@ -168,6 +170,24 @@ pub const VALUE_FLAG_NO_SERDE: u8 = 1 << 3;
 /// `schemars_cfg(...)`, or borrowed string views).
 #[doc(hidden)]
 pub const VALUE_FLAG_NO_SCHEMARS: u8 = 1 << 4;
+
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for carriers whose top-level
+/// `serde` wire representation can be `null` (`()`, `PhantomData<T>`,
+/// `Option<T>`, and the built-in transparent wrappers `Box`, `Cow`, and
+/// `Refined`; derived `#[derive(verin::Value)]` types with
+/// `#[serde(transparent)]` are not inspected).
+#[doc(hidden)]
+pub const VALUE_FLAG_NULLABLE_WIRE: u8 = 1 << 5;
+
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for carriers containing an
+/// `Option<T>` whose inner payload can itself serialize as `null`
+/// (`Option<Option<T>>`, `Option<()>`, `Option<PhantomData<T>>`, and wrappers
+/// through built-in `Box`, `Cow`, `Refined`, or containers around them), which
+/// collapses `Some(...)` and `None` onto `null` on the wire.
+#[doc(hidden)]
+pub const VALUE_FLAG_LOSSY_OPTION: u8 = 1 << 6;
+
+const _: () = assert!((VALUE_FLAG_NULLABLE_WIRE << 1) == VALUE_FLAG_LOSSY_OPTION);
 
 /// Compile-time guard rejecting raw foreign boundary carriers in unconstrained
 /// `#[verin::model]` fields and collection domains across all feature sets.
@@ -253,6 +273,24 @@ pub trait FieldSupportsSchemars<T: ?Sized, const FLAGS: u8> {
 
 impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
 
+/// Compile-time guard rejecting `Option<T>` payloads whose wire encoding can
+/// itself be `null` (`Option<Option<T>>`, `Option<()>`,
+/// `Option<PhantomData<T>>`, and built-in `Box`/`Cow`/`Refined` transparent
+/// wrappers around them) inside `serde`-emitting `#[verin::model]` fields and
+/// collection domains across all Cargo feature sets.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire",
+    label = "replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)",
+    note = "`Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire"
+)]
+pub trait NoLossyOptionWire<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+
 macro_rules! impl_value_json_key_primitives {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -268,6 +306,7 @@ macro_rules! impl_value_json_key_primitives {
 
 impl ValueSeal for () {}
 impl Value for () {
+    const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = true;
 }
 impl ValueSeal for f32 {}
@@ -320,7 +359,9 @@ impl_value_json_key_primitives!(
 );
 
 impl<T: ?Sized> ValueSeal for PhantomData<T> {}
-impl<T: ?Sized> Value for PhantomData<T> {}
+impl<T: ?Sized> Value for PhantomData<T> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NULLABLE_WIRE;
+}
 impl<T: Value + ?Sized> ValueSeal for &T {}
 impl<T: Value + ?Sized> Value for &T {
     const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_BORROWED | T::__VERIN_BOUNDARY_FLAGS;
@@ -330,13 +371,13 @@ impl<T: Value + ?Sized> Value for &T {
 }
 impl<T: Value> ValueSeal for [T] {}
 impl<T: Value> Value for [T] {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
 impl<T: Value, const N: usize> ValueSeal for [T; N] {}
 impl<T: Value, const N: usize> Value for [T; N] {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
@@ -361,30 +402,34 @@ where
 }
 impl<T: Value> ValueSeal for Vec<T> {}
 impl<T: Value> Value for Vec<T> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
 impl<K: Value, V: Value> ValueSeal for BTreeMap<K, V> {}
 impl<K: Value, V: Value> Value for BTreeMap<K, V> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = K::__VERIN_BOUNDARY_FLAGS | V::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_BOUNDARY_FLAGS: u8 =
+        (K::__VERIN_BOUNDARY_FLAGS | V::__VERIN_BOUNDARY_FLAGS) & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
 }
 impl<T: Value> ValueSeal for BTreeSet<T> {}
 impl<T: Value> Value for BTreeSet<T> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
 }
 impl<T: Value> ValueSeal for Option<T> {}
 impl<T: Value> Value for Option<T> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS
+        | VALUE_FLAG_NULLABLE_WIRE
+        | ((T::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NULLABLE_WIRE) << 1);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
 }
 impl<T: Value, E: Value> ValueSeal for Result<T, E> {}
 impl<T: Value, E: Value> Value for Result<T, E> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS | E::__VERIN_BOUNDARY_FLAGS;
+    const __VERIN_BOUNDARY_FLAGS: u8 =
+        (T::__VERIN_BOUNDARY_FLAGS | E::__VERIN_BOUNDARY_FLAGS) & !VALUE_FLAG_NULLABLE_WIRE;
 }
 
 macro_rules! impl_value_tuples {
@@ -392,7 +437,8 @@ macro_rules! impl_value_tuples {
         $(
             impl<$($name: Value),+> ValueSeal for ($($name,)+) {}
             impl<$($name: Value),+> Value for ($($name,)+) {
-                const __VERIN_BOUNDARY_FLAGS: u8 = $($name::__VERIN_BOUNDARY_FLAGS)|*;
+                const __VERIN_BOUNDARY_FLAGS: u8 =
+                    ($($name::__VERIN_BOUNDARY_FLAGS)|*) & !VALUE_FLAG_NULLABLE_WIRE;
                 const __VERIN_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
                 const __VERIN_NON_NULL_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
             }
@@ -944,14 +990,17 @@ mod tests {
         use alloc::collections::{BTreeMap, BTreeSet};
         use alloc::string::String;
         use alloc::vec::Vec;
+        use core::marker::PhantomData;
 
         use super::super::{
-            FieldSupportsProptest, FieldSupportsSchemars, FieldSupportsSerde, NoRawBoundaryCarrier,
-            OwnedBoundaryCarrier, VALUE_FLAG_BORROWED, VALUE_FLAG_NO_PROPTEST,
-            VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_RAW_CARRIER, Value, ValueSeal,
+            FieldSupportsProptest, FieldSupportsSchemars, FieldSupportsSerde, NoLossyOptionWire,
+            NoRawBoundaryCarrier, OwnedBoundaryCarrier, VALUE_FLAG_BORROWED,
+            VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SCHEMARS,
+            VALUE_FLAG_NO_SERDE, VALUE_FLAG_NULLABLE_WIRE, VALUE_FLAG_RAW_CARRIER, Value,
+            ValueSeal,
         };
         use crate::kernel::Refined;
-        use crate::primitive::Within;
+        use crate::primitive::{ClosedSet, TotalMap, Within};
 
         #[test]
         fn propagates_borrowed_and_raw_carrier_flags_through_containers() {
@@ -985,7 +1034,7 @@ mod tests {
             assert_eq!(<&'static str as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
             assert_eq!(
                 <Option<&'static str> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_BORROWED
+                VALUE_FLAG_BORROWED | VALUE_FLAG_NULLABLE_WIRE
             );
             assert_eq!(<Vec<&'static str> as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
             assert_eq!(<Box<[&'static str]> as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
@@ -1012,7 +1061,7 @@ mod tests {
                 );
                 assert_eq!(
                     <Option<chrono::NaiveDate> as Value>::__VERIN_BOUNDARY_FLAGS,
-                    VALUE_FLAG_RAW_CARRIER
+                    VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NULLABLE_WIRE
                 );
                 assert_eq!(<Refined<chrono::NaiveDate, ()> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
                 assert_eq!(
@@ -1045,7 +1094,7 @@ mod tests {
             assert_eq!(Synthetic(1).0, 1);
             assert_eq!(
                 <Option<Synthetic> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | SENTINEL
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | VALUE_FLAG_NULLABLE_WIRE | SENTINEL
             );
             assert_eq!(
                 <Refined<Synthetic, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
@@ -1070,7 +1119,7 @@ mod tests {
             >>::CHECK;
             assert_eq!(
                 <Option<OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
+                VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NULLABLE_WIRE
             );
             assert_eq!(
                 <Vec<OptOutProptest> as Value>::__VERIN_BOUNDARY_FLAGS,
@@ -1107,7 +1156,7 @@ mod tests {
             >>::CHECK;
             assert_eq!(
                 <Option<NoSerdeCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_NO_SERDE
+                VALUE_FLAG_NO_SERDE | VALUE_FLAG_NULLABLE_WIRE
             );
             assert_eq!(<Vec<NoSerdeCarrier> as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NO_SERDE);
             assert_eq!(
@@ -1148,7 +1197,7 @@ mod tests {
             >>::CHECK;
             assert_eq!(
                 <Option<NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_NO_SCHEMARS
+                VALUE_FLAG_NO_SCHEMARS | VALUE_FLAG_NULLABLE_WIRE
             );
             assert_eq!(
                 <Vec<NoSchemarsCarrier> as Value>::__VERIN_BOUNDARY_FLAGS,
@@ -1257,6 +1306,147 @@ mod tests {
                 #[cfg(feature = "url")]
                 assert!(!<url::Url as Value>::__VERIN_JSON_UNIQUE);
             }
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum TestSlot {
+            A,
+        }
+
+        impl ValueSeal for TestSlot {}
+        impl Value for TestSlot {}
+
+        impl ClosedSet for TestSlot {
+            const COUNT: usize = 1;
+
+            fn members() -> &'static [Self] {
+                &[Self::A]
+            }
+
+            fn index(self) -> usize {
+                0
+            }
+
+            fn as_str(self) -> &'static str {
+                "a"
+            }
+        }
+
+        #[test]
+        fn marks_nullable_leaves_and_clears_nullable_on_containers() {
+            assert_eq!(TestSlot::members(), &[TestSlot::A]);
+            assert_eq!(TestSlot::A.index(), 0);
+            assert_eq!(TestSlot::A.as_str(), "a");
+
+            let all_prior = VALUE_FLAG_RAW_CARRIER
+                | VALUE_FLAG_BORROWED
+                | VALUE_FLAG_NO_PROPTEST
+                | VALUE_FLAG_NO_SERDE
+                | VALUE_FLAG_NO_SCHEMARS;
+            assert_eq!(VALUE_FLAG_NULLABLE_WIRE & all_prior, 0);
+            assert_eq!(VALUE_FLAG_LOSSY_OPTION & (all_prior | VALUE_FLAG_NULLABLE_WIRE), 0);
+
+            assert_eq!(<() as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NULLABLE_WIRE);
+            assert_eq!(
+                <PhantomData<u8> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(<Option<u8> as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NULLABLE_WIRE);
+            assert_eq!(
+                <Box<Option<u8>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Cow<'static, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Refined<(), ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            let () = <() as NoLossyOptionWire<
+                (),
+                { <() as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_LOSSY_OPTION },
+            >>::CHECK;
+            let () = <() as NoLossyOptionWire<
+                PhantomData<u8>,
+                { <PhantomData<u8> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_LOSSY_OPTION },
+            >>::CHECK;
+            let () = <() as NoLossyOptionWire<
+                Option<u8>,
+                { <Option<u8> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_LOSSY_OPTION },
+            >>::CHECK;
+
+            assert_eq!(
+                <Option<Vec<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Option<BTreeSet<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Option<BTreeMap<u8, Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Option<[Option<u8>; 2]> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Option<(Option<u8>, u8)> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Option<Result<(), u8>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+            assert_eq!(
+                <Option<TotalMap<TestSlot, Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE
+            );
+        }
+
+        #[test]
+        fn sets_and_propagates_lossy_option_flag_through_containers() {
+            let both = VALUE_FLAG_NULLABLE_WIRE | VALUE_FLAG_LOSSY_OPTION;
+            assert_eq!(<Option<Option<u8>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(<Option<()> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(<Option<PhantomData<u8>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(<Option<Box<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(<Option<Box<()>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(<Option<Box<PhantomData<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(<Option<Cow<'static, ()>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(<Option<Refined<(), ()>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(
+                <Vec<Option<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION
+            );
+            assert_eq!(
+                <BTreeSet<Option<()>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION
+            );
+            assert_eq!(
+                <BTreeMap<u8, Option<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION
+            );
+            assert_eq!(<[Option<()>; 2] as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_LOSSY_OPTION);
+            assert_eq!(
+                <Box<[Option<()>]> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION
+            );
+            assert_eq!(
+                <(u8, Option<PhantomData<u8>>) as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION
+            );
+            assert_eq!(
+                <Result<Option<()>, u8> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION
+            );
+            assert_eq!(
+                <TotalMap<TestSlot, Option<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION
+            );
         }
     }
 }

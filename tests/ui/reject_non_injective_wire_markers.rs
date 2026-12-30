@@ -9,7 +9,7 @@ struct Price(Decimal);
 
 #[verin::domain(len(1..=4), no_proptest)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct LossyVec(Vec<Option<()>>);
+struct LossyVec(Vec<Price>);
 
 fn assert_wire_injective<T: WireInjective>() {}
 

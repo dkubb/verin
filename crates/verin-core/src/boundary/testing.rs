@@ -1953,16 +1953,49 @@ where
 // Compare live runner addresses only, so nested runners have separate budgets.
 extern crate std;
 
+const LEAF_PROBE_RECURSED: &str = "verin internal leaf probe recursed";
+
 struct Frame {
     runner: *const TestRunner,
     model: core::any::TypeId,
     draws: usize,
     repeats: usize,
     limited: bool,
+    probe_leaf: bool,
 }
 
 std::thread_local! {
     static PATH: core::cell::RefCell<Vec<Frame>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+struct LeafProbe {
+    idx: usize,
+    prev: bool,
+}
+
+impl Drop for LeafProbe {
+    fn drop(&mut self) {
+        PATH.with_borrow_mut(|path| {
+            path[self.idx].probe_leaf = self.prev;
+        });
+    }
+}
+
+fn enter_limited_probe(runner: &TestRunner) -> Option<LeafProbe> {
+    PATH.with_borrow_mut(|path| {
+        let (idx, frame) =
+            path.iter_mut().enumerate().rev().find(|(_, f)| core::ptr::eq(f.runner, runner))?;
+        if !frame.limited {
+            return None;
+        }
+        let prev = frame.probe_leaf;
+        frame.probe_leaf = true;
+        Some(LeafProbe { idx, prev })
+    })
+}
+
+fn is_probe_err(err: &Reason) -> bool {
+    err.message() == LEAF_PROBE_RECURSED
 }
 
 struct Draw;
@@ -1973,8 +2006,15 @@ impl Draw {
             let mut active = path.iter_mut().filter(|f| core::ptr::eq(f.runner, runner));
             let mut limited = false;
             if let Some(root) = active.next() {
-                let depth =
-                    usize::from(root.model == model) + active.filter(|f| f.model == model).count();
+                let mut depth = usize::from(root.model == model);
+                let mut probing = root.probe_leaf;
+                for frame in active {
+                    depth += usize::from(frame.model == model);
+                    probing |= frame.probe_leaf;
+                }
+                if depth > 0 && probing {
+                    return Err(Reason::from(LEAF_PROBE_RECURSED));
+                }
                 // A handwritten chain of nine levels may still finish. Stop only
                 // if models under this root also repeated 32 times.
                 if depth >= 8 && root.draws >= 32 {
@@ -1988,7 +2028,7 @@ impl Draw {
                     root.repeats += usize::from(!limited);
                 }
             }
-            path.push(Frame { runner, model, draws: 0, repeats: 0, limited });
+            path.push(Frame { runner, model, draws: 0, repeats: 0, limited, probe_leaf: false });
             Ok(Self)
         })
     }
@@ -2053,39 +2093,48 @@ fn optional<T: Default + core::fmt::Debug + 'static>(
     if min_len == 0 { WithLeaf(strategy, 0, |_| T::default()).boxed() } else { strategy }
 }
 
-// The expansion knows the concrete type, even through aliases. Inherent
-// methods specialize before deref. Prefix both names to avoid caller traits.
+// The expansion knows the concrete type, even through aliases. Dispatch runs
+// through UFCS helpers and `Index<()>` witnesses so caller blanket traits
+// cannot intercept generated calls.
 #[doc(hidden)]
-pub struct ModelField<T>(DefaultField<T>);
-
-#[doc(hidden)]
-pub struct DefaultField<T>(core::marker::PhantomData<T>);
+pub struct ModelField<T>(core::marker::PhantomData<fn() -> T>);
 
 impl<T> ModelField<T> {
     /// Select a strategy for this field or element type.
-    pub const SELECT: Self = Self(DefaultField(core::marker::PhantomData));
-}
+    pub const SELECT: Self = Self(core::marker::PhantomData);
 
-impl<T> core::ops::Deref for ModelField<T> {
-    type Target = DefaultField<T>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T: Arbitrary> DefaultField<T> {
-    /// Preserve the field's own strategy and shrink tree.
-    pub fn __verin_with_model_leaf(&self, strategy: T::Strategy) -> T::Strategy {
-        strategy
+    /// Select a strategy for the field borrowed by `_field`, inferring its
+    /// concrete Rust type even through aliases or shadowed names.
+    #[must_use]
+    pub const fn of_field<M>(_field: fn(&M) -> &T) -> Self {
+        Self::SELECT
     }
 
-    /// Generate a length-constrained vector of ordinary elements.
-    pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>>
+    /// Dispatch carrier for the element type of a sequence carrier.
+    #[must_use]
+    pub const fn elem(&self) -> ModelField<T::Elem>
     where
-        T: 'static,
+        T: crate::primitive::SeqCarrier,
     {
-        optional(bounded_vec_strategy(min, max), min)
+        ModelField::SELECT
+    }
+
+    /// Dispatch carrier for the key type of a map carrier.
+    #[must_use]
+    pub const fn key(&self) -> ModelField<T::Key>
+    where
+        T: crate::primitive::MapCarrier,
+    {
+        ModelField::SELECT
+    }
+
+    /// Dispatch carrier for the value type of a map carrier.
+    #[must_use]
+    pub const fn val(&self) -> ModelField<T::Value>
+    where
+        T: crate::primitive::MapCarrier,
+    {
+        ModelField::SELECT
     }
 }
 
@@ -2103,33 +2152,56 @@ impl<T> ModelLeaf for Option<T> {
     }
 }
 
+impl<T: ModelLeaf> ModelLeaf for Box<T> {
+    fn leaf() -> Self {
+        Self::new(T::leaf())
+    }
+}
+
+impl<T> ModelLeaf for Box<[T]> {
+    fn leaf() -> Self {
+        Vec::new().into_boxed_slice()
+    }
+}
+
+impl<K, V> ModelLeaf for BTreeMap<K, V> {
+    fn leaf() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> ModelLeaf for alloc::collections::BTreeSet<T> {
+    fn leaf() -> Self {
+        Self::new()
+    }
+}
+
+impl<B> ModelLeaf for alloc::borrow::Cow<'_, B>
+where
+    B: ?Sized + alloc::borrow::ToOwned,
+    B::Owned: ModelLeaf,
+{
+    fn leaf() -> Self {
+        Self::Owned(B::Owned::leaf())
+    }
+}
+
+impl<T: ModelLeaf, const N: usize> ModelLeaf for [T; N] {
+    fn leaf() -> Self {
+        core::array::from_fn(|_| T::leaf())
+    }
+}
+
+impl<T> ModelLeaf for Vec<T> {
+    fn leaf() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
         Self::from_ordered_values((0..K::COUNT).map(|_| V::leaf()).collect())
-    }
-}
-
-impl<T: Arbitrary + ModelLeaf + 'static> ModelField<T> {
-    /// Fill the minimum number of slots without drawing any children.
-    pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>> {
-        WithLeaf(bounded_vec_strategy(min, max), min, |len| (0..len).map(|_| T::leaf()).collect())
-            .boxed()
-    }
-}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl<K, V> ModelField<TotalMap<K, V>>
-where
-    K: ClosedSet + core::fmt::Debug + 'static,
-    V: Arbitrary + ModelLeaf + 'static,
-{
-    /// At the limit, construct a leaf for every key.
-    pub fn __verin_with_model_leaf(
-        &self,
-        strategy: BoxedStrategy<TotalMap<K, V>>,
-    ) -> BoxedStrategy<TotalMap<K, V>> {
-        WithLeaf(strategy, 0, |_| TotalMap::leaf()).boxed()
     }
 }
 
@@ -2153,6 +2225,1535 @@ impl<T: Arbitrary> Strategy for Child<T> {
     fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
         self.strategy().new_tree(runner)
     }
+}
+
+struct LazyStrategy<F, S> {
+    init: F,
+    cell: core::cell::OnceCell<S>,
+}
+
+impl<F, S> core::fmt::Debug for LazyStrategy<F, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("LazyStrategy")
+    }
+}
+
+impl<F: Fn() -> S, S> LazyStrategy<F, S> {
+    fn new(init: F) -> alloc::rc::Rc<Self> {
+        alloc::rc::Rc::new(Self { init, cell: core::cell::OnceCell::new() })
+    }
+
+    fn strategy(&self) -> &S {
+        self.cell.get_or_init(&self.init)
+    }
+}
+
+impl<F: Fn() -> S, S: Strategy> Strategy for LazyStrategy<F, S> {
+    type Tree = S::Tree;
+    type Value = S::Value;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.strategy().new_tree(runner)
+    }
+}
+
+enum LazyResultTree<TT, ET> {
+    Ok(TT),
+    Err(ET),
+}
+
+impl<TT: ValueTree, ET: ValueTree> ValueTree for LazyResultTree<TT, ET> {
+    type Value = Result<TT::Value, ET::Value>;
+
+    fn current(&self) -> Self::Value {
+        match self {
+            Self::Ok(tree) => Ok(tree.current()),
+            Self::Err(tree) => Err(tree.current()),
+        }
+    }
+
+    fn simplify(&mut self) -> bool {
+        match self {
+            Self::Ok(tree) => tree.simplify(),
+            Self::Err(tree) => tree.simplify(),
+        }
+    }
+
+    fn complicate(&mut self) -> bool {
+        match self {
+            Self::Ok(tree) => tree.complicate(),
+            Self::Err(tree) => tree.complicate(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LazyResultStrategy<S1, S2> {
+    ok: S1,
+    err: S2,
+}
+
+impl<S1: Strategy, S2: Strategy> LazyResultStrategy<S1, S2> {
+    fn draw_arm(
+        &self,
+        draw_ok: bool,
+        runner: &mut TestRunner,
+    ) -> Result<LazyResultTree<S1::Tree, S2::Tree>, Reason> {
+        if draw_ok {
+            self.ok.new_tree(runner).map(LazyResultTree::Ok)
+        } else {
+            self.err.new_tree(runner).map(LazyResultTree::Err)
+        }
+    }
+}
+
+impl<S1: Strategy, S2: Strategy> Strategy for LazyResultStrategy<S1, S2> {
+    type Tree = LazyResultTree<S1::Tree, S2::Tree>;
+    type Value = Result<S1::Value, S2::Value>;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        let prefer_ok = proptest::num::sample_uniform_incl(runner, 0_usize, 1) == 0;
+        let Some(probe) = enter_limited_probe(runner) else {
+            return self.draw_arm(prefer_ok, runner);
+        };
+        match self.draw_arm(prefer_ok, runner) {
+            Ok(tree) => Ok(tree),
+            Err(err) if is_probe_err(&err) => match self.draw_arm(!prefer_ok, runner) {
+                Ok(tree) => Ok(tree),
+                Err(other) if is_probe_err(&other) => {
+                    drop(probe);
+                    self.draw_arm(prefer_ok, runner)
+                }
+                Err(other) => Err(other),
+            },
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Defer building both `Result` arm strategies until drawn, probe a
+/// non-recursive arm when the active recursion budget is limited, and preserve
+/// the drawn arm while shrinking.
+#[doc(hidden)]
+pub fn lazy_result_strategy<T, E>(
+    ok: impl Fn() -> BoxedStrategy<T> + 'static,
+    err: impl Fn() -> BoxedStrategy<E> + 'static,
+) -> BoxedStrategy<Result<T, E>>
+where
+    T: core::fmt::Debug + 'static,
+    E: core::fmt::Debug + 'static,
+{
+    LazyResultStrategy { ok: LazyStrategy::new(ok), err: LazyStrategy::new(err) }.boxed()
+}
+
+/// Defer calling `proptest::arbitrary::any::<T>()` until drawn so recursive
+/// model strategies never recurse eagerly while building.
+#[doc(hidden)]
+pub fn lazy_any<T: Arbitrary + 'static>() -> BoxedStrategy<T> {
+    LazyStrategy::new(proptest::arbitrary::any::<T>).boxed()
+}
+
+#[derive(Debug)]
+struct LazyArrayStrategy<S, const N: usize>(S);
+
+struct LazyArrayTree<T, const N: usize> {
+    trees: [T; N],
+    cursor: usize,
+    last: Option<usize>,
+}
+
+impl<S: Strategy, const N: usize> Strategy for LazyArrayStrategy<S, N> {
+    type Tree = LazyArrayTree<S::Tree, N>;
+    type Value = [S::Value; N];
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        let mut slots: [Option<S::Tree>; N] = [const { None }; N];
+        for slot in &mut slots {
+            *slot = Some(self.0.new_tree(runner)?);
+        }
+        Ok(LazyArrayTree { trees: slots.map(Option::unwrap), cursor: 0, last: None })
+    }
+}
+
+impl<T: ValueTree, const N: usize> ValueTree for LazyArrayTree<T, N> {
+    type Value = [T::Value; N];
+
+    fn current(&self) -> Self::Value {
+        core::array::from_fn(|idx| self.trees[idx].current())
+    }
+
+    fn simplify(&mut self) -> bool {
+        while self.cursor < N {
+            if self.trees[self.cursor].simplify() {
+                self.last = Some(self.cursor);
+                return true;
+            }
+            self.cursor += 1;
+        }
+        self.last = None;
+        false
+    }
+
+    fn complicate(&mut self) -> bool {
+        if let Some(idx) = self.last {
+            let stepped = self.trees[idx].complicate();
+            if !stepped {
+                self.last = None;
+            }
+            stepped
+        } else {
+            false
+        }
+    }
+}
+
+/// Defer building the element strategy for fixed-size arrays `[T; N]` until
+/// drawn.
+#[doc(hidden)]
+pub fn lazy_array_strategy<T, const N: usize>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<[T; N]>
+where
+    T: core::fmt::Debug + 'static,
+{
+    LazyArrayStrategy::<_, N>(LazyStrategy::new(item)).boxed()
+}
+
+/// Defer building the inner strategy for `Box<T>` until drawn.
+#[doc(hidden)]
+pub fn lazy_box_strategy<T: core::fmt::Debug + 'static>(
+    inner: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Box<T>> {
+    LazyStrategy::new(inner).prop_map(Box::new).boxed()
+}
+
+/// Defer building the owned strategy for `Cow<'static, B>` until drawn.
+#[doc(hidden)]
+pub fn lazy_cow_strategy<B>(
+    owned: impl Fn() -> BoxedStrategy<B::Owned> + 'static,
+) -> BoxedStrategy<alloc::borrow::Cow<'static, B>>
+where
+    B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static,
+    B::Owned: core::fmt::Debug + 'static,
+{
+    LazyStrategy::new(owned).prop_map(alloc::borrow::Cow::Owned).boxed()
+}
+
+/// Length strategy for unconstrained `BTreeMap` / `BTreeSet` fields, honoring
+/// `proptest::collection::SizeRange::default()` and clamping `bool` keys.
+fn unconstrained_map_len_strategy(key_is_bool: bool) -> BoxedStrategy<usize> {
+    let max_len = proptest::collection::SizeRange::default().end_incl();
+    let capped = if key_is_bool { max_len.min(2) } else { max_len };
+    (0..=capped).boxed()
+}
+
+/// Defer building key and value strategies for unconstrained `BTreeMap<K, V>`
+/// and collapse to an empty map at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_map_strategy<K, V>(
+    key: impl Fn() -> BoxedStrategy<K> + 'static,
+    val: impl Fn() -> BoxedStrategy<V> + 'static,
+) -> BoxedStrategy<BTreeMap<K, V>>
+where
+    K: Ord + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+{
+    let len_strat = unconstrained_map_len_strategy(is_bool::<K>());
+    WithLeaf(
+        DistinctMapStrategy {
+            len_strat,
+            key_strat: LazyStrategy::new(key).boxed(),
+            val_strat: LazyStrategy::new(val).boxed(),
+            min_len: 0,
+        }
+        .boxed(),
+        0,
+        |_| BTreeMap::new(),
+    )
+    .boxed()
+}
+
+/// Defer building the inner strategy for `Option<T>` and yield `None` when
+/// the active recursion depth limit is reached.
+#[doc(hidden)]
+pub fn lazy_option_strategy<T: core::fmt::Debug + 'static>(
+    inner: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Option<T>> {
+    WithLeaf(proptest::option::of(LazyStrategy::new(inner)).boxed(), 0, |_| None).boxed()
+}
+
+/// Defer building the element strategy for unconstrained `BTreeSet<T>` and
+/// collapse to an empty set at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_set_strategy<T>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<alloc::collections::BTreeSet<T>>
+where
+    T: Ord + core::fmt::Debug + 'static,
+{
+    let len_strat = unconstrained_map_len_strategy(is_bool::<T>());
+    WithLeaf(
+        DistinctMapStrategy {
+            len_strat,
+            key_strat: LazyStrategy::new(item).boxed(),
+            val_strat: proptest::strategy::Just(()).boxed(),
+            min_len: 0,
+        }
+        .prop_map(|map| map.into_keys().collect())
+        .boxed(),
+        0,
+        |_| alloc::collections::BTreeSet::new(),
+    )
+    .boxed()
+}
+
+/// Defer building the value strategy for `TotalMap<K, V>` until drawn.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[doc(hidden)]
+pub fn lazy_total_map_strategy<K, V>(
+    val: impl Fn() -> BoxedStrategy<V> + 'static,
+) -> BoxedStrategy<TotalMap<K, V>>
+where
+    K: ClosedSet + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+{
+    proptest::collection::vec(LazyStrategy::new(val), K::COUNT..=K::COUNT)
+        .prop_map(TotalMap::from_ordered_values)
+        .boxed()
+}
+
+/// Defer building the element strategy for `Vec<T>`, using proptest's default
+/// `SizeRange` while collapsing to an empty vector at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_vec_strategy<T: core::fmt::Debug + 'static>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Vec<T>> {
+    WithLeaf(
+        proptest::collection::vec(
+            LazyStrategy::new(item),
+            proptest::collection::SizeRange::default(),
+        )
+        .boxed(),
+        0,
+        |_| Vec::new(),
+    )
+    .boxed()
+}
+
+/// Defer building the element strategy for `Box<[T]>` and collapse to an empty
+/// boxed slice at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_box_slice_strategy<T: core::fmt::Debug + 'static>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Box<[T]>> {
+    lazy_vec_strategy(item).prop_map(Vec::into_boxed_slice).boxed()
+}
+
+/// Recursion-aware strategy builder implemented for Verin primitives, domains,
+/// models, and standard containers so `any::<Self>()` builds lazily and
+/// collapses to leaves at the recursion limit.
+#[doc(hidden)]
+pub trait RecursiveField: Arbitrary + 'static {
+    /// Construct a lazy, recursion-aware strategy for `Self`.
+    fn recursive_strategy() -> BoxedStrategy<Self>;
+
+    /// Return `true` when `Self`'s strategy is statically known to have an empty
+    /// domain (used by length-bounded collections to choose length 0).
+    #[must_use]
+    fn is_known_empty() -> bool {
+        false
+    }
+}
+
+macro_rules! impl_recursive_leaf {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl RecursiveField for $ty {
+                fn recursive_strategy() -> BoxedStrategy<Self> {
+                    lazy_any::<Self>()
+                }
+            }
+        )+
+    };
+}
+
+impl_recursive_leaf!(
+    (),
+    bool,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    core::num::NonZeroI8,
+    core::num::NonZeroI16,
+    core::num::NonZeroI32,
+    core::num::NonZeroI64,
+    core::num::NonZeroI128,
+    core::num::NonZeroIsize,
+    core::num::NonZeroU8,
+    core::num::NonZeroU16,
+    core::num::NonZeroU32,
+    core::num::NonZeroU64,
+    core::num::NonZeroU128,
+    core::num::NonZeroUsize,
+    char,
+    f32,
+    f64,
+    String,
+    core::time::Duration,
+    Box<str>,
+);
+
+impl<T: 'static> RecursiveField for core::marker::PhantomData<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_any::<Self>()
+    }
+}
+
+impl<T: Value, P> RecursiveField for Refined<T, P>
+where
+    Self: Arbitrary<Strategy = RefinedStrategy<Self>> + 'static,
+{
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_any::<Self>()
+    }
+
+    fn is_known_empty() -> bool {
+        proptest::arbitrary::any::<Self>().empty
+    }
+}
+
+impl<T: RecursiveField, const N: usize> RecursiveField for [T; N] {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_array_strategy::<T, N>(T::recursive_strategy)
+    }
+}
+
+impl<K: RecursiveField + Ord, V: RecursiveField> RecursiveField for BTreeMap<K, V> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_map_strategy(K::recursive_strategy, V::recursive_strategy)
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet + core::fmt::Debug + 'static, V: RecursiveField> RecursiveField
+    for TotalMap<K, V>
+{
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_total_map_strategy::<K, V>(V::recursive_strategy)
+    }
+}
+
+impl<T: RecursiveField> RecursiveField for Option<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_option_strategy(T::recursive_strategy)
+    }
+}
+
+impl<T: RecursiveField, E: RecursiveField> RecursiveField for Result<T, E> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_result_strategy(T::recursive_strategy, E::recursive_strategy)
+    }
+}
+
+impl<T: RecursiveField + Ord> RecursiveField for alloc::collections::BTreeSet<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_set_strategy(T::recursive_strategy)
+    }
+}
+
+impl<T: RecursiveField> RecursiveField for Box<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_box_strategy(T::recursive_strategy)
+    }
+}
+
+impl<T: RecursiveField> RecursiveField for Box<[T]> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_box_slice_strategy(T::recursive_strategy)
+    }
+}
+
+impl<B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static> RecursiveField
+    for alloc::borrow::Cow<'static, B>
+where
+    Self: Arbitrary,
+    B::Owned: RecursiveField,
+{
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_cow_strategy(B::Owned::recursive_strategy)
+    }
+}
+
+macro_rules! impl_recursive_tuple {
+    ($($ty:ident),+ $(,)?) => {
+        impl<$($ty: RecursiveField),+> RecursiveField for ($($ty,)+) {
+            fn recursive_strategy() -> BoxedStrategy<Self> {
+                LazyStrategy::new(|| ($($ty::recursive_strategy(),)+)).boxed()
+            }
+        }
+    };
+}
+
+impl_recursive_tuple!(T0, T1);
+impl_recursive_tuple!(T0, T1, T2);
+impl_recursive_tuple!(T0, T1, T2, T3);
+impl_recursive_tuple!(T0, T1, T2, T3, T4);
+impl_recursive_tuple!(T0, T1, T2, T3, T4, T5);
+impl_recursive_tuple!(T0, T1, T2, T3, T4, T5, T6);
+impl_recursive_tuple!(T0, T1, T2, T3, T4, T5, T6, T7);
+
+impl<T: RecursiveField> RecursiveField for Vec<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_vec_strategy(T::recursive_strategy)
+    }
+}
+
+/// Tag selecting leaf strategy resolution through [`field_on`].
+#[doc(hidden)]
+pub struct FieldLeaf;
+
+type FieldWitnessMarker<Tag, T> = fn() -> (Tag, T);
+
+/// Trait mapping a dispatch carrier and tag to an `Index<()>` matcher.
+#[doc(hidden)]
+pub trait FieldSelect<Tag> {
+    /// Matcher resolved through `Index<()>` autoderef.
+    type Output;
+
+    /// Pair `self` with `tag`.
+    fn field_on(&self, tag: Tag) -> Self::Output;
+}
+
+/// Bind a field carrier to `tag` without invoking an inherent method on the
+/// carrier.
+#[doc(hidden)]
+#[must_use]
+pub fn field_on<C: FieldSelect<Tag>, Tag>(carrier: &C, tag: Tag) -> C::Output {
+    carrier.field_on(tag)
+}
+
+/// Execution contract for leaf witnesses produced by [`field_on`].
+#[doc(hidden)]
+pub trait FieldLeafRun {
+    /// Strategy (or `()` for dead unmatched branches) returned for this leaf.
+    type Out;
+
+    /// Build the leaf strategy.
+    fn run(&self) -> Self::Out;
+}
+
+/// Execute a leaf witness without invoking a method on caller-visible types.
+#[doc(hidden)]
+pub fn field_leaf<R: FieldLeafRun>(witness: &R) -> R::Out {
+    witness.run()
+}
+
+/// Zero-sized placeholder passed to dead child closures when an AST-matched
+/// container name is shadowed or unsized (`Box<str>`).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NoMatchField;
+
+/// Witness returned by [`field_on`] for [`NoMatchField`].
+#[doc(hidden)]
+pub struct NoMatchFieldWitness<Tag>(core::marker::PhantomData<fn() -> Tag>);
+
+impl<Tag> NoMatchFieldWitness<Tag> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<Tag> FieldSelect<Tag> for NoMatchField {
+    type Output = NoMatchFieldWitness<Tag>;
+
+    fn field_on(&self, _: Tag) -> Self::Output {
+        NoMatchFieldWitness(core::marker::PhantomData)
+    }
+}
+
+impl<Tag> core::ops::Index<()> for NoMatchFieldWitness<Tag> {
+    type Output = Self;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &Self::INSTANCE
+    }
+}
+
+impl FieldLeafRun for NoMatchFieldWitness<FieldLeaf> {
+    type Out = ();
+
+    fn run(&self) {}
+}
+
+/// Tag trait mapping a 1-closure container tag to its dead fallback closure arg.
+#[doc(hidden)]
+pub trait FieldTag {
+    /// Fallback closure parameter type when the container tag does not match.
+    type Fallback;
+}
+
+/// Tag trait for 2-closure containers (`BTreeMap`, `Result`).
+#[doc(hidden)]
+pub trait FieldTag2 {}
+
+/// Execution contract for 1-closure container strategy witnesses.
+#[doc(hidden)]
+pub trait FieldRun1<R> {
+    /// Child carrier passed to the 1-closure builder.
+    type Arg;
+    /// Strategy (or `()` for dead unmatched branches) produced by this witness.
+    type Out;
+
+    /// Build the container strategy from `f`.
+    fn run(&self, f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out;
+}
+
+/// Execute a 1-closure container witness without invoking caller-interceptable
+/// methods.
+#[doc(hidden)]
+pub fn field_run<W: FieldRun1<R>, R>(witness: &W, f: impl Fn(W::Arg) -> R + 'static) -> W::Out {
+    witness.run(f)
+}
+
+/// Execution contract for 2-closure container strategy witnesses.
+#[doc(hidden)]
+pub trait FieldRun2<R0, R1> {
+    /// First child carrier passed to `f0`.
+    type Arg0;
+    /// Second child carrier passed to `f1`.
+    type Arg1;
+    /// Strategy (or `()` for dead unmatched branches) produced by this witness.
+    type Out;
+
+    /// Build the container strategy from `f0` and `f1`.
+    fn run2(
+        &self,
+        f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out;
+}
+
+/// Execute a 2-closure container witness without invoking caller-interceptable
+/// methods.
+#[doc(hidden)]
+pub fn field_run2<W: FieldRun2<R0, R1>, R0, R1>(
+    witness: &W,
+    f0: impl Fn(W::Arg0) -> R0 + 'static,
+    f1: impl Fn(W::Arg1) -> R1 + 'static,
+) -> W::Out {
+    witness.run2(f0, f1)
+}
+
+impl<Tag: FieldTag, R> FieldRun1<R> for NoMatchFieldWitness<Tag> {
+    type Arg = Tag::Fallback;
+    type Out = ();
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) {}
+}
+
+impl<Tag: FieldTag2, R0, R1> FieldRun2<R0, R1> for NoMatchFieldWitness<Tag> {
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = ();
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) {
+    }
+}
+
+/// Terminal fallback witness for third-party `Arbitrary` field types.
+#[doc(hidden)]
+pub struct DefaultFieldWitness<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T> DefaultFieldWitness<Tag, T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Middle fallback witness for third-party `Arbitrary + ModelLeaf` field types.
+#[doc(hidden)]
+pub struct LeafFieldWitness<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T> LeafFieldWitness<Tag, T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Top fallback witness for `RecursiveField` types.
+#[doc(hidden)]
+pub struct RecursiveFieldWitness<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T> RecursiveFieldWitness<Tag, T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Terminal lazy fallback tier for third-party `Arbitrary` field types.
+#[doc(hidden)]
+pub struct ArbDefault<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T: Arbitrary + 'static> core::ops::Index<()> for ArbDefault<Tag, T> {
+    type Output = DefaultFieldWitness<Tag, T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &DefaultFieldWitness::INSTANCE
+    }
+}
+
+impl<T: Arbitrary + 'static> FieldLeafRun for DefaultFieldWitness<FieldLeaf, T> {
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self) -> Self::Out {
+        lazy_any::<T>()
+    }
+}
+
+impl<Tag: FieldTag, T: Arbitrary + 'static, R> FieldRun1<R> for DefaultFieldWitness<Tag, T> {
+    type Arg = Tag::Fallback;
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out {
+        lazy_any::<T>()
+    }
+}
+
+impl<Tag: FieldTag2, T: Arbitrary + 'static, R0, R1> FieldRun2<R0, R1>
+    for DefaultFieldWitness<Tag, T>
+{
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = BoxedStrategy<T>;
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out {
+        lazy_any::<T>()
+    }
+}
+
+/// Middle fallback tier for third-party `Arbitrary + ModelLeaf` field types.
+#[doc(hidden)]
+pub struct ArbLeaf<Tag, T>(ArbDefault<Tag, T>);
+
+impl<Tag, T> core::ops::Deref for ArbLeaf<Tag, T> {
+    type Target = ArbDefault<Tag, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn leaf_any<T: Arbitrary + ModelLeaf + 'static>() -> BoxedStrategy<T> {
+    WithLeaf(lazy_any::<T>(), 0, |_| T::leaf()).boxed()
+}
+
+impl<Tag, T: Arbitrary + ModelLeaf + 'static> core::ops::Index<()> for ArbLeaf<Tag, T> {
+    type Output = LeafFieldWitness<Tag, T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &LeafFieldWitness::INSTANCE
+    }
+}
+
+impl<T: Arbitrary + ModelLeaf + 'static> FieldLeafRun for LeafFieldWitness<FieldLeaf, T> {
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self) -> Self::Out {
+        leaf_any::<T>()
+    }
+}
+
+impl<Tag: FieldTag, T: Arbitrary + ModelLeaf + 'static, R> FieldRun1<R>
+    for LeafFieldWitness<Tag, T>
+{
+    type Arg = Tag::Fallback;
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out {
+        leaf_any::<T>()
+    }
+}
+
+impl<Tag: FieldTag2, T: Arbitrary + ModelLeaf + 'static, R0, R1> FieldRun2<R0, R1>
+    for LeafFieldWitness<Tag, T>
+{
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = BoxedStrategy<T>;
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out {
+        leaf_any::<T>()
+    }
+}
+
+/// Top fallback tier for `RecursiveField` types.
+#[doc(hidden)]
+pub struct ArbRecursive<Tag, T>(ArbLeaf<Tag, T>);
+
+impl<Tag, T> core::ops::Deref for ArbRecursive<Tag, T> {
+    type Target = ArbLeaf<Tag, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<Tag, T: RecursiveField> core::ops::Index<()> for ArbRecursive<Tag, T> {
+    type Output = RecursiveFieldWitness<Tag, T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &RecursiveFieldWitness::INSTANCE
+    }
+}
+
+impl<T: RecursiveField> FieldLeafRun for RecursiveFieldWitness<FieldLeaf, T> {
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self) -> Self::Out {
+        T::recursive_strategy()
+    }
+}
+
+impl<Tag: FieldTag, T: RecursiveField, R> FieldRun1<R> for RecursiveFieldWitness<Tag, T> {
+    type Arg = Tag::Fallback;
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out {
+        T::recursive_strategy()
+    }
+}
+
+impl<Tag: FieldTag2, T: RecursiveField, R0, R1> FieldRun2<R0, R1>
+    for RecursiveFieldWitness<Tag, T>
+{
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = BoxedStrategy<T>;
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out {
+        T::recursive_strategy()
+    }
+}
+
+/// Type-checked container dispatcher pairing a tag with the concrete field
+/// type `T`.
+#[doc(hidden)]
+pub struct MatchField<Tag, T>(ArbRecursive<Tag, T>);
+
+impl<Tag, T> core::ops::Deref for MatchField<Tag, T> {
+    type Target = ArbRecursive<Tag, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<Tag, T> FieldSelect<Tag> for ModelField<T> {
+    type Output = MatchField<Tag, T>;
+
+    fn field_on(&self, _: Tag) -> Self::Output {
+        MatchField(ArbRecursive(ArbLeaf(ArbDefault(core::marker::PhantomData))))
+    }
+}
+
+/// Container tag for `[T; N]`.
+#[doc(hidden)]
+pub struct FieldTagArr;
+
+impl FieldTag for FieldTagArr {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `[T; N]` container dispatch.
+#[doc(hidden)]
+pub struct MatchArrField<T, const N: usize>(core::marker::PhantomData<fn() -> [T; N]>);
+
+impl<T, const N: usize> MatchArrField<T, N> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static, const N: usize> core::ops::Index<()>
+    for MatchField<FieldTagArr, [T; N]>
+{
+    type Output = MatchArrField<T, N>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchArrField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static, const N: usize> FieldRun1<BoxedStrategy<T>>
+    for MatchArrField<T, N>
+{
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<[T; N]>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_array_strategy::<T, N>(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `BTreeMap<K, V>`.
+#[doc(hidden)]
+pub struct FieldTagMap;
+
+impl FieldTag2 for FieldTagMap {}
+
+/// Witness for `BTreeMap<K, V>` container dispatch.
+#[doc(hidden)]
+pub struct MatchMapField<K, V>(core::marker::PhantomData<fn() -> (K, V)>);
+
+impl<K, V> MatchMapField<K, V> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<K: Ord + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagMap, BTreeMap<K, V>>
+{
+    type Output = MatchMapField<K, V>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchMapField::INSTANCE
+    }
+}
+
+impl<K: Ord + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static>
+    FieldRun2<BoxedStrategy<K>, BoxedStrategy<V>> for MatchMapField<K, V>
+{
+    type Arg0 = ModelField<K>;
+    type Arg1 = ModelField<V>;
+    type Out = BoxedStrategy<BTreeMap<K, V>>;
+
+    fn run2(
+        &self,
+        fk: impl Fn(Self::Arg0) -> BoxedStrategy<K> + 'static,
+        fv: impl Fn(Self::Arg1) -> BoxedStrategy<V> + 'static,
+    ) -> Self::Out {
+        lazy_map_strategy(move || fk(ModelField::SELECT), move || fv(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `TotalMap<K, V>`.
+#[doc(hidden)]
+pub struct FieldTagTotalMap;
+
+impl FieldTag for FieldTagTotalMap {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `TotalMap<K, V>` container dispatch.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[doc(hidden)]
+pub struct MatchTotalMapField<K, V>(core::marker::PhantomData<fn() -> (K, V)>);
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K, V> MatchTotalMapField<K, V> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagTotalMap, TotalMap<K, V>>
+{
+    type Output = MatchTotalMapField<K, V>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchTotalMapField::INSTANCE
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static>
+    FieldRun1<BoxedStrategy<V>> for MatchTotalMapField<K, V>
+{
+    type Arg = ModelField<V>;
+    type Out = BoxedStrategy<TotalMap<K, V>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<V> + 'static) -> Self::Out {
+        lazy_total_map_strategy::<K, V>(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `Option<T>`.
+#[doc(hidden)]
+pub struct FieldTagOpt;
+
+impl FieldTag for FieldTagOpt {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Option<T>` container dispatch.
+#[doc(hidden)]
+pub struct MatchOptField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchOptField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for MatchField<FieldTagOpt, Option<T>> {
+    type Output = MatchOptField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchOptField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchOptField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Option<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_option_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `Result<T, E>`.
+#[doc(hidden)]
+pub struct FieldTagRes;
+
+impl FieldTag2 for FieldTagRes {}
+
+/// Witness for `Result<T, E>` container dispatch.
+#[doc(hidden)]
+pub struct MatchResField<T, E>(core::marker::PhantomData<fn() -> (T, E)>);
+
+impl<T, E> MatchResField<T, E> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static, E: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagRes, Result<T, E>>
+{
+    type Output = MatchResField<T, E>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchResField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static, E: core::fmt::Debug + 'static>
+    FieldRun2<BoxedStrategy<T>, BoxedStrategy<E>> for MatchResField<T, E>
+{
+    type Arg0 = ModelField<T>;
+    type Arg1 = ModelField<E>;
+    type Out = BoxedStrategy<Result<T, E>>;
+
+    fn run2(
+        &self,
+        ft: impl Fn(Self::Arg0) -> BoxedStrategy<T> + 'static,
+        fe: impl Fn(Self::Arg1) -> BoxedStrategy<E> + 'static,
+    ) -> Self::Out {
+        lazy_result_strategy(move || ft(ModelField::SELECT), move || fe(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `BTreeSet<T>`.
+#[doc(hidden)]
+pub struct FieldTagSet;
+
+impl FieldTag for FieldTagSet {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `BTreeSet<T>` container dispatch.
+#[doc(hidden)]
+pub struct MatchSetField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchSetField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: Ord + core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagSet, alloc::collections::BTreeSet<T>>
+{
+    type Output = MatchSetField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchSetField::INSTANCE
+    }
+}
+
+impl<T: Ord + core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchSetField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<alloc::collections::BTreeSet<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_set_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `Box<T>` (`T: Sized`).
+#[doc(hidden)]
+pub struct FieldTagBox;
+
+impl FieldTag for FieldTagBox {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Box<T>` (`T: Sized`) container dispatch.
+#[doc(hidden)]
+pub struct MatchBoxField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchBoxField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for MatchField<FieldTagBox, Box<T>> {
+    type Output = MatchBoxField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchBoxField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchBoxField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Box<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_box_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `Box<[T]>`.
+#[doc(hidden)]
+pub struct FieldTagBoxSlice;
+
+impl FieldTag for FieldTagBoxSlice {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Box<[T]>` container dispatch.
+#[doc(hidden)]
+pub struct MatchBoxSliceField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchBoxSliceField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagBoxSlice, Box<[T]>>
+{
+    type Output = MatchBoxSliceField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchBoxSliceField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchBoxSliceField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Box<[T]>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_box_slice_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `Cow<'static, B>`.
+#[doc(hidden)]
+pub struct FieldTagCow;
+
+impl FieldTag for FieldTagCow {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Cow<'static, B>` container dispatch.
+#[doc(hidden)]
+pub struct MatchCowField<B: ?Sized + 'static>(core::marker::PhantomData<fn() -> &'static B>);
+
+impl<B: ?Sized + 'static> MatchCowField<B> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagCow, alloc::borrow::Cow<'static, B>>
+where
+    B::Owned: core::fmt::Debug + 'static,
+{
+    type Output = MatchCowField<B>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchCowField::INSTANCE
+    }
+}
+
+impl<B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static>
+    FieldRun1<BoxedStrategy<B::Owned>> for MatchCowField<B>
+where
+    B::Owned: core::fmt::Debug + 'static,
+{
+    type Arg = ModelField<B::Owned>;
+    type Out = BoxedStrategy<alloc::borrow::Cow<'static, B>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<B::Owned> + 'static) -> Self::Out {
+        lazy_cow_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+macro_rules! impl_match_field_tuple {
+    ($tag:ident, $witness:ident, $doc:literal, $($ty:ident),+ $(,)?) => {
+        #[doc = $doc]
+        #[doc(hidden)]
+        pub struct $tag;
+
+        impl FieldTag for $tag {
+            type Fallback = ($(impl_match_field_tuple!(@nomatch $ty),)+);
+        }
+
+        #[doc(hidden)]
+        pub struct $witness<$($ty),+>(core::marker::PhantomData<fn() -> ($($ty,)+)>);
+
+        impl<$($ty),+> $witness<$($ty),+> {
+            const INSTANCE: Self = Self(core::marker::PhantomData);
+        }
+
+        impl<$($ty: core::fmt::Debug + 'static),+> core::ops::Index<()>
+            for MatchField<$tag, ($($ty,)+)>
+        {
+            type Output = $witness<$($ty),+>;
+
+            fn index(&self, (): ()) -> &Self::Output {
+                &$witness::INSTANCE
+            }
+        }
+
+        impl<$($ty: core::fmt::Debug + 'static),+> FieldRun1<($(BoxedStrategy<$ty>,)+)>
+            for $witness<$($ty),+>
+        {
+            type Arg = ($(ModelField<$ty>,)+);
+            type Out = BoxedStrategy<($($ty,)+)>;
+
+            fn run(
+                &self,
+                f: impl Fn(Self::Arg) -> ($(BoxedStrategy<$ty>,)+) + 'static,
+            ) -> Self::Out {
+                LazyStrategy::new(move || f(($(ModelField::<$ty>::SELECT,)+))).boxed()
+            }
+        }
+    };
+    (@nomatch $ty:ident) => {
+        NoMatchField
+    };
+}
+
+impl_match_field_tuple!(FieldTagTup2, MatchTup2Field, "Container tag for 2-tuples.", T0, T1);
+impl_match_field_tuple!(FieldTagTup3, MatchTup3Field, "Container tag for 3-tuples.", T0, T1, T2);
+impl_match_field_tuple!(
+    FieldTagTup4,
+    MatchTup4Field,
+    "Container tag for 4-tuples.",
+    T0,
+    T1,
+    T2,
+    T3
+);
+impl_match_field_tuple!(
+    FieldTagTup5,
+    MatchTup5Field,
+    "Container tag for 5-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4
+);
+impl_match_field_tuple!(
+    FieldTagTup6,
+    MatchTup6Field,
+    "Container tag for 6-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5
+);
+impl_match_field_tuple!(
+    FieldTagTup7,
+    MatchTup7Field,
+    "Container tag for 7-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6
+);
+impl_match_field_tuple!(
+    FieldTagTup8,
+    MatchTup8Field,
+    "Container tag for 8-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7
+);
+
+/// Container tag for `Vec<T>`.
+#[doc(hidden)]
+pub struct FieldTagVec;
+
+impl FieldTag for FieldTagVec {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Vec<T>` container dispatch.
+#[doc(hidden)]
+pub struct MatchVecField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchVecField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for MatchField<FieldTagVec, Vec<T>> {
+    type Output = MatchVecField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchVecField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchVecField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Vec<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_vec_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+/// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
+#[doc(hidden)]
+pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
+
+/// Top tier for constrained vector generation with `ModelLeaf`.
+#[doc(hidden)]
+pub struct BoundedVecMatch<T>(BoundedVecDefault<T>);
+
+impl<T> core::ops::Deref for BoundedVecMatch<T> {
+    type Target = BoundedVecDefault<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Witness for constrained vector generation without `ModelLeaf`.
+#[doc(hidden)]
+pub struct DefaultBoundedVecWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> DefaultBoundedVecWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Witness for constrained vector generation with `ModelLeaf`.
+#[doc(hidden)]
+pub struct LeafBoundedVecWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> LeafBoundedVecWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for BoundedVecDefault<T> {
+    type Output = DefaultBoundedVecWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &DefaultBoundedVecWitness::INSTANCE
+    }
+}
+
+impl<T: ModelLeaf + core::fmt::Debug + 'static> core::ops::Index<()> for BoundedVecMatch<T> {
+    type Output = LeafBoundedVecWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &LeafBoundedVecWitness::INSTANCE
+    }
+}
+
+/// Execution contract for constrained vector witnesses.
+#[doc(hidden)]
+pub trait BoundedVecRun {
+    /// Element type generated into the vector.
+    type Item: core::fmt::Debug + 'static;
+
+    /// Build a bounded vector strategy using a custom lazy item builder.
+    fn run(
+        &self,
+        min: usize,
+        max: usize,
+        item: impl FnOnce() -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>),
+    ) -> BoxedStrategy<Vec<Self::Item>>;
+}
+
+impl<T: core::fmt::Debug + 'static> BoundedVecRun for DefaultBoundedVecWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        min: usize,
+        max: usize,
+        item: impl FnOnce() -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>),
+    ) -> BoxedStrategy<Vec<Self::Item>> {
+        optional(bounded_vec_with_items(min, max, item), min)
+    }
+}
+
+impl<T: ModelLeaf + core::fmt::Debug + 'static> BoundedVecRun for LeafBoundedVecWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        min: usize,
+        max: usize,
+        item: impl FnOnce() -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>),
+    ) -> BoxedStrategy<Vec<Self::Item>> {
+        WithLeaf(bounded_vec_with_items(min, max, item), min, |len| {
+            (0..len).map(|_| T::leaf()).collect()
+        })
+        .boxed()
+    }
+}
+
+/// Bind an element carrier to a 2-tier bounded-vector matcher.
+#[doc(hidden)]
+#[must_use]
+pub const fn field_bounded_vec_on<T>(_carrier: &ModelField<T>) -> BoundedVecMatch<T> {
+    BoundedVecMatch(BoundedVecDefault(core::marker::PhantomData))
+}
+
+/// Build a constrained vector strategy from a resolved bounded-vector witness.
+#[doc(hidden)]
+pub fn field_bounded_vec<R: BoundedVecRun>(
+    witness: &R,
+    min: usize,
+    max: usize,
+    item: impl FnOnce() -> (BoxedStrategy<R::Item>, Box<dyn Fn() -> bool>),
+) -> BoxedStrategy<Vec<R::Item>> {
+    witness.run(min, max, item)
+}
+
+/// Terminal fallback tier for packaging an element strategy without
+/// `RecursiveField`.
+#[doc(hidden)]
+pub struct ItemPartDefault<T>(core::marker::PhantomData<fn() -> T>);
+
+/// Top tier for packaging an element strategy with `RecursiveField`.
+#[doc(hidden)]
+pub struct ItemPartMatch<T>(ItemPartDefault<T>);
+
+impl<T> core::ops::Deref for ItemPartMatch<T> {
+    type Target = ItemPartDefault<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Witness packaging a strategy with a non-empty predicate.
+#[doc(hidden)]
+pub struct DefaultItemPartWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> DefaultItemPartWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Witness packaging a strategy with `T::is_known_empty`.
+#[doc(hidden)]
+pub struct RecursiveItemPartWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> RecursiveItemPartWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for ItemPartDefault<T> {
+    type Output = DefaultItemPartWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &DefaultItemPartWitness::INSTANCE
+    }
+}
+
+impl<T: RecursiveField> core::ops::Index<()> for ItemPartMatch<T> {
+    type Output = RecursiveItemPartWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &RecursiveItemPartWitness::INSTANCE
+    }
+}
+
+/// Execution contract for item-part witnesses.
+#[doc(hidden)]
+pub trait ItemPartRun {
+    /// Element or map-part type carried by the strategy.
+    type Item: core::fmt::Debug + 'static;
+
+    /// Pair `strat` with an emptiness predicate for bounded collection plans.
+    fn run(
+        &self,
+        strat: BoxedStrategy<Self::Item>,
+    ) -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>);
+}
+
+impl<T: core::fmt::Debug + 'static> ItemPartRun for DefaultItemPartWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        strat: BoxedStrategy<Self::Item>,
+    ) -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>) {
+        map_container_part(strat)
+    }
+}
+
+impl<T: RecursiveField> ItemPartRun for RecursiveItemPartWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        strat: BoxedStrategy<Self::Item>,
+    ) -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>) {
+        (strat, Box::new(T::is_known_empty))
+    }
+}
+
+/// Bind a field carrier to a 2-tier item-part matcher.
+#[doc(hidden)]
+#[must_use]
+pub const fn field_item_part_on<T>(_carrier: &ModelField<T>) -> ItemPartMatch<T> {
+    ItemPartMatch(ItemPartDefault(core::marker::PhantomData))
+}
+
+/// Package an element strategy from a resolved item-part witness.
+#[doc(hidden)]
+pub fn field_item_part<R: ItemPartRun>(
+    witness: &R,
+    strat: BoxedStrategy<R::Item>,
+) -> (BoxedStrategy<R::Item>, Box<dyn Fn() -> bool>) {
+    witness.run(strat)
 }
 
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
@@ -2251,6 +3852,36 @@ impl<T: ValueTree> ValueTree for PrefixVecTree<T> {
     }
 }
 
+fn bounded_vec_with_items<S, F>(
+    min_len: usize,
+    max_len: usize,
+    items: impl FnOnce() -> (S, F),
+) -> BoxedStrategy<Vec<S::Value>>
+where
+    S: Strategy + 'static,
+    S::Value: core::fmt::Debug + 'static,
+    F: Fn() -> bool + 'static,
+{
+    if min_len <= max_len
+        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = S::Value>>>(min_len).is_err()
+    {
+        return rejecting_strategy("vec length too great to draw");
+    }
+    match collection_len_plan(min_len, max_len) {
+        CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
+        CollectionLenPlan::Zero => empty_vec_strategy::<S::Value>(),
+        CollectionLenPlan::Fixed(len) => {
+            let (items, _) = items();
+            proptest::collection::vec(items, len..=len).boxed()
+        }
+        CollectionLenPlan::Bounded(lens) => {
+            let (items, is_empty) = items();
+            let lens = lens.prop_map(move |len| feasible_length(len, min_len, &is_empty)).boxed();
+            PrefixVecStrategy { lens, items, min_len }.boxed()
+        }
+    }
+}
+
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` values with
 /// length in `min_len..=max_len`.
 ///
@@ -2259,21 +3890,11 @@ pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<
 where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
-    if min_len <= max_len
-        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = T>>>(min_len).is_err()
-    {
-        return rejecting_strategy("vec length too great to draw");
-    }
-    match collection_len_plan(min_len, max_len) {
-        CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
-        CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        CollectionLenPlan::Fixed(len) => proptest::collection::vec(child::<T>(), len..=len).boxed(),
-        CollectionLenPlan::Bounded(lens) => {
-            let items = child::<T>();
-            let lens = feasible_lengths(lens, min_len, &items);
-            PrefixVecStrategy { lens, items, min_len }.boxed()
-        }
-    }
+    bounded_vec_with_items(min_len, max_len, || {
+        let items = child::<T>();
+        let probe = items.clone();
+        (items, move || known_empty::<T>(probe.strategy()))
+    })
 }
 
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` [`DomainType`]s
@@ -2937,6 +4558,61 @@ where
         .boxed()
 }
 
+fn bounded_map_with_entries<K, V, KF, VF>(
+    min_len: usize,
+    max_len: usize,
+    keys: impl FnOnce() -> (BoxedStrategy<K>, KF),
+    values: impl FnOnce() -> (BoxedStrategy<V>, VF),
+) -> BoxedStrategy<BTreeMap<K, V>>
+where
+    K: Ord + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+    KF: Fn() -> bool + 'static,
+    VF: Fn() -> bool + 'static,
+{
+    match distinct_len_plan(min_len, max_len, is_bool::<K>()) {
+        DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
+        DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
+        DistinctLenPlan::Len(len_strat) => {
+            let (key_strat, key_is_empty) = keys();
+            let (val_strat, val_is_empty) = values();
+            let len_strat = len_strat
+                .prop_map(move |len| feasible_length(len, min_len, &key_is_empty))
+                .prop_map(move |len| feasible_length(len, min_len, &val_is_empty))
+                .boxed();
+            optional(
+                DistinctMapStrategy { len_strat, key_strat, val_strat, min_len }.boxed(),
+                min_len,
+            )
+        }
+    }
+}
+
+/// Package a container strategy with a non-empty predicate for
+/// [`bounded_map_strategy_with`].
+#[doc(hidden)]
+pub fn map_container_part<T: 'static>(
+    strat: BoxedStrategy<T>,
+) -> (BoxedStrategy<T>, Box<dyn Fn() -> bool>) {
+    (strat, Box::new(|| false))
+}
+
+/// Build a length-constrained `BTreeMap<K, V>` strategy using custom lazy key
+/// and value strategy builders.
+#[doc(hidden)]
+pub fn bounded_map_strategy_with<K, V>(
+    min_len: usize,
+    max_len: usize,
+    keys: impl FnOnce() -> (BoxedStrategy<K>, Box<dyn Fn() -> bool>),
+    values: impl FnOnce() -> (BoxedStrategy<V>, Box<dyn Fn() -> bool>),
+) -> BoxedStrategy<BTreeMap<K, V>>
+where
+    K: Ord + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+{
+    bounded_map_with_entries(min_len, max_len, keys, values)
+}
+
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
 /// with entry count in `min_len..=max_len`.
 pub fn bounded_map_strategy<K, V>(min_len: usize, max_len: usize) -> BoxedStrategy<BTreeMap<K, V>>
@@ -2944,26 +4620,20 @@ where
     K: Arbitrary + Ord + core::fmt::Debug + 'static,
     V: Arbitrary + core::fmt::Debug + 'static,
 {
-    match distinct_len_plan(min_len, max_len, is_bool::<K>()) {
-        DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
-        DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
-        DistinctLenPlan::Len(len_strat) => {
+    bounded_map_with_entries(
+        min_len,
+        max_len,
+        || {
             let keys = child::<K>();
+            let probe = keys.clone();
+            (keys.boxed(), move || known_empty::<K>(probe.strategy()))
+        },
+        || {
             let values = child::<V>();
-            let len_strat = feasible_lengths(len_strat, min_len, &keys);
-            let len_strat = feasible_lengths(len_strat, min_len, &values);
-            optional(
-                DistinctMapStrategy {
-                    len_strat,
-                    key_strat: keys.boxed(),
-                    val_strat: values.boxed(),
-                    min_len,
-                }
-                .boxed(),
-                min_len,
-            )
-        }
-    }
+            let probe = values.clone();
+            (values.boxed(), move || known_empty::<V>(probe.strategy()))
+        },
+    )
 }
 
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>`
@@ -12996,6 +14666,1047 @@ mod tests {
                         .unwrap();
                 }
             }
+        }
+    }
+
+    mod model_leaf {
+        use alloc::boxed::Box;
+
+        use super::super::ModelLeaf;
+
+        #[test]
+        fn constructs_empty_values_for_box_carriers() {
+            assert_eq!(<Option<u8> as ModelLeaf>::leaf(), None);
+            assert_eq!(<Box<Option<u8>> as ModelLeaf>::leaf(), Box::new(None));
+        }
+
+        #[test]
+        fn constructs_empty_values_for_box_slice_carriers() {
+            assert!(<Box<[u8]> as ModelLeaf>::leaf().is_empty());
+        }
+
+        #[test]
+        fn constructs_empty_values_for_btree_map_carriers() {
+            use alloc::collections::BTreeMap;
+
+            assert!(<BTreeMap<u8, u8> as ModelLeaf>::leaf().is_empty());
+        }
+
+        #[test]
+        fn constructs_empty_values_for_btree_set_carriers() {
+            use alloc::collections::BTreeSet;
+
+            assert!(<BTreeSet<u8> as ModelLeaf>::leaf().is_empty());
+        }
+
+        #[test]
+        fn constructs_empty_values_for_cow_carriers() {
+            use alloc::borrow::Cow;
+
+            assert_eq!(<Cow<'static, Option<u8>> as ModelLeaf>::leaf(), Cow::Owned(None));
+        }
+
+        #[test]
+        fn constructs_empty_values_for_fixed_array_carriers() {
+            assert_eq!(<[Option<u8>; 2] as ModelLeaf>::leaf(), [None, None]);
+        }
+
+        #[test]
+        fn constructs_empty_values_for_vec_carriers() {
+            use alloc::borrow::Cow;
+            use alloc::vec::Vec;
+
+            use super::super::TotalMap;
+            use super::super::test_support::TestTier;
+
+            assert_eq!(<Vec<u8> as ModelLeaf>::leaf(), [] as [u8; 0]);
+            assert!(<Cow<'static, [u8]> as ModelLeaf>::leaf().is_empty());
+            let total = <TotalMap<TestTier, Vec<u8>> as ModelLeaf>::leaf();
+            assert_eq!(total.get(TestTier::Free).as_slice(), [] as [u8; 0]);
+            assert_eq!(total.get(TestTier::Pro).as_slice(), [] as [u8; 0]);
+        }
+    }
+
+    mod bounded_map_strategy_with {
+        use alloc::boxed::Box;
+        use alloc::collections::BTreeMap;
+
+        use proptest::prelude::*;
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{bounded_map_strategy_with, map_container_part};
+
+        #[test]
+        fn covers_reject_zero_bounded_and_fixed_map_plans() {
+            fn key_part() -> (BoxedStrategy<u8>, Box<dyn Fn() -> bool>) {
+                map_container_part(proptest::arbitrary::any::<u8>().boxed())
+            }
+
+            fn val_part() -> (BoxedStrategy<u8>, Box<dyn Fn() -> bool>) {
+                map_container_part(proptest::strategy::Just(1_u8).boxed())
+            }
+
+            assert!(!key_part().1());
+            assert!(!val_part().1());
+
+            let mut rng = TestRunner::deterministic();
+            assert!(
+                bounded_map_strategy_with::<u8, u8>(3, 1, key_part, val_part)
+                    .new_tree(&mut rng)
+                    .is_err()
+            );
+            assert_eq!(
+                bounded_map_strategy_with::<u8, u8>(0, 0, key_part, val_part)
+                    .new_tree(&mut rng)
+                    .unwrap()
+                    .current(),
+                BTreeMap::new()
+            );
+            let bounded = bounded_map_strategy_with::<u8, u8>(0, 2, key_part, val_part);
+            let mut saw_non_empty = false;
+            for _ in 0..16 {
+                let drawn = bounded.new_tree(&mut rng).unwrap().current();
+                assert!(drawn.len() <= 2);
+                saw_non_empty |= !drawn.is_empty();
+            }
+            assert!(saw_non_empty);
+            let fixed = bounded_map_strategy_with::<u8, u8>(1, 1, key_part, val_part);
+            assert_eq!(fixed.new_tree(&mut rng).unwrap().current().len(), 1);
+        }
+    }
+
+    mod lazy_result {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{
+            Draw, FromTree, LazyResultStrategy, LazyStrategy, lazy_result_strategy, model_strategy,
+            rejecting_strategy,
+        };
+
+        #[test]
+        fn shrinks_within_arm_and_probes_leaf_when_limited() {
+            let mut rng = TestRunner::deterministic();
+            let lazy = LazyStrategy::new(|| proptest::strategy::Just(1_u8).boxed());
+            assert_eq!(alloc::format!("{lazy:?}"), "LazyStrategy");
+            assert_eq!(lazy.new_tree(&mut rng).unwrap().current(), 1);
+
+            // Exercise both Ok and Err arms through `lazy_result_strategy` with
+            // shrinkable payloads, pinning `simplify`, `complicate`, and full
+            // `simplify` exhaustion without switching arms.
+            let res_s = lazy_result_strategy(
+                || FromTree(proptest::num::u8::BinarySearch::new(10)).boxed(),
+                || FromTree(proptest::num::u8::BinarySearch::new(10)).boxed(),
+            );
+            let mut saw_ok = false;
+            let mut saw_err = false;
+            for _ in 0..64 {
+                let mut tree = res_s.new_tree(&mut rng).unwrap();
+                if tree.current().is_ok() {
+                    assert_eq!(tree.current(), Ok(10));
+                    assert!(tree.simplify());
+                    assert_eq!(tree.current(), Ok(5));
+                    assert!(tree.complicate());
+                    assert_eq!(tree.current(), Ok(8));
+                    let mut steps = 0_usize;
+                    while tree.simplify() {
+                        steps += 1;
+                        assert!(steps <= 16);
+                        assert!(tree.current().is_ok());
+                    }
+                    assert!(steps > 0);
+                    assert!(tree.current().is_ok());
+                    saw_ok = true;
+                } else {
+                    assert_eq!(tree.current(), Err(10));
+                    assert!(tree.simplify());
+                    assert_eq!(tree.current(), Err(5));
+                    assert!(tree.complicate());
+                    assert_eq!(tree.current(), Err(8));
+                    let mut steps = 0_usize;
+                    while tree.simplify() {
+                        steps += 1;
+                        assert!(steps <= 16);
+                        assert!(tree.current().is_err());
+                    }
+                    assert!(steps > 0);
+                    assert!(tree.current().is_err());
+                    saw_err = true;
+                }
+            }
+            assert!(saw_ok);
+            assert!(saw_err);
+
+            // Non-limited draw inside an active `Draw` frame (depth 1 -> limited = false).
+            let tid = core::any::TypeId::of::<u8>();
+            let _d0 = Draw::enter(&rng, tid, "u8").unwrap();
+            let _d1 = Draw::enter(&rng, tid, "u8").unwrap();
+            let plain_boxed = LazyResultStrategy {
+                ok: proptest::strategy::Just(1_u8).boxed(),
+                err: proptest::strategy::Just(2_u8).boxed(),
+            };
+            let _ = plain_boxed.new_tree(&mut rng).unwrap().current();
+
+            // Limited draw at depth 4 probes leaf arm and covers all paths on one
+            // `<BoxedStrategy<u8>, BoxedStrategy<u8>>` monomorphization.
+            let _d2 = Draw::enter(&rng, tid, "u8").unwrap();
+            let _d3 = Draw::enter(&rng, tid, "u8").unwrap();
+            let _d4 = Draw::enter(&rng, tid, "u8").unwrap();
+
+            // Non-recursive distinct model inside probe succeeds (`depth == 0 && probing`).
+            let other_model = model_strategy(proptest::strategy::Just(9_u16));
+            let other_in_probe = LazyResultStrategy {
+                ok: other_model.prop_map(|_| 9_u8).boxed(),
+                err: proptest::strategy::Just(2_u8).boxed(),
+            };
+            let _ = other_in_probe.new_tree(&mut rng).unwrap().current();
+
+            // Both arms non-recursive -> succeeds immediately.
+            let _ = plain_boxed.new_tree(&mut rng).unwrap().current();
+
+            // One recursive arm + one leaf arm -> always selects the leaf arm at limit.
+            let rec_arm = model_strategy(proptest::strategy::Just(0_u8));
+            let one_leaf = LazyResultStrategy {
+                ok: rec_arm.clone(),
+                err: proptest::strategy::Just(7_u8).boxed(),
+            };
+            for _ in 0..32 {
+                assert_eq!(one_leaf.new_tree(&mut rng).unwrap().current(), Err(7_u8));
+            }
+
+            // Both arms recursive -> falls back past probe and succeeds on single-level inner draw.
+            let both_rec = LazyResultStrategy { ok: rec_arm.clone(), err: rec_arm.clone() };
+            assert!(both_rec.new_tree(&mut rng).is_ok());
+
+            // Non-probe error on primary or fallback arm propagates directly.
+            let fail_both = LazyResultStrategy {
+                ok: rejecting_strategy::<u8>("fail-a"),
+                err: rejecting_strategy::<u8>("fail-b"),
+            };
+            assert!(fail_both.new_tree(&mut rng).is_err());
+
+            let fail_fallback =
+                LazyResultStrategy { ok: rec_arm, err: rejecting_strategy::<u8>("fail-other") };
+            for _ in 0..32 {
+                assert!(fail_fallback.new_tree(&mut rng).is_err());
+            }
+        }
+    }
+
+    mod lazy_any {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::lazy_any;
+
+        #[test]
+        fn draws_arbitrary_value_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_any::<u8>();
+            let _val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(strategy);
+        }
+    }
+
+    mod lazy_array {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{FromTree, LazyArrayStrategy, lazy_array_strategy, rejecting_strategy};
+
+        #[test]
+        fn draws_shrinks_and_propagates_item_errors() {
+            let mut rng = TestRunner::deterministic();
+            let lazy_arr = lazy_array_strategy::<u8, 2>(|| proptest::strategy::Just(3_u8).boxed());
+            assert_eq!(lazy_arr.new_tree(&mut rng).unwrap().current(), [3, 3]);
+
+            let arr_s =
+                LazyArrayStrategy::<_, 2>(FromTree(proptest::num::u8::BinarySearch::new(10)));
+            let mut tree = arr_s.new_tree(&mut rng).unwrap();
+            let [orig_a, orig_b] = tree.current();
+            assert!(!tree.complicate());
+            assert!(tree.simplify());
+            assert!(tree.current()[0] < orig_a);
+            assert!(tree.complicate());
+            while tree.complicate() {}
+            assert_eq!(tree.current(), [orig_a, orig_b]);
+            while tree.simplify() {}
+            assert_eq!(tree.current(), [orig_a, 0]);
+            assert!(!tree.simplify());
+            assert!(!tree.complicate());
+
+            let mut full = arr_s.new_tree(&mut rng).unwrap();
+            while full.simplify() {}
+            assert_eq!(full.current(), [0, 0]);
+
+            let ok_arr = LazyArrayStrategy::<_, 2>(proptest::strategy::Just(7_u8).boxed());
+            assert_eq!(ok_arr.new_tree(&mut rng).unwrap().current(), [7, 7]);
+            let fail_arr = LazyArrayStrategy::<_, 2>(rejecting_strategy::<u8>("no item"));
+            assert!(fail_arr.new_tree(&mut rng).is_err());
+        }
+    }
+
+    mod lazy_box {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{lazy_any, lazy_box_strategy};
+
+        #[test]
+        fn draws_boxed_value_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_box_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            drop(strategy);
+        }
+    }
+
+    mod lazy_cow {
+        use alloc::borrow::Cow;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{lazy_any, lazy_cow_strategy};
+
+        #[test]
+        fn draws_owned_cow_value_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_cow_strategy::<u8>(lazy_any::<u8>);
+            let _val: Cow<'static, u8> = strategy.new_tree(&mut rng).unwrap().current();
+            drop(strategy);
+        }
+    }
+
+    mod lazy_map {
+        use alloc::collections::BTreeMap;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_map_strategy, unconstrained_map_len_strategy};
+
+        #[test]
+        fn draws_honors_size_range_and_collapses_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_map_strategy(lazy_any::<u8>, lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let max_default = proptest::collection::SizeRange::default().end_incl();
+            let u8_len = unconstrained_map_len_strategy(false);
+            let bool_len = unconstrained_map_len_strategy(true);
+            for _ in 0..16 {
+                assert!(u8_len.new_tree(&mut rng).unwrap().current() <= max_default);
+                assert!(bool_len.new_tree(&mut rng).unwrap().current() <= max_default.min(2));
+            }
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), BTreeMap::<u8, u8>::new());
+        }
+    }
+
+    mod lazy_option {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_option_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_none_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_option_strategy(lazy_any::<u8>);
+            let _val = strategy.new_tree(&mut rng).unwrap().current();
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), None);
+        }
+    }
+
+    mod lazy_set {
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_set_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_empty_set_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_set_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), BTreeSet::<u8>::new());
+        }
+    }
+
+    mod lazy_total_map {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::test_support::TestTier;
+        use super::super::{lazy_any, lazy_total_map_strategy};
+
+        #[test]
+        fn draws_total_map_values_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_total_map_strategy::<TestTier, u8>(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            drop(strategy);
+        }
+    }
+
+    mod lazy_vec {
+        use alloc::borrow::Cow;
+        use alloc::vec::Vec;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_cow_strategy, lazy_vec_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_empty_vec_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_vec_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let cow_s = lazy_cow_strategy::<[u8]>(|| lazy_vec_strategy(lazy_any::<u8>));
+            let cow_val = cow_s.new_tree(&mut rng).unwrap().current();
+            drop(cow_val);
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), Vec::<u8>::new());
+            let cow_empty: Cow<'static, [u8]> = cow_s.new_tree(&mut rng).unwrap().current();
+            assert!(cow_empty.is_empty());
+        }
+    }
+
+    mod lazy_box_slice {
+        use alloc::boxed::Box;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_box_slice_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_empty_box_slice_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_box_slice_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), Box::<[u8]>::default());
+        }
+    }
+
+    mod recursive_field {
+        use alloc::boxed::Box;
+        use alloc::string::String;
+        use core::marker::PhantomData;
+        use core::num::{
+            NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+            NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
+        };
+        use core::time::Duration;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::RecursiveField;
+        use crate::kernel::Refined;
+        use crate::primitive::Within;
+
+        fn draw_once<T: RecursiveField>(rng: &mut TestRunner) {
+            drop(T::recursive_strategy().new_tree(rng).unwrap().current());
+        }
+
+        #[test]
+        fn builds_and_draws_primitive_recursive_field_impls() {
+            let mut rng = TestRunner::deterministic();
+            assert!(!u8::is_known_empty());
+            assert!(!Refined::<u8, Within<1, 5>>::is_known_empty());
+
+            draw_once::<()>(&mut rng);
+            draw_once::<bool>(&mut rng);
+            draw_once::<i8>(&mut rng);
+            draw_once::<i16>(&mut rng);
+            draw_once::<i32>(&mut rng);
+            draw_once::<i64>(&mut rng);
+            draw_once::<i128>(&mut rng);
+            draw_once::<isize>(&mut rng);
+            draw_once::<u8>(&mut rng);
+            draw_once::<u16>(&mut rng);
+            draw_once::<u32>(&mut rng);
+            draw_once::<u64>(&mut rng);
+            draw_once::<u128>(&mut rng);
+            draw_once::<usize>(&mut rng);
+            draw_once::<NonZeroI8>(&mut rng);
+            draw_once::<NonZeroI16>(&mut rng);
+            draw_once::<NonZeroI32>(&mut rng);
+            draw_once::<NonZeroI64>(&mut rng);
+            draw_once::<NonZeroI128>(&mut rng);
+            draw_once::<NonZeroIsize>(&mut rng);
+            draw_once::<NonZeroU8>(&mut rng);
+            draw_once::<NonZeroU16>(&mut rng);
+            draw_once::<NonZeroU32>(&mut rng);
+            draw_once::<NonZeroU64>(&mut rng);
+            draw_once::<NonZeroU128>(&mut rng);
+            draw_once::<NonZeroUsize>(&mut rng);
+            draw_once::<char>(&mut rng);
+            draw_once::<f32>(&mut rng);
+            draw_once::<f64>(&mut rng);
+            draw_once::<String>(&mut rng);
+            draw_once::<Duration>(&mut rng);
+            draw_once::<Box<str>>(&mut rng);
+            draw_once::<PhantomData<u8>>(&mut rng);
+            draw_once::<Refined<u8, Within<1, 5>>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_array_recursive_field_impl() {
+            let mut rng = TestRunner::deterministic();
+            draw_once::<[u8; 2]>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_map_recursive_field_impls() {
+            use alloc::collections::BTreeMap;
+
+            use super::super::TotalMap;
+            use super::super::test_support::TestTier;
+
+            let mut rng = TestRunner::deterministic();
+            draw_once::<BTreeMap<u8, u8>>(&mut rng);
+            draw_once::<BTreeMap<bool, u8>>(&mut rng);
+            draw_once::<TotalMap<TestTier, u8>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_option_recursive_field_impl() {
+            let mut rng = TestRunner::deterministic();
+            draw_once::<Option<u8>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_result_recursive_field_impl() {
+            let mut rng = TestRunner::deterministic();
+            draw_once::<Result<u8, u8>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_set_recursive_field_impl() {
+            use alloc::collections::BTreeSet;
+
+            let mut rng = TestRunner::deterministic();
+            draw_once::<BTreeSet<u8>>(&mut rng);
+            draw_once::<BTreeSet<bool>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_smart_pointer_recursive_field_impls() {
+            use alloc::borrow::Cow;
+
+            let mut rng = TestRunner::deterministic();
+            draw_once::<Box<u8>>(&mut rng);
+            draw_once::<Box<[u8]>>(&mut rng);
+            draw_once::<Cow<'static, str>>(&mut rng);
+            draw_once::<Cow<'static, u8>>(&mut rng);
+            draw_once::<Result<Cow<'static, u8>, Box<u8>>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_tuple_recursive_field_impls() {
+            let mut rng = TestRunner::deterministic();
+            draw_once::<(u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8, u8, u8, u8)>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_vec_recursive_field_impl() {
+            use alloc::borrow::Cow;
+            use alloc::vec::Vec;
+
+            let mut rng = TestRunner::deterministic();
+            draw_once::<Vec<u8>>(&mut rng);
+            draw_once::<Cow<'static, [u8]>>(&mut rng);
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct PlainArb(u8);
+
+        impl proptest::arbitrary::Arbitrary for PlainArb {
+            type Parameters = ();
+            type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                use proptest::strategy::Strategy as _;
+                proptest::arbitrary::any::<u8>().prop_map(Self).boxed()
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct LeafArb(u8);
+
+        impl proptest::arbitrary::Arbitrary for LeafArb {
+            type Parameters = ();
+            type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                use proptest::strategy::Strategy as _;
+                proptest::arbitrary::any::<u8>().prop_map(Self).boxed()
+            }
+        }
+
+        impl super::super::ModelLeaf for LeafArb {
+            fn leaf() -> Self {
+                Self(0)
+            }
+        }
+
+        #[test]
+        fn sequence_projections_build_leaf_and_fallback_strategies() {
+            use alloc::vec::Vec;
+
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                Draw, FieldLeaf, ModelField, field_bounded_vec, field_bounded_vec_on,
+                field_item_part, field_item_part_on, field_leaf, field_on,
+            };
+
+            struct Holder {
+                vec: Vec<u8>,
+            }
+            fn holder_vec(h: &Holder) -> &Vec<u8> {
+                &h.vec
+            }
+            fn draw_strat<T: core::fmt::Debug>(s: BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+                drop(s);
+            }
+
+            let holder = Holder { vec: Vec::new() };
+            assert_eq!(holder_vec(&holder).len(), 0);
+
+            let mut rng = TestRunner::deterministic();
+            let vf = ModelField::of_field(holder_vec);
+            let ef = ModelField::elem(&vf);
+            let (es, ee) = field_item_part(
+                &field_item_part_on(&ef)[()],
+                field_leaf(&field_on(&ef, FieldLeaf)[()]),
+            );
+            assert!(!ee());
+            draw_strat(es, &mut rng);
+
+            let leaf_f = ModelField::<LeafArb>::SELECT;
+            let plain_f = ModelField::<PlainArb>::SELECT;
+            draw_strat(field_leaf(&field_on(&leaf_f, FieldLeaf)[()]), &mut rng);
+            let (ps, pe) = field_item_part(
+                &field_item_part_on(&plain_f)[()],
+                field_leaf(&field_on(&plain_f, FieldLeaf)[()]),
+            );
+            assert!(!pe());
+            draw_strat(ps, &mut rng);
+
+            let leaf_vec = field_bounded_vec(&field_bounded_vec_on(&leaf_f)[()], 1, 2, || {
+                field_item_part(
+                    &field_item_part_on(&leaf_f)[()],
+                    field_leaf(&field_on(&leaf_f, FieldLeaf)[()]),
+                )
+            });
+            assert!((1..=2).contains(&leaf_vec.new_tree(&mut rng).unwrap().current().len()));
+            let plain_vec = field_bounded_vec(&field_bounded_vec_on(&plain_f)[()], 1, 2, || {
+                field_item_part(
+                    &field_item_part_on(&plain_f)[()],
+                    field_leaf(&field_on(&plain_f, FieldLeaf)[()]),
+                )
+            });
+            assert!((1..=2).contains(&plain_vec.new_tree(&mut rng).unwrap().current().len()));
+
+            let tid = core::any::TypeId::of::<LeafArb>();
+            let _d0 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d1 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d2 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d3 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d4 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            assert_eq!(
+                field_leaf(&field_on(&leaf_f, FieldLeaf)[()]).new_tree(&mut rng).unwrap().current(),
+                LeafArb(0)
+            );
+            assert_eq!(leaf_vec.new_tree(&mut rng).unwrap().current(), [LeafArb(0)]);
+        }
+
+        #[test]
+        fn map_projections_build_key_and_value_parts() {
+            use alloc::collections::BTreeMap;
+
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                FieldLeaf, ModelField, field_item_part, field_item_part_on, field_leaf, field_on,
+            };
+
+            struct MapHolder {
+                map: BTreeMap<u8, PlainArb>,
+            }
+            fn holder_map(h: &MapHolder) -> &BTreeMap<u8, PlainArb> {
+                &h.map
+            }
+            fn draw_strat<T: core::fmt::Debug>(s: BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+                drop(s);
+            }
+
+            let holder = MapHolder { map: BTreeMap::new() };
+            assert_eq!(holder_map(&holder).len(), 0);
+
+            let mut rng = TestRunner::deterministic();
+            let mf = ModelField::of_field(holder_map);
+            let kf = ModelField::key(&mf);
+            let valf = ModelField::val(&mf);
+            let (ks, ke) = field_item_part(
+                &field_item_part_on(&kf)[()],
+                field_leaf(&field_on(&kf, FieldLeaf)[()]),
+            );
+            assert!(!ke());
+            draw_strat(ks, &mut rng);
+            let (vs, ve) = field_item_part(
+                &field_item_part_on(&valf)[()],
+                field_leaf(&field_on(&valf, FieldLeaf)[()]),
+            );
+            assert!(!ve());
+            draw_strat(vs, &mut rng);
+        }
+
+        #[test]
+        fn index_field_dispatch_core_exercises_all_fallback_tiers() {
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                FieldLeaf, FieldTag, FieldTag2, ModelField, NoMatchField, field_leaf, field_on,
+                field_run, field_run2,
+            };
+
+            struct TestTag1;
+            impl FieldTag for TestTag1 {
+                type Fallback = NoMatchField;
+            }
+            struct TestTag2;
+            impl FieldTag2 for TestTag2 {}
+
+            fn draw_strat<T: core::fmt::Debug>(s: BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+                drop(s);
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let leaf_dead = |d: NoMatchField| field_leaf(&field_on(&d, FieldLeaf)[()]);
+            leaf_dead(NoMatchField);
+            field_leaf(&field_on(&NoMatchField, FieldLeaf)[()]);
+            field_run(&field_on(&NoMatchField, TestTag1)[()], leaf_dead);
+            field_run2(&field_on(&NoMatchField, TestTag2)[()], leaf_dead, leaf_dead);
+
+            let plain = ModelField::<PlainArb>::SELECT;
+            draw_strat(field_run(&field_on(&plain, TestTag1)[()], leaf_dead), &mut rng);
+            draw_strat(field_run2(&field_on(&plain, TestTag2)[()], leaf_dead, leaf_dead), &mut rng);
+
+            let leaf = ModelField::<LeafArb>::SELECT;
+            draw_strat(field_run(&field_on(&leaf, TestTag1)[()], leaf_dead), &mut rng);
+            draw_strat(field_run2(&field_on(&leaf, TestTag2)[()], leaf_dead, leaf_dead), &mut rng);
+
+            let rec = ModelField::<u8>::SELECT;
+            draw_strat(field_run(&field_on(&rec, TestTag1)[()], leaf_dead), &mut rng);
+            draw_strat(field_run2(&field_on(&rec, TestTag2)[()], leaf_dead, leaf_dead), &mut rng);
+        }
+
+        #[test]
+        fn array_field_tag_dispatches_matched_array_and_falls_back_on_mismatch() {
+            use super::super::{
+                FieldLeaf, FieldTagArr, ModelField, NoMatchField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let arr = ModelField::<[u8; 2]>::SELECT;
+            let strat = field_run(&field_on(&arr, FieldTagArr)[()], |d| {
+                field_leaf(&field_on(&d, FieldLeaf)[()])
+            });
+            let _ = strat.new_tree(&mut rng).unwrap().current();
+
+            let dead = |d: NoMatchField| field_leaf(&field_on(&d, FieldLeaf)[()]);
+            dead(NoMatchField);
+            let mismatch = ModelField::<PlainArb>::SELECT;
+            let fb = field_run(&field_on(&mismatch, FieldTagArr)[()], dead);
+            let _ = fb.new_tree(&mut rng).unwrap().current();
+        }
+
+        #[test]
+        fn map_field_tags_dispatch_btree_map_and_total_map() {
+            use alloc::collections::BTreeMap;
+
+            use super::super::test_support::TestTier;
+            use super::super::{
+                FieldLeaf, FieldTagMap, FieldTagTotalMap, ModelField, TotalMap, field_leaf,
+                field_on, field_run, field_run2,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let map = ModelField::<BTreeMap<u8, PlainArb>>::SELECT;
+            let ms = field_run2(
+                &field_on(&map, FieldTagMap)[()],
+                |dk| field_leaf(&field_on(&dk, FieldLeaf)[()]),
+                |dv| field_leaf(&field_on(&dv, FieldLeaf)[()]),
+            );
+            drop(ms.new_tree(&mut rng).unwrap().current());
+
+            let total = ModelField::<TotalMap<TestTier, PlainArb>>::SELECT;
+            let ts = field_run(&field_on(&total, FieldTagTotalMap)[()], |dv| {
+                field_leaf(&field_on(&dv, FieldLeaf)[()])
+            });
+            drop(ts.new_tree(&mut rng).unwrap().current());
+        }
+
+        #[test]
+        fn option_field_tag_dispatches_option_fields() {
+            use super::super::{
+                FieldLeaf, FieldTagOpt, ModelField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let opt = ModelField::<Option<PlainArb>>::SELECT;
+            let strat = field_run(&field_on(&opt, FieldTagOpt)[()], |d| {
+                field_leaf(&field_on(&d, FieldLeaf)[()])
+            });
+            let _ = strat.new_tree(&mut rng).unwrap().current();
+        }
+
+        #[test]
+        fn result_field_tag_dispatches_result_fields() {
+            use super::super::{
+                FieldLeaf, FieldTagRes, ModelField, field_leaf, field_on, field_run2,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let res = ModelField::<Result<PlainArb, u8>>::SELECT;
+            let strat = field_run2(
+                &field_on(&res, FieldTagRes)[()],
+                |dt| field_leaf(&field_on(&dt, FieldLeaf)[()]),
+                |de| field_leaf(&field_on(&de, FieldLeaf)[()]),
+            );
+            let mut saw_ok = false;
+            let mut saw_err = false;
+            for _ in 0..32 {
+                match strat.new_tree(&mut rng).unwrap().current() {
+                    Ok(_) => saw_ok = true,
+                    Err(_) => saw_err = true,
+                }
+            }
+            assert!(saw_ok);
+            assert!(saw_err);
+        }
+
+        #[test]
+        fn set_field_tag_dispatches_btree_set_fields() {
+            use alloc::collections::BTreeSet;
+
+            use super::super::{
+                FieldLeaf, FieldTagSet, ModelField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let set = ModelField::<BTreeSet<u8>>::SELECT;
+            let strat = field_run(&field_on(&set, FieldTagSet)[()], |d| {
+                field_leaf(&field_on(&d, FieldLeaf)[()])
+            });
+            drop(strat.new_tree(&mut rng).unwrap().current());
+        }
+
+        #[test]
+        fn smart_pointer_field_tags_dispatch_box_slice_cow_and_unsized_box_str() {
+            use alloc::borrow::Cow;
+
+            use super::super::{
+                FieldLeaf, FieldTagBox, FieldTagBoxSlice, FieldTagCow, ModelField, NoMatchField,
+                field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let bx = ModelField::<Box<PlainArb>>::SELECT;
+            drop(
+                field_run(&field_on(&bx, FieldTagBox)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            let bs = ModelField::<Box<[PlainArb]>>::SELECT;
+            drop(
+                field_run(&field_on(&bs, FieldTagBoxSlice)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            let cw = ModelField::<Cow<'static, str>>::SELECT;
+            drop(
+                field_run(&field_on(&cw, FieldTagCow)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            // Unsized `Box<str>` misses `FieldTagBox` and derefs cleanly to `ArbRecursive`.
+            let dead = |d: NoMatchField| field_leaf(&field_on(&d, FieldLeaf)[()]);
+            dead(NoMatchField);
+            let bstr = ModelField::<Box<str>>::SELECT;
+            drop(
+                field_run(&field_on(&bstr, FieldTagBox)[()], dead)
+                    .new_tree(&mut rng)
+                    .unwrap()
+                    .current(),
+            );
+        }
+
+        #[test]
+        fn tuple_field_tags_dispatch_all_supported_widths() {
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                FieldLeaf, FieldTagTup2, FieldTagTup3, FieldTagTup4, FieldTagTup5, FieldTagTup6,
+                FieldTagTup7, FieldTagTup8, ModelField, field_leaf, field_on, field_run,
+            };
+
+            fn u(d: &ModelField<u8>) -> BoxedStrategy<u8> {
+                field_leaf(&field_on(d, FieldLeaf)[()])
+            }
+            fn p(d: &ModelField<PlainArb>) -> BoxedStrategy<PlainArb> {
+                field_leaf(&field_on(d, FieldLeaf)[()])
+            }
+            fn draw<T: core::fmt::Debug>(s: &BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let t2 = ModelField::<(u8, PlainArb)>::SELECT;
+            draw(&field_run(&field_on(&t2, FieldTagTup2)[()], |(a, b)| (u(&a), p(&b))), &mut rng);
+            let t3 = ModelField::<(u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t3, FieldTagTup3)[()], |(a, b, c)| (u(&a), u(&b), p(&c))),
+                &mut rng,
+            );
+            let t4 = ModelField::<(u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t4, FieldTagTup4)[()], |(a, b, c, d)| {
+                    (u(&a), u(&b), u(&c), p(&d))
+                }),
+                &mut rng,
+            );
+            let t5 = ModelField::<(u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t5, FieldTagTup5)[()], |(a, b, c, d, e)| {
+                    (u(&a), u(&b), u(&c), u(&d), p(&e))
+                }),
+                &mut rng,
+            );
+            let t6 = ModelField::<(u8, u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t6, FieldTagTup6)[()], |(a, b, c, d, e, f)| {
+                    (u(&a), u(&b), u(&c), u(&d), u(&e), p(&f))
+                }),
+                &mut rng,
+            );
+            let t7 = ModelField::<(u8, u8, u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t7, FieldTagTup7)[()], |(a, b, c, d, e, f, g)| {
+                    (u(&a), u(&b), u(&c), u(&d), u(&e), u(&f), p(&g))
+                }),
+                &mut rng,
+            );
+            let t8 = ModelField::<(u8, u8, u8, u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t8, FieldTagTup8)[()], |(a, b, c, d, e, f, g, h)| {
+                    (u(&a), u(&b), u(&c), u(&d), u(&e), u(&f), u(&g), p(&h))
+                }),
+                &mut rng,
+            );
+        }
+
+        #[test]
+        fn vec_field_tag_dispatches_vec_and_cow_slice_fields() {
+            use alloc::borrow::Cow;
+            use alloc::vec::Vec;
+
+            use super::super::{
+                FieldLeaf, FieldTagCow, FieldTagVec, ModelField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let v = ModelField::<Vec<PlainArb>>::SELECT;
+            drop(
+                field_run(&field_on(&v, FieldTagVec)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            let cs = ModelField::<Cow<'static, [PlainArb]>>::SELECT;
+            drop(
+                field_run(&field_on(&cs, FieldTagCow)[()], |d| {
+                    field_run(&field_on(&d, FieldTagVec)[()], |inner| {
+                        field_leaf(&field_on(&inner, FieldLeaf)[()])
+                    })
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
         }
     }
 }

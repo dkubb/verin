@@ -5131,6 +5131,309 @@ mod model_field_types_behind_macros {
             assert!(Row::try_new(6, [1, 2], [3, 4], [5, 6]).is_err());
             assert_eq!(a + __verin_field_0 + __verin_error_limit, 3);
         }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn composed_serde_seed_bindings_survive_caller_constants() {
+            use std::borrow::Cow;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            const __verin_sd_0: () = ();
+            const __verin_sk_0: () = ();
+            const __verin_sv_0: () = ();
+            const __verin_st_0_0: () = ();
+            const __verin_st_0_1: () = ();
+            let _ = (__verin_sd_0, __verin_sk_0, __verin_sv_0, __verin_st_0_0, __verin_st_0_1);
+
+            #[verin::model(no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedModel {
+                opt: Option<BTreeSet<u8>>,
+                cow: Cow<'static, [BTreeSet<u8>]>,
+                map: BTreeMap<String, BTreeSet<u8>>,
+                // Nested tuple traverses `emit_composed_seed`'s tuple arm and emits `__verin_st_0_*`.
+                pair: ((Option<BTreeSet<u8>>, BTreeSet<u8>), u8),
+            }
+
+            assert!(
+                serde_json::from_str::<MaskedModel>(
+                    r#"{"opt":[1,1],"cow":[],"map":{},"pair":[[null,[]],0]}"#,
+                )
+                .is_err()
+            );
+            assert!(
+                serde_json::from_str::<MaskedModel>(
+                    r#"{"opt":null,"cow":[],"map":{},"pair":[[[2,2],[]],0]}"#,
+                )
+                .is_err()
+            );
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn composed_serde_model_survives_blanket_extension_trait() {
+            use std::borrow::Cow;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            trait EvilSeed: Sized {
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_run2(self, _f0: (), _f1: ()) {}
+                fn elem(self) {}
+                fn key(self) {}
+                fn value(self) {}
+                fn tuple_elem(self) {}
+            }
+            impl<T> EvilSeed for T {}
+
+            #[verin::model(no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct BlanketSafeModel {
+                opt: Option<BTreeSet<u8>>,
+                cow: Cow<'static, [BTreeSet<u8>]>,
+                map: BTreeMap<String, BTreeSet<u8>>,
+                pair: ((Option<BTreeSet<u8>>, BTreeSet<u8>), u8),
+                #[verin(len(0..=3))]
+                bounded_vec: Vec<Option<BTreeSet<u8>>>,
+                #[verin(len_entries(0..=3))]
+                bounded_map: BTreeMap<String, Option<BTreeSet<u8>>>,
+            }
+
+            let ok: BlanketSafeModel = serde_json::from_str(
+                r#"{"opt":[1],"cow":[[2]],"map":{"k":[3]},"pair":[[[4],[5]],6],"bounded_vec":[[7]],"bounded_map":{"a":[8]}}"#,
+            )
+            .unwrap();
+            assert_eq!(ok.opt().as_ref().map(BTreeSet::len), Some(1));
+            assert!(
+                serde_json::from_str::<BlanketSafeModel>(
+                    r#"{"opt":[1,1],"cow":[],"map":{},"pair":[[null,[]],0],"bounded_vec":[],"bounded_map":{}}"#,
+                )
+                .is_err()
+            );
+            let _ = (
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_run2((), ()),
+                0_u8.elem(),
+                0_u8.key(),
+                0_u8.value(),
+                0_u8.tuple_elem(),
+            );
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn composed_serde_collection_domains_survive_caller_constants_and_blanket_traits() {
+            use std::collections::{BTreeMap, BTreeSet};
+
+            const __verin_sd_0: () = ();
+            const __verin_sk_0: () = ();
+            const __verin_sv_0: () = ();
+            const __verin_st_0_0: () = ();
+            const __verin_st_0_1: () = ();
+
+            trait EvilDomainSeed: Sized {
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_run2(self, _f0: (), _f1: ()) {}
+            }
+            impl<T> EvilDomainSeed for T {}
+
+            #[verin::domain(len(0..=3), no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedVecDom(Vec<Option<BTreeSet<u8>>>);
+
+            #[verin::domain(len_entries(0..=3), no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedMapDom(BTreeMap<String, Option<BTreeSet<u8>>>);
+
+            let _ = (__verin_sd_0, __verin_sk_0, __verin_sv_0, __verin_st_0_0, __verin_st_0_1);
+            assert!(serde_json::from_str::<MaskedVecDom>("[[1,1]]").is_err());
+            assert!(serde_json::from_str::<MaskedMapDom>(r#"{"k":[1,1]}"#).is_err());
+            let _ = (
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_run2((), ()),
+            );
+        }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn composed_model_arb_bindings_survive_caller_constants() {
+            use std::borrow::Cow;
+            use std::collections::BTreeMap;
+
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            const __verin_m: () = ();
+            const __verin_ad_0: () = ();
+            const __verin_ak_0: () = ();
+            const __verin_av_0: () = ();
+            const __verin_at_0_0: () = ();
+            const __verin_at_0_1: () = ();
+            let _ = (
+                __verin_m,
+                __verin_ad_0,
+                __verin_ak_0,
+                __verin_av_0,
+                __verin_at_0_0,
+                __verin_at_0_1,
+            );
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            struct MaskedArbModel {
+                opt: Option<Box<Self>>,
+                cow: Cow<'static, [Self]>,
+                map: BTreeMap<u8, Self>,
+                pair: (u8, Option<Box<Self>>),
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<MaskedArbModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+        }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn composed_model_arb_survives_blanket_extension_trait() {
+            use std::borrow::Cow;
+            use std::collections::BTreeMap;
+
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            trait EvilArbField: Sized {
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_run2(self, _f0: (), _f1: ()) {}
+                fn elem(self) {}
+                fn key(self) {}
+                fn val(self) {}
+            }
+            impl<T> EvilArbField for T {}
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            struct BlanketSafeArbModel {
+                opt: Option<Box<Self>>,
+                cow: Cow<'static, [Self]>,
+                map: BTreeMap<u8, Self>,
+                pair: (u8, Option<Box<Self>>),
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<BlanketSafeArbModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            let _ = (
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_run2((), ()),
+                0_u8.elem(),
+                0_u8.key(),
+                0_u8.val(),
+            );
+        }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn constrained_vec_model_arb_survives_caller_constants_and_blanket_traits() {
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            const __verin_m: () = ();
+            const __verin_ae: () = ();
+            const __verin_ad_0: () = ();
+
+            trait EvilConstrainedVec: Sized {
+                fn elem(self) {}
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_bounded_vec_with(self, _min: usize, _max: usize, _f: ()) {}
+                fn __verin_item_part(self, _s: ()) {}
+            }
+            impl<T> EvilConstrainedVec for T {}
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedConstrainedVecModel {
+                #[verin(len(0..=2))]
+                items: Vec<Option<Box<Self>>>,
+            }
+
+            let _ = (__verin_m, __verin_ae, __verin_ad_0);
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<MaskedConstrainedVecModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            let _ = (
+                0_u8.elem(),
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_bounded_vec_with(0, 1, ()),
+                0_u8.__verin_item_part(()),
+            );
+        }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn constrained_map_arb_bindings_survive_caller_constants_and_blanket_traits() {
+            use std::collections::BTreeMap;
+
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            const __verin_m: () = ();
+            const __verin_ak: () = ();
+            const __verin_av: () = ();
+            const __verin_ad_0: () = ();
+
+            trait EvilConstrainedMap: Sized {
+                fn key(self) {}
+                fn val(self) {}
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_item_part(self, _s: ()) {}
+            }
+            impl<T> EvilConstrainedMap for T {}
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedConstrainedMapModel {
+                #[verin(len_entries(0..=2))]
+                entries: BTreeMap<u8, Option<Box<Self>>>,
+            }
+
+            let _ = (__verin_m, __verin_ak, __verin_av, __verin_ad_0);
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<MaskedConstrainedMapModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            let _ = (
+                0_u8.key(),
+                0_u8.val(),
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_item_part(()),
+            );
+        }
     }
 
     #[cfg(feature = "serde")]

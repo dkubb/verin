@@ -148,20 +148,6 @@ note: required by a bound in `verin::__private::serde::de::MapAccess::next_value
   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<GenDistinct<Option<Option<u8>>>>`, but its trait bounds were not satisfied
- --> tests/ui/reject_generic_distinct_model_default.rs:5:1
-  |
-1 | #[verin::domain(len(0..=3), distinct)]
-  | -------------------------------------- doesn't satisfy `<_ as DomainType>::Raw = Vec<Option<Option<u8>>>`
-...
-5 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ method cannot be called due to unsatisfied trait bounds
-  |
-  = note: the following trait bounds were not satisfied:
-          `Option<u8>: NonNullWire`
-          which is required by `<GenDistinct<Option<Option<u8>>> as DomainType>::Raw = Vec<Option<Option<u8>>>`
-  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
-
 error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
  --> tests/ui/reject_generic_distinct_model_default.rs:5:1
   |
@@ -187,7 +173,7 @@ note: required for `GenDistinct<Option<Option<u8>>>` to implement `DomainType`
 2 | #[derive(Debug, Clone, PartialEq)]
 3 | pub struct GenDistinct<T>(Vec<T>);
   |            ^^^^^^^^^^^^^^
-note: required for `GenDistinct<Option<Option<u8>>>` to implement `verin::__private::proptest::arbitrary::Arbitrary`
+note: required for `GenDistinct<Option<Option<u8>>>` to implement `verin::__private::RecursiveField`
  --> tests/ui/reject_generic_distinct_model_default.rs:1:1
   |
 1 | #[verin::domain(len(0..=3), distinct)]
@@ -195,4 +181,5 @@ note: required for `GenDistinct<Option<Option<u8>>>` to implement `verin::__priv
 2 | #[derive(Debug, Clone, PartialEq)]
 3 | pub struct GenDistinct<T>(Vec<T>);
   |            ^^^^^^^^^^^^^^
+  = note: required for `verin_core::boundary::testing::ArbRecursive<verin::__private::FieldLeaf, GenDistinct<Option<Option<u8>>>>` to implement `std::ops::Index<()>`
   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

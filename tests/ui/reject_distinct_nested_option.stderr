@@ -1,3 +1,18 @@
+error[E0277]: `Vec<Option<Option<u8>>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+ --> tests/ui/reject_distinct_nested_option.rs:1:1
+  |
+1 | #[verin::domain(len(2..=2), distinct, no_proptest)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+  |
+  = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Vec<Option<Option<u8>>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Vec<Option<Option<u8>>>, 0>` is implemented for it
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
 error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
  --> tests/ui/reject_distinct_nested_option.rs:1:1
   |

@@ -565,6 +565,15 @@ fn emit_arbitrary_impl_with_generics(
                     #body
                 }
             }
+
+            impl ::verin::__private::RecursiveField for #name
+            #where_clause
+            {
+                fn recursive_strategy(
+                ) -> ::verin::__private::proptest::strategy::BoxedStrategy<Self> {
+                    ::verin::__private::lazy_any::<Self>()
+                }
+            }
         } };
     }
     let mut reserved = std::collections::BTreeSet::new();
@@ -585,6 +594,15 @@ fn emit_arbitrary_impl_with_generics(
                     _: (),
                 ) -> ::verin::__private::proptest::strategy::BoxedStrategy<Self> {
                     #body
+                }
+            }
+
+            impl #impl_generics ::verin::__private::RecursiveField for #self_ref #ty_generics
+            #where_clause
+            {
+                fn recursive_strategy(
+                ) -> ::verin::__private::proptest::strategy::BoxedStrategy<Self> {
+                    ::verin::__private::lazy_any::<Self>()
                 }
             }
         };

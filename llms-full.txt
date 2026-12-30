@@ -165,10 +165,11 @@ Reach for the smallest tool that expresses your invariant:
     `wire_key_preserving`) require `no_serde`, `manual_serde`, or matching
     `serde_cfg(...)` on the enclosing model or collection (use `manual_serde`
     on a type with handwritten `Serialize`/`Deserialize` impls; generic
-    `manual_serde` collections clear only `VALUE_FLAG_NO_SERDE` on behalf of
-    their elements and own any element bounds their handwritten impls need,
-    while raw foreign carriers and borrowed elements still require a concrete
-    collection or enclosing opt-out), and fields or
+    `manual_serde` collections clear `VALUE_FLAG_NO_SERDE` and
+    `VALUE_FLAG_LOSSY_OPTION` on behalf of their elements and own any element
+    bounds their handwritten impls need, while raw foreign carriers and
+    borrowed elements still require a concrete collection or enclosing
+    opt-out), and fields or
     elements omitting generated `schemars::JsonSchema` (via `no_schemars`, an
     inactive `schemars_cfg(...)`, or a borrowed domain view) require
     `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` on the
@@ -337,15 +338,39 @@ use a `#[verin::domain(finite)]` newtype or a
 [bounded float](examples/05_confidence_score.rs) in each position, including
 inside `Option`.
 
-**Sets:** A `BTreeSet<T>` preserves its members in JSON only when distinct
+**Nullable `Option` payloads:** `Option<Option<T>>`, `Option<()>`,
+`Option<PhantomData<T>>`, and built-in transparent wrappers (`Box`, `Cow`,
+`Refined`) around them collapse `Some(...)` and `None` onto JSON `null`.
+`#[verin::model]` and concrete collection domains reject them at compile time
+across all Cargo feature sets unless `no_serde`, `manual_serde`, or an inactive
+`serde_cfg(...)` is set (generic collection domains propagate the flag to
+enclosing models unless `manual_serde` is set; derived
+`#[derive(verin::Value)]` types with `#[serde(transparent)]` are not
+inspected). Plain `()` and `PhantomData<T>` fields (not wrapped in `Option`)
+remain lossless, and a tagged enum keeps all states distinct on the wire.
+
+**Sets:** `BTreeSet<T>` fields in models and concrete collection domains reject
+duplicate decoded elements (`duplicate set element at index N`), matching their
+`uniqueItems: true` JSON Schema and strictly stronger for nested sets such as
+`[[3, 4], [4, 3]]`, whose wire arrays differ in order yet decode to equal sets.
+Model and concrete collection domain macros compose duplicate checks through
+recognized wrapper paths (`Option`, `Box`, `Box<[T]>`, `Cow`, `Vec`, `[T; N]`,
+`BTreeSet`, `BTreeMap`, `TotalMap`, `Result`, tuples of width 2..=8, and
+`Refined` with `LenItems`/`LenEntries`). An opaque alias wrapping an outer
+container around a third-party `BTreeSet<T>` whose element does not implement
+`DeserializeLabeled` (such as `type OptIds = Option<BTreeSet<Id>>`) falls back
+to plain element decoding unless the outer container is written directly (such
+as `Option<Ids>`) or `T` is a Verin domain or model type. Separately, an opaque
+alias of `Refined<Vec<BTreeSet<T>>, LenItems<...>>` or
+`Refined<BTreeMap<K, BTreeSet<T>>, LenEntries<...>>` falls back to `LenItems`/
+`LenEntries` plain element decoding even when `T` is a Verin domain, collapsing
+duplicate `BTreeSet` elements unless the `Refined` container is written
+directly. A `BTreeSet<T>` preserves its members in JSON only when distinct
 values of `T` produce distinct JSON and each reads back unchanged. Verin
-enforces this on `distinct` vector elements, not on sets inside model fields,
-maps, or length-only vectors. `None` and `Some(())` both encode as `null`, so
-a set holding both serializes as `[null,null]`, violating the schema's
-`uniqueItems` rule and decoding back as `None` alone. Even a single element can
-change: in `BTreeSet<Option<Option<u8>>>`, `Some(None)` decodes as `None`
-despite valid JSON, and reserializing gives the same JSON bytes. Use a tagged
-enum to keep such states distinct.
+enforces `WireInjective` on `distinct` vector elements and rejects lossy
+`Option` payloads in models and collection domains, while custom structs with
+lossy codecs in a `BTreeSet<T>` can still collide on the wire. Use a tagged
+enum or injective codec to keep such states distinct.
 
 **Map keys:** For a lossless round trip, choose a key codec that gives distinct
 keys distinct JSON names and decodes each name back to the original key.
@@ -655,7 +680,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `WireInjective` impl), excluding lossy representations
     such as `Option<Option<T>>`, `Option<()>`, a raw `url::Url` (use an
     `http_url` domain), and arbitrary skipped-field structs at compile time
-    (single-layer `Option<T>` works when `T: NonNullWire`).
+    (single-layer `Option<T>` works when `T: NonNullWire`). Models and
+    concrete collection domains also reject `Option<Option<T>>`, `Option<()>`,
+    and `Option<PhantomData<T>>` (directly or nested in containers, including
+    through built-in `Box`/`Cow`/`Refined` wrappers; generic collection
+    domains propagate the flag to enclosing models) across all Cargo feature
+    sets unless `no_serde`, `manual_serde`, or an inactive `serde_cfg(...)` is
+    set; use a tagged enum instead (plain `()` and `PhantomData<T>` fields
+    remain lossless).
     Use `distinct_by(Item::key)` in memory even when `serde` is enabled; pass
     `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
     when equal keys remain equal and distinct keys remain distinct across

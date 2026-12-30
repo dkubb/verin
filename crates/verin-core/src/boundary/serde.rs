@@ -576,9 +576,13 @@ pub trait LabeledSeed<'de>: Copy {
     ) -> Result<Self::Value, D::Error>;
 }
 
-struct AtLabel<'a, S>(S, FieldLabel<'a>);
+/// Adapter binding a [`LabeledSeed`] to a concrete [`FieldLabel`] so it
+/// implements `serde::de::DeserializeSeed`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedAt<'a, S>(pub S, pub FieldLabel<'a>);
 
-impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for AtLabel<'_, S> {
+impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for SeedAt<'_, S> {
     type Value = S::Value;
 
     #[inline]
@@ -623,7 +627,7 @@ where
             let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
             let mut out = Vec::with_capacity(cap);
             while out.len() < self.max {
-                match seq.next_element_seed(AtLabel(self.seed, self.label.index(out.len())))? {
+                match seq.next_element_seed(SeedAt(self.seed, self.label.index(out.len())))? {
                     Some(item) => out.push(item),
                     None => return Ok(out),
                 }
@@ -680,9 +684,7 @@ where
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let cap = seq.size_hint().unwrap_or(0).min(64);
             let mut out = Vec::with_capacity(cap);
-            while let Some(item) =
-                seq.next_element_seed(AtLabel(self.1, self.0.index(out.len())))?
-            {
+            while let Some(item) = seq.next_element_seed(SeedAt(self.1, self.0.index(out.len())))? {
                 out.push(item);
             }
             Ok(out)
@@ -840,7 +842,7 @@ where
                         }
                         Entry::Vacant(slot) => {
                             let val_label = entry_value_label(&self.label, captured.as_deref());
-                            let v = map.next_value_seed(AtLabel(self.val_seed, val_label))?;
+                            let v = map.next_value_seed(SeedAt(self.val_seed, val_label))?;
                             slot.insert(v);
                             seen += 1;
                         }
@@ -925,7 +927,7 @@ where
                         return Ok(out);
                     };
                     let val_label = entry_value_label(&self.0, captured.as_deref());
-                    let v = map.next_value_seed(AtLabel(self.2, val_label))?;
+                    let v = map.next_value_seed(SeedAt(self.2, val_label))?;
                     out.insert(k, v);
                 }
             }
@@ -2651,47 +2653,69 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Vec<T> {
     }
 }
 
+fn deserialize_set_with_seed<'de, S, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    seed: S,
+) -> Result<BTreeSet<S::Value>, D::Error>
+where
+    S: LabeledSeed<'de>,
+    S::Value: Ord,
+    D: Deserializer<'de>,
+{
+    struct SetVisitor<'a, S>(FieldLabel<'a>, S);
+
+    impl<'de, S> Visitor<'de> for SetVisitor<'_, S>
+    where
+        S: LabeledSeed<'de>,
+        S::Value: Ord,
+    {
+        type Value = BTreeSet<S::Value>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a sequence of unique elements")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeSet::new();
+            let mut idx = 0usize;
+            while let Some(item) = seq.next_element_seed(SeedAt(self.1, self.0.index(idx)))? {
+                if !out.insert(item) {
+                    return Err(self
+                        .0
+                        .format_err(format_args!("duplicate set element at index {idx}")));
+                }
+                idx += 1;
+            }
+            Ok(out)
+        }
+    }
+
+    impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for SetVisitor<'_, S>
+    where
+        S::Value: Ord,
+    {
+        type Value = BTreeSet<S::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<BTreeSet<S::Value>, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(deserializer, SetVisitor(label, seed), label)
+}
+
 impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        struct SetVisitor<'a, T>(FieldLabel<'a>, PhantomData<T>);
-
-        impl<'de, T: DeserializeLabeled<'de> + Ord> Visitor<'de> for SetVisitor<'_, T> {
-            type Value = BTreeSet<T>;
-
-            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                f.write_str("a sequence")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut out = BTreeSet::new();
-                let mut idx = 0usize;
-                while let Some(item) =
-                    seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(idx)))?
-                {
-                    out.insert(item);
-                    idx += 1;
-                }
-                Ok(out)
-            }
-        }
-
-        impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeSeed<'de> for SetVisitor<'_, T> {
-            type Value = BTreeSet<T>;
-
-            #[inline]
-            fn deserialize<D: Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<BTreeSet<T>, D::Error> {
-                deserializer.deserialize_seq(self)
-            }
-        }
-
-        deserialize_seed_prefixing_structural(deserializer, SetVisitor(label, PhantomData), label)
+        deserialize_set_with_seed(deserializer, label, LabeledItemSeed::<T>::new(label))
     }
 }
 
@@ -2772,7 +2796,7 @@ where
                     return Err(self.label.duplicate_field(key.as_str()));
                 }
                 let value =
-                    map.next_value_seed(AtLabel(self.val_seed, self.label.key(key.as_str())))?;
+                    map.next_value_seed(SeedAt(self.val_seed, self.label.key(key.as_str())))?;
                 slots[idx] = Some(value);
             }
             let mut values = Vec::with_capacity(K::COUNT);
@@ -2880,7 +2904,7 @@ where
                     return Err(self.label.duplicate_field(key.as_str()));
                 }
                 let value =
-                    map.next_value_seed(AtLabel(self.val_seed, self.label.key(key.as_str())))?;
+                    map.next_value_seed(SeedAt(self.val_seed, self.label.key(key.as_str())))?;
                 seen[idx] = true;
                 pairs.push((key, value));
             }
@@ -2958,91 +2982,93 @@ impl<'de, K: DeserializeLabeled<'de> + Ord, V: DeserializeLabeled<'de>> Deserial
     }
 }
 
+fn deserialize_array_with_seed<'de, S, D, const N: usize>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    seed: S,
+) -> Result<[S::Value; N], D::Error>
+where
+    S: LabeledSeed<'de>,
+    D: Deserializer<'de>,
+{
+    struct ArrayVisitor<'a, S, const N: usize>(FieldLabel<'a>, S);
+
+    impl<'de, S: LabeledSeed<'de>, const N: usize> Visitor<'de> for ArrayVisitor<'_, S, N> {
+        type Value = [S::Value; N];
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "an array of length {N}")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            // Select the reader at compile time so large arrays never need
+            // a stack frame for the temporary slots.
+            let read: fn(Self, A) -> _ = const {
+                if core::mem::size_of::<Option<S::Value>>().saturating_mul(N) <= 256 {
+                    Self::read_inline::<A>
+                } else {
+                    Self::read_vec::<A>
+                }
+            };
+            read(self, seq)
+        }
+    }
+
+    impl<S, const N: usize> ArrayVisitor<'_, S, N> {
+        fn read_inline<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[S::Value; N], A::Error>
+        where
+            S: LabeledSeed<'de>,
+        {
+            let mut items = [const { None }; N];
+            for (i, slot) in items.iter_mut().enumerate() {
+                let Some(item) = seq.next_element_seed(SeedAt(self.1, self.0.index(i)))? else {
+                    return Err(de::Error::invalid_length(i, &self));
+                };
+                *slot = Some(item);
+            }
+            // Every slot was filled, or we returned the first error.
+            Ok(items.map(Option::unwrap))
+        }
+
+        fn read_vec<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[S::Value; N], A::Error>
+        where
+            S: LabeledSeed<'de>,
+        {
+            #[cfg(test)]
+            ARRAY_BUFFERS.with(|n| n.set(n.get() + 1));
+            let mut out = Vec::with_capacity(N.min(64));
+            while out.len() < N {
+                match seq.next_element_seed(SeedAt(self.1, self.0.index(out.len())))? {
+                    Some(item) => out.push(item),
+                    None => break,
+                }
+            }
+            out.try_into().map_err(|v: Vec<S::Value>| de::Error::invalid_length(v.len(), &self))
+        }
+    }
+
+    impl<'de, S: LabeledSeed<'de>, const N: usize> DeserializeSeed<'de> for ArrayVisitor<'_, S, N> {
+        type Value = [S::Value; N];
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<[S::Value; N], D::Error> {
+            deserializer.deserialize_tuple(N, self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(deserializer, ArrayVisitor::<S, N>(label, seed), label)
+}
+
 impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> for [T; N] {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        struct ArrayVisitor<'a, T, const N: usize>(FieldLabel<'a>, PhantomData<T>);
-
-        impl<'de, T: DeserializeLabeled<'de>, const N: usize> Visitor<'de> for ArrayVisitor<'_, T, N> {
-            type Value = [T; N];
-
-            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                write!(f, "an array of length {N}")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                // Select the reader at compile time so large arrays never need
-                // a stack frame for the temporary slots.
-                let read: fn(Self, A) -> _ = const {
-                    if core::mem::size_of::<Option<T>>().saturating_mul(N) <= 256 {
-                        Self::read_inline::<A>
-                    } else {
-                        Self::read_vec::<A>
-                    }
-                };
-                read(self, seq)
-            }
-        }
-
-        impl<T, const N: usize> ArrayVisitor<'_, T, N> {
-            fn read_inline<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[T; N], A::Error>
-            where
-                T: DeserializeLabeled<'de>,
-            {
-                let mut items = [const { None }; N];
-                for (i, slot) in items.iter_mut().enumerate() {
-                    let Some(item) =
-                        seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(i)))?
-                    else {
-                        return Err(de::Error::invalid_length(i, &self));
-                    };
-                    *slot = Some(item);
-                }
-                // Every slot was filled, or we returned the first error.
-                Ok(items.map(Option::unwrap))
-            }
-
-            fn read_vec<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[T; N], A::Error>
-            where
-                T: DeserializeLabeled<'de>,
-            {
-                #[cfg(test)]
-                ARRAY_BUFFERS.with(|n| n.set(n.get() + 1));
-                let mut out = Vec::with_capacity(N.min(64));
-                while out.len() < N {
-                    match seq
-                        .next_element_seed(LabeledItemSeed::<T>::new(self.0.index(out.len())))?
-                    {
-                        Some(item) => out.push(item),
-                        None => break,
-                    }
-                }
-                out.try_into().map_err(|v: Vec<T>| de::Error::invalid_length(v.len(), &self))
-            }
-        }
-
-        impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeSeed<'de>
-            for ArrayVisitor<'_, T, N>
-        {
-            type Value = [T; N];
-
-            #[inline]
-            fn deserialize<D: Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<[T; N], D::Error> {
-                deserializer.deserialize_tuple(N, self)
-            }
-        }
-
-        deserialize_seed_prefixing_structural(
-            deserializer,
-            ArrayVisitor::<T, N>(label, PhantomData),
-            label,
-        )
+        deserialize_array_with_seed(deserializer, label, LabeledItemSeed::<T>::new(label))
     }
 }
 
@@ -3275,11 +3301,368 @@ impl<'de, T: Deserialize<'de>> LabeledSeed<'de> for LabeledItemSeed<'_, T, Plain
     }
 }
 
+/// Mode tag selecting duplicate-rejecting [`BTreeSet`] decoding for sets whose
+/// elements only implement `serde::Deserialize + Ord`.
+#[doc(hidden)]
+pub struct SetPlain;
+
+impl<'de, T: Deserialize<'de> + Ord> DeserializeSeed<'de>
+    for LabeledItemSeed<'_, BTreeSet<T>, SetPlain>
+{
+    type Value = BTreeSet<T>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserialize_set_with_seed(
+            deserializer,
+            self.label,
+            LabeledItemSeed::<T, Plain>::new(self.label),
+        )
+    }
+}
+
+impl<'de, T: Deserialize<'de> + Ord> LabeledSeed<'de>
+    for LabeledItemSeed<'_, BTreeSet<T>, SetPlain>
+{
+    type Value = BTreeSet<T>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_set_with_seed(deserializer, label, LabeledItemSeed::<T, Plain>::new(label))
+    }
+}
+
+/// Composable [`LabeledSeed`] for `[S::Value; N]`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ArrayLabeledSeed<S, const N: usize>(S);
+
+impl<'de, S: LabeledSeed<'de>, const N: usize> LabeledSeed<'de> for ArrayLabeledSeed<S, N> {
+    type Value = [S::Value; N];
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_array_with_seed(deserializer, label, self.0)
+    }
+}
+
+/// Composable [`LabeledSeed`] for `BTreeMap<KS::Value, VS::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct MapLabeledSeed<KS, VS>(KS, VS);
+
+impl<'de, KS, VS> LabeledSeed<'de> for MapLabeledSeed<KS, VS>
+where
+    KS: LabeledSeed<'de>,
+    KS::Value: Ord,
+    VS: LabeledSeed<'de>,
+{
+    type Value = BTreeMap<KS::Value, VS::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_map_with_policy_and_seeds(
+            deserializer,
+            CapPolicy::Uncapped,
+            label,
+            SeedAt(self.0, label),
+            self.1,
+        )
+    }
+}
+
+/// Composable [`LabeledSeed`] for `TotalMap<K, VS::Value>`.
+#[doc(hidden)]
+pub struct TotalMapLabeledSeed<K, VS>(VS, PhantomData<fn() -> K>);
+
+impl<K, VS: Copy> Clone for TotalMapLabeledSeed<K, VS> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K, VS: Copy> Copy for TotalMapLabeledSeed<K, VS> {}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, VS: LabeledSeed<'de>> LabeledSeed<'de> for TotalMapLabeledSeed<K, VS> {
+    type Value = TotalMap<K, VS::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_total_map_with_seed(deserializer, label, self.0)
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Option<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct OptionLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for OptionLabeledSeed<S> {
+    type Value = Option<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_seed_prefixing_structural(
+            deserializer,
+            OptionVisitor(SeedAt(self.0, label)),
+            label,
+        )
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Refined<Vec<S::Value>, LenItems<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct RefinedVecLabeledSeed<const MIN: usize, const MAX: usize, S>(S);
+
+impl<'de, const MIN: usize, const MAX: usize, S> LabeledSeed<'de>
+    for RefinedVecLabeledSeed<MIN, MAX, S>
+where
+    S: LabeledSeed<'de>,
+    S::Value: Value,
+{
+    type Value = Refined<Vec<S::Value>, LenItems<MIN, MAX>>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_vec_with_policy_and_seed(
+            deserializer,
+            CapPolicy::SeqItems(MAX),
+            label,
+            self.0,
+        )?;
+        Refined::try_new(raw).map_err(|err| label.format_err(err))
+    }
+}
+
+/// Composable [`LabeledSeed`] for
+/// `Refined<BTreeMap<KS::Value, VS::Value>, LenEntries<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct RefinedMapLabeledSeed<const MIN: usize, const MAX: usize, KS, VS>(KS, VS);
+
+impl<'de, const MIN: usize, const MAX: usize, KS, VS> LabeledSeed<'de>
+    for RefinedMapLabeledSeed<MIN, MAX, KS, VS>
+where
+    KS: LabeledSeed<'de>,
+    KS::Value: Value + Ord,
+    VS: LabeledSeed<'de>,
+    VS::Value: Value,
+{
+    type Value = Refined<BTreeMap<KS::Value, VS::Value>, LenEntries<MIN, MAX>>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_map_with_policy_and_seeds(
+            deserializer,
+            CapPolicy::MapEntries(MAX),
+            label,
+            SeedAt(self.0, label),
+            self.1,
+        )?;
+        Refined::try_new(raw).map_err(|err| label.format_err(err))
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Result<TS::Value, ES::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ResultLabeledSeed<TS, ES>(TS, ES);
+
+impl<'de, TS: LabeledSeed<'de>, ES: LabeledSeed<'de>> LabeledSeed<'de>
+    for ResultLabeledSeed<TS, ES>
+{
+    type Value = Result<TS::Value, ES::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_seed_prefixing_structural(
+            deserializer,
+            ResultSeeds(SeedAt(self.0, label), SeedAt(self.1, label)),
+            label,
+        )
+    }
+}
+
+/// Composable duplicate-rejecting [`LabeledSeed`] for `BTreeSet<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SetLabeledSeed<S>(S);
+
+impl<'de, S> LabeledSeed<'de> for SetLabeledSeed<S>
+where
+    S: LabeledSeed<'de>,
+    S::Value: Ord,
+{
+    type Value = BTreeSet<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_set_with_seed(deserializer, label, self.0)
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Box<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct BoxLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for BoxLabeledSeed<S> {
+    type Value = Box<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        self.0.deserialize_at(deserializer, label).map(Box::new)
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Box<[S::Value]>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct BoxSliceLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for BoxSliceLabeledSeed<S> {
+    type Value = Box<[S::Value]>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_vec_with_seed(deserializer, label, self.0).map(Vec::into_boxed_slice)
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Cow<'a, B>`.
+#[doc(hidden)]
+pub struct CowLabeledSeed<'a, B: ?Sized + ToOwned, S>(S, PhantomData<fn() -> Cow<'a, B>>);
+
+impl<B: ?Sized + ToOwned, S: Copy> Clone for CowLabeledSeed<'_, B, S> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<B: ?Sized + ToOwned, S: Copy> Copy for CowLabeledSeed<'_, B, S> {}
+
+impl<'de, 'a, B, S> LabeledSeed<'de> for CowLabeledSeed<'a, B, S>
+where
+    B: ?Sized + ToOwned,
+    S: LabeledSeed<'de, Value = B::Owned>,
+{
+    type Value = Cow<'a, B>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        self.0.deserialize_at(deserializer, label).map(Cow::Owned)
+    }
+}
+
+/// Composable [`LabeledSeed`] for a tuple of child [`LabeledSeed`]s.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct TupleLabeledSeed<S>(S);
+
+macro_rules! impl_tuple_labeled_seed {
+    ($($idx:tt: $ty:ident),+) => {
+        impl<'de, $($ty: LabeledSeed<'de>),+> LabeledSeed<'de> for TupleLabeledSeed<($($ty,)+)> {
+            type Value = ($($ty::Value,)+);
+
+            #[inline]
+            fn deserialize_at<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+                label: FieldLabel<'_>,
+            ) -> Result<Self::Value, D::Error> {
+                deserialize_seed_prefixing_structural(
+                    deserializer,
+                    TupleSeeds(($(SeedAt(self.0.$idx, label.index($idx)),)+)),
+                    label,
+                )
+            }
+        }
+    };
+}
+
+impl_tuple_labeled_seed!(0: S0, 1: S1);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5, 6: S6);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5, 6: S6, 7: S7);
+
+/// Composable [`LabeledSeed`] for `Vec<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct VecLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for VecLabeledSeed<S> {
+    type Value = Vec<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_vec_with_seed(deserializer, label, self.0)
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
-/// [`PlainDispatch`], selecting [`DeserializeLabeled`] when implemented before
-/// falling back to [`PlainDispatch`]'s general labeled deserializer adapter.
+/// [`PlainDispatch`], selecting [`DeserializeLabeled`] and duplicate-rejecting
+/// plain `BTreeSet` decoding before falling back to [`PlainDispatch`].
 #[doc(hidden)]
 pub struct MapDispatch<'de, T, Mode, Next>(Next, PhantomData<MapReader<'de, T, Mode>>);
 
@@ -3292,7 +3675,8 @@ impl<T, Mode, Next> core::ops::Deref for MapDispatch<'_, T, Mode, Next> {
     }
 }
 
-type FieldDispatch<'de, T> = MapDispatch<'de, T, Labeled, PlainDispatch<T>>;
+type FieldDispatch<'de, T> =
+    MapDispatch<'de, T, Labeled, MapDispatch<'de, T, SetPlain, PlainDispatch<T>>>;
 
 impl<'de, T, Mode, Next> core::ops::Index<()> for MapDispatch<'de, T, Mode, Next>
 where
@@ -3306,13 +3690,983 @@ where
     }
 }
 
+/// Marker trait for 1-closure container seed tags.
+#[doc(hidden)]
+pub trait SeedTag: Copy {
+    /// Dead argument passed to the closure when a tag does not match.
+    type Fallback<'de>;
+}
+
+/// Marker trait for 2-closure container seed tags (`BTreeMap`, `Result`,
+/// `Refined<BTreeMap, LenEntries>`).
+#[doc(hidden)]
+pub trait SeedTag2: Copy {}
+
+/// Leaf index tag selecting the terminal [`LabeledSeed`] for a field or child.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedLeaf;
+
+/// Selection trait executed by [`seed_on`] to pair a carrier with a tag without
+/// method calls.
+#[doc(hidden)]
+pub trait SeedSelect<'de, Tag> {
+    /// Resulting type-checked matcher (indexed via `[()]`).
+    type Selected;
+
+    /// Pair `self` with `tag`.
+    fn select(&self, tag: Tag) -> Self::Selected;
+}
+
+/// Pair a dispatch carrier with `tag` without calling any method on the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_on<'de, C: SeedSelect<'de, Tag>, Tag>(carrier: &C, tag: Tag) -> C::Selected {
+    C::select(carrier, tag)
+}
+
+/// Dispatch trait executed by [`seed_run`] on a witness returned by
+/// `seed_on(&carrier, tag)[()]`.
+#[doc(hidden)]
+pub trait SeedRun1<'de, F> {
+    /// Resulting seed (or `()` inside an unmatched dead branch).
+    type Out;
+
+    /// Build the seed from `f`.
+    fn run(&self, f: F) -> Self::Out;
+}
+
+/// Dispatch trait executed by [`seed_run2`] on a witness returned by
+/// `seed_on(&carrier, tag)[()]`.
+#[doc(hidden)]
+pub trait SeedRun2<'de, F0, F1> {
+    /// Resulting seed (or `()` inside an unmatched dead branch).
+    type Out;
+
+    /// Build the seed from `f0` and `f1`.
+    fn run2(&self, f0: F0, f1: F1) -> Self::Out;
+}
+
+/// Dispatch trait executed by [`seed_leaf`] on a witness returned by
+/// `seed_on(&carrier, SeedLeaf)[()]`.
+#[doc(hidden)]
+pub trait SeedLeafRun<'de> {
+    /// Resulting leaf seed (or `()` inside an unmatched dead branch).
+    type Out;
+
+    /// Build the terminal leaf seed.
+    fn leaf(&self) -> Self::Out;
+}
+
+/// Run a 1-closure seed builder against a type-checked witness without calling
+/// any method on the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_run<'de, W: SeedRun1<'de, F>, F>(witness: &W, f: F) -> W::Out {
+    W::run(witness, f)
+}
+
+/// Run a 2-closure seed builder against a type-checked witness without calling
+/// any method on the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_run2<'de, W: SeedRun2<'de, F0, F1>, F0, F1>(witness: &W, f0: F0, f1: F1) -> W::Out {
+    W::run2(witness, f0, f1)
+}
+
+/// Resolve a terminal leaf seed against a witness without calling any method on
+/// the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_leaf<'de, W: SeedLeafRun<'de>>(witness: &W) -> W::Out {
+    W::leaf(witness)
+}
+
+type SeedWitnessMarker<'de, Tag, T> = fn(&'de ()) -> (Tag, T);
+
+/// Placeholder child passed into dead closures when a container tag misses.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NoMatchSeed<'de>(PhantomData<fn(&'de ())>);
+
+/// Zero-sized witness produced by [`seed_on`] on [`NoMatchSeed`].
+#[doc(hidden)]
+pub struct NoMatchWitness<'de, Tag>(PhantomData<fn(&'de ()) -> Tag>);
+
+impl<'de, Tag> SeedSelect<'de, Tag> for NoMatchSeed<'de> {
+    type Selected = NoMatchWitness<'de, Tag>;
+
+    #[inline]
+    fn select(&self, _: Tag) -> Self::Selected {
+        NoMatchWitness(PhantomData)
+    }
+}
+
+impl<Tag> core::ops::Index<()> for NoMatchWitness<'_, Tag> {
+    type Output = Self;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        self
+    }
+}
+
+impl<'de, Tag: SeedTag, R, F: FnOnce(Tag::Fallback<'de>) -> R> SeedRun1<'de, F>
+    for NoMatchWitness<'de, Tag>
+{
+    type Out = ();
+
+    #[inline]
+    fn run(&self, _f: F) {}
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for NoMatchWitness<'de, Tag>
+{
+    type Out = ();
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) {}
+}
+
+impl<'de> SeedLeafRun<'de> for NoMatchWitness<'de, SeedLeaf> {
+    type Out = ();
+
+    #[inline]
+    fn leaf(&self) {}
+}
+
+/// Fallback witness selecting plain labeled `serde::Deserialize`.
+#[doc(hidden)]
+pub struct FallbackPlainSeed<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<Tag, T> FallbackPlainSeed<'_, Tag, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, Tag: SeedTag, T: Deserialize<'de>, R, F: FnOnce(Tag::Fallback<'de>) -> R> SeedRun1<'de, F>
+    for FallbackPlainSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Plain>;
+
+    #[inline]
+    fn run(&self, _f: F) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    T: Deserialize<'de>,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for FallbackPlainSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Plain>;
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> SeedLeafRun<'de> for FallbackPlainSeed<'de, SeedLeaf, T> {
+    type Out = LabeledItemSeed<'static, T, Plain>;
+
+    #[inline]
+    fn leaf(&self) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+/// Terminal fallback tier for unmatched container tags when `T` only implements
+/// `serde::Deserialize`.
+#[doc(hidden)]
+pub struct PlainSeedFallback<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<'de, Tag, T: Deserialize<'de>> core::ops::Index<()> for PlainSeedFallback<'de, Tag, T> {
+    type Output = FallbackPlainSeed<'de, Tag, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &FallbackPlainSeed::INSTANCE
+    }
+}
+
+/// Fallback witness selecting duplicate-rejecting `SetPlain` decoding.
+#[doc(hidden)]
+pub struct FallbackSetPlainSeed<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<Tag, T> FallbackSetPlainSeed<'_, Tag, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, Tag: SeedTag, E: Deserialize<'de> + Ord, R, F: FnOnce(Tag::Fallback<'de>) -> R>
+    SeedRun1<'de, F> for FallbackSetPlainSeed<'de, Tag, BTreeSet<E>>
+{
+    type Out = LabeledItemSeed<'static, BTreeSet<E>, SetPlain>;
+
+    #[inline]
+    fn run(&self, _f: F) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    E: Deserialize<'de> + Ord,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for FallbackSetPlainSeed<'de, Tag, BTreeSet<E>>
+{
+    type Out = LabeledItemSeed<'static, BTreeSet<E>, SetPlain>;
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<'de, E: Deserialize<'de> + Ord> SeedLeafRun<'de>
+    for FallbackSetPlainSeed<'de, SeedLeaf, BTreeSet<E>>
+{
+    type Out = LabeledItemSeed<'static, BTreeSet<E>, SetPlain>;
+
+    #[inline]
+    fn leaf(&self) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+/// Middle fallback tier for unmatched container tags when `T` is a plain `BTreeSet`.
+#[doc(hidden)]
+pub struct SetPlainSeedFallback<'de, Tag, T>(PlainSeedFallback<'de, Tag, T>);
+
+impl<'de, Tag, T> core::ops::Deref for SetPlainSeedFallback<'de, Tag, T> {
+    type Target = PlainSeedFallback<'de, Tag, T>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'de, Tag, E: Deserialize<'de> + Ord> core::ops::Index<()>
+    for SetPlainSeedFallback<'de, Tag, BTreeSet<E>>
+{
+    type Output = FallbackSetPlainSeed<'de, Tag, BTreeSet<E>>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &FallbackSetPlainSeed::INSTANCE
+    }
+}
+
+/// Fallback witness selecting [`DeserializeLabeled`].
+#[doc(hidden)]
+pub struct FallbackLabeledSeed<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<Tag, T> FallbackLabeledSeed<'_, Tag, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, Tag: SeedTag, T: DeserializeLabeled<'de>, R, F: FnOnce(Tag::Fallback<'de>) -> R>
+    SeedRun1<'de, F> for FallbackLabeledSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Labeled>;
+
+    #[inline]
+    fn run(&self, _f: F) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    T: DeserializeLabeled<'de>,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for FallbackLabeledSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Labeled>;
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<'de, T: DeserializeLabeled<'de>> SeedLeafRun<'de> for FallbackLabeledSeed<'de, SeedLeaf, T> {
+    type Out = LabeledItemSeed<'static, T, Labeled>;
+
+    #[inline]
+    fn leaf(&self) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+/// Highest fallback tier for unmatched container tags when `T: DeserializeLabeled`.
+#[doc(hidden)]
+pub struct LabeledSeedFallback<'de, Tag, T>(SetPlainSeedFallback<'de, Tag, T>);
+
+impl<'de, Tag, T> core::ops::Deref for LabeledSeedFallback<'de, Tag, T> {
+    type Target = SetPlainSeedFallback<'de, Tag, T>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'de, Tag, T: DeserializeLabeled<'de>> core::ops::Index<()>
+    for LabeledSeedFallback<'de, Tag, T>
+{
+    type Output = FallbackLabeledSeed<'de, Tag, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &FallbackLabeledSeed::INSTANCE
+    }
+}
+
+/// Type-checked container seed matcher produced by [`seed_on`].
+///
+/// Indexing `[()]` resolves through `core::ops::Index` and `core::ops::Deref`
+/// lang items: concrete container matchers match first, while shadowed names,
+/// unsized `Box<str>`, and custom rules deref cleanly to fallback tiers without
+/// calling any methods on the carrier.
+#[doc(hidden)]
+pub struct MatchSeed<'de, Tag, T>(LabeledSeedFallback<'de, Tag, T>);
+
+impl<'de, Tag, T> core::ops::Deref for MatchSeed<'de, Tag, T> {
+    type Target = LabeledSeedFallback<'de, Tag, T>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Zero-sized carrier used by `#[verin::model]` and collection macros to
+/// compose duplicate-rejecting [`LabeledSeed`]s via [`seed_on`] and `[()]` with
+/// zero method calls.
+#[doc(hidden)]
+pub struct ComposedSeedDispatch<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> ComposedSeedDispatch<'_, T> {
+    /// Zero-sized dispatch carrier for `T`.
+    pub const SELECT: Self = Self(PhantomData);
+
+    /// Construct a composable seed dispatch carrier for the field borrowed by
+    /// `_field`, inferring its concrete type without repeating user type names.
+    #[must_use]
+    #[inline]
+    pub const fn of_field<M>(_field: fn(&M) -> &T) -> Self {
+        Self::SELECT
+    }
+
+    /// Convert a [`SpecDispatch`] projection into a [`ComposedSeedDispatch`]
+    /// for the same field or element type.
+    #[must_use]
+    #[inline]
+    pub const fn from_spec(_: &SpecDispatch<'_, T>) -> Self {
+        Self::SELECT
+    }
+}
+
+impl<'de, Tag, T> SeedSelect<'de, Tag> for ComposedSeedDispatch<'de, T> {
+    type Selected = MatchSeed<'de, Tag, T>;
+
+    #[inline]
+    fn select(&self, _: Tag) -> Self::Selected {
+        MatchSeed(LabeledSeedFallback(SetPlainSeedFallback(PlainSeedFallback(PhantomData))))
+    }
+}
+
+/// Tag matching `[T; N]`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagArr;
+
+impl SeedTag for SeedTagArr {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagArr, [T; N]>[()]`.
+#[doc(hidden)]
+pub struct MatchArrSeed<'de, T, const N: usize>(PhantomData<fn(&'de ()) -> [T; N]>);
+
+impl<T, const N: usize> MatchArrSeed<'_, T, N> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T, const N: usize> core::ops::Index<()> for MatchSeed<'de, SeedTagArr, [T; N]> {
+    type Output = MatchArrSeed<'de, T, N>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchArrSeed::INSTANCE
+    }
+}
+
+impl<'de, T, const N: usize, S, F> SeedRun1<'de, F> for MatchArrSeed<'de, T, N>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = ArrayLabeledSeed<S, N>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        ArrayLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `BTreeMap<K, V>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagMap;
+
+impl SeedTag2 for SeedTagMap {}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagMap, BTreeMap<K, V>>[()]`.
+#[doc(hidden)]
+pub struct MatchMapSeed<'de, K, V>(PhantomData<SeedWitnessMarker<'de, K, V>>);
+
+impl<K, V> MatchMapSeed<'_, K, V> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, K: Ord, V> core::ops::Index<()> for MatchSeed<'de, SeedTagMap, BTreeMap<K, V>> {
+    type Output = MatchMapSeed<'de, K, V>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchMapSeed::INSTANCE
+    }
+}
+
+impl<'de, K: Ord, V, KS, VS, FK, FV> SeedRun2<'de, FK, FV> for MatchMapSeed<'de, K, V>
+where
+    KS: LabeledSeed<'de, Value = K>,
+    VS: LabeledSeed<'de, Value = V>,
+    FK: FnOnce(ComposedSeedDispatch<'de, K>) -> KS,
+    FV: FnOnce(ComposedSeedDispatch<'de, V>) -> VS,
+{
+    type Out = MapLabeledSeed<KS, VS>;
+
+    #[inline]
+    fn run2(&self, fk: FK, fv: FV) -> Self::Out {
+        MapLabeledSeed(fk(ComposedSeedDispatch::SELECT), fv(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `TotalMap<K, V>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagTotalMap;
+
+impl SeedTag for SeedTagTotalMap {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagTotalMap, TotalMap<K, V>>[()]`.
+#[doc(hidden)]
+pub struct MatchTotalMapSeed<'de, K, V>(PhantomData<SeedWitnessMarker<'de, K, V>>);
+
+impl<K, V> MatchTotalMapSeed<'_, K, V> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, V> core::ops::Index<()>
+    for MatchSeed<'de, SeedTagTotalMap, TotalMap<K, V>>
+{
+    type Output = MatchTotalMapSeed<'de, K, V>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchTotalMapSeed::INSTANCE
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, V, VS, F> SeedRun1<'de, F> for MatchTotalMapSeed<'de, K, V>
+where
+    VS: LabeledSeed<'de, Value = V>,
+    F: FnOnce(ComposedSeedDispatch<'de, V>) -> VS,
+{
+    type Out = TotalMapLabeledSeed<K, VS>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        TotalMapLabeledSeed(f(ComposedSeedDispatch::SELECT), PhantomData)
+    }
+}
+
+/// Tag matching `Option<T>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagOpt;
+
+impl SeedTag for SeedTagOpt {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagOpt, Option<T>>[()]`.
+#[doc(hidden)]
+pub struct MatchOptSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchOptSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T> core::ops::Index<()> for MatchSeed<'de, SeedTagOpt, Option<T>> {
+    type Output = MatchOptSeed<'de, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchOptSeed::INSTANCE
+    }
+}
+
+impl<'de, T, S, F> SeedRun1<'de, F> for MatchOptSeed<'de, T>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = OptionLabeledSeed<S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        OptionLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `Refined<Vec<T>, LenItems<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagRefinedVec;
+
+impl SeedTag for SeedTagRefinedVec {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by
+/// `MatchSeed<SeedTagRefinedVec, Refined<Vec<T>, LenItems<MIN, MAX>>>[()]`.
+#[doc(hidden)]
+pub struct MatchRefinedVecSeed<'de, T, const MIN: usize, const MAX: usize>(
+    PhantomData<fn(&'de ()) -> T>,
+);
+
+impl<T, const MIN: usize, const MAX: usize> MatchRefinedVecSeed<'_, T, MIN, MAX> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T: Value, const MIN: usize, const MAX: usize> core::ops::Index<()>
+    for MatchSeed<'de, SeedTagRefinedVec, Refined<Vec<T>, LenItems<MIN, MAX>>>
+{
+    type Output = MatchRefinedVecSeed<'de, T, MIN, MAX>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchRefinedVecSeed::INSTANCE
+    }
+}
+
+impl<'de, T: Value, const MIN: usize, const MAX: usize, S, F> SeedRun1<'de, F>
+    for MatchRefinedVecSeed<'de, T, MIN, MAX>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = RefinedVecLabeledSeed<MIN, MAX, S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        RefinedVecLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagRefinedMap;
+
+impl SeedTag2 for SeedTagRefinedMap {}
+
+/// Type-checked witness returned by
+/// `MatchSeed<SeedTagRefinedMap, Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>>[()]`.
+#[doc(hidden)]
+pub struct MatchRefinedMapSeed<'de, K, V, const MIN: usize, const MAX: usize>(
+    PhantomData<SeedWitnessMarker<'de, K, V>>,
+);
+
+impl<K, V, const MIN: usize, const MAX: usize> MatchRefinedMapSeed<'_, K, V, MIN, MAX> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, K: Value + Ord, V: Value, const MIN: usize, const MAX: usize> core::ops::Index<()>
+    for MatchSeed<'de, SeedTagRefinedMap, Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>>
+{
+    type Output = MatchRefinedMapSeed<'de, K, V, MIN, MAX>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchRefinedMapSeed::INSTANCE
+    }
+}
+
+impl<'de, K: Value + Ord, V: Value, const MIN: usize, const MAX: usize, KS, VS, FK, FV>
+    SeedRun2<'de, FK, FV> for MatchRefinedMapSeed<'de, K, V, MIN, MAX>
+where
+    KS: LabeledSeed<'de, Value = K>,
+    VS: LabeledSeed<'de, Value = V>,
+    FK: FnOnce(ComposedSeedDispatch<'de, K>) -> KS,
+    FV: FnOnce(ComposedSeedDispatch<'de, V>) -> VS,
+{
+    type Out = RefinedMapLabeledSeed<MIN, MAX, KS, VS>;
+
+    #[inline]
+    fn run2(&self, fk: FK, fv: FV) -> Self::Out {
+        RefinedMapLabeledSeed(fk(ComposedSeedDispatch::SELECT), fv(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `Result<T, E>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagRes;
+
+impl SeedTag2 for SeedTagRes {}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagRes, Result<T, E>>[()]`.
+#[doc(hidden)]
+pub struct MatchResSeed<'de, T, E>(PhantomData<SeedWitnessMarker<'de, T, E>>);
+
+impl<T, E> MatchResSeed<'_, T, E> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T, E> core::ops::Index<()> for MatchSeed<'de, SeedTagRes, Result<T, E>> {
+    type Output = MatchResSeed<'de, T, E>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchResSeed::INSTANCE
+    }
+}
+
+impl<'de, T, E, TS, ES, FT, FE> SeedRun2<'de, FT, FE> for MatchResSeed<'de, T, E>
+where
+    TS: LabeledSeed<'de, Value = T>,
+    ES: LabeledSeed<'de, Value = E>,
+    FT: FnOnce(ComposedSeedDispatch<'de, T>) -> TS,
+    FE: FnOnce(ComposedSeedDispatch<'de, E>) -> ES,
+{
+    type Out = ResultLabeledSeed<TS, ES>;
+
+    #[inline]
+    fn run2(&self, ft: FT, fe: FE) -> Self::Out {
+        ResultLabeledSeed(ft(ComposedSeedDispatch::SELECT), fe(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `BTreeSet<T>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagSet;
+
+impl SeedTag for SeedTagSet {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagSet, BTreeSet<T>>[()]`.
+#[doc(hidden)]
+pub struct MatchSetSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchSetSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T: Ord> core::ops::Index<()> for MatchSeed<'de, SeedTagSet, BTreeSet<T>> {
+    type Output = MatchSetSeed<'de, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchSetSeed::INSTANCE
+    }
+}
+
+impl<'de, T: Ord, S, F> SeedRun1<'de, F> for MatchSetSeed<'de, T>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = SetLabeledSeed<S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        SetLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `Box<T>` (`T: Sized`).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagBox;
+
+impl SeedTag for SeedTagBox {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagBox, Box<T>>[()]`.
+#[doc(hidden)]
+pub struct MatchBoxSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchBoxSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T> core::ops::Index<()> for MatchSeed<'de, SeedTagBox, Box<T>> {
+    type Output = MatchBoxSeed<'de, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchBoxSeed::INSTANCE
+    }
+}
+
+impl<'de, T, S, F> SeedRun1<'de, F> for MatchBoxSeed<'de, T>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = BoxLabeledSeed<S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        BoxLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `Box<[T]>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagBoxSlice;
+
+impl SeedTag for SeedTagBoxSlice {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagBoxSlice, Box<[T]>>[()]`.
+#[doc(hidden)]
+pub struct MatchBoxSliceSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchBoxSliceSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T> core::ops::Index<()> for MatchSeed<'de, SeedTagBoxSlice, Box<[T]>> {
+    type Output = MatchBoxSliceSeed<'de, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchBoxSliceSeed::INSTANCE
+    }
+}
+
+impl<'de, T, S, F> SeedRun1<'de, F> for MatchBoxSliceSeed<'de, T>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = BoxSliceLabeledSeed<S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        BoxSliceLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `Cow<'static, B>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagCow;
+
+impl SeedTag for SeedTagCow {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagCow, Cow<'static, B>>[()]`.
+#[doc(hidden)]
+pub struct MatchCowSeed<'de, B: ?Sized + ToOwned + 'static>(
+    PhantomData<fn(&'de ()) -> Cow<'static, B>>,
+);
+
+impl<B: ?Sized + ToOwned + 'static> MatchCowSeed<'_, B> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, B: ?Sized + ToOwned + 'static> core::ops::Index<()>
+    for MatchSeed<'de, SeedTagCow, Cow<'static, B>>
+{
+    type Output = MatchCowSeed<'de, B>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchCowSeed::INSTANCE
+    }
+}
+
+impl<'de, B: ?Sized + ToOwned + 'static, S, F> SeedRun1<'de, F> for MatchCowSeed<'de, B>
+where
+    S: LabeledSeed<'de, Value = B::Owned>,
+    F: FnOnce(ComposedSeedDispatch<'de, B::Owned>) -> S,
+{
+    type Out = CowLabeledSeed<'static, B, S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        CowLabeledSeed(f(ComposedSeedDispatch::SELECT), PhantomData)
+    }
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagTupN, (T0, ...)>[()]`.
+#[doc(hidden)]
+pub struct MatchTupSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchTupSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+macro_rules! impl_seed_tag_tuple {
+    ($tag:ident, $(($ty:ident, $seed:ident)),+) => {
+        /// Tag matching a fixed-width tuple.
+        #[doc(hidden)]
+        #[derive(Clone, Copy)]
+        pub struct $tag;
+
+        impl SeedTag for $tag {
+            type Fallback<'de> = ($(impl_seed_tag_tuple!(@nomatch $ty),)+);
+        }
+
+        impl<'de, $($ty),+> core::ops::Index<()> for MatchSeed<'de, $tag, ($($ty,)+)> {
+            type Output = MatchTupSeed<'de, ($($ty,)+)>;
+
+            #[inline]
+            fn index(&self, (): ()) -> &Self::Output {
+                &MatchTupSeed::INSTANCE
+            }
+        }
+
+        impl<'de, $($ty, $seed: LabeledSeed<'de, Value = $ty>),+, F> SeedRun1<'de, F>
+            for MatchTupSeed<'de, ($($ty,)+)>
+        where
+            F: FnOnce(($(ComposedSeedDispatch<'de, $ty>,)+)) -> ($($seed,)+),
+        {
+            type Out = TupleLabeledSeed<($($seed,)+)>;
+
+            #[inline]
+            fn run(&self, f: F) -> Self::Out {
+                TupleLabeledSeed(f(($(ComposedSeedDispatch::<'de, $ty>::SELECT,)+)))
+            }
+        }
+    };
+    (@nomatch $ty:ident) => {
+        NoMatchSeed<'de>
+    };
+}
+
+impl_seed_tag_tuple!(SeedTagTup2, (T0, S0), (T1, S1));
+impl_seed_tag_tuple!(SeedTagTup3, (T0, S0), (T1, S1), (T2, S2));
+impl_seed_tag_tuple!(SeedTagTup4, (T0, S0), (T1, S1), (T2, S2), (T3, S3));
+impl_seed_tag_tuple!(SeedTagTup5, (T0, S0), (T1, S1), (T2, S2), (T3, S3), (T4, S4));
+impl_seed_tag_tuple!(SeedTagTup6, (T0, S0), (T1, S1), (T2, S2), (T3, S3), (T4, S4), (T5, S5));
+impl_seed_tag_tuple!(
+    SeedTagTup7,
+    (T0, S0),
+    (T1, S1),
+    (T2, S2),
+    (T3, S3),
+    (T4, S4),
+    (T5, S5),
+    (T6, S6)
+);
+impl_seed_tag_tuple!(
+    SeedTagTup8,
+    (T0, S0),
+    (T1, S1),
+    (T2, S2),
+    (T3, S3),
+    (T4, S4),
+    (T5, S5),
+    (T6, S6),
+    (T7, S7)
+);
+
+/// Tag matching `Vec<T>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagVec;
+
+impl SeedTag for SeedTagVec {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagVec, Vec<T>>[()]`.
+#[doc(hidden)]
+pub struct MatchVecSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchVecSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T> core::ops::Index<()> for MatchSeed<'de, SeedTagVec, Vec<T>> {
+    type Output = MatchVecSeed<'de, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchVecSeed::INSTANCE
+    }
+}
+
+impl<'de, T, S, F> SeedRun1<'de, F> for MatchVecSeed<'de, T>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = VecLabeledSeed<S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        VecLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
 /// Indexing `carrier[()]` resolves through the `Index` and `Deref` lang items
 /// rather than method lookup, so traits imported in caller scope cannot hijack
-/// or shadow specialization steps. The chain tries seeded collection readers,
-/// [`DeserializeLabeled`], mixed-map seeds, then plain `serde::Deserialize`.
+/// or shadow specialization steps. The chain tries [`DeserializeLabeled`],
+/// duplicate-rejecting `BTreeSet` decoding for plain `Deserialize + Ord`
+/// elements, then plain `serde::Deserialize`.
 #[doc(hidden)]
 pub struct SpecDispatch<'de, T>(FieldDispatch<'de, T>);
 
@@ -8129,6 +9483,18 @@ mod tests {
             )
             .unwrap();
             assert_eq!(set_ok.len(), 2);
+            let set_dup = BTreeSet::<Pos>::deserialize_labeled(
+                SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8, 1u8].into_iter()),
+                root,
+            )
+            .unwrap_err();
+            assert_eq!(set_dup.0, "field `outer`: duplicate set element at index 2");
+            let set_dup_unlabeled = BTreeSet::<Pos>::deserialize_labeled(
+                SeqDeserializer::<_, TestErr>::new(alloc::vec![2u8, 2u8].into_iter()),
+                FieldLabel::None,
+            )
+            .unwrap_err();
+            assert_eq!(set_dup_unlabeled.0, "duplicate set element at index 1");
             assert!(
                 BTreeSet::<Pos>::deserialize_labeled(
                     SeqDeserializer::<_, TestErr>::new(alloc::vec![0u8].into_iter()),
@@ -8145,7 +9511,7 @@ mod tests {
                 )
                 .unwrap_err()
                 .0
-                .contains("a sequence")
+                .contains("a sequence of unique elements")
             );
             assert_eq!(
                 Box::<[Pos]>::deserialize_labeled(
@@ -8667,6 +10033,979 @@ mod tests {
                 );
             }
         }
+
+        #[test]
+        fn set_plain_dispatch_rejects_duplicate_elements() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledSeed, SpecDispatch};
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+            struct PlainOrd(u8);
+
+            impl crate::kernel::ValueSeal for PlainOrd {}
+            impl crate::Value for PlainOrd {}
+
+            impl<'de> serde::Deserialize<'de> for PlainOrd {
+                fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    u8::deserialize(d).map(Self)
+                }
+            }
+
+            fn dup_clone<T: Clone>(v: &T) -> T {
+                v.clone()
+            }
+
+            let root = FieldLabel::Single("outer");
+            let seed = SpecDispatch::<'_, BTreeSet<PlainOrd>>::new()[()](root);
+            assert_eq!(dup_clone(&seed).deserialize(serde_json::json!([1, 2])).unwrap().len(), 2);
+            assert_eq!(
+                seed.deserialize(serde_json::json!([3, 3])).unwrap_err().to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                seed.deserialize_at(serde_json::json!([4, 4]), root).unwrap_err().to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct ComposableOrd(u8);
+
+        impl crate::kernel::ValueSeal for ComposableOrd {}
+        impl crate::Value for ComposableOrd {}
+
+        impl<'de> serde::Deserialize<'de> for ComposableOrd {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                u8::deserialize(d).map(Self)
+            }
+        }
+
+        fn dup_seed<T: Clone>(v: &T) -> T {
+            v.clone()
+        }
+
+        #[test]
+        fn seed_at_delegates_labeled_seed_deserialization() {
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledItemSeed, Plain, SeedAt};
+
+            let root = FieldLabel::Single("outer");
+            let plain_ord = LabeledItemSeed::<ComposableOrd, Plain>::new(root);
+            assert_eq!(
+                dup_seed(&SeedAt(plain_ord, root)).deserialize(serde_json::json!(4)).unwrap(),
+                ComposableOrd(4)
+            );
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum ComposableSlot {
+            A,
+            B,
+        }
+
+        impl crate::kernel::ValueSeal for ComposableSlot {}
+        impl crate::Value for ComposableSlot {}
+
+        impl crate::primitive::ClosedSet for ComposableSlot {
+            const COUNT: usize = 2;
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    Self::A => "a",
+                    Self::B => "b",
+                }
+            }
+
+            fn index(self) -> usize {
+                match self {
+                    Self::A => 0,
+                    Self::B => 1,
+                }
+            }
+
+            fn members() -> &'static [Self] {
+                &[Self::A, Self::B]
+            }
+        }
+
+        #[test]
+        fn array_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{ArrayLabeledSeed, FieldLabel, LabeledItemSeed, SeedAt, SetPlain};
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&ArrayLabeledSeed::<_, 2>(set_plain)), root)
+                    .deserialize(serde_json::json!([[1], [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn map_and_total_map_labeled_seeds_reject_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::{String, ToString};
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                FieldLabel, Labeled, LabeledItemSeed, MapLabeledSeed, SeedAt, SetPlain,
+                TotalMapLabeledSeed,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            let str_seed = LabeledItemSeed::<String, Labeled>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&MapLabeledSeed(str_seed, set_plain)), root)
+                    .deserialize(serde_json::json!({ "k": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `k`: duplicate set element at index 1"
+            );
+
+            let tm_seed =
+                dup_seed(&TotalMapLabeledSeed::<ComposableSlot, _>(set_plain, PhantomData));
+            assert_eq!(
+                SeedAt(tm_seed, root)
+                    .deserialize(serde_json::json!({ "a": [1], "b": [2, 2] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `b`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn option_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledItemSeed, OptionLabeledSeed, SeedAt, SetPlain};
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&OptionLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn refined_collection_labeled_seeds_enforce_bounds_and_reject_duplicates() {
+            use alloc::collections::{BTreeMap, BTreeSet};
+            use alloc::string::{String, ToString};
+            use alloc::vec::Vec;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                FieldLabel, Labeled, LabeledItemSeed, RefinedMapLabeledSeed, RefinedVecLabeledSeed,
+                SeedAt, SetPlain,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            let str_seed = LabeledItemSeed::<String, Labeled>::new(root);
+
+            let ref_vec = dup_seed(&RefinedVecLabeledSeed::<1, 2, _>(set_plain));
+            let ok_vec: Vec<BTreeSet<ComposableOrd>> =
+                SeedAt(ref_vec, root).deserialize(serde_json::json!([[1]])).unwrap().into_inner();
+            assert_eq!(ok_vec.len(), 1);
+            assert!(
+                SeedAt(ref_vec, root)
+                    .deserialize(serde_json::json!([]))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
+            );
+            assert_eq!(
+                SeedAt(ref_vec, root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+            assert!(
+                SeedAt(ref_vec, root)
+                    .deserialize(serde_json::json!([[1], [2], [3]]))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
+            );
+
+            let ref_map = dup_seed(&RefinedMapLabeledSeed::<1, 2, _, _>(str_seed, set_plain));
+            let ok_map: BTreeMap<String, BTreeSet<ComposableOrd>> = SeedAt(ref_map, root)
+                .deserialize(serde_json::json!({ "a": [1] }))
+                .unwrap()
+                .into_inner();
+            assert_eq!(ok_map.len(), 1);
+            assert!(
+                SeedAt(ref_map, root)
+                    .deserialize(serde_json::json!({}))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
+            );
+            assert_eq!(
+                SeedAt(ref_map, root)
+                    .deserialize(serde_json::json!({ "a": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `a`: duplicate set element at index 1"
+            );
+            assert!(
+                SeedAt(ref_map, root)
+                    .deserialize(serde_json::json!({ "a": [1], "b": [2], "c": [3] }))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
+            );
+        }
+
+        #[test]
+        fn result_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                FieldLabel, Labeled, LabeledItemSeed, ResultLabeledSeed, SeedAt, SetPlain,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let u8_seed = LabeledItemSeed::<u8, Labeled>::new(root);
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&ResultLabeledSeed(u8_seed, set_plain)), root)
+                    .deserialize(serde_json::json!({ "Err": [3, 3] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn set_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledItemSeed, SeedAt, SetLabeledSeed, SetPlain};
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&SetLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([[1, 2], [2, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn smart_pointer_labeled_seeds_reject_nested_set_duplicates() {
+            use alloc::borrow::Cow;
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                BoxLabeledSeed, BoxSliceLabeledSeed, CowLabeledSeed, FieldLabel, LabeledItemSeed,
+                SeedAt, SetPlain,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&BoxLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&BoxSliceLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+            let cow_seed = dup_seed(&CowLabeledSeed::<'static, BTreeSet<ComposableOrd>, _>(
+                set_plain,
+                PhantomData,
+            ));
+            let ok_cow: Cow<'static, BTreeSet<ComposableOrd>> =
+                SeedAt(cow_seed, root).deserialize(serde_json::json!([1])).unwrap();
+            assert_eq!(ok_cow.len(), 1);
+            assert_eq!(
+                SeedAt(cow_seed, root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn tuple_labeled_seeds_reject_nested_set_duplicates_across_arities() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                FieldLabel, Labeled, LabeledItemSeed, SeedAt, SetPlain, TupleLabeledSeed,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let u = LabeledItemSeed::<u8, Labeled>::new(root);
+            let s = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, s))), root)
+                    .deserialize(serde_json::json!([1, [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, [3, 3]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 2: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, [4, 4]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 3: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, [5, 5]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 4: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, 5, [6, 6]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 5: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, 5, 6, [7, 7]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 6: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, 5, 6, 7, [8, 8]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 7: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn vec_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::borrow::Cow;
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use alloc::vec::Vec;
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                CowLabeledSeed, FieldLabel, LabeledItemSeed, SeedAt, SetPlain, VecLabeledSeed,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            let ok_vec: Vec<BTreeSet<ComposableOrd>> =
+                SeedAt(dup_seed(&VecLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([[1]]))
+                    .unwrap();
+            assert_eq!(ok_vec.len(), 1);
+            assert_eq!(
+                SeedAt(VecLabeledSeed(set_plain), root)
+                    .deserialize(serde_json::json!([[1], [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+            let cow_slice = CowLabeledSeed::<'static, [BTreeSet<ComposableOrd>], _>(
+                VecLabeledSeed(set_plain),
+                PhantomData,
+            );
+            let ok_cow: Cow<'static, [BTreeSet<ComposableOrd>]> =
+                SeedAt(cow_slice, root).deserialize(serde_json::json!([[1]])).unwrap();
+            assert_eq!(ok_cow.len(), 1);
+        }
+
+        #[test]
+        fn index_seed_dispatch_fallbacks_cover_all_tiers_and_no_match() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, NoMatchSeed, SeedAt, SeedLeaf, SeedTag, SeedTag2,
+                SpecDispatch, seed_leaf, seed_on, seed_run, seed_run2,
+            };
+
+            struct FieldHolder {
+                value: u8,
+            }
+            fn field_value(h: &FieldHolder) -> &u8 {
+                &h.value
+            }
+
+            #[derive(Clone, Copy)]
+            struct TestTag1;
+            impl SeedTag for TestTag1 {
+                type Fallback<'de> = NoMatchSeed<'de>;
+            }
+
+            #[derive(Clone, Copy)]
+            struct TestTag2;
+            impl SeedTag2 for TestTag2 {}
+
+            fn dead_seed(d: NoMatchSeed<'_>) {
+                seed_leaf(&seed_on(&d, SeedLeaf)[()]);
+            }
+
+            let holder = FieldHolder { value: 1 };
+            assert_eq!(*field_value(&holder), 1);
+
+            let root = FieldLabel::Single("outer");
+            let u8_carrier = ComposedSeedDispatch::of_field(field_value);
+            assert_eq!(
+                SeedAt(seed_leaf(&seed_on(&u8_carrier, SeedLeaf)[()]), root)
+                    .deserialize(serde_json::json!(7))
+                    .unwrap(),
+                7
+            );
+            assert_eq!(
+                SeedAt(seed_run(&seed_on(&u8_carrier, TestTag1)[()], dead_seed), root)
+                    .deserialize(serde_json::json!(8))
+                    .unwrap(),
+                8
+            );
+            assert_eq!(
+                SeedAt(seed_run2(&seed_on(&u8_carrier, TestTag2)[()], dead_seed, dead_seed), root)
+                    .deserialize(serde_json::json!(9))
+                    .unwrap(),
+                9
+            );
+
+            let set_carrier = ComposedSeedDispatch::from_spec(&SpecDispatch::<
+                '_,
+                BTreeSet<ComposableOrd>,
+            >::new());
+            assert_eq!(
+                SeedAt(seed_leaf(&seed_on(&set_carrier, SeedLeaf)[()]), root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(seed_run(&seed_on(&set_carrier, TestTag1)[()], dead_seed), root)
+                    .deserialize(serde_json::json!([2, 2]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(seed_run2(&seed_on(&set_carrier, TestTag2)[()], dead_seed, dead_seed), root)
+                    .deserialize(serde_json::json!([3, 3]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+
+            let plain_carrier = ComposedSeedDispatch::<'_, ComposableOrd>::SELECT;
+            assert_eq!(
+                SeedAt(seed_leaf(&seed_on(&plain_carrier, SeedLeaf)[()]), root)
+                    .deserialize(serde_json::json!(4))
+                    .unwrap(),
+                ComposableOrd(4)
+            );
+            assert_eq!(
+                SeedAt(seed_run(&seed_on(&plain_carrier, TestTag1)[()], dead_seed), root)
+                    .deserialize(serde_json::json!(5))
+                    .unwrap(),
+                ComposableOrd(5)
+            );
+            assert_eq!(
+                SeedAt(
+                    seed_run2(&seed_on(&plain_carrier, TestTag2)[()], dead_seed, dead_seed),
+                    root
+                )
+                .deserialize(serde_json::json!(6))
+                .unwrap(),
+                ComposableOrd(6)
+            );
+
+            let nm: NoMatchSeed<'_> = dup_seed(&NoMatchSeed(PhantomData));
+            dead_seed(nm);
+            seed_run(&seed_on(&nm, TestTag1)[()], dead_seed);
+            seed_run2(&seed_on(&nm, TestTag2)[()], dead_seed, dead_seed);
+        }
+
+        #[test]
+        fn array_seed_tag_dispatches_fixed_arrays() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagArr, seed_leaf, seed_on,
+                seed_run,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let arr_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, [BTreeSet<ComposableOrd>; 2]>::SELECT,
+                    SeedTagArr,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(arr_seed, root)
+                    .deserialize(serde_json::json!([[1], [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn map_seed_tags_dispatch_btree_map_and_total_map() {
+            use alloc::collections::{BTreeMap, BTreeSet};
+            use alloc::string::{String, ToString};
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagMap, SeedTagTotalMap,
+                TotalMap, seed_leaf, seed_on, seed_run, seed_run2,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let map_seed = seed_run2(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, BTreeMap<String, BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagMap,
+                )[()],
+                |k| seed_leaf(&seed_on(&k, SeedLeaf)[()]),
+                |v| seed_leaf(&seed_on(&v, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(map_seed, root)
+                    .deserialize(serde_json::json!({ "k": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `k`: duplicate set element at index 1"
+            );
+            let total_seed =
+                seed_run(
+                    &seed_on(
+                        &ComposedSeedDispatch::<
+                            '_,
+                            TotalMap<ComposableSlot, BTreeSet<ComposableOrd>>,
+                        >::SELECT,
+                        SeedTagTotalMap,
+                    )[()],
+                    |v| seed_leaf(&seed_on(&v, SeedLeaf)[()]),
+                );
+            assert_eq!(
+                SeedAt(total_seed, root)
+                    .deserialize(serde_json::json!({ "a": [1], "b": [2, 2] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `b`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn option_seed_tag_dispatches_option_fields() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagOpt, seed_leaf, seed_on,
+                seed_run,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let opt_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Option<BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagOpt,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(opt_seed, root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn refined_seed_tags_dispatch_len_items_and_len_entries() {
+            use alloc::collections::{BTreeMap, BTreeSet};
+            use alloc::string::{String, ToString};
+            use alloc::vec::Vec;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagRefinedMap,
+                SeedTagRefinedVec, seed_leaf, seed_on, seed_run, seed_run2,
+            };
+            use crate::kernel::Refined;
+            use crate::primitive::{LenEntries, LenItems};
+
+            let root = FieldLabel::Single("outer");
+            let rvec_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<
+                        '_,
+                        Refined<Vec<BTreeSet<ComposableOrd>>, LenItems<0, 3>>,
+                    >::SELECT,
+                    SeedTagRefinedVec,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(rvec_seed, root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+
+            let rmap_seed = seed_run2(
+                &seed_on(
+                    &ComposedSeedDispatch::<
+                        '_,
+                        Refined<BTreeMap<String, BTreeSet<ComposableOrd>>, LenEntries<0, 3>>,
+                    >::SELECT,
+                    SeedTagRefinedMap,
+                )[()],
+                |k| seed_leaf(&seed_on(&k, SeedLeaf)[()]),
+                |v| seed_leaf(&seed_on(&v, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(rmap_seed, root)
+                    .deserialize(serde_json::json!({ "k": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `k`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn result_seed_tag_dispatches_both_arms_independently() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagRes, seed_leaf, seed_on,
+                seed_run2,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let res_seed = seed_run2(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Result<u8, BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagRes,
+                )[()],
+                |ok| seed_leaf(&seed_on(&ok, SeedLeaf)[()]),
+                |err| seed_leaf(&seed_on(&err, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(res_seed, root)
+                    .deserialize(serde_json::json!({ "Err": [3, 3] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn set_seed_tag_dispatches_nested_btree_sets() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagSet, seed_leaf, seed_on,
+                seed_run,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, BTreeSet<BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagSet,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(set_seed, root)
+                    .deserialize(serde_json::json!([[1, 2], [2, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn smart_pointer_seed_tags_dispatch_box_box_slice_and_cow() {
+            use alloc::borrow::Cow;
+            use alloc::boxed::Box;
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, NoMatchSeed, SeedAt, SeedLeaf, SeedTagBox,
+                SeedTagBoxSlice, SeedTagCow, seed_leaf, seed_on, seed_run,
+            };
+
+            fn dead_seed(d: NoMatchSeed<'_>) {
+                seed_leaf(&seed_on(&d, SeedLeaf)[()]);
+            }
+            dead_seed(NoMatchSeed(core::marker::PhantomData));
+
+            let root = FieldLabel::Single("outer");
+            let box_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Box<BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagBox,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(box_seed, root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+
+            // Unsized `Box<str>` misses `SeedTagBox` and falls back cleanly.
+            let bstr_seed = seed_run(
+                &seed_on(&ComposedSeedDispatch::<'_, Box<str>>::SELECT, SeedTagBox)[()],
+                dead_seed,
+            );
+            assert_eq!(
+                SeedAt(bstr_seed, root).deserialize(serde_json::json!("ok")).unwrap().as_ref(),
+                "ok"
+            );
+
+            let bslice_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Box<[BTreeSet<ComposableOrd>]>>::SELECT,
+                    SeedTagBoxSlice,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(bslice_seed, root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+
+            let cow_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Cow<'static, BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagCow,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(cow_seed, root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn tuple_seed_tags_dispatch_arities_2_through_8() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagTup2, SeedTagTup3,
+                SeedTagTup4, SeedTagTup5, SeedTagTup6, SeedTagTup7, SeedTagTup8, seed_leaf,
+                seed_on, seed_run,
+            };
+
+            type S = BTreeSet<ComposableOrd>;
+            let root = FieldLabel::Single("outer");
+            macro_rules! check_tup {
+                ($ty:ty, $tag:ident, |($($v:ident),+)|, $json:expr, $err:expr) => {
+                    let s = seed_run(
+                        &seed_on(&ComposedSeedDispatch::<'_, $ty>::SELECT, $tag)[()],
+                        |($($v,)+)| ($(seed_leaf(&seed_on(&$v, SeedLeaf)[()]),)+),
+                    );
+                    assert_eq!(
+                        SeedAt(s, root).deserialize($json).unwrap_err().to_string(),
+                        $err
+                    );
+                };
+            }
+            check_tup!(
+                (u8, S),
+                SeedTagTup2,
+                |(a, b)|,
+                serde_json::json!([1, [2, 2]]),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, S),
+                SeedTagTup3,
+                |(a, b, c)|,
+                serde_json::json!([1, 2, [3, 3]]),
+                "field `outer`: index 2: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, S),
+                SeedTagTup4,
+                |(a, b, c, d)|,
+                serde_json::json!([1, 2, 3, [4, 4]]),
+                "field `outer`: index 3: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, S),
+                SeedTagTup5,
+                |(a, b, c, d, e)|,
+                serde_json::json!([1, 2, 3, 4, [5, 5]]),
+                "field `outer`: index 4: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, u8, S),
+                SeedTagTup6,
+                |(a, b, c, d, e, f)|,
+                serde_json::json!([1, 2, 3, 4, 5, [6, 6]]),
+                "field `outer`: index 5: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, u8, u8, S),
+                SeedTagTup7,
+                |(a, b, c, d, e, f, g)|,
+                serde_json::json!([1, 2, 3, 4, 5, 6, [7, 7]]),
+                "field `outer`: index 6: duplicate set element at index 1"
+            );
+            check_tup!(
+                (u8, u8, u8, u8, u8, u8, u8, S),
+                SeedTagTup8,
+                |(a, b, c, d, e, f, g, h)|,
+                serde_json::json!([1, 2, 3, 4, 5, 6, 7, [8, 8]]),
+                "field `outer`: index 7: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn vec_seed_tag_dispatches_vectors_and_cow_slices() {
+            use alloc::borrow::Cow;
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use alloc::vec::Vec;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagCow, SeedTagVec,
+                seed_leaf, seed_on, seed_run,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let vec_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Vec<BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagVec,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(vec_seed, root)
+                    .deserialize(serde_json::json!([[1], [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+
+            let cow_slice_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Cow<'static, [BTreeSet<ComposableOrd>]>>::SELECT,
+                    SeedTagCow,
+                )[()],
+                |d| {
+                    seed_run(&seed_on(&d, SeedTagVec)[()], |e| {
+                        seed_leaf(&seed_on(&e, SeedLeaf)[()])
+                    })
+                },
+            );
+            assert_eq!(
+                SeedAt(cow_slice_seed, root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+        }
     }
 }
 
@@ -8674,6 +11013,56 @@ mod tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod proptests {
     mod deserialize_labeled {
+        #[test]
+        fn set_plain_matches_first_duplicate_oracle() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, SpecDispatch};
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+            struct PlainOrd(u8);
+
+            impl crate::kernel::ValueSeal for PlainOrd {}
+            impl crate::Value for PlainOrd {}
+
+            impl<'de> serde::Deserialize<'de> for PlainOrd {
+                fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    u8::deserialize(d).map(Self)
+                }
+            }
+
+            TestRunner::new(Config {
+                cases: 64,
+                max_local_rejects: 0,
+                max_global_rejects: 0,
+                failure_persistence: None,
+                ..Config::default()
+            })
+            .run(&proptest::collection::vec(0_u8..=8, 0..=10), |raw| {
+                let mut seen = BTreeSet::new();
+                let first_dup = raw.iter().position(|&item| !seen.insert(item));
+                let json = serde_json::json!(raw);
+                let res =
+                    SpecDispatch::<'_, BTreeSet<PlainOrd>>::new()[()](FieldLabel::Single("s"))
+                        .deserialize(json);
+                if let Some(idx) = first_dup {
+                    let expected =
+                        alloc::format!("field `s`: duplicate set element at index {idx}");
+                    prop_assert_eq!(res.unwrap_err().to_string(), expected);
+                } else {
+                    let expected: BTreeSet<PlainOrd> = raw.into_iter().map(PlainOrd).collect();
+                    prop_assert_eq!(res.unwrap(), expected);
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+
         #[test]
         fn avoids_nested_array_buffers() {
             use proptest::test_runner::{Config, TestRunner};
@@ -9036,6 +11425,53 @@ mod proptests {
                 );
                 let msg = alloc::format!("{}", res_type.unwrap_err());
                 prop_assert!(msg.contains("a bounded sequence"));
+            }
+        }
+    }
+
+    mod deserialize_set_labeled {
+        use alloc::collections::BTreeSet;
+
+        use proptest::prelude::*;
+        use serde::de::value::SeqDeserializer;
+
+        use super::super::test_support::TestErr;
+        use super::super::{DeserializeLabeled, FieldLabel};
+
+        fn first_duplicate_index(raw: &[u8]) -> Option<usize> {
+            let mut seen = BTreeSet::new();
+            raw.iter().position(|&item| !seen.insert(item))
+        }
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 128,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_first_duplicate_oracle_across_raw_sequences(
+                raw in prop::collection::vec(0_u8..12_u8, 0..=16),
+            ) {
+                let expected_dup = first_duplicate_index(&raw);
+                let res = BTreeSet::<u8>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(raw.iter().copied()),
+                    FieldLabel::Single("tags"),
+                );
+                match expected_dup {
+                    None => {
+                        let expected_set: BTreeSet<u8> = raw.into_iter().collect();
+                        prop_assert_eq!(res.unwrap(), expected_set);
+                    }
+                    Some(dup_idx) => {
+                        let err = res.unwrap_err();
+                        prop_assert_eq!(
+                            err.0,
+                            alloc::format!("field `tags`: duplicate set element at index {dup_idx}")
+                        );
+                    }
+                }
             }
         }
     }

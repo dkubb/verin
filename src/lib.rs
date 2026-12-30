@@ -284,9 +284,26 @@ pub mod __private {
     #[cfg(feature = "schemars")]
     pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
     #[cfg(feature = "serde")]
-    pub use verin_core::boundary::serde::serde;
+    pub use verin_core::boundary::serde::{
+        ComposedSeedDispatch, SeedAt, SeedLeaf, SeedTagArr, SeedTagBox, SeedTagBoxSlice,
+        SeedTagCow, SeedTagMap, SeedTagOpt, SeedTagRefinedMap, SeedTagRefinedVec, SeedTagRes,
+        SeedTagSet, SeedTagTotalMap, SeedTagTup2, SeedTagTup3, SeedTagTup4, SeedTagTup5,
+        SeedTagTup6, SeedTagTup7, SeedTagTup8, SeedTagVec, seed_leaf, seed_on, seed_run, seed_run2,
+        serde,
+    };
+    #[cfg(all(feature = "proptest", not(all(feature = "verus", verus_keep_ghost))))]
+    pub use verin_core::boundary::testing::lazy_total_map_strategy;
     #[cfg(feature = "proptest")]
-    pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};
+    pub use verin_core::boundary::testing::{
+        FieldLeaf, FieldTagArr, FieldTagBox, FieldTagBoxSlice, FieldTagCow, FieldTagMap,
+        FieldTagOpt, FieldTagRes, FieldTagSet, FieldTagTotalMap, FieldTagTup2, FieldTagTup3,
+        FieldTagTup4, FieldTagTup5, FieldTagTup6, FieldTagTup7, FieldTagTup8, FieldTagVec,
+        ModelField, RecursiveField, bounded_map_strategy_with, field_bounded_vec,
+        field_bounded_vec_on, field_item_part, field_item_part_on, field_leaf, field_on, field_run,
+        field_run2, lazy_any, lazy_array_strategy, lazy_box_slice_strategy, lazy_box_strategy,
+        lazy_cow_strategy, lazy_map_strategy, lazy_option_strategy, lazy_result_strategy,
+        lazy_set_strategy, lazy_vec_strategy, map_container_part, model_strategy, proptest,
+    };
     #[cfg(feature = "url")]
     pub use verin_core::boundary::url::Url;
     #[cfg(all(feature = "proptest", feature = "decimal"))]
@@ -298,9 +315,10 @@ pub mod __private {
     pub use verin_core::kernel::{
         AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor, FieldSupportsProptest,
         FieldSupportsSchemars, FieldSupportsSerde, Gate, Implies, ModelCheck, ModelSeal,
-        NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal, VALUE_FLAG_BORROWED,
-        VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE,
-        VALUE_FLAG_RAW_CARRIER, ValueSeal, field_needs_drop, force_gate, validate_candidate,
+        NoLossyOptionWire, NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal,
+        VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST,
+        VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_RAW_CARRIER, ValueSeal,
+        field_needs_drop, force_gate, validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,

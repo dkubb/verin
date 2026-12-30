@@ -10,6 +10,7 @@
 mod bounds;
 /// Expansion engine for `#[verin::closed_set]`.
 pub mod closed_set;
+mod container_path;
 /// Expansion engine for `#[verin::domain]`.
 pub mod domain;
 mod domain_boundary;
@@ -334,6 +335,7 @@ impl EmitControls {
             }
             if matches!(self.serde, EmitControl::Manual) {
                 clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_SERDE));
+                clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_LOSSY_OPTION));
             }
             if matches!(self.schemars, EmitControl::Manual) {
                 clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_SCHEMARS));
@@ -394,6 +396,10 @@ impl EmitControls {
             let () = <() as ::verin::__private::FieldSupportsSerde<
                 #ty,
                 { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }
+            >>::CHECK;
+            let () = <() as ::verin::__private::NoLossyOptionWire<
+                #ty,
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_LOSSY_OPTION }
             >>::CHECK;
         };
         let check_schemars = quote::quote! {
@@ -1088,7 +1094,9 @@ mod tests {
                 manual_serde_ec
                     .value_flags_body(false, Some(quote!(BASE)))
                     .to_string()
-                    .contains("(BASE) & ! (:: verin :: __private :: VALUE_FLAG_NO_SERDE)")
+                    .contains(
+                        "(BASE) & ! (:: verin :: __private :: VALUE_FLAG_NO_SERDE | :: verin :: __private :: VALUE_FLAG_LOSSY_OPTION)"
+                    )
             );
             assert!(
                 manual_serde_ec
@@ -1116,6 +1124,7 @@ mod tests {
             assert!(manual_serde_field.contains("NoRawBoundaryCarrier < MyField"));
             assert!(!manual_serde_field.contains("OwnedBoundaryCarrier"));
             assert!(!manual_serde_field.contains("FieldSupportsSerde"));
+            assert!(!manual_serde_field.contains("NoLossyOptionWire"));
         }
 
         #[test]
