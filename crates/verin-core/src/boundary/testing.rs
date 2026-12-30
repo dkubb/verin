@@ -2453,6 +2453,40 @@ where
     LazyStrategy::new(owned).prop_map(alloc::borrow::Cow::Owned).boxed()
 }
 
+/// Length strategy for unconstrained `BTreeMap` / `BTreeSet` fields, honoring
+/// `proptest::collection::SizeRange::default()` and clamping `bool` keys.
+fn unconstrained_map_len_strategy(key_is_bool: bool) -> BoxedStrategy<usize> {
+    let max_len = proptest::collection::SizeRange::default().end_incl();
+    let capped = if key_is_bool { max_len.min(2) } else { max_len };
+    (0..=capped).boxed()
+}
+
+/// Defer building key and value strategies for unconstrained `BTreeMap<K, V>`
+/// and collapse to an empty map at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_map_strategy<K, V>(
+    key: impl Fn() -> BoxedStrategy<K> + 'static,
+    val: impl Fn() -> BoxedStrategy<V> + 'static,
+) -> BoxedStrategy<BTreeMap<K, V>>
+where
+    K: Ord + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+{
+    let len_strat = unconstrained_map_len_strategy(is_bool::<K>());
+    WithLeaf(
+        DistinctMapStrategy {
+            len_strat,
+            key_strat: LazyStrategy::new(key).boxed(),
+            val_strat: LazyStrategy::new(val).boxed(),
+            min_len: 0,
+        }
+        .boxed(),
+        0,
+        |_| BTreeMap::new(),
+    )
+    .boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13674,6 +13708,39 @@ mod tests {
             let strategy = lazy_cow_strategy::<u8>(lazy_any::<u8>);
             let _val: Cow<'static, u8> = strategy.new_tree(&mut rng).unwrap().current();
             drop(strategy);
+        }
+    }
+
+    mod lazy_map {
+        use alloc::collections::BTreeMap;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_map_strategy, unconstrained_map_len_strategy};
+
+        #[test]
+        fn draws_honors_size_range_and_collapses_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_map_strategy(lazy_any::<u8>, lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let max_default = proptest::collection::SizeRange::default().end_incl();
+            let u8_len = unconstrained_map_len_strategy(false);
+            let bool_len = unconstrained_map_len_strategy(true);
+            for _ in 0..16 {
+                assert!(u8_len.new_tree(&mut rng).unwrap().current() <= max_default);
+                assert!(bool_len.new_tree(&mut rng).unwrap().current() <= max_default.min(2));
+            }
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), BTreeMap::<u8, u8>::new());
         }
     }
 }
