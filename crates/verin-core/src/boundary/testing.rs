@@ -2645,6 +2645,12 @@ where
     }
 }
 
+impl<T: RecursiveField, const N: usize> RecursiveField for [T; N] {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_array_strategy::<T, N>(T::recursive_strategy)
+    }
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -14084,6 +14090,12 @@ mod tests {
             draw_once::<Box<str>>(&mut rng);
             draw_once::<PhantomData<u8>>(&mut rng);
             draw_once::<Refined<u8, Within<1, 5>>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_array_recursive_field_impl() {
+            let mut rng = TestRunner::deterministic();
+            draw_once::<[u8; 2]>(&mut rng);
         }
     }
 }
