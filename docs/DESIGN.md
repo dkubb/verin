@@ -92,7 +92,15 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     checks) emit `View` (`@`) / `spec_<field>` and `#[verifier::type_invariant]`
     automatically. A model without rules emits only `spec_<field>`, so its
     fields can be mutated in place while each field type keeps its own
-    invariant. In contrast, `#[verin::closed_set]` emits `View` (`@`),
+    invariant. In plain Rust (without Verus `#[verifier::type_invariant]`), the
+    defining module and its descendant modules are inside the trust boundary of
+    a `#[verin::model]`: private fields prevent modules outside that subtree
+    from mutating fields directly, while methods inside the defining module or
+    its descendants that modify inline-constrained or cross-field-checked
+    fields must rebuild and revalidate through `try_new` (including methods
+    that take `self` and return `Result<Self, _>`, rather than mutating fields
+    via `&mut self` or constructing a struct literal directly). In contrast,
+    `#[verin::closed_set]` emits `View` (`@`),
     `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
     (e.g., Unicode trim, `distinct_by`, `predicate(..)`, floats, durations,
     external boundary carriers) fall back to plain Rust. Without the `verus`
@@ -173,11 +181,17 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
       envelopes, `Url`, `Decimal`, `Duration`, non-singleton date ranges, wide
       `i128` outward bounds, rounded rational float endpoints, and
       `distinct_by`), the exported JSON Schema is a sound superset of all
-      valid canonical outputs. Unannotated map fields delegate to Schemars,
-      which can drop key length and integer bounds even inside wrappers. Apply
-      `len_entries` to the map itself for Verin key projection; for unknown key
-      alternatives or wide integer ranges this projection can still admit extra
-      names. Callers still validate via `try_new` or `Deserialize`. For
+      valid canonical outputs. Plain (unannotated) model fields delegate to
+      `schemars`' own schema, which remains a sound superset of valid canonical
+      JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
+      cannot serialize to JSON) but can accept payloads decoding refuses
+      (integers 32 bits or wider without `maximum`, `f32` overflow values,
+      extra keys on `Result` variants, and unannotated `BTreeMap` key length
+      and integer bounds even inside wrappers) and emits only the object form
+      of `Duration` (while Serde also accepts `[secs, nanos]`). Apply
+      `len_entries` to a map field itself for Verin key projection; for unknown
+      key alternatives or wide integer ranges this projection can still accept
+      extra names. Callers still validate via `try_new` or `Deserialize`. For
       normalized domains, check ingress against an independent normalizer,
       canonical values against the carried predicate, and serialized outputs
       against the exported schema; verify both wire round trips separately

@@ -189,7 +189,15 @@ Reach for the smallest tool that expresses your invariant:
     `schemars_cfg(feature = "...")` to gate generated `serde` or `schemars`
     impls on a crate-local feature; for `manual_proptest` (which has no
     `proptest_cfg`), keep the handwritten `Arbitrary` impl and `proptest`
-    dependency available whenever `verin/proptest` can be enabled.
+    dependency available whenever `verin/proptest` can be enabled. Under
+    `schemars`, plain (unannotated) model fields delegate to `schemars`' own
+    schema, which remains a sound superset of valid canonical
+    JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
+    cannot serialize to JSON) but can accept payloads decoding refuses
+    (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
+    keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
+    and emits only the object form of `Duration` (while Serde also accepts
+    `[secs, nanos]`).
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains;

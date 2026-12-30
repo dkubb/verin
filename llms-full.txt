@@ -194,7 +194,15 @@ Reach for the smallest tool that expresses your invariant:
     `schemars_cfg(feature = "...")` to gate generated `serde` or `schemars`
     impls on a crate-local feature; for `manual_proptest` (which has no
     `proptest_cfg`), keep the handwritten `Arbitrary` impl and `proptest`
-    dependency available whenever `verin/proptest` can be enabled.
+    dependency available whenever `verin/proptest` can be enabled. Under
+    `schemars`, plain (unannotated) model fields delegate to `schemars`' own
+    schema, which remains a sound superset of valid canonical
+    JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
+    cannot serialize to JSON) but can accept payloads decoding refuses
+    (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
+    keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
+    and emits only the object form of `Duration` (while Serde also accepts
+    `[secs, nanos]`).
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains;
@@ -573,9 +581,18 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
-    cross-field checks. Inline `#[verin(...)]` constraints are not supported on
-    `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type
-    and use `Option<Domain>`. Unconstrained model fields and collection
+    cross-field checks. In plain Rust (without Verus
+    `#[verifier::type_invariant]`), the defining module and its descendant
+    modules are inside the trust boundary of a `#[verin::model]`: private
+    fields prevent modules outside that subtree from mutating fields directly,
+    while methods inside the defining module or its descendants that modify
+    inline-constrained or cross-field-checked fields must rebuild and
+    revalidate through `try_new` (including methods that take `self` and return
+    `Result<Self, _>`, rather than mutating fields via `&mut self` or
+    constructing a struct literal directly). Inline `#[verin(...)]` constraints
+    are not supported on `Option<T>` fields; wrap the inner value in a
+    `#[verin::domain(...)]` type and use `Option<Domain>`. Unconstrained model
+    fields and collection
     elements/keys/values enforce feature-additive acceptance across all Cargo
     feature sets: wrap raw foreign boundary carriers (`chrono::NaiveDate`,
     `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) in a `#[verin::domain]`
@@ -778,7 +795,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     enforce the exact literal set). Note that wire equality (e.g. `"1.0"` vs
     `"1.00"` for `Decimal`) and opaque predicates (trim, NFC, relative path,
     non-singleton dates, `distinct_by`) remain enforced by `try_new` /
-    `Deserialize`. Raw collection elements, keys, and
+    `Deserialize`. Plain (unannotated) model fields delegate to `schemars`' own
+    schema, which remains a sound superset of valid canonical
+    JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
+    cannot serialize to JSON) but can accept payloads decoding refuses
+    (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
+    keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
+    and emits only the object form of `Duration` (while Serde also accepts
+    `[secs, nanos]`). Raw collection elements, keys, and
     values inherit their `schemars` formats; with `chrono04` or `url2`, strict
     format checks can reject a valid `NaiveDate` in year `+10000` or a `Url`
     ending in a bare `%`, so treat `format` as an annotation in that case.
@@ -788,19 +812,26 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     the alphabet before applying length limits; use
     `verin::testing::str_domain_strategy::<T>()` explicitly for cases like a
     single `é` or a path restricted to `...` or `:`. Built-in scalar,
-    ASCII/Unicode string, discrete-length,
-    `normal_relative_path`, and RFC 9562 UUID strategies sample constructively
-    with zero runner rejections; multi-field models with `#[verin::check]`
-    filter candidate tuples until cross-field checks pass, and `distinct` /
-    `distinct_by` collections perform bounded element retries (use
-    `manual_proptest` when supplying a custom `Arbitrary` so the type stays
-    usable in default models and collections, or `no_proptest` to omit
-    `Arbitrary`, which requires `no_proptest` or `manual_proptest` on any
-    enclosing model or collection; generic `manual_proptest` collections clear
-    only `VALUE_FLAG_NO_PROPTEST` on behalf of their elements and own any
-    element bounds their handwritten impl needs, while raw foreign carriers and
-    borrowed elements still require a concrete collection or enclosing
-    opt-out). Use
+    ASCII/Unicode string, discrete-length, `normal_relative_path`, and RFC 9562
+    UUID strategies—as well as collection and plain-model strategies whose
+    child strategies do not filter or reject—sample constructively with zero
+    `proptest` local rejects; `distinct` and `distinct_by` collections retry
+    colliding elements internally without `proptest` local rejects, with higher
+    generation cost near saturation. Multi-field `#[verin::model]` types with
+    `#[verin::check]` filter generated candidate tuples until cross-field
+    checks pass (and outer plain models or collections containing them share
+    the same runner's local-reject budget): under `proptest`'s default 256-case
+    configuration, the local-reject budget aborts at roughly a 1-in-256
+    acceptance rate, and filtering can stall shrinking or concentrate values
+    near field edges when checks are rare, so use `manual_proptest` for rare
+    cross-field checks. Use `manual_proptest` when supplying a custom
+    `Arbitrary` so the type stays usable in default models and collections, or
+    `no_proptest` to omit `Arbitrary`, which requires `no_proptest` or
+    `manual_proptest` on any enclosing model or collection (generic
+    `manual_proptest` collections clear only `VALUE_FLAG_NO_PROPTEST` on behalf
+    of their elements and own any element bounds their handwritten impl needs,
+    while raw foreign carriers and borrowed elements still require a concrete
+    collection or enclosing opt-out). Use
     `verin::testing::assert_boundaries::<MyDomain>()` and
     `verin::testing::prop_total(...)` to run the supplied strategy (panicking
     on either a failing check or an aborted/empty strategy).
