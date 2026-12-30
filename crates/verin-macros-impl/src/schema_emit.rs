@@ -54,7 +54,7 @@ fn emit_json_schema_impl_with_generics(
     let type_params: Vec<&Ident> = generics.type_params().map(|tp| &tp.ident).collect();
     let mut all_extra = extra_where.to_vec();
     for tp in &type_params {
-        all_extra.push(quote! { #tp: ::verin::__private::schemars::JsonSchema + 'static });
+        all_extra.push(quote! { #tp: 'static });
     }
     let where_clause = crate::extend_where_clause(base_where, &all_extra);
     let schema_name_body = if type_params.is_empty() {
@@ -65,7 +65,7 @@ fn emit_json_schema_impl_with_generics(
         quote! {
             ::verin::__private::Cow::Owned(::verin::__private::format!(
                 #fmt_str,
-                #(<#type_params as ::verin::__private::schemars::JsonSchema>::schema_name()),*
+                #(::verin::__private::sanitize_schema_type_name::<#type_params>()),*
             ))
         }
     };
@@ -1416,6 +1416,19 @@ mod tests {
                 false,
             )
             .to_string();
+            let gen_k: syn::Generics = syn::parse_quote!(<K: ClosedSet>);
+            let total_map_elem: syn::Type = syn::parse_quote!(TotalMap<K, u8>);
+            let rows_name = format_ident!("Rows");
+            let total_map_generic = emit_vec_json_schema(
+                &rows_name,
+                &gen_k,
+                &[],
+                &total_map_elem,
+                &quote!(1usize),
+                Some(&quote!(2usize)),
+                false,
+            )
+            .to_string();
             #[cfg(feature = "schemars")]
             {
                 assert!(bounded.contains("model_schema_guarded"));
@@ -1428,12 +1441,26 @@ mod tests {
                 assert!(generic.contains("Ids_for_{}"));
                 assert!(generic.contains("MAX_ITEMS"));
                 assert!(generic.contains("T : :: verin :: __private :: schemars :: JsonSchema"));
+                assert!(total_map_generic.contains("Rows_for_{}"));
+                assert!(
+                    total_map_generic
+                        .contains(":: verin :: __private :: sanitize_schema_type_name :: < K > ()")
+                );
+                assert!(
+                    total_map_generic
+                        .contains("TotalMap < K , u8 > : :: verin :: __private :: schemars :: JsonSchema + 'static")
+                );
+                assert!(
+                    !total_map_generic
+                        .contains("K : :: verin :: __private :: schemars :: JsonSchema")
+                );
             }
             #[cfg(not(feature = "schemars"))]
             {
                 assert_eq!(bounded, "");
                 assert_eq!(unbounded, "");
                 assert_eq!(generic, "");
+                assert_eq!(total_map_generic, "");
             }
         }
     }

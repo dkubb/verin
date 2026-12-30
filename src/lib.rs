@@ -282,7 +282,9 @@ pub mod __private {
         PredicateHint, StrSampleHint, intersect_str_sample_hints,
     };
     #[cfg(feature = "schemars")]
-    pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
+    pub use verin_core::boundary::schemars::{
+        SchemarsGenerator, sanitize_schema_type_name, schemars,
+    };
     #[cfg(feature = "serde")]
     pub use verin_core::boundary::serde::{
         ComposedSeedDispatch, SeedAt, SeedLeaf, SeedTagArr, SeedTagBox, SeedTagBoxSlice,
