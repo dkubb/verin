@@ -665,6 +665,7 @@ mod tests {
                 #[test]
                 fn debug_formats_as_self_ref_model_seal() {
                     assert_eq!(format!("{:?}", SelfRefModelSeal::new()), "SelfRefModelSeal");
+                    assert_eq!(format!("{:#?}", SelfRefModelSeal::new()), "SelfRefModelSeal");
                 }
             }
         }
