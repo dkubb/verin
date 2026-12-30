@@ -534,8 +534,9 @@ tasks:
 - id: NH-466
   title: Seal Value against hand-written interior-mutable impls
   description: Prevent safe hand-written impl verin::Value for interior-mutable types like RefCell<u8> by sealing Value behind a hidden derive/core-only supertrait (or documenting the safety contract if external impls must remain open) with a compile-fail regression.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-p/1
+  git_branch: dkubb/fix/value-seal-and-ip
 - id: NH-467
   title: Document same-carrier widens_to rule and improve diagnostic
   description: Document that widens_to requires source and target domains to share the same integer carrier type, and emit a clearer compile-time diagnostic naming both types when carriers differ.
@@ -558,9 +559,10 @@ tasks:
   assignee: https://github.com/dkubb
 - id: NH-471
   title: Implement Value for core::net IP and socket address types
-  description: Add Value impls for core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6, SocketAddr} so their existing WireInjective and NonNullWire impls are usable inside verin domains and models.
-  status: pending
-  assignee: https://github.com/dkubb
+  description: Implement verin::Value for core::net IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6, and SocketAddr so IpAddr, Ipv4Addr, Ipv6Addr, and SocketAddrV4 can use their WireInjective and NonNullWire impls while SocketAddrV6 and SocketAddr remain usable in models and still refused by distinct vectors.
+  status: active
+  assignee: antigravity://lane-p/1
+  git_branch: dkubb/fix/value-seal-and-ip
 - id: NH-472
   title: Update stale Kani and MSRV numbers in docs/PLAN.md
   description: Update docs/PLAN.md S9 gate from Kani 9/9 to Kani 16/16 and S17 gate from MSRV 1.85.0 to MSRV 1.100.1 to match Cargo.toml and CI.
@@ -4434,11 +4436,12 @@ tasks:
 - id: NH-447
   title: Keep f32 inward rounding and clarify docs and error messages
   description: 'Per Dan decision: keep exact-decimal inward rounding on f32 domains (e.g. 0.1..=0.3 admits 0.1_f32..=0.29999998_f32), document the inward-rounding contract explicitly in README and SKILL, and include the written bound and effective f32 endpoint in FloatRangeError messages.'
-  status: active
+  status: completed
   assignee: antigravity://lane-o/1
   depends_on:
   - NH-436
   git_branch: dkubb/fix/numeric-bounds
+  evidence: 'PR #26 (f643eb35, commits c374c9b4, c6c3a2d3, de28fd22): FloatRangeError reports written f64 bounds and effective f32 endpoints with generated Display delegation and updated docs; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-448
   title: Emit uniqueItems on distinct Vec schemas for WireInjective domains
   description: 'Emit uniqueItems: true on distinct Vec JSON Schemas whenever the element type implements WireInjective rather than restricting to hardcoded built-in TypeIds.'
@@ -4475,11 +4478,12 @@ tasks:
 - id: NH-452
   title: Check Decimal max_scale against normalized scale without trailing zeros
   description: Evaluate max_scale against normalized Decimal scale so equal values like 1 and 1.0 or JSON string 1.230 and number 1.230 receive consistent verdicts.
-  status: active
+  status: completed
   assignee: antigravity://lane-o/1
   depends_on:
   - NH-436
   git_branch: dkubb/fix/numeric-bounds
+  evidence: 'PR #26 (f643eb35, commits 06782b4e, 9e2145b6): DecimalMaxScale checks normalized scale with trailing-zero generator padding, 96-bit oracle, and updated docs; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-453
   title: Reject lossy Option payloads in models and collections at compile time
   description: Reject Option<Option<T>> and Option<()> payloads (not implementing NonNullWire) in models and collections so generated values always round-trip cleanly across wire formats.
@@ -4545,6 +4549,34 @@ tasks:
 - id: NH-461
   title: Reject distinct Vec domains longer than a small element domain allows
   description: Diagnose distinct Vec domains whose min length exceeds a small element domain cardinality. The trim and normal_relative_path endpoint and dot-segment rules, with the macro-expansion differential over small alphabets, moved to AR-3 through AR-3d.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-439
+- id: NH-473
+  title: Clarify or enforce defining-module model invariant boundaries
+  description: Document the defining-module trust boundary for model fields or store inline-constrained model fields in Refined wrappers so methods in the defining module cannot silently break field invariants.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-433
+- id: NH-474
+  title: Improve diagnostics for length and range rules on wrong carriers
+  description: Emit clear compile-time diagnostics when len, len_entries, or integer range rules are attached to unsupported carrier types instead of cascading internal trait errors.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-439
+- id: NH-475
+  title: Omit private model seal field from derived Debug output
+  description: 'Intercept #[derive(Debug)] on #[verin::model] so emitted Debug implementations format user fields with debug_struct without printing the private model seal field.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - NH-433
+- id: NH-476
+  title: Refuse conflicting Serialize and JsonSchema derives with clear diagnostics
+  description: 'Refuse #[derive(Serialize)] and #[derive(JsonSchema)] on verin models, domains, and closed sets with actionable messages instead of bare E0119/ModelSeal errors, and align domain Default refusal wording.'
   status: pending
   assignee: https://github.com/dkubb
   depends_on:
