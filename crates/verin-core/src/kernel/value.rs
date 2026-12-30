@@ -15,6 +15,7 @@ use core::fmt::{self, Debug, Formatter};
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use core::num::{
     NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
     NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
@@ -28,7 +29,11 @@ use vstd::prelude::*;
 /// The following standard library types implement `Value`:
 ///
 /// - `()`, `bool`, `char`, primitive integers and their `NonZero` forms, `f32`,
-///   `f64`, `str`, `String`, [`Duration`], and `PhantomData<T>` for any `T`;
+///   `f64`, `str`, `String`, [`Duration`], [`IpAddr`], [`Ipv4Addr`],
+///   [`Ipv6Addr`], [`SocketAddr`], [`SocketAddrV4`], [`SocketAddrV6`], and
+///   `PhantomData<T>` for any `T` (note: `schemars::JsonSchema` for `core::net`
+///   types requires `schemars/std` or `no_schemars` when `verin/schemars` is
+///   enabled);
 /// - `&T`, `Box<T>`, slices, arrays, `Vec<T>`, `BTreeSet<T>`, and `Option<T>`
 ///   when `T: Value`;
 /// - `Result`, `BTreeMap`, and tuples of two to eight elements when every
@@ -238,6 +243,8 @@ impl Value for () {
 }
 impl Value for f32 {}
 impl Value for f64 {}
+impl Value for SocketAddr {}
+impl Value for SocketAddrV6 {}
 impl Value for Duration {
     const __VERIN_JSON_UNIQUE: bool = true;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
@@ -272,6 +279,10 @@ impl_value_json_key_primitives!(
     NonZeroUsize,
     str,
     String,
+    IpAddr,
+    Ipv4Addr,
+    Ipv6Addr,
+    SocketAddrV4,
 );
 
 impl<T: ?Sized> Value for PhantomData<T> {}
@@ -900,6 +911,12 @@ mod tests {
             assert_eq!(<Result<u8, String> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             assert_eq!(<(u8, String) as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             assert_eq!(<Refined<u8, Within<0, 10>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<core::net::IpAddr as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<core::net::Ipv4Addr as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<core::net::Ipv6Addr as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<core::net::SocketAddr as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<core::net::SocketAddrV4 as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<core::net::SocketAddrV6 as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             let () = <() as NoRawBoundaryCarrier<
                 Cow<'static, str>,
                 { <Cow<'static, str> as Value>::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_RAW_CARRIER },
@@ -1094,6 +1111,7 @@ mod tests {
         #[test]
         fn computes_json_uniqueness_constants_for_builtin_and_custom_carriers() {
             use core::marker::PhantomData;
+            use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
             use core::num::NonZeroU8;
             use core::time::Duration;
 
@@ -1123,6 +1141,21 @@ mod tests {
                 assert!(<Duration as Value>::__VERIN_JSON_UNIQUE);
                 assert!(<Duration as Value>::__VERIN_NON_NULL_JSON_UNIQUE);
                 assert!(!<Duration as Value>::__VERIN_JSON_KEY_UNIQUE);
+
+                assert!(<IpAddr as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<IpAddr as Value>::__VERIN_NON_NULL_JSON_UNIQUE);
+                assert!(<IpAddr as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<Ipv4Addr as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<Ipv6Addr as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<SocketAddrV4 as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(<Option<IpAddr> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<BTreeMap<Ipv4Addr, u8> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<SocketAddrV6 as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<SocketAddrV6 as Value>::__VERIN_NON_NULL_JSON_UNIQUE);
+                assert!(!<SocketAddrV6 as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(!<SocketAddr as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<Option<SocketAddrV6> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(!<BTreeMap<SocketAddr, u8> as Value>::__VERIN_JSON_UNIQUE);
 
                 assert!(!<f32 as Value>::__VERIN_JSON_UNIQUE);
                 assert!(!<f64 as Value>::__VERIN_JSON_UNIQUE);

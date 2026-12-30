@@ -59,6 +59,11 @@ All notable changes to `verin` are documented in this file.
     constructors: add a `Float32Interval` arm or `_`, add `..` to patterns, and
     set `opaque: false` for exact variant lists or `true` when further
     constrained).
+- `Value` implementations for `core::net` address types (`IpAddr`, `Ipv4Addr`,
+    `Ipv6Addr`, `SocketAddr`, `SocketAddrV4`, `SocketAddrV6`), with
+    wire-injective and JSON-uniqueness markers on `IpAddr`, `Ipv4Addr`,
+    `Ipv6Addr`, and `SocketAddrV4` while `SocketAddrV6` and `SocketAddr` remain
+    excluded from `WireInjective`.
 - Self-hosted `xtask` automation crate using `verin` (JSON 4-axis 100.00%
     coverage gate, `verus_syn`/`syn` AST verifier, shellcheck/shfmt linter,
     example runner, and `llms-full.txt` generator), 17 runnable examples,

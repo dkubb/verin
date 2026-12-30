@@ -9,6 +9,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use core::time::Duration;
 
 use verin::{IsNfc, Normalize, NormalizeNfc, Refined, StrRule, TotalMap, Value};
@@ -52,6 +53,24 @@ pub struct UnitInterval(f64);
 #[verin::domain(len(1..=4), distinct)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmallIds(Vec<u16>);
+
+/// Bounded distinct IP list in `#![no_std]`.
+#[verin::domain(len(1..=4), distinct)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerIps(Vec<IpAddr>);
+
+/// Network endpoint model carrying all `core::net` address types in `#![no_std]`.
+#[verin::model]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerTarget {
+    ip: IpAddr,
+    v4: Ipv4Addr,
+    v6: Ipv6Addr,
+    sock_v4: SocketAddrV4,
+    sock_v6: SocketAddrV6,
+    sock: SocketAddr,
+    peers: PeerIps,
+}
 
 /// Bounded `BTreeMap` domain in `#![no_std]`.
 #[verin::domain(len_entries(1..=4))]
@@ -154,6 +173,8 @@ pub fn smoke_no_std() -> bool {
     assert_serde::<Price>();
     assert_serde::<LaunchDay>();
     assert_serde::<Arrival>();
+    assert_serde::<PeerIps>();
+    assert_serde::<PeerTarget>();
 
     let pct = Percent::const_new::<25>();
     let slot = Slot::const_new::<2>();
@@ -163,6 +184,21 @@ pub fn smoke_no_std() -> bool {
     let ratio = Ratio::try_new(0.5);
     let unit = UnitInterval::try_new(0.25);
     let ids = SmallIds::try_new(alloc::vec![1, 2]);
+    let peer_ips = PeerIps::try_new(alloc::vec![
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST)
+    ]);
+    let peer_target = peer_ips.as_ref().ok().map(|peers| {
+        PeerTarget::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Ipv4Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080),
+            SocketAddrV6::new(Ipv6Addr::LOCALHOST, 8080, 0, 0),
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080)),
+            peers.clone(),
+        )
+    });
     let mut map = BTreeMap::new();
     let _ = map.insert(String::from("k"), String::from("v"));
     let headers = SmallHeaders::try_new(map);
@@ -189,6 +225,8 @@ pub fn smoke_no_std() -> bool {
         && ratio.is_ok()
         && unit.is_ok()
         && ids.is_ok()
+        && peer_ips.is_ok()
+        && peer_target.is_some()
         && headers.is_ok()
         && event_id.is_ok()
         && bad_event_id.is_err()
