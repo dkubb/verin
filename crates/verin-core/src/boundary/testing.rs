@@ -2441,6 +2441,18 @@ pub fn lazy_box_strategy<T: core::fmt::Debug + 'static>(
     LazyStrategy::new(inner).prop_map(Box::new).boxed()
 }
 
+/// Defer building the owned strategy for `Cow<'static, B>` until drawn.
+#[doc(hidden)]
+pub fn lazy_cow_strategy<B>(
+    owned: impl Fn() -> BoxedStrategy<B::Owned> + 'static,
+) -> BoxedStrategy<alloc::borrow::Cow<'static, B>>
+where
+    B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static,
+    B::Owned: core::fmt::Debug + 'static,
+{
+    LazyStrategy::new(owned).prop_map(alloc::borrow::Cow::Owned).boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13644,6 +13656,23 @@ mod tests {
             let strategy = lazy_box_strategy(lazy_any::<u8>);
             let val = strategy.new_tree(&mut rng).unwrap().current();
             drop(val);
+            drop(strategy);
+        }
+    }
+
+    mod lazy_cow {
+        use alloc::borrow::Cow;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{lazy_any, lazy_cow_strategy};
+
+        #[test]
+        fn draws_owned_cow_value_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_cow_strategy::<u8>(lazy_any::<u8>);
+            let _val: Cow<'static, u8> = strategy.new_tree(&mut rng).unwrap().current();
             drop(strategy);
         }
     }
