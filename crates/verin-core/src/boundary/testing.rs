@@ -2104,6 +2104,22 @@ pub struct DefaultField<T>(core::marker::PhantomData<T>);
 impl<T> ModelField<T> {
     /// Select a strategy for this field or element type.
     pub const SELECT: Self = Self(DefaultField(core::marker::PhantomData));
+
+    /// Select a strategy for the field borrowed by `_field`, inferring its
+    /// concrete Rust type even through aliases or shadowed names.
+    #[must_use]
+    pub const fn of_field<M>(_field: fn(&M) -> &T) -> Self {
+        Self::SELECT
+    }
+
+    /// Dispatch carrier for the element type of a sequence carrier.
+    #[must_use]
+    pub const fn elem(&self) -> ModelField<T::Elem>
+    where
+        T: crate::primitive::SeqCarrier,
+    {
+        ModelField::SELECT
+    }
 }
 
 impl<T> core::ops::Deref for ModelField<T> {
@@ -2729,6 +2745,382 @@ impl<T: RecursiveField> RecursiveField for Vec<T> {
     fn recursive_strategy() -> BoxedStrategy<Self> {
         lazy_vec_strategy(T::recursive_strategy)
     }
+}
+
+/// Tag selecting leaf strategy resolution through [`field_on`].
+#[doc(hidden)]
+pub struct FieldLeaf;
+
+type FieldWitnessMarker<Tag, T> = fn() -> (Tag, T);
+
+/// Trait mapping a dispatch carrier and tag to an `Index<()>` matcher.
+#[doc(hidden)]
+pub trait FieldSelect<Tag> {
+    /// Matcher resolved through `Index<()>` autoderef.
+    type Output;
+
+    /// Pair `self` with `tag`.
+    fn field_on(&self, tag: Tag) -> Self::Output;
+}
+
+/// Bind a field carrier to `tag` without invoking an inherent method on the
+/// carrier.
+#[doc(hidden)]
+#[must_use]
+pub fn field_on<C: FieldSelect<Tag>, Tag>(carrier: &C, tag: Tag) -> C::Output {
+    carrier.field_on(tag)
+}
+
+/// Execution contract for leaf witnesses produced by [`field_on`].
+#[doc(hidden)]
+pub trait FieldLeafRun {
+    /// Strategy (or `()` for dead unmatched branches) returned for this leaf.
+    type Out;
+
+    /// Build the leaf strategy.
+    fn run(&self) -> Self::Out;
+}
+
+/// Execute a leaf witness without invoking a method on caller-visible types.
+#[doc(hidden)]
+#[must_use]
+pub fn field_leaf<R: FieldLeafRun>(witness: &R) -> R::Out {
+    witness.run()
+}
+
+/// Terminal fallback witness for third-party `Arbitrary` field types.
+#[doc(hidden)]
+pub struct DefaultFieldWitness<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T> DefaultFieldWitness<Tag, T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Middle fallback witness for third-party `Arbitrary + ModelLeaf` field types.
+#[doc(hidden)]
+pub struct LeafFieldWitness<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T> LeafFieldWitness<Tag, T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Top fallback witness for `RecursiveField` types.
+#[doc(hidden)]
+pub struct RecursiveFieldWitness<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T> RecursiveFieldWitness<Tag, T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Terminal lazy fallback tier for third-party `Arbitrary` field types.
+#[doc(hidden)]
+pub struct ArbDefault<Tag, T>(core::marker::PhantomData<FieldWitnessMarker<Tag, T>>);
+
+impl<Tag, T: Arbitrary + 'static> core::ops::Index<()> for ArbDefault<Tag, T> {
+    type Output = DefaultFieldWitness<Tag, T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &DefaultFieldWitness::INSTANCE
+    }
+}
+
+impl<T: Arbitrary + 'static> FieldLeafRun for DefaultFieldWitness<FieldLeaf, T> {
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self) -> Self::Out {
+        lazy_any::<T>()
+    }
+}
+
+/// Middle fallback tier for third-party `Arbitrary + ModelLeaf` field types.
+#[doc(hidden)]
+pub struct ArbLeaf<Tag, T>(ArbDefault<Tag, T>);
+
+impl<Tag, T> core::ops::Deref for ArbLeaf<Tag, T> {
+    type Target = ArbDefault<Tag, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn leaf_any<T: Arbitrary + ModelLeaf + 'static>() -> BoxedStrategy<T> {
+    WithLeaf(lazy_any::<T>(), 0, |_| T::leaf()).boxed()
+}
+
+impl<Tag, T: Arbitrary + ModelLeaf + 'static> core::ops::Index<()> for ArbLeaf<Tag, T> {
+    type Output = LeafFieldWitness<Tag, T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &LeafFieldWitness::INSTANCE
+    }
+}
+
+impl<T: Arbitrary + ModelLeaf + 'static> FieldLeafRun for LeafFieldWitness<FieldLeaf, T> {
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self) -> Self::Out {
+        leaf_any::<T>()
+    }
+}
+
+/// Top fallback tier for `RecursiveField` types.
+#[doc(hidden)]
+pub struct ArbRecursive<Tag, T>(ArbLeaf<Tag, T>);
+
+impl<Tag, T> core::ops::Deref for ArbRecursive<Tag, T> {
+    type Target = ArbLeaf<Tag, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<Tag, T: RecursiveField> core::ops::Index<()> for ArbRecursive<Tag, T> {
+    type Output = RecursiveFieldWitness<Tag, T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &RecursiveFieldWitness::INSTANCE
+    }
+}
+
+impl<T: RecursiveField> FieldLeafRun for RecursiveFieldWitness<FieldLeaf, T> {
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self) -> Self::Out {
+        T::recursive_strategy()
+    }
+}
+
+/// Type-checked container dispatcher pairing a tag with the concrete field
+/// type `T`.
+#[doc(hidden)]
+pub struct MatchField<Tag, T>(ArbRecursive<Tag, T>);
+
+impl<Tag, T> core::ops::Deref for MatchField<Tag, T> {
+    type Target = ArbRecursive<Tag, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<Tag, T> FieldSelect<Tag> for ModelField<T> {
+    type Output = MatchField<Tag, T>;
+
+    fn field_on(&self, _: Tag) -> Self::Output {
+        MatchField(ArbRecursive(ArbLeaf(ArbDefault(core::marker::PhantomData))))
+    }
+}
+
+/// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
+#[doc(hidden)]
+pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
+
+/// Top tier for constrained vector generation with `ModelLeaf`.
+#[doc(hidden)]
+pub struct BoundedVecMatch<T>(BoundedVecDefault<T>);
+
+impl<T> core::ops::Deref for BoundedVecMatch<T> {
+    type Target = BoundedVecDefault<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Witness for constrained vector generation without `ModelLeaf`.
+#[doc(hidden)]
+pub struct DefaultBoundedVecWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> DefaultBoundedVecWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Witness for constrained vector generation with `ModelLeaf`.
+#[doc(hidden)]
+pub struct LeafBoundedVecWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> LeafBoundedVecWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for BoundedVecDefault<T> {
+    type Output = DefaultBoundedVecWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &DefaultBoundedVecWitness::INSTANCE
+    }
+}
+
+impl<T: ModelLeaf + core::fmt::Debug + 'static> core::ops::Index<()> for BoundedVecMatch<T> {
+    type Output = LeafBoundedVecWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &LeafBoundedVecWitness::INSTANCE
+    }
+}
+
+/// Execution contract for constrained vector witnesses.
+#[doc(hidden)]
+pub trait BoundedVecRun {
+    /// Element type generated into the vector.
+    type Item: core::fmt::Debug + 'static;
+
+    /// Build a bounded vector strategy using a custom lazy item builder.
+    fn run(
+        &self,
+        min: usize,
+        max: usize,
+        item: impl FnOnce() -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>),
+    ) -> BoxedStrategy<Vec<Self::Item>>;
+}
+
+impl<T: core::fmt::Debug + 'static> BoundedVecRun for DefaultBoundedVecWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        min: usize,
+        max: usize,
+        item: impl FnOnce() -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>),
+    ) -> BoxedStrategy<Vec<Self::Item>> {
+        optional(bounded_vec_with_items(min, max, item), min)
+    }
+}
+
+impl<T: ModelLeaf + core::fmt::Debug + 'static> BoundedVecRun for LeafBoundedVecWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        min: usize,
+        max: usize,
+        item: impl FnOnce() -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>),
+    ) -> BoxedStrategy<Vec<Self::Item>> {
+        WithLeaf(bounded_vec_with_items(min, max, item), min, |len| {
+            (0..len).map(|_| T::leaf()).collect()
+        })
+        .boxed()
+    }
+}
+
+/// Bind an element carrier to a 2-tier bounded-vector matcher.
+#[doc(hidden)]
+#[must_use]
+pub const fn field_bounded_vec_on<T>(_carrier: &ModelField<T>) -> BoundedVecMatch<T> {
+    BoundedVecMatch(BoundedVecDefault(core::marker::PhantomData))
+}
+
+/// Build a constrained vector strategy from a resolved bounded-vector witness.
+#[doc(hidden)]
+pub fn field_bounded_vec<R: BoundedVecRun>(
+    witness: &R,
+    min: usize,
+    max: usize,
+    item: impl FnOnce() -> (BoxedStrategy<R::Item>, Box<dyn Fn() -> bool>),
+) -> BoxedStrategy<Vec<R::Item>> {
+    witness.run(min, max, item)
+}
+
+/// Terminal fallback tier for packaging an element strategy without
+/// `RecursiveField`.
+#[doc(hidden)]
+pub struct ItemPartDefault<T>(core::marker::PhantomData<fn() -> T>);
+
+/// Top tier for packaging an element strategy with `RecursiveField`.
+#[doc(hidden)]
+pub struct ItemPartMatch<T>(ItemPartDefault<T>);
+
+impl<T> core::ops::Deref for ItemPartMatch<T> {
+    type Target = ItemPartDefault<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Witness packaging a strategy with a non-empty predicate.
+#[doc(hidden)]
+pub struct DefaultItemPartWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> DefaultItemPartWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+/// Witness packaging a strategy with `T::is_known_empty`.
+#[doc(hidden)]
+pub struct RecursiveItemPartWitness<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> RecursiveItemPartWitness<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for ItemPartDefault<T> {
+    type Output = DefaultItemPartWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &DefaultItemPartWitness::INSTANCE
+    }
+}
+
+impl<T: RecursiveField> core::ops::Index<()> for ItemPartMatch<T> {
+    type Output = RecursiveItemPartWitness<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &RecursiveItemPartWitness::INSTANCE
+    }
+}
+
+/// Execution contract for item-part witnesses.
+#[doc(hidden)]
+pub trait ItemPartRun {
+    /// Element or map-part type carried by the strategy.
+    type Item: core::fmt::Debug + 'static;
+
+    /// Pair `strat` with an emptiness predicate for bounded collection plans.
+    fn run(
+        &self,
+        strat: BoxedStrategy<Self::Item>,
+    ) -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>);
+}
+
+impl<T: core::fmt::Debug + 'static> ItemPartRun for DefaultItemPartWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        strat: BoxedStrategy<Self::Item>,
+    ) -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>) {
+        map_container_part(strat)
+    }
+}
+
+impl<T: RecursiveField> ItemPartRun for RecursiveItemPartWitness<T> {
+    type Item = T;
+
+    fn run(
+        &self,
+        strat: BoxedStrategy<Self::Item>,
+    ) -> (BoxedStrategy<Self::Item>, Box<dyn Fn() -> bool>) {
+        (strat, Box::new(T::is_known_empty))
+    }
+}
+
+/// Bind a field carrier to a 2-tier item-part matcher.
+#[doc(hidden)]
+#[must_use]
+pub const fn field_item_part_on<T>(_carrier: &ModelField<T>) -> ItemPartMatch<T> {
+    ItemPartMatch(ItemPartDefault(core::marker::PhantomData))
+}
+
+/// Package an element strategy from a resolved item-part witness.
+#[doc(hidden)]
+pub fn field_item_part<R: ItemPartRun>(
+    witness: &R,
+    strat: BoxedStrategy<R::Item>,
+) -> (BoxedStrategy<R::Item>, Box<dyn Fn() -> bool>) {
+    witness.run(strat)
 }
 
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
@@ -14244,6 +14636,111 @@ mod tests {
             let mut rng = TestRunner::deterministic();
             draw_once::<Vec<u8>>(&mut rng);
             draw_once::<Cow<'static, [u8]>>(&mut rng);
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct PlainArb(u8);
+
+        impl proptest::arbitrary::Arbitrary for PlainArb {
+            type Parameters = ();
+            type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                use proptest::strategy::Strategy as _;
+                proptest::arbitrary::any::<u8>().prop_map(Self).boxed()
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct LeafArb(u8);
+
+        impl proptest::arbitrary::Arbitrary for LeafArb {
+            type Parameters = ();
+            type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+            fn arbitrary_with((): ()) -> Self::Strategy {
+                use proptest::strategy::Strategy as _;
+                proptest::arbitrary::any::<u8>().prop_map(Self).boxed()
+            }
+        }
+
+        impl super::super::ModelLeaf for LeafArb {
+            fn leaf() -> Self {
+                Self(0)
+            }
+        }
+
+        #[test]
+        fn sequence_projections_build_leaf_and_fallback_strategies() {
+            use alloc::vec::Vec;
+
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                Draw, FieldLeaf, ModelField, field_bounded_vec, field_bounded_vec_on,
+                field_item_part, field_item_part_on, field_leaf, field_on,
+            };
+
+            struct Holder {
+                vec: Vec<u8>,
+            }
+            fn holder_vec(h: &Holder) -> &Vec<u8> {
+                &h.vec
+            }
+            fn draw_strat<T: core::fmt::Debug>(s: BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+                drop(s);
+            }
+
+            let holder = Holder { vec: Vec::new() };
+            assert_eq!(holder_vec(&holder).len(), 0);
+
+            let mut rng = TestRunner::deterministic();
+            let vf = ModelField::of_field(holder_vec);
+            let ef = ModelField::elem(&vf);
+            let (es, ee) = field_item_part(
+                &field_item_part_on(&ef)[()],
+                field_leaf(&field_on(&ef, FieldLeaf)[()]),
+            );
+            assert!(!ee());
+            draw_strat(es, &mut rng);
+
+            let leaf_f = ModelField::<LeafArb>::SELECT;
+            let plain_f = ModelField::<PlainArb>::SELECT;
+            draw_strat(field_leaf(&field_on(&leaf_f, FieldLeaf)[()]), &mut rng);
+            let (ps, pe) = field_item_part(
+                &field_item_part_on(&plain_f)[()],
+                field_leaf(&field_on(&plain_f, FieldLeaf)[()]),
+            );
+            assert!(!pe());
+            draw_strat(ps, &mut rng);
+
+            let leaf_vec = field_bounded_vec(&field_bounded_vec_on(&leaf_f)[()], 1, 2, || {
+                field_item_part(
+                    &field_item_part_on(&leaf_f)[()],
+                    field_leaf(&field_on(&leaf_f, FieldLeaf)[()]),
+                )
+            });
+            assert!((1..=2).contains(&leaf_vec.new_tree(&mut rng).unwrap().current().len()));
+            let plain_vec = field_bounded_vec(&field_bounded_vec_on(&plain_f)[()], 1, 2, || {
+                field_item_part(
+                    &field_item_part_on(&plain_f)[()],
+                    field_leaf(&field_on(&plain_f, FieldLeaf)[()]),
+                )
+            });
+            assert!((1..=2).contains(&plain_vec.new_tree(&mut rng).unwrap().current().len()));
+
+            let tid = core::any::TypeId::of::<LeafArb>();
+            let _d0 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d1 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d2 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d3 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            let _d4 = Draw::enter(&rng, tid, "LeafArb").unwrap();
+            assert_eq!(
+                field_leaf(&field_on(&leaf_f, FieldLeaf)[()]).new_tree(&mut rng).unwrap().current(),
+                LeafArb(0)
+            );
+            assert_eq!(leaf_vec.new_tree(&mut rng).unwrap().current(), [LeafArb(0)]);
         }
     }
 }
