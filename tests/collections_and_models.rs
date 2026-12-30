@@ -8393,3 +8393,101 @@ fn boundary_domain_types_keep_non_json_map_key_clear() {
         }
     }
 }
+
+#[test]
+fn btree_map_len_entries_accepts_exact_cardinality_boundaries() {
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Tri {
+        A,
+        B,
+        C,
+    }
+
+    #[verin::domain(0..=10)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Small(u8);
+
+    #[verin::domain(1ns..=2ns)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct TwoNanos(core::time::Duration);
+
+    #[verin::domain(len_entries(2..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoolMap2(BTreeMap<bool, u8>);
+
+    #[verin::domain(len_entries(256..=256))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct U8Map256(BTreeMap<u8, u8>);
+
+    #[verin::domain(len_entries(3..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TriMap3(BTreeMap<Tri, u8>);
+
+    #[verin::domain(len_entries(11..=11))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SmallMap11(BTreeMap<Small, u8>);
+
+    #[verin::domain(len_entries(2..=2), no_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoNanosMap2(BTreeMap<TwoNanos, u8>);
+
+    mod swapped {
+        type BTreeMap<V, K> = std::collections::BTreeMap<K, V>;
+
+        #[verin::domain(len_entries(300..=300))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct SwappedMap300(BTreeMap<bool, u16>);
+    }
+
+    assert_eq!(BoolMap2::try_new(BTreeMap::from([(false, 1), (true, 2)])).unwrap().len(), 2);
+    assert_eq!(U8Map256::try_new((0_u8..=255).map(|k| (k, k)).collect()).unwrap().len(), 256);
+    assert_eq!(
+        TriMap3::try_new(BTreeMap::from([(Tri::A, 1), (Tri::B, 2), (Tri::C, 3)])).unwrap().len(),
+        3
+    );
+    assert_eq!(
+        SmallMap11::try_new((0_u8..=10).map(|k| (Small::try_new(k).unwrap(), k)).collect())
+            .unwrap()
+            .len(),
+        11
+    );
+    assert_eq!(
+        TwoNanosMap2::try_new(BTreeMap::from([
+            (TwoNanos::const_from_nanos::<1>(), 1),
+            (TwoNanos::const_from_nanos::<2>(), 2),
+        ]))
+        .unwrap()
+        .len(),
+        2
+    );
+    assert_eq!(
+        swapped::SwappedMap300::try_new((0_u16..300).map(|k| (k, k % 2 == 0)).collect())
+            .unwrap()
+            .len(),
+        300
+    );
+
+    #[cfg(feature = "chrono")]
+    {
+        use chrono::NaiveDate;
+
+        #[verin::domain(2026-01-01..=2026-01-02)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct TwoDays(NaiveDate);
+
+        #[verin::domain(len_entries(2..=2))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct TwoDaysMap2(BTreeMap<TwoDays, u8>);
+
+        assert_eq!(
+            TwoDaysMap2::try_new(BTreeMap::from([
+                (TwoDays::try_new(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()).unwrap(), 1),
+                (TwoDays::try_new(NaiveDate::from_ymd_opt(2026, 1, 2).unwrap()).unwrap(), 2),
+            ]))
+            .unwrap()
+            .len(),
+            2
+        );
+    }
+}

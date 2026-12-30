@@ -1,0 +1,31 @@
+error[E0277]: minimum distinct length `3` exceeds maximum cardinality `2` of `TwoDays`
+  --> tests/ui/reject_date_map_len_entries_exceeds_cardinality.rs:13:1
+   |
+13 | #[verin::domain(len_entries(3..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `TwoDays` has at most `2` distinct values, so a minimum of `3` is uninhabited
+   |
+   = note: reduce the minimum length to at most `2` or widen `TwoDays` so at least `3` distinct values exist
+help: the trait `DistinctMinWithinCardinality<TwoDays, 3, 2, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<TwoDays, 3, 2, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: minimum distinct length `2` exceeds maximum cardinality `1` of `SingleDay`
+  --> tests/ui/reject_date_map_len_entries_exceeds_cardinality.rs:17:1
+   |
+17 | #[verin::domain(len_entries(2..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `SingleDay` has at most `1` distinct values, so a minimum of `2` is uninhabited
+   |
+   = note: reduce the minimum length to at most `1` or widen `SingleDay` so at least `2` distinct values exist
+help: the trait `DistinctMinWithinCardinality<SingleDay, 2, 1, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<SingleDay, 2, 1, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
