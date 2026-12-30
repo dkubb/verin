@@ -2521,6 +2521,21 @@ where
     .boxed()
 }
 
+/// Defer building the value strategy for `TotalMap<K, V>` until drawn.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[doc(hidden)]
+pub fn lazy_total_map_strategy<K, V>(
+    val: impl Fn() -> BoxedStrategy<V> + 'static,
+) -> BoxedStrategy<TotalMap<K, V>>
+where
+    K: ClosedSet + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+{
+    proptest::collection::vec(LazyStrategy::new(val), K::COUNT..=K::COUNT)
+        .prop_map(TotalMap::from_ordered_values)
+        .boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13822,6 +13837,23 @@ mod tests {
             let _g4 = Draw::enter(&rng, id, "u8").unwrap();
             let _g5 = Draw::enter(&rng, id, "u8").unwrap();
             assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), BTreeSet::<u8>::new());
+        }
+    }
+
+    mod lazy_total_map {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::test_support::TestTier;
+        use super::super::{lazy_any, lazy_total_map_strategy};
+
+        #[test]
+        fn draws_total_map_values_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_total_map_strategy::<TestTier, u8>(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            drop(strategy);
         }
     }
 }

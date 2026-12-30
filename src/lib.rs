@@ -291,6 +291,8 @@ pub mod __private {
         SeedTagTup6, SeedTagTup7, SeedTagTup8, SeedTagVec, seed_leaf, seed_on, seed_run, seed_run2,
         serde,
     };
+    #[cfg(all(feature = "proptest", not(all(feature = "verus", verus_keep_ghost))))]
+    pub use verin_core::boundary::testing::lazy_total_map_strategy;
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::{
         ModelField, bounded_map_strategy_with, lazy_any, lazy_array_strategy, lazy_box_strategy,
