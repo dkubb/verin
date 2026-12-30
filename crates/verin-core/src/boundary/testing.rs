@@ -2801,9 +2801,123 @@ pub trait FieldLeafRun {
 
 /// Execute a leaf witness without invoking a method on caller-visible types.
 #[doc(hidden)]
-#[must_use]
 pub fn field_leaf<R: FieldLeafRun>(witness: &R) -> R::Out {
     witness.run()
+}
+
+/// Zero-sized placeholder passed to dead child closures when an AST-matched
+/// container name is shadowed or unsized (`Box<str>`).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NoMatchField;
+
+/// Witness returned by [`field_on`] for [`NoMatchField`].
+#[doc(hidden)]
+pub struct NoMatchFieldWitness<Tag>(core::marker::PhantomData<fn() -> Tag>);
+
+impl<Tag> NoMatchFieldWitness<Tag> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<Tag> FieldSelect<Tag> for NoMatchField {
+    type Output = NoMatchFieldWitness<Tag>;
+
+    fn field_on(&self, _: Tag) -> Self::Output {
+        NoMatchFieldWitness(core::marker::PhantomData)
+    }
+}
+
+impl<Tag> core::ops::Index<()> for NoMatchFieldWitness<Tag> {
+    type Output = Self;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &Self::INSTANCE
+    }
+}
+
+impl FieldLeafRun for NoMatchFieldWitness<FieldLeaf> {
+    type Out = ();
+
+    fn run(&self) {}
+}
+
+/// Tag trait mapping a 1-closure container tag to its dead fallback closure arg.
+#[doc(hidden)]
+pub trait FieldTag {
+    /// Fallback closure parameter type when the container tag does not match.
+    type Fallback;
+}
+
+/// Tag trait for 2-closure containers (`BTreeMap`, `Result`).
+#[doc(hidden)]
+pub trait FieldTag2 {}
+
+/// Execution contract for 1-closure container strategy witnesses.
+#[doc(hidden)]
+pub trait FieldRun1<R> {
+    /// Child carrier passed to the 1-closure builder.
+    type Arg;
+    /// Strategy (or `()` for dead unmatched branches) produced by this witness.
+    type Out;
+
+    /// Build the container strategy from `f`.
+    fn run(&self, f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out;
+}
+
+/// Execute a 1-closure container witness without invoking caller-interceptable
+/// methods.
+#[doc(hidden)]
+pub fn field_run<W: FieldRun1<R>, R>(witness: &W, f: impl Fn(W::Arg) -> R + 'static) -> W::Out {
+    witness.run(f)
+}
+
+/// Execution contract for 2-closure container strategy witnesses.
+#[doc(hidden)]
+pub trait FieldRun2<R0, R1> {
+    /// First child carrier passed to `f0`.
+    type Arg0;
+    /// Second child carrier passed to `f1`.
+    type Arg1;
+    /// Strategy (or `()` for dead unmatched branches) produced by this witness.
+    type Out;
+
+    /// Build the container strategy from `f0` and `f1`.
+    fn run2(
+        &self,
+        f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out;
+}
+
+/// Execute a 2-closure container witness without invoking caller-interceptable
+/// methods.
+#[doc(hidden)]
+pub fn field_run2<W: FieldRun2<R0, R1>, R0, R1>(
+    witness: &W,
+    f0: impl Fn(W::Arg0) -> R0 + 'static,
+    f1: impl Fn(W::Arg1) -> R1 + 'static,
+) -> W::Out {
+    witness.run2(f0, f1)
+}
+
+impl<Tag: FieldTag, R> FieldRun1<R> for NoMatchFieldWitness<Tag> {
+    type Arg = Tag::Fallback;
+    type Out = ();
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) {}
+}
+
+impl<Tag: FieldTag2, R0, R1> FieldRun2<R0, R1> for NoMatchFieldWitness<Tag> {
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = ();
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) {
+    }
 }
 
 /// Terminal fallback witness for third-party `Arbitrary` field types.
@@ -2850,6 +2964,31 @@ impl<T: Arbitrary + 'static> FieldLeafRun for DefaultFieldWitness<FieldLeaf, T> 
     }
 }
 
+impl<Tag: FieldTag, T: Arbitrary + 'static, R> FieldRun1<R> for DefaultFieldWitness<Tag, T> {
+    type Arg = Tag::Fallback;
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out {
+        lazy_any::<T>()
+    }
+}
+
+impl<Tag: FieldTag2, T: Arbitrary + 'static, R0, R1> FieldRun2<R0, R1>
+    for DefaultFieldWitness<Tag, T>
+{
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = BoxedStrategy<T>;
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out {
+        lazy_any::<T>()
+    }
+}
+
 /// Middle fallback tier for third-party `Arbitrary + ModelLeaf` field types.
 #[doc(hidden)]
 pub struct ArbLeaf<Tag, T>(ArbDefault<Tag, T>);
@@ -2882,6 +3021,33 @@ impl<T: Arbitrary + ModelLeaf + 'static> FieldLeafRun for LeafFieldWitness<Field
     }
 }
 
+impl<Tag: FieldTag, T: Arbitrary + ModelLeaf + 'static, R> FieldRun1<R>
+    for LeafFieldWitness<Tag, T>
+{
+    type Arg = Tag::Fallback;
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out {
+        leaf_any::<T>()
+    }
+}
+
+impl<Tag: FieldTag2, T: Arbitrary + ModelLeaf + 'static, R0, R1> FieldRun2<R0, R1>
+    for LeafFieldWitness<Tag, T>
+{
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = BoxedStrategy<T>;
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out {
+        leaf_any::<T>()
+    }
+}
+
 /// Top fallback tier for `RecursiveField` types.
 #[doc(hidden)]
 pub struct ArbRecursive<Tag, T>(ArbLeaf<Tag, T>);
@@ -2906,6 +3072,31 @@ impl<T: RecursiveField> FieldLeafRun for RecursiveFieldWitness<FieldLeaf, T> {
     type Out = BoxedStrategy<T>;
 
     fn run(&self) -> Self::Out {
+        T::recursive_strategy()
+    }
+}
+
+impl<Tag: FieldTag, T: RecursiveField, R> FieldRun1<R> for RecursiveFieldWitness<Tag, T> {
+    type Arg = Tag::Fallback;
+    type Out = BoxedStrategy<T>;
+
+    fn run(&self, _f: impl Fn(Self::Arg) -> R + 'static) -> Self::Out {
+        T::recursive_strategy()
+    }
+}
+
+impl<Tag: FieldTag2, T: RecursiveField, R0, R1> FieldRun2<R0, R1>
+    for RecursiveFieldWitness<Tag, T>
+{
+    type Arg0 = NoMatchField;
+    type Arg1 = NoMatchField;
+    type Out = BoxedStrategy<T>;
+
+    fn run2(
+        &self,
+        _f0: impl Fn(Self::Arg0) -> R0 + 'static,
+        _f1: impl Fn(Self::Arg1) -> R1 + 'static,
+    ) -> Self::Out {
         T::recursive_strategy()
     }
 }
@@ -14801,6 +14992,47 @@ mod tests {
             );
             assert!(!ve());
             draw_strat(vs, &mut rng);
+        }
+
+        #[test]
+        fn index_field_dispatch_core_exercises_all_fallback_tiers() {
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                FieldLeaf, FieldTag, FieldTag2, ModelField, NoMatchField, field_leaf, field_on,
+                field_run, field_run2,
+            };
+
+            struct TestTag1;
+            impl FieldTag for TestTag1 {
+                type Fallback = NoMatchField;
+            }
+            struct TestTag2;
+            impl FieldTag2 for TestTag2 {}
+
+            fn draw_strat<T: core::fmt::Debug>(s: BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+                drop(s);
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let leaf_dead = |d: NoMatchField| field_leaf(&field_on(&d, FieldLeaf)[()]);
+            leaf_dead(NoMatchField);
+            field_leaf(&field_on(&NoMatchField, FieldLeaf)[()]);
+            field_run(&field_on(&NoMatchField, TestTag1)[()], leaf_dead);
+            field_run2(&field_on(&NoMatchField, TestTag2)[()], leaf_dead, leaf_dead);
+
+            let plain = ModelField::<PlainArb>::SELECT;
+            draw_strat(field_run(&field_on(&plain, TestTag1)[()], leaf_dead), &mut rng);
+            draw_strat(field_run2(&field_on(&plain, TestTag2)[()], leaf_dead, leaf_dead), &mut rng);
+
+            let leaf = ModelField::<LeafArb>::SELECT;
+            draw_strat(field_run(&field_on(&leaf, TestTag1)[()], leaf_dead), &mut rng);
+            draw_strat(field_run2(&field_on(&leaf, TestTag2)[()], leaf_dead, leaf_dead), &mut rng);
+
+            let rec = ModelField::<u8>::SELECT;
+            draw_strat(field_run(&field_on(&rec, TestTag1)[()], leaf_dead), &mut rng);
+            draw_strat(field_run2(&field_on(&rec, TestTag2)[()], leaf_dead, leaf_dead), &mut rng);
         }
     }
 }
