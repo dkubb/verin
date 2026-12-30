@@ -117,7 +117,8 @@ pub struct FlightCode(String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayLabel(String);
 
-/// Verified traversal-safe relative path string domain (`normal_relative_path`).
+/// Verified normalized relative path without roots or `..` segments
+/// (`normal_relative_path`).
 #[verin::domain(normal_relative_path)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SafeRelPath(String);

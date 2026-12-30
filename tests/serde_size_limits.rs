@@ -1,7 +1,8 @@
-//! Adversarial `DoS`-cap and strict-serde integration test suite.
+//! `MAX + 1` size-limit and strict-serde integration test suite.
 //!
 //! Proves with custom counting `serde::Deserializer`s that:
-//! - `LenItems<MIN, MAX>` reads at most `MAX + 1` elements from a hostile stream.
+//! - `LenItems<MIN, MAX>` reads at most `MAX + 1` elements from a stream that
+//!   overstates its `size_hint` or holds more than `MAX` elements.
 //! - `LenEntries<MIN, MAX>` reads at most `MAX + 1` entries and rejects duplicate
 //!   keys immediately without buffering tail entries.
 //! - `LenBytes` / `LenChars` / `HttpUrl` / `ClosedSet` reject oversized strings
@@ -43,8 +44,8 @@ impl de::Error for TestErr {
     }
 }
 
-/// Hostile sequence deserializer that advertises an attacker-controlled
-/// `size_hint = usize::MAX` and counts how many elements were actually pulled.
+/// Sequence deserializer that advertises a `size_hint` of `usize::MAX`
+/// overstating the input and counts how many elements were actually pulled.
 struct CountingSeqDe<'a> {
     total: usize,
     pulled: &'a AtomicUsize,
@@ -93,7 +94,7 @@ impl<'de> Deserializer<'de> for CountingSeqDe<'_> {
     }
 }
 
-/// Hostile map deserializer yielding either distinct keys or duplicate keys,
+/// Counting map deserializer yielding either distinct keys or duplicate keys,
 /// counting exact entry reads.
 struct CountingMapDe<'a> {
     total: usize,
@@ -232,7 +233,7 @@ fn counting_deserializer_proves_max_plus_one_stream_abort() {
         .is_ok()
     );
 
-    // Duplicate-key map DoS rejected immediately on 2nd entry:
+    // Repeated-key map rejected immediately on the 2nd entry:
     let dup_pulled = AtomicUsize::new(0);
     let dup_err = Map4::deserialize(CountingMapDe {
         total: 100_000,
@@ -459,7 +460,7 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
             ("2024-02-28T00:00", 18, 25),
             ("2024-02-28T00:00:00", 21, 28),
             ("2024-02-28    ", 16, 23),
-            // 14 UTF-8 bytes (12 chars): exceeds the 13-byte ingress cap even though char count <= 13.
+            // 14 UTF-8 bytes (12 chars): exceeds the 13-byte decode limit even though char count <= 13.
             ("2024-02-28\u{00E9}\u{00E9}", 16, 23),
         ] {
             let wire = serde_json::to_string(oversized).unwrap();
@@ -763,7 +764,7 @@ fn sequence_domains_report_domain_length_error_past_max_without_decoding_excess(
             .starts_with("field `items`: collection length 4 is out of allowed range")
     );
 
-    // Hostile stream still aborts at MAX + 1 without decoding tail elements:
+    // Oversized stream still aborts at MAX + 1 without decoding tail elements:
     let pulled = AtomicUsize::new(0);
     let err = GenericSeq::<usize>::deserialize(CountingSeqDe { total: 100_000, pulled: &pulled })
         .unwrap_err();
@@ -929,7 +930,7 @@ impl<'de> Deserializer<'de> for BinaryBytesDe<'de> {
     }
 }
 
-/// Hostile non-human-readable byte-sequence deserializer advertising
+/// Non-human-readable byte-sequence deserializer advertising an overstated
 /// `size_hint = usize::MAX` and counting exact element reads.
 #[cfg(feature = "uuid")]
 struct CountingBinarySeqDe<'a> {
@@ -1074,7 +1075,7 @@ fn uuid_serde_binary_wire_parity() {
         assert!(EventId::deserialize(BinaryBytesDe(bad)).is_err());
     }
 
-    // Hostile binary sequence rejected with 0 elements read on both:
+    // Oversized binary sequence rejected with 0 elements read on both:
     let pulled_seq = AtomicUsize::new(0);
     assert!(
         Refined::<Uuid, UuidVersion<7>>::deserialize(CountingBinarySeqDe {
@@ -1089,7 +1090,7 @@ fn uuid_serde_binary_wire_parity() {
     assert_eq!(
         pulled_seq.load(Ordering::SeqCst),
         0,
-        "binary UUID visitor must reject hostile sequences before reading any element"
+        "binary UUID visitor must reject byte sequences before reading any element"
     );
 }
 
@@ -1148,7 +1149,7 @@ fn uuid_serde_size_limits_binary_wire_and_strict_model() {
         );
     }
 
-    // 2. Hostile sequence of EventId values under LenItems<1, 3> aborts at MAX + 1 = 4:
+    // 2. Oversized sequence of EventId values under LenItems<1, 3> aborts at MAX + 1 = 4:
     let pulled_vec = AtomicUsize::new(0);
     assert!(
         Refined::<Vec<EventId>, LenItems<1, 3>>::deserialize(CountingUuidSeqDe {
@@ -1584,7 +1585,7 @@ mod text_as_bytes {
         );
         assert!(utf8_err.starts_with(&expected_utf8), "unexpected error: {utf8_err}");
 
-        // Hostile keys with backslashes, backticks, or control characters are escaped
+        // Keys with backslashes, backticks, or control characters are escaped
         // injectively in error labels.
         let escaped_key_err =
             serde_json::from_str::<BoxedMaps>(r#"{"capped":{},"closed":{},"open":{"a`b\nc":0}}"#)
