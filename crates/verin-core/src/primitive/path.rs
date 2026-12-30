@@ -417,6 +417,8 @@ vstd::prelude::verus! {
 }
 
 impl Predicate<str> for NormalRelativePath {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = PathError;
 
     fn check(value: &str) -> Result<(), Self::Error> {

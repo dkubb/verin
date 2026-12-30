@@ -45,6 +45,7 @@ pub struct MatchesRegex<P>(PhantomData<fn() -> P>);
 
 impl<P: RegexPattern> Predicate<str> for MatchesRegex<P> {
     type Error = PatternMismatch;
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &str) -> Result<(), Self::Error> {

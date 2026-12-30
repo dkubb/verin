@@ -88,12 +88,17 @@ impl<K: ClosedSet, V: Hash> Hash for TotalMap<K, V> {
     }
 }
 
+macro_rules! emit_total_map_boundary_flag {
+    ($level:ident) => {
+        const $level: u8 = V::$level & !crate::kernel::VALUE_FLAG_NULLABLE_WIRE;
+    };
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: Value> crate::kernel::ValueSeal for TotalMap<K, V> {}
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {
-    const __VERIN_BOUNDARY_FLAGS: u8 =
-        V::__VERIN_BOUNDARY_FLAGS & !crate::kernel::VALUE_FLAG_NULLABLE_WIRE;
+    crate::kernel::for_all_boundary_flag_levels!(emit_total_map_boundary_flag);
     const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
@@ -738,8 +743,7 @@ vstd::prelude::verus! {
 impl<K: VerusClosedSet, V: Value> crate::kernel::ValueSeal for TotalMap<K, V> {}
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {
-    const __VERIN_BOUNDARY_FLAGS: u8 =
-        V::__VERIN_BOUNDARY_FLAGS & !crate::kernel::VALUE_FLAG_NULLABLE_WIRE;
+    crate::kernel::for_all_boundary_flag_levels!(emit_total_map_boundary_flag);
     const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;

@@ -457,15 +457,14 @@ pub fn expand_collection_domain_with_emit(
                 TokenStream::new()
             } else {
                 let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
-                let check = emit.emit_field_check(false, &raw_ty);
+                let check = emit.emit_field_check(false, false, &raw_ty);
                 crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
             };
-            let value_impl_body = emit.value_flags_body(
-                false,
-                is_generic.then(|| {
-                    quote! { <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
-                }),
-            );
+            let value_impl_body = if is_generic {
+                emit.value_flags_body_for_generic_inner(inner_ty)
+            } else {
+                emit.value_flags_body(false, None)
+            };
             let value_non_json_map_key =
                 emit.value_non_json_map_key_body(crate::ValueNonJsonMapKey::Forbidden);
             quote! {
@@ -1137,15 +1136,14 @@ fn expand_vec_domain(
         TokenStream::new()
     } else {
         let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
-        let check = effective_emit.emit_field_check(false, &raw_ty);
+        let check = effective_emit.emit_field_check(false, false, &raw_ty);
         crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
     };
-    let vec_value_impl_body = effective_emit.value_flags_body(
-        false,
-        is_generic.then(|| {
-            quote! { <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
-        }),
-    );
+    let vec_value_impl_body = if is_generic {
+        effective_emit.value_flags_body_for_generic_inner(inner_ty)
+    } else {
+        effective_emit.value_flags_body(false, None)
+    };
     let vec_non_json_map_key =
         effective_emit.value_non_json_map_key_body(crate::ValueNonJsonMapKey::Forbidden);
     let (value_impl, domain_where) = match (

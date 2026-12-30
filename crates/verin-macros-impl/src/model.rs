@@ -1720,7 +1720,15 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         | FieldConstraint::DateAtMost(_)
                 )
             );
-            emit.emit_field_check(allow_raw_carrier, &f.resolved_ty)
+            let forbid_borrowed_schemars = matches!(
+                f.constraint,
+                Some(
+                    FieldConstraint::Bytes(..)
+                        | FieldConstraint::Chars(..)
+                        | FieldConstraint::NonEmpty
+                )
+            );
+            emit.emit_field_check(allow_raw_carrier, forbid_borrowed_schemars, &f.resolved_ty)
         })
         .collect();
 
@@ -2801,6 +2809,30 @@ mod tests {
                     assert!(out.contains(&map_key.to_string()));
                     assert!(out.contains(&schemars.to_string()));
                 }
+            }
+            for constraint in [quote!(chars(1..=2)), quote!(bytes(1..=2)), quote!(non_empty)] {
+                let out = expand(
+                    &quote!(no_proptest, no_serde),
+                    quote! {
+                        struct InlineStr {
+                            #[verin(#constraint)]
+                            label: &'static str,
+                        }
+                    },
+                )
+                .unwrap()
+                .to_string();
+                let expected = quote!(
+                    let () = <() as ::verin::__private::FieldSupportsSchemars<
+                        &'static str,
+                        {
+                            <&'static str as ::verin::Value>::__VERIN_BOUNDARY_FLAGS
+                                & (::verin::__private::VALUE_FLAG_NO_SCHEMARS
+                                    | ::verin::__private::VALUE_FLAG_BORROWED)
+                        }
+                    >>::CHECK;
+                );
+                assert!(out.contains(&expected.to_string()), "{out}");
             }
         }
 

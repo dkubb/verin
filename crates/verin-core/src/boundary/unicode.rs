@@ -48,6 +48,7 @@ pub struct IsNfc;
 
 impl Predicate<str> for IsNfc {
     type Error = NotNfcError;
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &str) -> Result<(), Self::Error> {

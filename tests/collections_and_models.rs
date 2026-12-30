@@ -1975,6 +1975,60 @@ fn generic_bounded_collections_work_end_to_end() {
     }
 }
 
+#[cfg(feature = "schemars")]
+#[test]
+fn generic_total_map_collections_emit_schema_without_key_json_schema_bound() {
+    #[verin::closed_set(no_schemars)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Slot {
+        Alpha,
+        Beta,
+    }
+
+    #[verin::domain(len(1..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Rows<K: verin::ClosedSet>(Vec<verin::TotalMap<K, u8>>);
+
+    #[verin::domain(len(1..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Ids<T>(Vec<T>);
+
+    #[verin::domain(len_entries(1..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Context<V>(std::collections::BTreeMap<String, V>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RowEnvelope {
+        rows: Rows<Slot>,
+    }
+
+    let is_openapi_key = |name: &str| {
+        !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    };
+    for name in [
+        <Rows<Slot> as schemars::JsonSchema>::schema_name(),
+        <Context<String> as schemars::JsonSchema>::schema_name(),
+        <Ids<Option<u8>> as schemars::JsonSchema>::schema_name(),
+        <Ids<(u8, String)> as schemars::JsonSchema>::schema_name(),
+        <Ids<()> as schemars::JsonSchema>::schema_name(),
+    ] {
+        assert!(is_openapi_key(&name), "non-OpenAPI schema_name: {name}");
+    }
+
+    let rows_schema = serde_json::to_value(schemars::schema_for!(Rows<Slot>)).unwrap();
+    let validator = jsonschema::validator_for(&rows_schema).unwrap();
+    assert!(validator.is_valid(&serde_json::json!([{"Alpha": 1, "Beta": 2}])));
+    assert!(!validator.is_valid(&serde_json::json!([])));
+    assert!(!validator.is_valid(&serde_json::json!([{"Alpha": 1}])));
+
+    let env_schema = serde_json::to_value(schemars::schema_for!(RowEnvelope)).unwrap();
+    let env_validator = jsonschema::validator_for(&env_schema).unwrap();
+    assert!(env_validator.is_valid(&serde_json::json!({"rows": [{"Alpha": 1, "Beta": 2}]})));
+    assert!(!env_validator.is_valid(&serde_json::json!({"rows": []})));
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn public_capped_serde_helpers_enforce_bounds() {

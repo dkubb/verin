@@ -13,12 +13,20 @@ use crate::kernel::{Gate, Predicate, Value, force_gate};
 
 /// Sealed trait for standard string carriers (`String`, `&str`, `Box<str>`, `Cow<'_, str>`).
 pub trait StrCarrier: Sealed + Value {
+    /// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bits contributed by this
+    /// carrier when wrapped in [`crate::Refined<Self, StrRule<P>>`].
+    #[doc(hidden)]
+    const __VERIN_STR_CARRIER_REFINED_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_SERDE | crate::kernel::VALUE_FLAG_NO_PROPTEST;
+
     /// Borrow the underlying UTF-8 string slice.
     fn as_str(&self) -> &str;
 }
 
 impl Sealed for String {}
 impl StrCarrier for String {
+    const __VERIN_STR_CARRIER_REFINED_FLAGS: u8 = 0;
+
     #[inline]
     fn as_str(&self) -> &str {
         self.as_str()
@@ -54,6 +62,9 @@ impl StrCarrier for Cow<'_, str> {
 pub struct StrRule<P>(PhantomData<fn() -> P>);
 
 impl<S: StrCarrier, P: Predicate<str>> Predicate<S> for StrRule<P> {
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        S::__VERIN_STR_CARRIER_REFINED_FLAGS | P::__VERIN_STR_RULE_REFINED_FLAGS;
+
     type Error = P::Error;
 
     #[inline]
@@ -209,6 +220,8 @@ pub struct LenChars<const MIN: usize, const MAX: usize>;
 impl<const MIN: usize, const MAX: usize> Sealed for LenChars<MIN, MAX> {}
 
 impl<const MIN: usize, const MAX: usize> Predicate<str> for LenChars<MIN, MAX> {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = CharLenError;
 
     #[inline]
@@ -244,6 +257,8 @@ pub struct LenBytes<const MIN: usize, const MAX: usize>;
 impl<const MIN: usize, const MAX: usize> Sealed for LenBytes<MIN, MAX> {}
 
 impl<const MIN: usize, const MAX: usize> Predicate<str> for LenBytes<MIN, MAX> {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = ByteLenError;
 
     #[inline]
@@ -275,6 +290,8 @@ pub struct LenBytesEither<const A: usize, const B: usize>;
 impl<const A: usize, const B: usize> Sealed for LenBytesEither<A, B> {}
 
 impl<const A: usize, const B: usize> Predicate<str> for LenBytesEither<A, B> {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = ByteLenError;
 
     #[inline]
@@ -303,6 +320,8 @@ pub struct NonEmpty;
 impl Sealed for NonEmpty {}
 
 impl Predicate<str> for NonEmpty {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = EmptyError;
 
     #[inline]
@@ -313,6 +332,12 @@ impl Predicate<str> for NonEmpty {
 
 /// Pure character class predicate used by [`EachChar`].
 pub trait CharPredicate {
+    /// Whether `verin-core` implements `CharSetOf` (and thus `StrSchemaOf` for
+    /// [`EachChar<Self>`]) so `Refined<String, StrRule<EachChar<Self>>>`
+    /// implements `proptest::Arbitrary`.
+    #[doc(hidden)]
+    const __VERIN_HAS_CHAR_SET_OF: bool = false;
+
     /// Return `true` iff `ch` belongs to this character class.
     fn test(ch: char) -> bool;
 }
@@ -323,6 +348,8 @@ pub struct CharOr<A, B>(PhantomData<fn() -> (A, B)>);
 impl<A, B> Sealed for CharOr<A, B> {}
 
 impl<A: CharPredicate, B: CharPredicate> CharPredicate for CharOr<A, B> {
+    const __VERIN_HAS_CHAR_SET_OF: bool = A::__VERIN_HAS_CHAR_SET_OF && B::__VERIN_HAS_CHAR_SET_OF;
+
     #[inline]
     fn test(ch: char) -> bool {
         A::test(ch) || B::test(ch)
@@ -335,6 +362,8 @@ pub struct CharLiteral<const C: char>;
 impl<const C: char> Sealed for CharLiteral<C> {}
 
 impl<const C: char> CharPredicate for CharLiteral<C> {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         ch == C
@@ -358,6 +387,8 @@ pub struct AsciiByte<const B: u8>;
 impl<const B: u8> Sealed for AsciiByte<B> {}
 
 impl<const B: u8> CharPredicate for AsciiByte<B> {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         force_gate::<AsciiByteGate<B>>();
@@ -369,6 +400,8 @@ impl<const B: u8> CharPredicate for AsciiByte<B> {
 pub struct AsciiUppercase;
 impl Sealed for AsciiUppercase {}
 impl CharPredicate for AsciiUppercase {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         ch.is_ascii_uppercase()
@@ -379,6 +412,8 @@ impl CharPredicate for AsciiUppercase {
 pub struct AsciiLowercase;
 impl Sealed for AsciiLowercase {}
 impl CharPredicate for AsciiLowercase {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         ch.is_ascii_lowercase()
@@ -389,6 +424,8 @@ impl CharPredicate for AsciiLowercase {
 pub struct AsciiDigit;
 impl Sealed for AsciiDigit {}
 impl CharPredicate for AsciiDigit {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         ch.is_ascii_digit()
@@ -399,6 +436,8 @@ impl CharPredicate for AsciiDigit {
 pub struct AsciiAlphabetic;
 impl Sealed for AsciiAlphabetic {}
 impl CharPredicate for AsciiAlphabetic {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         ch.is_ascii_alphabetic()
@@ -409,6 +448,8 @@ impl CharPredicate for AsciiAlphabetic {
 pub struct AsciiAlphanumeric;
 impl Sealed for AsciiAlphanumeric {}
 impl CharPredicate for AsciiAlphanumeric {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         ch.is_ascii_alphanumeric()
@@ -419,6 +460,8 @@ impl CharPredicate for AsciiAlphanumeric {
 pub struct AsciiHexDigit;
 impl Sealed for AsciiHexDigit {}
 impl CharPredicate for AsciiHexDigit {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         ch.is_ascii_hexdigit()
@@ -429,6 +472,8 @@ impl CharPredicate for AsciiHexDigit {
 pub struct AsciiHexLower;
 impl Sealed for AsciiHexLower {}
 impl CharPredicate for AsciiHexLower {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         matches!(ch, '0'..='9' | 'a'..='f')
@@ -439,6 +484,8 @@ impl CharPredicate for AsciiHexLower {
 pub struct AsciiHexUpper;
 impl Sealed for AsciiHexUpper {}
 impl CharPredicate for AsciiHexUpper {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         matches!(ch, '0'..='9' | 'A'..='F')
@@ -449,6 +496,8 @@ impl CharPredicate for AsciiHexUpper {
 pub struct PrintableLineChar;
 impl Sealed for PrintableLineChar {}
 impl CharPredicate for PrintableLineChar {
+    const __VERIN_HAS_CHAR_SET_OF: bool = true;
+
     #[inline]
     fn test(ch: char) -> bool {
         matches!(ch, ' '..='~')
@@ -478,6 +527,9 @@ pub struct EachChar<C>(PhantomData<fn() -> C>);
 impl<C> Sealed for EachChar<C> {}
 
 impl<C: CharPredicate> Predicate<str> for EachChar<C> {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS
+        | if C::__VERIN_HAS_CHAR_SET_OF { 0 } else { crate::kernel::VALUE_FLAG_NO_PROPTEST };
+
     type Error = InvalidCharError;
 
     #[inline]
@@ -548,6 +600,8 @@ pub struct IsTrimmed;
 impl Sealed for IsTrimmed {}
 
 impl Predicate<str> for IsTrimmed {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = NotNormalizedError;
 
     #[inline]
@@ -559,6 +613,8 @@ impl Predicate<str> for IsTrimmed {
 impl Sealed for IsAsciiTrimmed {}
 
 impl Predicate<str> for IsAsciiTrimmed {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = NotNormalizedError;
 
     #[inline]
@@ -570,6 +626,8 @@ impl Predicate<str> for IsAsciiTrimmed {
 impl Sealed for IsAsciiUppercase {}
 
 impl Predicate<str> for IsAsciiUppercase {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = NotNormalizedError;
 
     #[inline]
@@ -581,6 +639,8 @@ impl Predicate<str> for IsAsciiUppercase {
 impl Sealed for IsAsciiLowercase {}
 
 impl Predicate<str> for IsAsciiLowercase {
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
     type Error = NotNormalizedError;
 
     #[inline]

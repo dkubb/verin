@@ -53,6 +53,8 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     }
 
+    let boundary_flags = emit_boundary_flags(&field_tys);
+
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     let ty_generics = generic_arguments(&generics);
     let mut reserved = BTreeSet::new();
@@ -74,7 +76,9 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 
     let impls = quote! {
         #allow_dep
-        impl #impl_generics ::verin::Value for #owner #ty_generics #where_clause {}
+        impl #impl_generics ::verin::Value for #owner #ty_generics #where_clause {
+            #boundary_flags
+        }
         #allow_dep
         impl #impl_generics ::verin::__private::ValueSeal for #owner #ty_generics #where_clause {}
         #field_checks
@@ -90,6 +94,46 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             };
         }
     })
+}
+
+/// Emit stratified boundary-flag constants (`D0`..`D7` and top-level
+/// `__VERIN_BOUNDARY_FLAGS`) directly over every field type so boundary flags
+/// propagate through up to 8 derived wrapper or mutually recursive layers
+/// without creating const-evaluation cycles (`E0391`).
+fn emit_boundary_flags(field_tys: &[&Type]) -> TokenStream {
+    const STEP_PAIRS: [(&str, &str); 8] = [
+        ("__VERIN_BOUNDARY_FLAGS_D1", "__VERIN_BOUNDARY_FLAGS_D0"),
+        ("__VERIN_BOUNDARY_FLAGS_D2", "__VERIN_BOUNDARY_FLAGS_D1"),
+        ("__VERIN_BOUNDARY_FLAGS_D3", "__VERIN_BOUNDARY_FLAGS_D2"),
+        ("__VERIN_BOUNDARY_FLAGS_D4", "__VERIN_BOUNDARY_FLAGS_D3"),
+        ("__VERIN_BOUNDARY_FLAGS_D5", "__VERIN_BOUNDARY_FLAGS_D4"),
+        ("__VERIN_BOUNDARY_FLAGS_D6", "__VERIN_BOUNDARY_FLAGS_D5"),
+        ("__VERIN_BOUNDARY_FLAGS_D7", "__VERIN_BOUNDARY_FLAGS_D6"),
+        ("__VERIN_BOUNDARY_FLAGS", "__VERIN_BOUNDARY_FLAGS_D7"),
+    ];
+    let mut unique_tys = Vec::new();
+    let mut flag_seen = BTreeSet::new();
+    for ty in field_tys {
+        if flag_seen.insert(crate::canonical_type_key(ty)) {
+            unique_tys.push(*ty);
+        }
+    }
+    if unique_tys.is_empty() {
+        return TokenStream::new();
+    }
+    let steps = STEP_PAIRS.iter().map(|(dst, src)| {
+        let dst_ident = quote::format_ident!("{dst}");
+        let src_ident = quote::format_ident!("{src}");
+        let parts = unique_tys.iter().map(|ty| quote!(<#ty as ::verin::Value>::#src_ident));
+        quote! {
+            const #dst_ident: ::core::primitive::u8 =
+                (#(#parts)|*) & !::verin::__private::VALUE_FLAG_NULLABLE_WIRE;
+        }
+    });
+    quote! {
+        const __VERIN_BOUNDARY_FLAGS_D0: ::core::primitive::u8 = 0;
+        #(#steps)*
+    }
 }
 
 /// Format type arguments for the `impl` target, wrapping const parameters in
@@ -350,7 +394,10 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(named.contains(
-                "impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , { N } > where [T ; N] : :: verin :: Value { }"
+                "impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , { N } > where [T ; N] : :: verin :: Value {"
+            ));
+            assert!(named.contains(
+                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< & 'a u8 as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7 | < [T ; N] as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7 | < Option < Box < Self > > as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) & ! :: verin :: __private :: VALUE_FLAG_NULLABLE_WIRE ;"
             ));
             assert!(named.contains(
                 "impl < 'a , T , const N : usize > :: verin :: __private :: ValueSeal for S < 'a , T , { N } > where [T ; N] : :: verin :: Value { }"
@@ -377,7 +424,10 @@ mod tests {
             ))
             .unwrap()
             .to_string();
-            assert!(proj.contains("where Vec < F :: Elem > : :: verin :: Value { }"));
+            assert!(proj.contains("where Vec < F :: Elem > : :: verin :: Value {"));
+            assert!(proj.contains(
+                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< Vec < F :: Elem > as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7 | < Option < Box < FamilyBox < F > > > as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7 | < Option < Box < Self > > as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) & ! :: verin :: __private :: VALUE_FLAG_NULLABLE_WIRE ;"
+            ));
             assert!(!proj.contains("F : :: verin :: Value"));
             assert!(!proj.contains("FamilyBox < F > > : :: verin :: Value"));
 
@@ -386,7 +436,12 @@ mod tests {
             ))
             .unwrap()
             .to_string();
-            assert!(unstored.contains("impl < T > :: verin :: Value for EmptyGen < T > { }"));
+            assert!(unstored.contains(
+                "impl < T > :: verin :: Value for EmptyGen < T > { const __VERIN_BOUNDARY_FLAGS_D0 : :: core :: primitive :: u8 = 0 ;"
+            ));
+            assert!(unstored.contains(
+                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< u8 as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) & ! :: verin :: __private :: VALUE_FLAG_NULLABLE_WIRE ; }"
+            ));
 
             // Self-referencing field combined with type params, PhantomData, slices/refs/qself/fn,
             // and qualified path sharing the outer struct's name.
@@ -414,7 +469,10 @@ mod tests {
             assert!(combo.contains("PhantomData < U > : :: verin :: Value"));
             assert!(combo.contains("inner :: Item < T > : :: verin :: Value"));
             assert!(!combo.contains("Option < Box < (T , T , Self) > > : :: verin :: Value"));
+        }
 
+        #[test]
+        fn expands_deprecated_tuple_and_unit_structs() {
             let dep_struct = expand(quote!(
                 #[deprecated]
                 struct OldStruct(u8);
@@ -440,7 +498,10 @@ mod tests {
             ))
             .unwrap()
             .to_string();
-            assert!(tuple.contains(":: verin :: Value for Pair { }"));
+            assert!(tuple.contains(":: verin :: Value for Pair {"));
+            assert!(tuple.contains(
+                "< u8 as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7 | < u16 as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7"
+            ));
             assert!(tuple.contains("< u16 as :: verin :: __private :: AssertValue > :: CHECK"));
 
             let unit = expand(quote!(
@@ -450,6 +511,28 @@ mod tests {
             .to_string();
             assert!(unit.contains(":: verin :: Value for Unit { }"));
             assert!(!unit.contains("AssertValue"));
+        }
+
+        #[test]
+        fn propagates_flags_from_recursive_reference_and_explicit_bounds() {
+            let ref_rec = expand(quote!(
+                struct RefNode<'a>(Option<&'a Self>);
+            ))
+            .unwrap()
+            .to_string();
+            assert!(ref_rec.contains(
+                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< Option < & 'a Self > as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) & ! :: verin :: __private :: VALUE_FLAG_NULLABLE_WIRE ;"
+            ));
+
+            let explicit = expand(quote!(
+                #[verin_value_bounds(T)]
+                struct Explicit<T>(T, [u8; 33]);
+            ))
+            .unwrap()
+            .to_string();
+            assert!(explicit.contains(
+                "< T as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7 | < [u8 ; 33] as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7"
+            ));
         }
 
         #[test]
@@ -490,7 +573,10 @@ mod tests {
             .to_string();
             assert!(!rendered.contains("allow (deprecated)"));
             assert!(rendered.contains(
-                "impl < T > :: verin :: Value for E < T > where T : :: verin :: Value { }"
+                "impl < T > :: verin :: Value for E < T > where T : :: verin :: Value {"
+            ));
+            assert!(rendered.contains(
+                "< u8 as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7 | < T as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7"
             ));
             assert!(rendered.contains("< u8 as :: verin :: __private :: AssertValue > :: CHECK"));
             assert!(rendered.contains("< T as :: verin :: __private :: AssertValue > :: CHECK"));
@@ -695,7 +781,11 @@ mod proptests {
                 let s_name = format_ident!("Struct{suffix}");
                 let field_names: Vec<_> = (0..field_count).map(|i| format_ident!("f{i}")).collect();
                 let s_out = expand(quote!(struct #s_name { #(#field_names: u8),* })).unwrap().to_string();
-                let expected_s = format!(":: verin :: Value for {s_name} {{ }}");
+                let expected_s = if field_count == 0 {
+                    format!(":: verin :: Value for {s_name} {{ }}")
+                } else {
+                    format!(":: verin :: Value for {s_name} {{ const __VERIN_BOUNDARY_FLAGS_D0")
+                };
                 prop_assert!(s_out.contains(&expected_s));
                 prop_assert_eq!(
                     s_out.matches("< u8 as :: verin :: __private :: AssertValue > :: CHECK").count(),
@@ -714,7 +804,7 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 let expected_g = format!(
-                    "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , {{ N }} > where & 'a [T ; N] : :: verin :: Value {{ }}"
+                    "impl < 'a , T , const N : usize > :: verin :: Value for {g_name} < 'a , T , {{ N }} > where & 'a [T ; N] : :: verin :: Value {{ const __VERIN_BOUNDARY_FLAGS_D0"
                 );
                 let expected_check = format!(
                     "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for {g_name} < 'a , T , {{ N }} > where & 'a [T ; N] : :: verin :: Value"
@@ -733,7 +823,7 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 let expected_u_gen = format!(
-                    "# [allow (deprecated)] impl < T > :: verin :: Value for {u_gen_name} < T > {{ }}"
+                    "# [allow (deprecated)] impl < T > :: verin :: Value for {u_gen_name} < T > {{ const __VERIN_BOUNDARY_FLAGS_D0"
                 );
                 prop_assert!(u_gen_out.contains(&expected_u_gen));
 
@@ -754,7 +844,7 @@ mod proptests {
 
                 let t_name = format_ident!("Tuple{suffix}");
                 let t_out = expand(quote!(struct #t_name(u8, u16);)).unwrap().to_string();
-                let expected_t = format!(":: verin :: Value for {t_name} {{ }}");
+                let expected_t = format!(":: verin :: Value for {t_name} {{ const __VERIN_BOUNDARY_FLAGS_D0");
                 prop_assert!(t_out.contains(&expected_t));
                 prop_assert_eq!(
                     t_out.matches("< u8 as :: verin :: __private :: AssertValue > :: CHECK").count(),
@@ -776,7 +866,7 @@ mod proptests {
                 ))
                 .unwrap()
                 .to_string();
-                let expected_e = format!("impl :: verin :: Value for {e_name} {{ }}");
+                let expected_e = format!("impl :: verin :: Value for {e_name} {{ const __VERIN_BOUNDARY_FLAGS_D0");
                 prop_assert!(!e_out.contains("allow (deprecated)"));
                 prop_assert!(e_out.contains(&expected_e));
                 prop_assert_eq!(

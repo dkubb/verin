@@ -66,6 +66,32 @@ pub trait Predicate<T: ?Sized> {
     /// domain type.
     type Error;
 
+    /// Internal capability flags reported by [`Refined<T, Self>`](crate::Refined).
+    ///
+    /// Built-in predicates override this to match their exact `serde` and
+    /// `proptest` implementations; custom predicates default to omitting only
+    /// `schemars::JsonSchema` so custom `SerializeRule`/`DeserializeRule` and
+    /// `PredicateSchema` implementations remain usable without spurious
+    /// rejections.
+    #[doc(hidden)]
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
+    /// Internal capability flags reported by `Refined<String, StrRule<Self>>`.
+    ///
+    /// Built-in `Predicate<str>` implementations that also implement the
+    /// sealed `StrCapPolicy` and `StrSchemaOf` bridges override this; custom
+    /// `Predicate<str>` types omit all three boundary adapters.
+    #[doc(hidden)]
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SERDE
+        | crate::kernel::VALUE_FLAG_NO_PROPTEST
+        | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+
+    /// Whether [`Refined<T, Self>`](crate::Refined) only constrains collection
+    /// structure and therefore preserves `VALUE_FLAG_RAW_CARRIER` from inner
+    /// elements instead of clearing it (true for collection predicates).
+    #[doc(hidden)]
+    const __VERIN_PRESERVES_RAW_CARRIER: bool = false;
+
     /// Check whether `value` satisfies this invariant.
     ///
     /// # Errors

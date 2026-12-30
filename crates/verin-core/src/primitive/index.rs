@@ -40,6 +40,7 @@ pub struct IndexBelow<const N: usize>;
 
 impl<const N: usize> Predicate<usize> for IndexBelow<N> {
     type Error = IndexOutOfRange;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &usize) -> Result<(), Self::Error> {

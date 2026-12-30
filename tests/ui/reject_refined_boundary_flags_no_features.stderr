@@ -1,0 +1,83 @@
+error[E0277]: `Refined<Duration, DurationAtMost<1000000>>` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+ --> tests/ui/reject_refined_boundary_flags_no_features.rs:6:1
+  |
+6 | #[verin::model(no_schemars)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Refined<Duration, DurationAtMost<1000000>>` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+  |
+  = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<Refined<Duration, DurationAtMost<1000000>>, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<Refined<Duration, DurationAtMost<1000000>>, 0>` is implemented for it
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<String, Refined<usize, IndexBelow<4>>>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_refined_boundary_flags_no_features.rs:12:1
+   |
+12 | #[verin::domain(len_entries(1..=2))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `BTreeMap<String, Refined<usize, IndexBelow<4>>>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<BTreeMap<String, Refined<usize, IndexBelow<4>>>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<BTreeMap<String, Refined<usize, IndexBelow<4>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NonEmpty` is not a pure `verin::Predicate<String>`
+  --> tests/ui/reject_refined_boundary_flags_no_features.rs:19:11
+   |
+19 |     text: Refined<String, NonEmpty>,
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^ expected a pure predicate over `&String`
+   |
+   = note: implement `verin::Predicate<String>` for pure checks; put ingress normalizers inside `normalize(...)` or `try_new_normalized`
+help: the trait `Predicate<String>` is not implemented for `NonEmpty`
+      but trait `Predicate<str>` is implemented for it
+  --> crates/verin-core/src/primitive/string.rs
+   |
+   | impl Predicate<str> for NonEmpty {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `str`, found `String`
+   = note: required for `Refined<String, NonEmpty>` to implement `verin::__private::ValueSeal`
+note: required by a bound in `verin::Value::__VERIN_BOUNDARY_FLAGS`
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | pub trait Value: ValueSeal {
+   |                  ^^^^^^^^^ required by this bound in `Value::__VERIN_BOUNDARY_FLAGS`
+...
+   |     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
+   |
+
+error[E0277]: `Refined<Box<str>, StrRule<NonEmpty>>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_refined_boundary_flags_no_features.rs:22:1
+   |
+22 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Refined<Box<str>, StrRule<NonEmpty>>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Refined<Box<str>, StrRule<NonEmpty>>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Refined<Box<str>, StrRule<NonEmpty>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Refined<u8, Or<Within<1, 2>, Within<4, 5>>>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_refined_boundary_flags_no_features.rs:28:1
+   |
+28 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Refined<u8, Or<Within<1, 2>, Within<4, 5>>>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Refined<u8, Or<Within<1, 2>, Within<4, 5>>>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Refined<u8, Or<Within<1, 2>, Within<4, 5>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)

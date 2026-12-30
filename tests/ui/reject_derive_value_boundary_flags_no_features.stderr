@@ -1,0 +1,149 @@
+error[E0277]: `WrappedNoSerde` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:48:1
+   |
+48 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `WrappedNoSerde` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<WrappedNoSerde, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<WrappedNoSerde, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `WrappedNoSchemars` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:54:1
+   |
+54 | #[verin::model(no_proptest, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `WrappedNoSchemars` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<WrappedNoSchemars, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<WrappedNoSchemars, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `WrappedNoProptest` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:60:1
+   |
+60 | #[verin::model(no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `WrappedNoProptest` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<WrappedNoProptest, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<WrappedNoProptest, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `L3` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `L3` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<L3, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<L3, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `L3` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `L3` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<L3, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<L3, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `C1` contains a borrowed reference (`&T` or borrowed domain view) that is not allowed across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:72:1
+   |
+72 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
+   |
+   = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`
+help: the trait `OwnedBoundaryCarrier<C1, 2>` is not implemented for `()`
+      but trait `OwnedBoundaryCarrier<C1, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `ExplicitBound<u8>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `ExplicitBound<u8>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<ExplicitBound<u8>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<ExplicitBound<u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `ExplicitBound<u8>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `ExplicitBound<u8>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<ExplicitBound<u8>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<ExplicitBound<u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `RecLossyOption` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<RecLossyOption, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<RecLossyOption, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `RecNonJsonMap` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_derive_value_boundary_flags_no_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<RecNonJsonMap, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<RecNonJsonMap, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)

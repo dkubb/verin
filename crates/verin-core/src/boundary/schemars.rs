@@ -87,6 +87,37 @@ pub fn type_schema_id<T: 'static>() -> Cow<'static, str> {
     Cow::Owned(alloc::format!("{}#{:?}", core::any::type_name::<T>(), core::any::TypeId::of::<T>()))
 }
 
+/// Sanitize a Rust type name into an `OpenAPI` 3.0.4 component-key-safe token
+/// matching `^[A-Za-z0-9._-]+$`, collapsing runs of disallowed characters to a
+/// single `_` and falling back to `"_"` when no allowed characters appear.
+fn sanitize_schema_name_str(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut pending_sep = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
+            if pending_sep && !out.is_empty() {
+                out.push('_');
+            }
+            pending_sep = false;
+            out.push(ch);
+        } else {
+            pending_sep = true;
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}
+
+/// Return an `OpenAPI` 3.0.4 component-key-safe name for `T` derived from
+/// [`core::any::type_name`].
+#[doc(hidden)]
+#[must_use]
+pub fn sanitize_schema_type_name<T: ?Sized>() -> String {
+    sanitize_schema_name_str(core::any::type_name::<T>())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum JsonDecimal {
     NotNumber,
@@ -5816,6 +5847,37 @@ mod tests {
             assert_ne!(first, second);
             assert!(first.contains("Entry#TypeId"));
             assert!(second.contains("Entry#TypeId"));
+        }
+    }
+
+    mod sanitize_schema_type_name {
+        use super::super::{sanitize_schema_name_str, sanitize_schema_type_name};
+
+        #[test]
+        fn produces_openapi_component_safe_tokens() {
+            assert_eq!(sanitize_schema_name_str(""), "_");
+            assert_eq!(sanitize_schema_name_str("()"), "_");
+            assert_eq!(sanitize_schema_name_str("u8"), "u8");
+            assert_eq!(sanitize_schema_name_str("foo-bar.baz_1"), "foo-bar.baz_1");
+            assert_eq!(sanitize_schema_name_str("::leading::"), "leading");
+            assert_eq!(sanitize_schema_name_str("alloc::string::String"), "alloc_string_String");
+            assert_eq!(
+                sanitize_schema_name_str("core::option::Option<u8>"),
+                "core_option_Option_u8"
+            );
+            assert_eq!(
+                sanitize_schema_name_str("(u8, alloc::string::String)"),
+                "u8_alloc_string_String"
+            );
+
+            assert_eq!(sanitize_schema_type_name::<u8>(), "u8");
+            assert_eq!(sanitize_schema_type_name::<()>(), "_");
+            assert_eq!(sanitize_schema_type_name::<Option<u8>>(), "core_option_Option_u8");
+            assert_eq!(sanitize_schema_type_name::<alloc::string::String>(), "alloc_string_String");
+            assert_eq!(
+                sanitize_schema_type_name::<(u8, alloc::string::String)>(),
+                "u8_alloc_string_String"
+            );
         }
     }
 

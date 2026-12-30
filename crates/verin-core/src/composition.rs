@@ -82,6 +82,12 @@ impl<A, B> Sealed for And<A, B> {}
 
 impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for And<A, B> {
     type Error = Either<A::Error, B::Error>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        A::__VERIN_REFINED_BOUNDARY_FLAGS | B::__VERIN_REFINED_BOUNDARY_FLAGS;
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 =
+        A::__VERIN_STR_RULE_REFINED_FLAGS | B::__VERIN_STR_RULE_REFINED_FLAGS;
+    const __VERIN_PRESERVES_RAW_CARRIER: bool =
+        A::__VERIN_PRESERVES_RAW_CARRIER || B::__VERIN_PRESERVES_RAW_CARRIER;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {
@@ -133,6 +139,14 @@ pub struct Or<A, B>(PhantomData<fn() -> (A, B)>);
 
 impl<T: ?Sized, A: Predicate<T>, B: Predicate<T>> Predicate<T> for Or<A, B> {
     type Error = OrError<A::Error, B::Error>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SERDE
+        | crate::kernel::VALUE_FLAG_NO_PROPTEST
+        | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+    const __VERIN_STR_RULE_REFINED_FLAGS: u8 = A::__VERIN_STR_RULE_REFINED_FLAGS
+        | B::__VERIN_STR_RULE_REFINED_FLAGS
+        | crate::kernel::VALUE_FLAG_NO_PROPTEST;
+    const __VERIN_PRESERVES_RAW_CARRIER: bool =
+        A::__VERIN_PRESERVES_RAW_CARRIER || B::__VERIN_PRESERVES_RAW_CARRIER;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {

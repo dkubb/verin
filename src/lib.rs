@@ -282,7 +282,9 @@ pub mod __private {
         PredicateHint, StrSampleHint, intersect_str_sample_hints,
     };
     #[cfg(feature = "schemars")]
-    pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
+    pub use verin_core::boundary::schemars::{
+        SchemarsGenerator, sanitize_schema_type_name, schemars,
+    };
     #[cfg(feature = "serde")]
     pub use verin_core::boundary::serde::{
         ComposedSeedDispatch, SeedAt, SeedLeaf, SeedTagArr, SeedTagBox, SeedTagBoxSlice,
@@ -319,9 +321,9 @@ pub mod __private {
         NoLossyOptionWire, NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal,
         VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST,
         VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_NON_JSON_MAP_KEY,
-        VALUE_FLAG_RAW_CARRIER, ValueSeal, cardinality_limit, check_refined_json_map_key,
-        distinct_min_within_cardinality, field_needs_drop, force_gate, usize_cardinality,
-        validate_candidate,
+        VALUE_FLAG_NULLABLE_WIRE, VALUE_FLAG_RAW_CARRIER, ValueSeal, cardinality_limit,
+        check_refined_json_map_key, distinct_min_within_cardinality, field_needs_drop, force_gate,
+        usize_cardinality, validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,
