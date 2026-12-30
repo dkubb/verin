@@ -1418,27 +1418,29 @@ mod proptests {
             fn honors_drop_on_reject_policy_for_all_inputs(
                 val in any::<u32>(),
                 err_code in any::<u32>(),
-                drop_on_reject in any::<bool>(),
-                accept in any::<bool>(),
             ) {
-                let drops = Cell::new(0);
-                let result = validate_candidate(
-                    Probe { val, drops: &drops },
-                    drop_on_reject,
-                    |p| {
-                        assert_eq!(p.val, val);
-                        if accept { Ok(()) } else { Err(err_code) }
-                    },
-                );
-                if accept {
-                    let ok = result.unwrap();
-                    prop_assert_eq!(ok.val, val);
-                    prop_assert_eq!(drops.get(), 0);
-                    drop(ok);
-                    prop_assert_eq!(drops.get(), 1);
-                } else {
-                    prop_assert_eq!(result.err(), Some(err_code));
-                    prop_assert_eq!(drops.get(), usize::from(drop_on_reject));
+                for drop_on_reject in [false, true] {
+                    for accept in [false, true] {
+                        let drops = Cell::new(0);
+                        let result = validate_candidate(
+                            Probe { val, drops: &drops },
+                            drop_on_reject,
+                            |p| {
+                                assert_eq!(p.val, val);
+                                if accept { Ok(()) } else { Err(err_code) }
+                            },
+                        );
+                        if accept {
+                            let ok = result.unwrap();
+                            prop_assert_eq!(ok.val, val);
+                            prop_assert_eq!(drops.get(), 0);
+                            drop(ok);
+                            prop_assert_eq!(drops.get(), 1);
+                        } else {
+                            prop_assert_eq!(result.err(), Some(err_code));
+                            prop_assert_eq!(drops.get(), usize::from(drop_on_reject));
+                        }
+                    }
                 }
             }
         }
