@@ -1586,14 +1586,14 @@ mod text_as_bytes {
 
         // Hostile keys with backslashes, backticks, or control characters are escaped
         // injectively in error labels.
-        let hostile_err =
+        let escaped_key_err =
             serde_json::from_str::<BoxedMaps>(r#"{"capped":{},"closed":{},"open":{"a`b\nc":0}}"#)
                 .unwrap_err()
                 .to_string();
         assert!(
-            hostile_err
+            escaped_key_err
                 .starts_with("field `open`: key `a\\`b\\nc`: value 0 is below the allowed minimum"),
-            "unexpected error: {hostile_err}"
+            "unexpected error: {escaped_key_err}"
         );
         let trailing_bs_err =
             serde_json::from_str::<BoxedMaps>(r#"{"capped":{},"closed":{},"open":{"a\\":0}}"#)
