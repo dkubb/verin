@@ -3313,6 +3313,41 @@ impl<T: core::fmt::Debug + 'static, E: core::fmt::Debug + 'static>
     }
 }
 
+/// Container tag for `BTreeSet<T>`.
+#[doc(hidden)]
+pub struct FieldTagSet;
+
+impl FieldTag for FieldTagSet {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `BTreeSet<T>` container dispatch.
+#[doc(hidden)]
+pub struct MatchSetField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchSetField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: Ord + core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagSet, alloc::collections::BTreeSet<T>>
+{
+    type Output = MatchSetField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchSetField::INSTANCE
+    }
+}
+
+impl<T: Ord + core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchSetField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<alloc::collections::BTreeSet<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_set_strategy(move || f(ModelField::SELECT))
+    }
+}
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15309,6 +15344,22 @@ mod tests {
             }
             assert!(saw_ok);
             assert!(saw_err);
+        }
+
+        #[test]
+        fn set_field_tag_dispatches_btree_set_fields() {
+            use alloc::collections::BTreeSet;
+
+            use super::super::{
+                FieldLeaf, FieldTagSet, ModelField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let set = ModelField::<BTreeSet<u8>>::SELECT;
+            let strat = field_run(&field_on(&set, FieldTagSet)[()], |d| {
+                field_leaf(&field_on(&d, FieldLeaf)[()])
+            });
+            drop(strat.new_tree(&mut rng).unwrap().current());
         }
     }
 }

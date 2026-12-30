@@ -295,8 +295,8 @@ pub mod __private {
     pub use verin_core::boundary::testing::lazy_total_map_strategy;
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::{
-        FieldLeaf, FieldTagArr, FieldTagMap, FieldTagOpt, FieldTagRes, FieldTagTotalMap,
-        ModelField, RecursiveField, bounded_map_strategy_with, field_bounded_vec,
+        FieldLeaf, FieldTagArr, FieldTagMap, FieldTagOpt, FieldTagRes, FieldTagSet,
+        FieldTagTotalMap, ModelField, RecursiveField, bounded_map_strategy_with, field_bounded_vec,
         field_bounded_vec_on, field_item_part, field_item_part_on, field_leaf, field_on, field_run,
         field_run2, lazy_any, lazy_array_strategy, lazy_box_slice_strategy, lazy_box_strategy,
         lazy_cow_strategy, lazy_map_strategy, lazy_option_strategy, lazy_result_strategy,
