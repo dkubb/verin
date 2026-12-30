@@ -631,6 +631,7 @@ mod tests {
                 #[test]
                 fn debug_formats_as_model_seal() {
                     assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                    assert_eq!(format!("{:#?}", ModelSeal::new()), "ModelSeal");
                 }
             }
         }
