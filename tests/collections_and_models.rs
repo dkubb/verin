@@ -5770,6 +5770,67 @@ fn labeled_adapter_allows_arbitrary_field_names() {
 
 #[cfg(feature = "serde")]
 #[test]
+fn labeled_adapter_supports_flattened_structs_inside_models() {
+    use serde::{Deserialize, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct FlatInner {
+        port: Port,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+    struct FlatOuter {
+        #[serde(flatten)]
+        inner: FlatInner,
+        tag: u8,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for FlatOuter {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("FlatOuter")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for FlatOuter {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct FlatModel {
+        payload: FlatOuter,
+        port: Port,
+    }
+
+    let ok =
+        serde_json::from_str::<FlatModel>(r#"{"payload":{"port":7,"tag":2},"port":3}"#).unwrap();
+    assert_eq!(ok.payload().inner.port().into_inner(), 7);
+    assert_eq!(ok.payload().tag, 2);
+
+    let domain_err =
+        serde_json::from_str::<FlatModel>(r#"{"payload":{"port":0,"tag":2},"port":3}"#)
+            .unwrap_err();
+    assert_eq!(
+        domain_err.to_string(),
+        "field `payload`: field `port`: value 0 is below the allowed minimum at line 1 column 29"
+    );
+
+    let structural_err =
+        serde_json::from_str::<FlatModel>(r#"{"payload":{"port":"bad","tag":2},"port":3}"#)
+            .unwrap_err();
+    assert_eq!(
+        structural_err.to_string(),
+        "field `payload`: field `port`: invalid type: string \"bad\", expected u16 at line 1 column 33"
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
 fn recursive_model_deserialization_handles_deep_nesting() {
     use serde::{Deserialize, Serialize};
 

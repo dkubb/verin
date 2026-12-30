@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::type_name;
 use core::fmt::{self, Debug, Display, Formatter, Write as _};
+use core::marker::PhantomData;
 
 use serde::de::value::Error as Native;
 use serde::de::{
@@ -98,66 +99,161 @@ fn is_erased_error_by_name(name: &'static str, probe: fn() -> bool) -> bool {
     name == type_name::<ErasedError>() && probe()
 }
 
-#[inline]
-fn is_erased_error<E: de::Error>() -> bool {
-    is_erased_error_by_name(type_name::<E>(), probe_erased::<E>)
+fn is_labeled_deserializer_by_name(
+    de_name: &'static str,
+    err_name: &'static str,
+    probe: fn() -> bool,
+) -> bool {
+    de_name == type_name::<LabeledDeserializer<'static, 'static>>()
+        && is_erased_error_by_name(err_name, probe)
 }
 
-trait LabelRunner {
-    fn run_flat(&mut self);
-    fn run_wrapped(&mut self);
+#[derive(Clone, Copy)]
+enum LabelDispatch {
+    /// Directly nested over [`LabeledDeserializer`]: prepends prefixes in place
+    /// onto [`ErasedError`] without eager formatting, preserving all seven
+    /// structured Serde error kinds at arbitrary nesting depth.
+    DirectLabeled,
+    /// Third-party wrapper deserializer carrying [`ErasedError`] (such as
+    /// Serde's `#[serde(flatten)]` `FlatMapDeserializer`) that cannot accept
+    /// our private `deserialize_newtype_struct` hook: falls back to formatting
+    /// custom errors through `Display` (`Native`) while keeping `Stored` errors
+    /// untouched.
+    FlatErased,
+    /// Outermost concrete [`Deserializer`]: wraps once in [`LabeledDeserializer`].
+    Wrapped,
 }
 
-fn dispatch_labeled(already_erased: bool, runner: &mut dyn LabelRunner) {
-    if already_erased {
-        runner.run_flat();
+fn classify_label_dispatch(
+    de_name: &'static str,
+    err_name: &'static str,
+    probe: fn() -> bool,
+) -> LabelDispatch {
+    if is_labeled_deserializer_by_name(de_name, err_name, probe) {
+        LabelDispatch::DirectLabeled
+    } else if is_erased_error_by_name(err_name, probe) {
+        LabelDispatch::FlatErased
     } else {
-        runner.run_wrapped();
+        LabelDispatch::Wrapped
     }
 }
 
 #[inline]
-fn take_runner_output<T, E: de::Error>(out: Option<Result<T, E>>) -> Result<T, E> {
-    match out {
-        Some(res) => res,
-        None => Err(E::custom("labeled deserializer did not run")),
+fn select_label_dispatch<T>(kind: LabelDispatch, direct: T, flat: T, wrapped: T) -> T {
+    match kind {
+        LabelDispatch::DirectLabeled => direct,
+        LabelDispatch::FlatErased => flat,
+        LabelDispatch::Wrapped => wrapped,
     }
 }
 
-struct LabeledRun<'a, 'de, T, D: Deserializer<'de>> {
-    de: Option<D>,
+struct VisitorExpecting<'a, V>(&'a V);
+
+impl<'de, V: Visitor<'de>> Display for VisitorExpecting<'_, V> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.0.expecting(f)
+    }
+}
+
+struct NestedLabelVisitor<'a, S> {
+    seed: S,
     label: FieldLabel<'a>,
-    out: Option<Result<T, D::Error>>,
 }
 
-impl<'de, T: Deserialize<'de>, D: Deserializer<'de>> LabelRunner for LabeledRun<'_, 'de, T, D> {
-    fn run_flat(&mut self) {
-        if let Some(deserializer) = self.de.take() {
-            let label = self.label;
-            self.out =
-                Some(T::deserialize(deserializer).map_err(|err| {
-                    if is_custom_erased(&err) { label.format_err(err) } else { err }
-                }));
-        }
+impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for NestedLabelVisitor<'_, S> {
+    type Value = S::Value;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.label, f)
     }
 
-    fn run_wrapped(&mut self) {
-        if let Some(deserializer) = self.de.take() {
-            let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
-            let res = T::deserialize(LabeledDeserializer { inner: &mut slot });
-            self.out = Some(slot.finish_result(res, self.label));
-        }
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        self.seed.deserialize(deserializer)
     }
+}
+
+fn generic_type_prefix(sample: &'static str) -> &'static str {
+    sample.strip_suffix("()>").unwrap_or(sample)
+}
+
+#[derive(Clone, Copy)]
+enum NewtypeKind {
+    NestedLabel,
+    Normal,
+}
+
+fn classify_newtype_visitor(visitor_name: &'static str) -> NewtypeKind {
+    if visitor_name.starts_with(generic_type_prefix(type_name::<NestedLabelVisitor<'static, ()>>()))
+    {
+        NewtypeKind::NestedLabel
+    } else {
+        NewtypeKind::Normal
+    }
+}
+
+#[inline]
+fn select_newtype_kind<T>(kind: NewtypeKind, label: T, normal: T) -> T {
+    match kind {
+        NewtypeKind::NestedLabel => label,
+        NewtypeKind::Normal => normal,
+    }
+}
+
+fn run_newtype_nested_label<'de, V: Visitor<'de>>(
+    de: LabeledDeserializer<'_, 'de>,
+    _name: &'static str,
+    visitor: V,
+) -> Result<V::Value, ErasedError> {
+    let prefix = format!("{}", VisitorExpecting(&visitor));
+    visitor.visit_newtype_struct(de).map_err(|err| err.prepend_prefix(&prefix))
+}
+
+fn run_newtype_normal<'de, V: Visitor<'de>>(
+    de: LabeledDeserializer<'_, 'de>,
+    name: &'static str,
+    visitor: V,
+) -> Result<V::Value, ErasedError> {
+    de.run(DeReq::NewtypeStruct(name), visitor)
+}
+
+fn run_direct_labeled<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+) -> Result<T, D::Error> {
+    deserializer
+        .deserialize_newtype_struct("", NestedLabelVisitor { seed: PhantomData::<T>, label })
+}
+
+fn run_flat_erased<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+) -> Result<T, D::Error> {
+    T::deserialize(deserializer)
+        .map_err(|err| if is_custom_erased(&err) { label.format_err(err) } else { err })
+}
+
+fn run_wrapped<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+) -> Result<T, D::Error> {
+    let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
+    let res = T::deserialize(LabeledDeserializer { inner: &mut slot });
+    slot.finish_result(res, label)
 }
 
 /// Deserialize `T` while carrying `label` into any nested Verin validation,
 /// ingress-cap, or model field error at arbitrary container depth.
 ///
 /// Only the outermost labeled boundary wraps the underlying [`Deserializer`] in
-/// a [`LabeledDeserializer`]; nested labeled calls already running over an
-/// [`ErasedError`] deserializer deserialize directly without adding another
-/// adapter frame, keeping both stack depth and forwarding work linear in the
-/// nesting depth.
+/// a [`LabeledDeserializer`]; directly nested labeled calls over a
+/// [`LabeledDeserializer`] prepend their label directly onto [`ErasedError`]
+/// without eager formatting or extra adapter frames, keeping stack depth,
+/// forwarding work, and all seven structured Serde error kinds intact. Third-
+/// party wrapper deserializers carrying [`ErasedError`] (such as
+/// `#[serde(flatten)]`) deserialize flat via [`LabelDispatch::FlatErased`].
 #[inline]
 pub(crate) fn deserialize_with_label<'de, T, D>(
     deserializer: D,
@@ -173,9 +269,17 @@ where
         | FieldLabel::Nested(_, _)
         | FieldLabel::Index(_, _)
         | FieldLabel::Key(_, _) => {
-            let mut runner = LabeledRun { de: Some(deserializer), label, out: None };
-            dispatch_labeled(is_erased_error::<D::Error>(), &mut runner);
-            take_runner_output(runner.out)
+            let run: fn(D, FieldLabel<'_>) -> Result<T, D::Error> = select_label_dispatch(
+                classify_label_dispatch(
+                    type_name::<D>(),
+                    type_name::<D::Error>(),
+                    probe_erased::<D::Error>,
+                ),
+                run_direct_labeled::<T, D>,
+                run_flat_erased::<T, D>,
+                run_wrapped::<T, D>,
+            );
+            run(deserializer, label)
         }
     }
 }
@@ -469,38 +573,40 @@ impl CustomKind {
 }
 
 struct CustomError {
+    prefix: String,
     kind: CustomKind,
 }
 
 impl CustomError {
     const fn new(kind: CustomKind) -> Self {
-        Self { kind }
+        Self { prefix: String::new(), kind }
+    }
+
+    fn prepend_prefix(&mut self, label: &str) {
+        self.prefix.insert_str(0, label);
     }
 
     fn into_error<E: de::Error>(self, outer: FieldLabel<'_>) -> E {
-        match outer {
-            FieldLabel::None => self.kind.to_error::<E>(),
-            FieldLabel::Single(_)
-            | FieldLabel::Nested(_, _)
-            | FieldLabel::Index(_, _)
-            | FieldLabel::Key(_, _) => match self.kind {
-                CustomKind::Message(msg) => outer.format_err(msg),
-                structured => {
-                    let rendered = render_labeled_err(
-                        is_display_transparent::<E>(),
-                        &|| format!("{}", structured.to_error::<E>()),
-                        &|| format!("{}", structured.to_error::<Native>()),
-                    );
-                    outer.format_err(rendered)
-                }
-            },
+        if matches!(outer, FieldLabel::None) && self.prefix.is_empty() {
+            return self.kind.to_error::<E>();
+        }
+        match self.kind {
+            CustomKind::Message(msg) => E::custom(format_args!("{outer}{}{msg}", self.prefix)),
+            structured => {
+                let rendered = render_labeled_err(
+                    is_display_transparent::<E>(),
+                    &|| format!("{}", structured.to_error::<E>()),
+                    &|| format!("{}", structured.to_error::<Native>()),
+                );
+                E::custom(format_args!("{outer}{}{rendered}", self.prefix))
+            }
         }
     }
 }
 
 impl Display for CustomError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        Display::fmt(&self.kind.to_error::<Native>(), f)
+        write!(f, "{}{}", self.prefix, self.kind.to_error::<Native>())
     }
 }
 
@@ -535,6 +641,13 @@ fn take_stored<E: de::Error>(errs: &mut [Option<E>], idx: usize, msg: String) ->
 }
 
 impl ErasedError {
+    fn prepend_prefix(mut self, label: &str) -> Self {
+        if let Self::Custom(ref mut custom) = self {
+            custom.prepend_prefix(label);
+        }
+        self
+    }
+
     #[inline]
     fn into_error<E: de::Error>(self, errs: &mut [Option<E>], label: FieldLabel<'_>) -> E {
         match self {
@@ -1347,7 +1460,12 @@ impl<'de> Deserializer<'de> for LabeledDeserializer<'_, 'de> {
         name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        self.run(DeReq::NewtypeStruct(name), visitor)
+        let run: fn(Self, &'static str, V) -> Result<V::Value, ErasedError> = select_newtype_kind(
+            classify_newtype_visitor(type_name::<V>()),
+            run_newtype_nested_label::<V>,
+            run_newtype_normal::<V>,
+        );
+        run(self, name, visitor)
     }
 
     #[inline]
@@ -1559,12 +1677,13 @@ mod tests {
         use super::super::{
             CustomTag, DeReq, DeSlot, EnumSlot, ErasedDe as _, ErasedEnum as _, ErasedError,
             ErasedMap as _, ErasedProbe, ErasedSeed, ErasedVariant as _, ErasedVisitor as _,
-            LabelRunner as _, LabeledDeserializer, LabeledRun, MAX_KEY_LABEL_BYTES,
-            MAX_UNEXPECTED_BYTES, MapSlot, SeedSlot, TAG_PRIMARY, TAG_SECONDARY, VariantReq,
-            VisitVal, VisitorAdapter, VisitorSlot, deserialize_seed_capturing_key,
-            deserialize_with_label, find_custom_tag, finish_erased, finish_inner, has_erased_probe,
-            is_custom_erased, is_erased_error_by_name, probe_erased, snapshot_scalar_key,
-            store_and_erase, take_pair, take_runner_output, take_slot,
+            LabelDispatch, LabeledDeserializer, MAX_KEY_LABEL_BYTES, MAX_UNEXPECTED_BYTES, MapSlot,
+            NewtypeKind, SeedSlot, TAG_PRIMARY, TAG_SECONDARY, VariantReq, VisitVal,
+            VisitorAdapter, VisitorSlot, deserialize_seed_capturing_key, deserialize_with_label,
+            find_custom_tag, finish_erased, finish_inner, has_erased_probe, is_custom_erased,
+            is_erased_error_by_name, is_labeled_deserializer_by_name, probe_erased,
+            select_label_dispatch, select_newtype_kind, snapshot_scalar_key, store_and_erase,
+            take_pair, take_slot,
         };
         use crate::boundary::field_label::FieldLabel;
         use crate::boundary::serde::test_support::TestErr;
@@ -2480,6 +2599,11 @@ mod tests {
             assert!(!has_erased_probe(&"short"));
             assert!(!has_erased_probe(&"longer than twenty four bytes of text"));
             assert!(!is_erased_error_by_name(core::any::type_name::<ErasedError>(), || false));
+            assert!(!is_labeled_deserializer_by_name(
+                core::any::type_name::<LabeledDeserializer<'static, 'static>>(),
+                core::any::type_name::<TestErr>(),
+                || false,
+            ));
             assert!(is_custom_erased(&ErasedError::custom("bad")));
             assert!(!is_custom_erased(&ErasedError::Stored { idx: 0, msg: String::from("raw") }));
             assert!(!is_custom_erased(&ErasedError::Internal("internal")));
@@ -2506,28 +2630,48 @@ mod tests {
         }
 
         #[test]
+        fn dispatches_direct_flat_and_wrapped_labeled_paths() {
+            struct FlatErasedDe(u8);
+            impl<'de> Deserializer<'de> for FlatErasedDe {
+                type Error = ErasedError;
+                fn deserialize_any<V: Visitor<'de>>(
+                    self,
+                    visitor: V,
+                ) -> Result<V::Value, ErasedError> {
+                    match self.0 {
+                        0 => visitor.visit_u8(9),
+                        1 => Err(ErasedError::custom("flat-custom")),
+                        _ => Err(ErasedError::Stored { idx: 0, msg: String::from("flat-raw") }),
+                    }
+                }
+                serde::forward_to_deserialize_any! {
+                    bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                    bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                    tuple_struct map struct enum identifier ignored_any
+                }
+            }
+
+            assert_eq!(select_label_dispatch(LabelDispatch::DirectLabeled, 1u8, 2, 3), 1);
+            assert_eq!(select_label_dispatch(LabelDispatch::FlatErased, 1u8, 2, 3), 2);
+            assert_eq!(select_label_dispatch(LabelDispatch::Wrapped, 1u8, 2, 3), 3);
+            assert_eq!(select_newtype_kind(NewtypeKind::NestedLabel, 1u8, 2), 1);
+            assert_eq!(select_newtype_kind(NewtypeKind::Normal, 1u8, 2), 2);
+
+            let label = FieldLabel::Single("x");
+            assert_eq!(deserialize_with_label::<u8, _>(FlatErasedDe(0), label).unwrap(), 9);
+            assert_eq!(
+                format!("{}", deserialize_with_label::<u8, _>(FlatErasedDe(1), label).unwrap_err()),
+                "field `x`: flat-custom"
+            );
+            assert_eq!(
+                format!("{}", deserialize_with_label::<u8, _>(FlatErasedDe(2), label).unwrap_err()),
+                "flat-raw"
+            );
+        }
+
+        #[test]
         fn preserves_native_error_variants() {
             let label = FieldLabel::Single("x");
-            assert_eq!(take_runner_output::<u8, TestErr>(Some(Ok(7))).unwrap(), 7);
-            assert_eq!(
-                take_runner_output::<u8, TestErr>(None).unwrap_err().0,
-                "labeled deserializer did not run"
-            );
-            let mut empty_run: LabeledRun<'_, '_, u8, ProbeDe> =
-                LabeledRun { de: None, label, out: None };
-            empty_run.run_flat();
-            empty_run.run_wrapped();
-            assert!(empty_run.out.is_none());
-
-            let mut flat_run =
-                LabeledRun::<u8, ProbeDe> { de: Some(ProbeDe::OK), label, out: None };
-            flat_run.run_flat();
-            assert_eq!(flat_run.out.unwrap().unwrap(), 1);
-            let mut wrap_run =
-                LabeledRun::<u8, ProbeDe> { de: Some(ProbeDe::OK), label, out: None };
-            wrap_run.run_wrapped();
-            assert_eq!(wrap_run.out.unwrap().unwrap(), 1);
-
             let mut out_erased = None;
             assert_eq!(
                 finish_inner::<TestErr>(
@@ -2690,6 +2834,14 @@ mod tests {
                 assert_eq!(delegated.0, format!("field `x`: fmt-type({fmt_rendered}, u8)"));
             }
 
+            let unlabeled_fmt = ErasedError::invalid_type(Unexpected::Unit, &"u16")
+                .into_error(&mut [] as &mut [Option<FormatErr>], FieldLabel::None);
+            assert_eq!(unlabeled_fmt.0, "fmt-type(unit value, u16)");
+            let deferred_unlabeled_fmt = ErasedError::invalid_type(Unexpected::Unit, &"u16")
+                .prepend_prefix("field `inner`: ")
+                .into_error(&mut [] as &mut [Option<FormatErr>], FieldLabel::None);
+            assert_eq!(deferred_unlabeled_fmt.0, "field `inner`: fmt-type(unit value, u16)");
+
             let structured = [
                 (ErasedError::custom("domain bad"), "field `x`: domain bad"),
                 (
@@ -2715,6 +2867,91 @@ mod tests {
                 let materialized =
                     out.unwrap().into_error(&mut [] as &mut [Option<FormatErr>], outer);
                 assert_eq!(materialized.0, expected);
+            }
+        }
+
+        #[test]
+        fn delegates_structured_serde_errors_across_nested_labels() {
+            // Directly nested labeled boundaries at depth 2 and depth 3 preserve every
+            // structured Serde error kind verbatim until the outermost concrete format renders it.
+            struct FormatDe(u8);
+            impl<'de> Deserializer<'de> for FormatDe {
+                type Error = FormatErr;
+                fn deserialize_any<V: Visitor<'de>>(
+                    self,
+                    visitor: V,
+                ) -> Result<V::Value, FormatErr> {
+                    visitor.visit_u8(self.0)
+                }
+                serde::forward_to_deserialize_any! {
+                    bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                    bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                    tuple_struct map struct enum identifier ignored_any
+                }
+            }
+
+            struct EmitKind;
+            impl<'de> Deserialize<'de> for EmitKind {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    let kind = u8::deserialize(d).unwrap();
+                    Err(match kind {
+                        0 => D::Error::custom("domain bad"),
+                        1 => D::Error::invalid_type(Unexpected::Bytes(b"ab"), &"u16"),
+                        2 => D::Error::invalid_value(Unexpected::Unsigned(0), &"nonzero"),
+                        3 => D::Error::invalid_length(1, &"2"),
+                        4 => D::Error::unknown_variant("Z", &["A"]),
+                        5 => D::Error::unknown_field("y", &["a"]),
+                        6 => D::Error::missing_field("a"),
+                        _ => D::Error::duplicate_field("a"),
+                    })
+                }
+            }
+
+            struct Depth2;
+            impl<'de> Deserialize<'de> for Depth2 {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<EmitKind, _>(d, FieldLabel::Single("inner"))
+                        .map(|_| Self)
+                }
+            }
+
+            struct Depth3;
+            impl<'de> Deserialize<'de> for Depth3 {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<Depth2, _>(d, FieldLabel::Single("middle"))
+                        .map(|_| Self)
+                }
+            }
+
+            let nested_cases = [
+                (0u8, "domain bad"),
+                (1, "fmt-type(bytes([97, 98]), u16)"),
+                (2, "fmt-value(integer `0`, nonzero)"),
+                (3, "fmt-len(1, 2)"),
+                (4, "fmt-var(Z, [\"A\"])"),
+                (5, "fmt-field(y, [\"a\"])"),
+                (6, "fmt-missing(a)"),
+                (7, "fmt-dup(a)"),
+            ];
+            for (kind, rendered) in nested_cases {
+                let err2 = deserialize_with_label::<Depth2, _>(
+                    FormatDe(kind),
+                    FieldLabel::Single("outer"),
+                )
+                .err()
+                .unwrap();
+                assert_eq!(err2.0, format!("field `outer`: field `inner`: {rendered}"));
+
+                let err3 = deserialize_with_label::<Depth3, _>(
+                    FormatDe(kind),
+                    FieldLabel::Single("outer"),
+                )
+                .err()
+                .unwrap();
+                assert_eq!(
+                    err3.0,
+                    format!("field `outer`: field `middle`: field `inner`: {rendered}")
+                );
             }
         }
 
@@ -2793,12 +3030,33 @@ mod tests {
                 }
             }
 
+            struct NestedWrap;
+            impl<'de> Deserialize<'de> for NestedWrap {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<Vec<u8>, _>(d, FieldLabel::Single("inner"))
+                        .map(|_| Self)
+                }
+            }
+
             let outer = FieldLabel::Single("x");
             assert_eq!(format!("{:?}", WrapErr(String::from("dbg"))), "Wrap(dbg)");
 
             let unlabeled = ErasedError::invalid_type(Unexpected::Bool(true), &"u8")
                 .into_error(&mut [] as &mut [Option<WrapErr>], FieldLabel::None);
             assert_eq!(format!("{unlabeled}"), "Wrap(raw-type(boolean `true`, u8))");
+            let deferred_unlabeled = ErasedError::invalid_type(Unexpected::Bool(true), &"u8")
+                .prepend_prefix("field `inner`: ")
+                .into_error(&mut [] as &mut [Option<WrapErr>], FieldLabel::None);
+            assert_eq!(
+                format!("{deferred_unlabeled}"),
+                "Wrap(field `inner`: invalid type: boolean `true`, expected u8)"
+            );
+            let deep_wrap =
+                deserialize_with_label::<NestedWrap, _>(WrapSeqDe, outer).err().unwrap();
+            assert_eq!(
+                format!("{deep_wrap}"),
+                "Wrap(field `x`: field `inner`: invalid type: boolean `true`, expected u8)"
+            );
 
             let mut out = None;
             let tag_err = finish_inner::<WrapErr>(
@@ -2841,6 +3099,33 @@ mod tests {
                     d.deserialize_any(V)
                 }
             }
+            struct InnerU16;
+            impl<'de> Deserialize<'de> for InnerU16 {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<u16, _>(d, FieldLabel::Single("inner")).map(|_| Self)
+                }
+            }
+            struct MiddleU16;
+            impl<'de> Deserialize<'de> for MiddleU16 {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<InnerU16, _>(d, FieldLabel::Single("middle"))
+                        .map(|_| Self)
+                }
+            }
+            struct InnerNull;
+            impl<'de> Deserialize<'de> for InnerNull {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<AnyReject, _>(d, FieldLabel::Single("inner"))
+                        .map(|_| Self)
+                }
+            }
+            struct MiddleNull;
+            impl<'de> Deserialize<'de> for MiddleNull {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    deserialize_with_label::<InnerNull, _>(d, FieldLabel::Single("middle"))
+                        .map(|_| Self)
+                }
+            }
 
             let outer = FieldLabel::Single("outer");
             let mut float_de =
@@ -2857,6 +3142,40 @@ mod tests {
             assert_eq!(
                 format!("{null_err}"),
                 "field `outer`: invalid type: null, expected a record"
+            );
+
+            let mut nested_float_de =
+                serde_json::Deserializer::from_str("44444444444444444444444444444444");
+            let nested_float =
+                deserialize_with_label::<InnerU16, _>(&mut nested_float_de, outer).err().unwrap();
+            assert_eq!(
+                format!("{nested_float}"),
+                "field `outer`: field `inner`: invalid type: floating point `4.444444444444445e+31`, expected u16"
+            );
+
+            let mut deep_float_de =
+                serde_json::Deserializer::from_str("44444444444444444444444444444444");
+            let deep_float =
+                deserialize_with_label::<MiddleU16, _>(&mut deep_float_de, outer).err().unwrap();
+            assert_eq!(
+                format!("{deep_float}"),
+                "field `outer`: field `middle`: field `inner`: invalid type: floating point `4.444444444444445e+31`, expected u16"
+            );
+
+            let mut nested_null_de = serde_json::Deserializer::from_str("null");
+            let nested_null =
+                deserialize_with_label::<InnerNull, _>(&mut nested_null_de, outer).err().unwrap();
+            assert_eq!(
+                format!("{nested_null}"),
+                "field `outer`: field `inner`: invalid type: null, expected a record"
+            );
+
+            let mut deep_null_de = serde_json::Deserializer::from_str("null");
+            let deep_null =
+                deserialize_with_label::<MiddleNull, _>(&mut deep_null_de, outer).err().unwrap();
+            assert_eq!(
+                format!("{deep_null}"),
+                "field `outer`: field `middle`: field `inner`: invalid type: null, expected a record"
             );
         }
 
