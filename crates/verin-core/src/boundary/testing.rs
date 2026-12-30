@@ -2651,6 +2651,21 @@ impl<T: RecursiveField, const N: usize> RecursiveField for [T; N] {
     }
 }
 
+impl<K: RecursiveField + Ord, V: RecursiveField> RecursiveField for BTreeMap<K, V> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_map_strategy(K::recursive_strategy, V::recursive_strategy)
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet + core::fmt::Debug + 'static, V: RecursiveField> RecursiveField
+    for TotalMap<K, V>
+{
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_total_map_strategy::<K, V>(V::recursive_strategy)
+    }
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -14096,6 +14111,19 @@ mod tests {
         fn builds_and_draws_array_recursive_field_impl() {
             let mut rng = TestRunner::deterministic();
             draw_once::<[u8; 2]>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_map_recursive_field_impls() {
+            use alloc::collections::BTreeMap;
+
+            use super::super::TotalMap;
+            use super::super::test_support::TestTier;
+
+            let mut rng = TestRunner::deterministic();
+            draw_once::<BTreeMap<u8, u8>>(&mut rng);
+            draw_once::<BTreeMap<bool, u8>>(&mut rng);
+            draw_once::<TotalMap<TestTier, u8>>(&mut rng);
         }
     }
 }
