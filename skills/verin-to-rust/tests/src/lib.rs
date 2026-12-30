@@ -885,7 +885,7 @@ pub mod standalone {
         type Value = core::convert::Infallible;
 
         fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
-            Err(de::Error::custom("order lines exceed 8-item ingress cap"))
+            Err(de::Error::custom(OrderLinesError::Len { actual: OrderLines::MAX_ITEMS + 1 }))
         }
     }
 
@@ -1558,10 +1558,7 @@ fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
     ) {
         return Some(SerdeErrorCause::StringCharCap);
     }
-    if matches!(
-        core,
-        "sequence item count exceeds ingress cap" | "order lines exceed 8-item ingress cap"
-    ) {
+    if core == "sequence item count exceeds ingress cap" {
         return Some(SerdeErrorCause::SeqIngressCap);
     }
     None

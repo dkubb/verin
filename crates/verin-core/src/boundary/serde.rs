@@ -45,8 +45,8 @@ use crate::primitive::{
     AtLeast, AtMost, CLOSED_SET_ERROR_MAX_CHARS, CharPredicate, ClosedSet, ClosedSetError,
     Distinct, DistinctBy, DistinctChecker, DurationAtLeast, DurationAtMost, DurationInRange,
     EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes,
-    LenBytesEither, LenChars, LenEntries, LenItems, MapCarrier, NonEmpty, NormalRelativePath,
-    Numeric, SeqCarrier, StrCarrier, StrRule, TotalMap, Within,
+    LenBytesEither, LenChars, LenEntries, LenError, LenItems, MapCarrier, NonEmpty,
+    NormalRelativePath, Numeric, SeqCarrier, StrCarrier, StrRule, TotalMap, Within,
 };
 
 #[cfg(feature = "chrono")]
@@ -793,12 +793,12 @@ impl<'de> DeserializeSeed<'de> for ModelFieldKeySeed<'_> {
 /// Seed for the item or key immediately past an ingress cap. Rejects immediately
 /// with the cap error without calling any `Deserializer` method, so non-self-describing
 /// formats like bincode never hit `deserialize_ignored_any`.
-struct PastCap<'a> {
+struct PastCap<'a, E> {
     label: FieldLabel<'a>,
-    error: &'static str,
+    error: E,
 }
 
-impl<'de> DeserializeSeed<'de> for PastCap<'_> {
+impl<'de, E: fmt::Display> DeserializeSeed<'de> for PastCap<'_, E> {
     type Value = Infallible;
 
     fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
@@ -841,6 +841,67 @@ impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for SeedAt<'_, S> {
     }
 }
 
+fn deserialize_capped_vec_with_overflow<'de, S, E, D>(
+    deserializer: D,
+    max: usize,
+    label: FieldLabel<'_>,
+    seed: S,
+    overflow_err: E,
+) -> Result<Vec<S::Value>, D::Error>
+where
+    S: LabeledSeed<'de>,
+    E: fmt::Display,
+    D: Deserializer<'de>,
+{
+    struct CappedVecVisitor<'a, S, E> {
+        max: usize,
+        label: FieldLabel<'a>,
+        seed: S,
+        overflow_err: E,
+    }
+
+    impl<'de, S: LabeledSeed<'de>, E: fmt::Display> Visitor<'de> for CappedVecVisitor<'_, S, E> {
+        type Value = Vec<S::Value>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a bounded sequence")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
+            let mut out = Vec::with_capacity(cap);
+            while out.len() < self.max {
+                match seq.next_element_seed(SeedAt(self.seed, self.label.index(out.len())))? {
+                    Some(item) => out.push(item),
+                    None => return Ok(out),
+                }
+            }
+            seq.next_element_seed(PastCap { label: self.label, error: self.overflow_err })
+                .map(|_| out)
+        }
+    }
+
+    impl<'de, S: LabeledSeed<'de>, E: fmt::Display> DeserializeSeed<'de>
+        for CappedVecVisitor<'_, S, E>
+    {
+        type Value = Vec<S::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Vec<S::Value>, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        CappedVecVisitor { max, label, seed, overflow_err },
+        label,
+    )
+}
+
 /// Stream-deserialize a `Vec<S::Value>` using item seed `seed`, aborting on
 /// item `max + 1` without decoding tail elements and capping speculative
 /// pre-allocation.
@@ -860,49 +921,12 @@ where
     S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
-    struct CappedVecVisitor<'a, S> {
-        max: usize,
-        label: FieldLabel<'a>,
-        seed: S,
-    }
-
-    impl<'de, S: LabeledSeed<'de>> Visitor<'de> for CappedVecVisitor<'_, S> {
-        type Value = Vec<S::Value>;
-
-        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-            f.write_str("a bounded sequence")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
-            let mut out = Vec::with_capacity(cap);
-            while out.len() < self.max {
-                match seq.next_element_seed(SeedAt(self.seed, self.label.index(out.len())))? {
-                    Some(item) => out.push(item),
-                    None => return Ok(out),
-                }
-            }
-            let error = "sequence item count exceeds ingress cap";
-            seq.next_element_seed(PastCap { label: self.label, error }).map(|_| out)
-        }
-    }
-
-    impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for CappedVecVisitor<'_, S> {
-        type Value = Vec<S::Value>;
-
-        #[inline]
-        fn deserialize<D: Deserializer<'de>>(
-            self,
-            deserializer: D,
-        ) -> Result<Vec<S::Value>, D::Error> {
-            deserializer.deserialize_seq(self)
-        }
-    }
-
-    deserialize_seed_prefixing_structural(
+    deserialize_capped_vec_with_overflow(
         deserializer,
-        CappedVecVisitor { max, label, seed },
+        max,
         label,
+        seed,
+        "sequence item count exceeds ingress cap",
     )
 }
 
@@ -974,9 +998,13 @@ where
     D: Deserializer<'de>,
 {
     match policy {
-        CapPolicy::SeqItems(max) => {
-            deserialize_capped_vec_with_seed(deserializer, max, label, seed)
-        }
+        CapPolicy::SeqItems(max) => deserialize_capped_vec_with_overflow(
+            deserializer,
+            max,
+            label,
+            seed,
+            LenError { actual: max.saturating_add(1) },
+        ),
         _ => deserialize_vec_with_seed(deserializer, label, seed),
     }
 }
@@ -2383,7 +2411,7 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Vec<T>, D::Error> {
-        deserialize_capped_vec(deserializer, MAX)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
     }
 
     #[inline]
@@ -2391,7 +2419,7 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_capped_vec_with_label(deserializer, MAX, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -2399,7 +2427,13 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_capped_vec_with_label(deserializer, MAX, label)
+        deserialize_capped_vec_with_overflow(
+            deserializer,
+            MAX,
+            label,
+            LabeledItemSeed::<T, Plain>::new(label),
+            LenError { actual: MAX.saturating_add(1) },
+        )
     }
 }
 
@@ -11166,14 +11200,22 @@ mod tests {
                 .0
                 .contains("field `s`: ")
             );
-            assert!(
+            assert_eq!(
                 <LenItems<0, 1> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw_labeled(
                     SeqDeserializer::<_, TestErr>::new([1u8, 2u8].into_iter()),
                     Some("v"),
                 )
                 .unwrap_err()
-                .0
-                .contains("field `v`: ")
+                .0,
+                "field `v`: collection length 2 is out of allowed range"
+            );
+            assert_eq!(
+                <LenItems<0, 1> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
+                    SeqDeserializer::<_, TestErr>::new([1u8, 2u8].into_iter()),
+                )
+                .unwrap_err()
+                .0,
+                "collection length 2 is out of allowed range"
             );
             assert!(
                 <LenEntries<0, 1> as DeserializeRule<'_, BTreeMap<String, u8>>>::deserialize_raw_labeled(

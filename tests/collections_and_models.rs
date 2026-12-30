@@ -3749,7 +3749,7 @@ mod deserialize {
                     check::<CheckedVec>(
                         &json!([row]),
                         &json!([row, row, 0]),
-                        "sequence item count exceeds ingress cap",
+                        "collection length 3 is out of allowed range",
                     );
                 }
             }

@@ -188,8 +188,8 @@ fn counting_deserializer_proves_max_plus_one_stream_abort() {
     type AnyNonEmpty = Refined<String, StrRule<NonEmpty>>;
 
     let pulled = AtomicUsize::new(0);
-    let err = Cap3::deserialize(CountingSeqDe { total: 100_000, pulled: &pulled });
-    assert!(err.is_err());
+    let err = Cap3::deserialize(CountingSeqDe { total: 100_000, pulled: &pulled }).unwrap_err();
+    assert_eq!(err.to_string(), "collection length 4 is out of allowed range");
     assert_eq!(pulled.load(Ordering::SeqCst), 4, "must abort at MAX + 1 = 4");
 
     // Exact MAX and < MAX succeed on CountingSeqDe:
@@ -701,6 +701,74 @@ fn duration_model_field_preserves_labels_and_bounds_unknown_fields() {
         )),
         "got `{dur_huge}`"
     );
+}
+
+#[test]
+fn sequence_domains_report_domain_length_error_past_max_without_decoding_excess() {
+    #[verin::domain(3..=200)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Num(u8);
+
+    #[verin::domain(len(0..=5))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedSeq(Vec<Num>);
+
+    #[verin::domain(len(3..=5), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctSeq(Vec<Num>);
+
+    #[verin::domain(len(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericSeq<T>(Vec<T>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SeqModel {
+        #[verin(len(1..=3))]
+        items: Vec<Num>,
+    }
+
+    let n = |x| Num::try_new(x).unwrap();
+    let want_6 = BoundedSeq::try_new(vec![n(3); 6]).unwrap_err().to_string();
+    assert_eq!(want_6, "collection length 6 is out of allowed range");
+
+    assert!(
+        serde_json::from_str::<BoundedSeq>("[3,3,3,3,3,3]")
+            .unwrap_err()
+            .to_string()
+            .starts_with(&want_6)
+    );
+    assert!(
+        serde_json::from_str::<BoundedSeq>("[3,3,3,3,3,3,3,3,3]")
+            .unwrap_err()
+            .to_string()
+            .starts_with(&want_6)
+    );
+    assert!(
+        serde_json::from_str::<DistinctSeq>("[3,4,5,6,7,8]")
+            .unwrap_err()
+            .to_string()
+            .starts_with(&want_6)
+    );
+    assert!(
+        serde_json::from_str::<GenericSeq<Num>>("[3,4,5,6]")
+            .unwrap_err()
+            .to_string()
+            .starts_with("collection length 4 is out of allowed range")
+    );
+    assert!(
+        serde_json::from_str::<SeqModel>(r#"{"items":[3,4,5,6]}"#)
+            .unwrap_err()
+            .to_string()
+            .starts_with("field `items`: collection length 4 is out of allowed range")
+    );
+
+    // Hostile stream still aborts at MAX + 1 without decoding tail elements:
+    let pulled = AtomicUsize::new(0);
+    let err = GenericSeq::<usize>::deserialize(CountingSeqDe { total: 100_000, pulled: &pulled })
+        .unwrap_err();
+    assert_eq!(err.to_string(), "collection length 4 is out of allowed range");
+    assert_eq!(pulled.load(Ordering::SeqCst), 4);
 }
 
 #[test]

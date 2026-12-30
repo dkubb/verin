@@ -612,13 +612,13 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_raw_json_equiv(r#"{"business":null}"#);
     assert_raw_json_equiv(r#"{"first":null}"#);
 
-    // Oversized OrderLines with invalid 9th element must abort on SeqIngressCap without decoding it:
+    // Oversized OrderLines with invalid 9th element aborts with CollectionLen(9) without decoding it:
     let nine_with_bad_tail = r#"[{"sku":1,"qty":1},{"sku":2,"qty":1},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},"bad"]"#;
     assert_raw_json_equiv(nine_with_bad_tail);
     let seq_err =
         serde_json::from_str::<verin_to_rust_tests::standalone::OrderLines>(nine_with_bad_tail)
-            .expect_err("9th element must trigger ingress cap before LineItem decode");
-    assert_eq!(classify_serde_error(&seq_err), SerdeErrorCause::SeqIngressCap);
+            .expect_err("9th element must abort with CollectionLen(9) before LineItem decode");
+    assert_eq!(classify_serde_error(&seq_err), SerdeErrorCause::CollectionLen(9));
 
     // Oversized EditSpan key reports bounded unknown_field (distinct from SeqIngressCap/StringCharCap):
     let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
@@ -1121,12 +1121,12 @@ fn order_lines_sequence_error_priority_parity() {
     );
     assert_eq!(classify_serde_error(&dup_bool_v), classify_serde_error(&dup_bool_s));
 
-    // 2. Extra (MAX + 1)-th item reports the ingress cap error (even after a duplicate prefix).
+    // 2. Extra (MAX + 1)-th item reports CollectionLen(9) without decoding excess items.
     let nine_with_dup = r#"[{"sku":1,"qty":1},{"sku":1,"qty":2},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},{"sku":9,"qty":1}]"#;
     assert_raw_json_equiv(nine_with_dup);
     let cap_v = serde_json::from_str::<verin_ref::OrderLines>(nine_with_dup).unwrap_err();
     let cap_s = serde_json::from_str::<standalone::OrderLines>(nine_with_dup).unwrap_err();
-    assert_eq!(classify_serde_error(&cap_v), SerdeErrorCause::SeqIngressCap);
+    assert_eq!(classify_serde_error(&cap_v), SerdeErrorCause::CollectionLen(9));
     assert_eq!(classify_serde_error(&cap_v), classify_serde_error(&cap_s));
 
     // The item past the cap is not decoded, so malformed text inside it is ignored.
@@ -1134,8 +1134,8 @@ fn order_lines_sequence_error_priority_parity() {
     assert_raw_json_equiv(&cut_ninth);
     let cut_v = serde_json::from_str::<verin_ref::OrderLines>(&cut_ninth).unwrap_err();
     let cut_s = serde_json::from_str::<standalone::OrderLines>(&cut_ninth).unwrap_err();
-    assert_eq!(classify_serde_error(&cut_v), SerdeErrorCause::SeqIngressCap);
-    assert_eq!(classify_serde_error(&cut_s), SerdeErrorCause::SeqIngressCap);
+    assert_eq!(classify_serde_error(&cut_v), SerdeErrorCause::CollectionLen(9));
+    assert_eq!(classify_serde_error(&cut_s), SerdeErrorCause::CollectionLen(9));
 
     // 3. Complete duplicate pair within the cap reports the post-decode duplicate index.
     let dup_pair = r#"[{"sku":7,"qty":1},{"sku":7,"qty":2}]"#;
