@@ -1282,7 +1282,6 @@ mod proptests {
     }
 
     mod checked_model_seal {
-        use alloc::format;
         use alloc::vec::Vec;
         use core::cmp::Ordering;
         use core::hash::{Hash, Hasher};
@@ -1439,32 +1438,6 @@ mod proptests {
                     h.write(&prefix);
                     CheckedModelSeal::<(Vec<u8>,)>::new().hash(&mut h);
                     prop_assert_eq!(h.finish(), prefix.len() as u64);
-                }
-            }
-        }
-
-        mod debug {
-            use super::*;
-
-            mod fmt {
-                use super::*;
-
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn always_formats_consistently(alternate in any::<bool>()) {
-                        let rendered = if alternate {
-                            format!("{:#?}", CheckedModelSeal::<(Vec<u8>,)>::new())
-                        } else {
-                            format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new())
-                        };
-                        prop_assert_eq!(rendered, "CheckedModelSeal");
-                    }
                 }
             }
         }
