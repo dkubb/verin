@@ -1323,3 +1323,126 @@ mod text_as_bytes {
         );
     }
 }
+
+/// `BTreeSet` deserialization across models and concrete collection domains
+/// rejects duplicate elements immediately with labeled errors, matching (and
+/// for nested sets exceeding) the exported `uniqueItems: true` JSON Schema.
+mod btree_set_duplicates {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[verin::domain(3..=200)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Num(u8);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct DirectSet {
+        s: BTreeSet<Num>,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct NestedSets {
+        opt: Option<BTreeSet<Num>>,
+        vec: Vec<BTreeSet<Num>>,
+        map: BTreeMap<u8, BTreeSet<Num>>,
+        #[verin(len(0..=3))]
+        bounded_vec: Vec<BTreeSet<Num>>,
+        #[verin(len_entries(0..=3))]
+        bounded_map: BTreeMap<u8, BTreeSet<Num>>,
+        nested: BTreeSet<BTreeSet<Num>>,
+    }
+
+    #[verin::domain(len(0..=3), no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct SetListDomain(Vec<BTreeSet<Num>>);
+
+    #[verin::domain(len_entries(0..=3), no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct SetMapDomain(BTreeMap<u8, BTreeSet<Num>>);
+
+    #[test]
+    fn direct_and_nested_set_fields_reject_duplicates_with_field_labels() {
+        // Unique elements decode cleanly and round-trip.
+        let ok: DirectSet = serde_json::from_str(r#"{"s":[3,4,5]}"#).unwrap();
+        assert_eq!(ok.s().len(), 3);
+        assert_eq!(serde_json::to_string(&ok).unwrap(), r#"{"s":[3,4,5]}"#);
+
+        // Duplicate element fails immediately before decoding invalid tail items.
+        let dup =
+            serde_json::from_str::<DirectSet>(r#"{"s":[3,3,"bad"]}"#).unwrap_err().to_string();
+        assert!(dup.starts_with("field `s`: duplicate set element at index 1"), "{dup}");
+
+        let opt_dup = serde_json::from_str::<NestedSets>(
+            r#"{"opt":[4,5,4],"vec":[],"map":{},"bounded_vec":[],"bounded_map":{},"nested":[]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(opt_dup.starts_with("field `opt`: duplicate set element at index 2"), "{opt_dup}");
+
+        let vec_dup = serde_json::from_str::<NestedSets>(
+            r#"{"opt":null,"vec":[[3],[5,5]],"map":{},"bounded_vec":[],"bounded_map":{},"nested":[]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            vec_dup.starts_with("field `vec`: index 1: duplicate set element at index 1"),
+            "{vec_dup}"
+        );
+
+        let map_dup = serde_json::from_str::<NestedSets>(
+            r#"{"opt":null,"vec":[],"map":{"7":[6,6]},"bounded_vec":[],"bounded_map":{},"nested":[]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            map_dup.starts_with("field `map`: key `7`: duplicate set element at index 1"),
+            "{map_dup}"
+        );
+
+        let bvec_dup = serde_json::from_str::<NestedSets>(
+            r#"{"opt":null,"vec":[],"map":{},"bounded_vec":[[8,9,8]],"bounded_map":{},"nested":[]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            bvec_dup.starts_with("field `bounded_vec`: index 0: duplicate set element at index 2"),
+            "{bvec_dup}"
+        );
+
+        let bmap_dup = serde_json::from_str::<NestedSets>(
+            r#"{"opt":null,"vec":[],"map":{},"bounded_vec":[],"bounded_map":{"2":[10,10]},"nested":[]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            bmap_dup.starts_with("field `bounded_map`: key `2`: duplicate set element at index 1"),
+            "{bmap_dup}"
+        );
+
+        // Nested sets decoding to equal sets reject duplicates even when raw JSON arrays differ.
+        let outer_set_dup = serde_json::from_str::<NestedSets>(
+            r#"{"opt":null,"vec":[],"map":{},"bounded_vec":[],"bounded_map":{},"nested":[[3,4],[4,3]]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            outer_set_dup.starts_with("field `nested`: duplicate set element at index 1"),
+            "{outer_set_dup}"
+        );
+
+        let list_dom_dup =
+            serde_json::from_str::<SetListDomain>("[[3,4],[5,5]]").unwrap_err().to_string();
+        assert!(
+            list_dom_dup.starts_with("index 1: duplicate set element at index 1"),
+            "{list_dom_dup}"
+        );
+
+        let map_dom_dup =
+            serde_json::from_str::<SetMapDomain>(r#"{"1":[3,3]}"#).unwrap_err().to_string();
+        assert!(
+            map_dom_dup.starts_with("key `1`: duplicate set element at index 1"),
+            "{map_dom_dup}"
+        );
+    }
+}

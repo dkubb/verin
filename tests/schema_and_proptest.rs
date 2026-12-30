@@ -5978,9 +5978,11 @@ mod nested_set_json {
     type Cells = BTreeSet<Option<Option<u8>>>;
 
     #[verin::domain(len(1..=3), no_proptest)]
+    #[derive(Debug)]
     struct Groups(Vec<BTreeSet<Option<()>>>);
 
     #[verin::model(no_proptest)]
+    #[derive(Debug)]
     struct Sample {
         #[verin(1..=2)]
         id: u8,
@@ -5988,6 +5990,7 @@ mod nested_set_json {
     }
 
     #[verin::domain(len_entries(1..=1), no_proptest)]
+    #[derive(Debug)]
     struct Entries(BTreeMap<String, Cells>);
 
     fn reread<T>(source: &T, first: &str, valid: bool, second: &str) -> T
@@ -6014,24 +6017,41 @@ mod nested_set_json {
     }
 
     #[test]
-    fn two_members_writing_null_break_schema_and_merge() {
+    fn two_members_writing_null_break_schema_and_reject_on_model_decode() {
         let expected = BTreeSet::from([None]);
-        for (tags, first, valid) in [
-            (BTreeSet::from([None]), "[null]", true),
-            (BTreeSet::from([Some(())]), "[null]", true),
-            (BTreeSet::from([None, Some(())]), "[null,null]", false),
-        ] {
-            let raw = reread(&tags, first, valid, "[null]");
+        for (tags, first) in
+            [(BTreeSet::from([None]), "[null]"), (BTreeSet::from([Some(())]), "[null]")]
+        {
+            let raw = reread(&tags, first, true, "[null]");
             let groups = Groups::try_new(vec![tags.clone()]).unwrap();
-            let groups = reread(&groups, &format!("[{first}]"), valid, "[[null]]");
+            let groups = reread(&groups, &format!("[{first}]"), true, "[[null]]");
             let sample = Sample::try_new(1, tags).unwrap();
             let wire = format!(r#"{{"id":1,"tags":{first}}}"#);
-            let sample = reread(&sample, &wire, valid, r#"{"id":1,"tags":[null]}"#);
+            let sample = reread(&sample, &wire, true, r#"{"id":1,"tags":[null]}"#);
 
             assert_eq!(raw, expected);
             assert_eq!(groups.as_inner()[0], expected);
             assert_eq!(sample.tags(), &expected);
         }
+
+        // Duplicate wire nulls fail schema validation AND Verin's labeled set decoder.
+        let dup_tags = BTreeSet::from([None, Some(())]);
+        let raw = reread(&dup_tags, "[null,null]", false, "[null]");
+        assert_eq!(raw, expected);
+
+        let groups_wire = "[[null,null]]";
+        let groups_schema = json!(schemars::schema_for!(Groups));
+        let groups_val = jsonschema::validator_for(&groups_schema).unwrap();
+        assert!(!groups_val.is_valid(&serde_json::from_str(groups_wire).unwrap()));
+        let g_err = serde_json::from_str::<Groups>(groups_wire).unwrap_err().to_string();
+        assert!(g_err.starts_with("index 0: duplicate set element at index 1"), "{g_err}");
+
+        let sample_wire = r#"{"id":1,"tags":[null,null]}"#;
+        let sample_schema = json!(schemars::schema_for!(Sample));
+        let sample_val = jsonschema::validator_for(&sample_schema).unwrap();
+        assert!(!sample_val.is_valid(&serde_json::from_str(sample_wire).unwrap()));
+        let s_err = serde_json::from_str::<Sample>(sample_wire).unwrap_err().to_string();
+        assert!(s_err.starts_with("field `tags`: duplicate set element at index 1"), "{s_err}");
     }
 
     #[test]
@@ -6048,9 +6068,11 @@ mod nested_set_json {
     }
 
     #[test]
-    fn two_nulls_merge_and_every_number_beside_them_survives() {
+    fn duplicate_nulls_fail_both_schema_and_entries_decode() {
         use proptest::test_runner::{Config, TestRunner};
 
+        let entries_schema = json!(schemars::schema_for!(Entries));
+        let entries_val = jsonschema::validator_for(&entries_schema).unwrap();
         let config = Config {
             cases: 128,
             max_local_rejects: 0,
@@ -6071,7 +6093,12 @@ mod nested_set_json {
                 cells.insert(Some(None));
 
                 let first = format!(r#"{{"k":[null,null,{list}]}}"#);
-                check_maps(cells, &first, false, &format!(r#"{{"k":[null,{list}]}}"#), &expected);
+                let raw = BTreeMap::from([(String::from("k"), cells)]);
+                let decoded = reread(&raw, &first, false, &format!(r#"{{"k":[null,{list}]}}"#));
+                assert_eq!(&decoded["k"], &expected);
+                assert!(!entries_val.is_valid(&serde_json::from_str(&first).unwrap()));
+                let err = serde_json::from_str::<Entries>(&first).unwrap_err().to_string();
+                assert!(err.starts_with("key `k`: duplicate set element at index 1"), "{err}");
                 Ok(())
             })
             .unwrap();

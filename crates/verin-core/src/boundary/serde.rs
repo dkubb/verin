@@ -2663,7 +2663,7 @@ impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet
             type Value = BTreeSet<T>;
 
             fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                f.write_str("a sequence")
+                f.write_str("a sequence of unique elements")
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -2672,7 +2672,11 @@ impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet
                 while let Some(item) =
                     seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(idx)))?
                 {
-                    out.insert(item);
+                    if !out.insert(item) {
+                        return Err(self
+                            .0
+                            .format_err(format_args!("duplicate set element at index {idx}")));
+                    }
                     idx += 1;
                 }
                 Ok(out)
@@ -8129,6 +8133,18 @@ mod tests {
             )
             .unwrap();
             assert_eq!(set_ok.len(), 2);
+            let set_dup = BTreeSet::<Pos>::deserialize_labeled(
+                SeqDeserializer::<_, TestErr>::new(alloc::vec![1u8, 2u8, 1u8].into_iter()),
+                root,
+            )
+            .unwrap_err();
+            assert_eq!(set_dup.0, "field `outer`: duplicate set element at index 2");
+            let set_dup_unlabeled = BTreeSet::<Pos>::deserialize_labeled(
+                SeqDeserializer::<_, TestErr>::new(alloc::vec![2u8, 2u8].into_iter()),
+                FieldLabel::None,
+            )
+            .unwrap_err();
+            assert_eq!(set_dup_unlabeled.0, "duplicate set element at index 1");
             assert!(
                 BTreeSet::<Pos>::deserialize_labeled(
                     SeqDeserializer::<_, TestErr>::new(alloc::vec![0u8].into_iter()),
@@ -8145,7 +8161,7 @@ mod tests {
                 )
                 .unwrap_err()
                 .0
-                .contains("a sequence")
+                .contains("a sequence of unique elements")
             );
             assert_eq!(
                 Box::<[Pos]>::deserialize_labeled(
@@ -9036,6 +9052,53 @@ mod proptests {
                 );
                 let msg = alloc::format!("{}", res_type.unwrap_err());
                 prop_assert!(msg.contains("a bounded sequence"));
+            }
+        }
+    }
+
+    mod deserialize_set_labeled {
+        use alloc::collections::BTreeSet;
+
+        use proptest::prelude::*;
+        use serde::de::value::SeqDeserializer;
+
+        use super::super::test_support::TestErr;
+        use super::super::{DeserializeLabeled, FieldLabel};
+
+        fn first_duplicate_index(raw: &[u8]) -> Option<usize> {
+            let mut seen = BTreeSet::new();
+            raw.iter().position(|&item| !seen.insert(item))
+        }
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 128,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_first_duplicate_oracle_across_raw_sequences(
+                raw in prop::collection::vec(0_u8..12_u8, 0..=16),
+            ) {
+                let expected_dup = first_duplicate_index(&raw);
+                let res = BTreeSet::<u8>::deserialize_labeled(
+                    SeqDeserializer::<_, TestErr>::new(raw.iter().copied()),
+                    FieldLabel::Single("tags"),
+                );
+                match expected_dup {
+                    None => {
+                        let expected_set: BTreeSet<u8> = raw.into_iter().collect();
+                        prop_assert_eq!(res.unwrap(), expected_set);
+                    }
+                    Some(dup_idx) => {
+                        let err = res.unwrap_err();
+                        prop_assert_eq!(
+                            err.0,
+                            alloc::format!("field `tags`: duplicate set element at index {dup_idx}")
+                        );
+                    }
+                }
             }
         }
     }
