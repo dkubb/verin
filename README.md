@@ -142,7 +142,12 @@ Reach for the smallest tool that expresses your invariant:
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
     opting out with `no_proptest, no_serde`, or adding `no_schemars` for
     borrowed domain views), `len_entries` map keys require
-    `Ord`, `distinct` vector elements require `WireInjective` even without
+    `Ord`, `BTreeMap` keys in `serde`-emitting models and collection domains
+    reject non-JSON-encodable key types (such as `Option`, tuples, `Vec`,
+    arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`)
+    across all Cargo feature sets unless `no_serde`, `manual_serde`, or
+    inactive `serde_cfg(...)` is set, `distinct` vector
+    elements require `WireInjective` even without
     `serde` (unless `no_serde` or `manual_serde` is set; a `manual_serde`
     element inside a default `distinct` vector needs a handwritten
     `WireInjective` impl), and fields or elements omitting
@@ -160,11 +165,11 @@ Reach for the smallest tool that expresses your invariant:
     `wire_key_preserving`) require `no_serde`, `manual_serde`, or matching
     `serde_cfg(...)` on the enclosing model or collection (use `manual_serde`
     on a type with handwritten `Serialize`/`Deserialize` impls; generic
-    `manual_serde` collections clear `VALUE_FLAG_NO_SERDE` and
-    `VALUE_FLAG_LOSSY_OPTION` on behalf of their elements and own any element
-    bounds their handwritten impls need, while raw foreign carriers and
-    borrowed elements still require a concrete collection or enclosing
-    opt-out), and fields or
+    `manual_serde` collections clear `VALUE_FLAG_NO_SERDE`,
+    `VALUE_FLAG_LOSSY_OPTION`, and `VALUE_FLAG_NON_JSON_MAP_KEY` on behalf of
+    their elements and own any element bounds their handwritten impls need,
+    while raw foreign carriers and borrowed elements still require a concrete
+    collection or enclosing opt-out), and fields or
     elements omitting generated `schemars::JsonSchema` (via `no_schemars`, an
     inactive `schemars_cfg(...)`, or a borrowed domain view) require
     `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` on the
@@ -375,8 +380,13 @@ enforces `WireInjective` on `distinct` vector elements and rejects lossy
 lossy codecs in a `BTreeSet<T>` can still collide on the wire. Use a tagged
 enum or injective codec to keep such states distinct.
 
-**Map keys:** For a lossless round trip, choose a key codec that gives distinct
-keys distinct JSON names and decodes each name back to the original key.
+**Map keys:** `serde`-emitting models and collection domains reject built-in
+and Verin-generated non-JSON-key `BTreeMap` keys (such as `Option`, tuples,
+`Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`)
+at compile time across all Cargo feature sets unless `no_serde`,
+`manual_serde`, or inactive `serde_cfg(...)` is set. For a lossless round trip,
+choose a key codec that gives distinct keys distinct JSON names and decodes
+each name back to the original key.
 Skipping a field used by `Ord` can produce repeated names. When reading text,
 `len_entries` rejects duplicate decoded keys, whereas plain `BTreeMap` fields
 keep the last value. Going through `serde_json::Value` merges repeated names

@@ -120,13 +120,19 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `len(...)` before `distinct` / `distinct_by` regardless of attribute order
     so length caps bound work and match streaming `serde` caps. Map domains and
     model fields keep the length error even when the range covers every possible
-    size (such as `0..=2` on `bool` keys or `0..=1` on `()` keys). A positive
+    size (such as `0..=2` on `bool` keys, or `0..=1` on `()` keys with
+    `no_serde`). A positive
     literal vector minimum gives `.first()` and `.last()` returning `&T`; for
     a positive named minimum, import `verin::DomainType` and call them on
     `.as_refined()`. Only a literal cap of zero or one removes the `Duplicate`
     error of `distinct` and `distinct_by` (elements then need no `Ord` for
     `distinct`, while the key of `distinct_by` still needs it). `len_entries`
-    map keys require `Ord` across all feature sets, and `distinct` vector
+    map keys require `Ord` across all feature sets, `BTreeMap` keys in
+    `serde`-emitting models and collection domains reject non-JSON-encodable
+    key types (`Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`,
+    `Duration`, and `#[verin::model]`) across all feature sets unless
+    `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` is set, and
+    `distinct` vector
     elements require `WireInjective` across all feature sets unless `no_serde`
     or `manual_serde` is set (a `manual_serde` element inside a default
     `distinct` vector needs a handwritten `WireInjective` impl).
@@ -289,11 +295,13 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     domain views) require matching `no_*`, `manual_*`, or `*_cfg(...)` on any
     enclosing model or collection; use `manual_serde` / `manual_schemars` on a
     type with handwritten impls to keep it usable in default models and
-    collections (generic `manual_*` collections clear only their own
-    `VALUE_FLAG_NO_*` bit on behalf of their elements and own any element
-    bounds their handwritten impls need, while raw foreign carriers and
-    borrowed elements still require a concrete collection or enclosing
-    opt-out). On non-generic declarations (`domain`, `closed_set`, `model`,
+    collections (generic `manual_*` collections clear their own
+    `VALUE_FLAG_NO_*` bit — plus `VALUE_FLAG_LOSSY_OPTION` and
+    `VALUE_FLAG_NON_JSON_MAP_KEY` for `manual_serde` — on behalf of their
+    elements and own any element bounds their handwritten impls need, while raw
+    foreign carriers and borrowed elements still require a concrete collection
+    or enclosing opt-out). On non-generic declarations (`domain`, `closed_set`,
+    `model`,
     and concrete collections), `manual_serde`, `manual_schemars`, and
     `manual_proptest` verify the promised trait at the declaration site only
     when the matching `verin` Cargo feature (`serde`, `schemars`, or
