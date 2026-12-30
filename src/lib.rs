@@ -286,8 +286,8 @@ pub mod __private {
     #[cfg(feature = "serde")]
     pub use verin_core::boundary::serde::{
         ComposedSeedDispatch, SeedAt, SeedLeaf, SeedTagArr, SeedTagMap, SeedTagOpt,
-        SeedTagRefinedMap, SeedTagRefinedVec, SeedTagTotalMap, seed_leaf, seed_on, seed_run,
-        seed_run2, serde,
+        SeedTagRefinedMap, SeedTagRefinedVec, SeedTagRes, SeedTagTotalMap, seed_leaf, seed_on,
+        seed_run, seed_run2, serde,
     };
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};

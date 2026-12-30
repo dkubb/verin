@@ -4348,6 +4348,45 @@ where
     }
 }
 
+/// Tag matching `Result<T, E>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagRes;
+
+impl SeedTag2 for SeedTagRes {}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagRes, Result<T, E>>[()]`.
+#[doc(hidden)]
+pub struct MatchResSeed<'de, T, E>(PhantomData<SeedWitnessMarker<'de, T, E>>);
+
+impl<T, E> MatchResSeed<'_, T, E> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T, E> core::ops::Index<()> for MatchSeed<'de, SeedTagRes, Result<T, E>> {
+    type Output = MatchResSeed<'de, T, E>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchResSeed::INSTANCE
+    }
+}
+
+impl<'de, T, E, TS, ES, FT, FE> SeedRun2<'de, FT, FE> for MatchResSeed<'de, T, E>
+where
+    TS: LabeledSeed<'de, Value = T>,
+    ES: LabeledSeed<'de, Value = E>,
+    FT: FnOnce(ComposedSeedDispatch<'de, T>) -> TS,
+    FE: FnOnce(ComposedSeedDispatch<'de, E>) -> ES,
+{
+    type Out = ResultLabeledSeed<TS, ES>;
+
+    #[inline]
+    fn run2(&self, ft: FT, fe: FE) -> Self::Out {
+        ResultLabeledSeed(ft(ComposedSeedDispatch::SELECT), fe(ComposedSeedDispatch::SELECT))
+    }
+}
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
@@ -10430,6 +10469,36 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: key `k`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn result_seed_tag_dispatches_both_arms_independently() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagRes, seed_leaf, seed_on,
+                seed_run2,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let res_seed = seed_run2(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Result<u8, BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagRes,
+                )[()],
+                |ok| seed_leaf(&seed_on(&ok, SeedLeaf)[()]),
+                |err| seed_leaf(&seed_on(&err, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(res_seed, root)
+                    .deserialize(serde_json::json!({ "Err": [3, 3] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
             );
         }
     }
