@@ -225,45 +225,6 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - AR-3
-- id: AR-3c
-  title: Pin compiling witnesses and refusals for class-aware length checks
-  description: |-
-    Problem: AR-3b makes string domain expansion use the class-aware
-    length check. Each rule needs a control that still compiles and
-    constructs its witness, and a declaration it must refuse,
-    so neither a too-strict nor a too-loose check passes.
-
-    Change: add the declarations below to the existing string domain
-    tests and UI tests. A control that fails to compile or construct its witness, or a refusal
-    that compiles is a defect in AR-3 or AR-3b: fix it with the test.
-
-    Acceptance: controls that compile and construct their witness:
-    normalize(trim), chars(3), bytes(1 | 7), each_char('\x0b' | '中' |
-    '😀') ("中\x0b中"), also with chars(THREE) and const THREE: usize = 3;
-    Unicode trim with chars(3), bytes(4), each_char('a' | '\u{a0}')
-    ("a\u{a0}a"); trim_ascii with chars(2), bytes(3), each_char('a' |
-    '\u{a0}') ("a\u{a0}"); normalize(trim), chars(1..=2), bytes(2),
-    each_char('a' | '\u{a0}') ("aa"); normalize(trim),
-    normal_relative_path, each_char(' ' | '/' | 'é') with chars(2),
-    bytes(4) ("éé"), chars(3), bytes(5) ("é/é") and chars(4), bytes(6)
-    ("é  é"); normal_relative_path, each_char('/' | 'é') with chars(4),
-    bytes(7) ("é/éé") and chars(5), bytes(8) ("é/é/é");
-    normal_relative_path, chars(3), each_char('.' | '中') ("..."), also
-    with chars(1..=MAX), bytes(1..=MAX) and const MAX: usize = 3;
-    normalize(trim), chars(0..=2), each_char(' ') (""); and
-    normalize(trim_ascii), chars(2), bytes(3), each_char('\x0b' | 'é')
-    ("\x0bé"). Refused: normalize(trim),
-    chars(1), bytes(2), each_char('a' | '\u{a0}'); normalize(trim),
-    chars(2), bytes(3), each_char('\x0b' | 'é'); normalize(trim,
-    ascii_lowercase), chars(2), bytes(3), each_char('A' | ' ' | 'é');
-    normal_relative_path with each_char('/' | 'é'), chars(1), bytes(1)
-    and with each_char('.' | 'é'), chars(2), bytes(2); and trim_ascii
-    with chars(1..=1073741824), bytes(1), each_char(' ' | 'é'), through
-    the target-side route without allocating. Gates as AR-1.
-  status: pending
-  assignee: https://github.com/dkubb
-  depends_on:
-  - AR-3b
 - id: AR-4
   title: Validate every written length literal against the target usize
   description: |-
