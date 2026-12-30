@@ -4417,10 +4417,12 @@ tasks:
 - id: NH-444
   title: Add field-scoped and constructive checked-model proptest strategies
   description: 'Support field-scoped retries and constructive strategy hooks on #[verin::check] plus linear without-replacement sampling for small finite distinct collections, and document rejection-sampling limits.'
-  status: pending
-  assignee: https://github.com/dkubb
+  status: completed
+  assignee: antigravity://lane-t/1
   depends_on:
   - NH-437
+  git_branch: dkubb/change/contract-docs-444-457-473
+  evidence: 'PR #33 (13cd68ed): documented checked-model rejection filtering, 1-in-256 default cap, shrinking, edge bias, and distinct retry semantics; 12/12 CI green; multi-model review clean'
 - id: NH-445
   title: Make URL, Decimal, UUID, and date serde impls feature-additive
   description: Ensure models and collections containing URL, Decimal, UUID, or NaiveDate domains compile monotonically when verin/serde is enabled without companion *-serde features (either via Cargo weak dependency features or consistent feature-independent opt-out flags).
@@ -4432,11 +4434,12 @@ tasks:
 - id: NH-446
   title: Avoid stack overflow in recursive model proptest strategies
   description: Route Option, Box, and unconstrained Vec or BTreeMap fields of recursive models through the lazy depth-limited proptest path so any::<T>() never overflows the stack.
-  status: active
+  status: completed
   assignee: antigravity://lane-k/1
   depends_on:
   - NH-437
   git_branch: dkubb/fix/next-batch-8
+  evidence: 'PR #32 (ec13f64a): bounded recursive model proptest depth with zero stack overflow; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-447
   title: Keep f32 inward rounding and clarify docs and error messages
   description: 'Per Dan decision: keep exact-decimal inward rounding on f32 domains (e.g. 0.1..=0.3 admits 0.1_f32..=0.29999998_f32), document the inward-rounding contract explicitly in README and SKILL, and include the written bound and effective f32 endpoint in FloatRangeError messages.'
@@ -4458,18 +4461,21 @@ tasks:
 - id: NH-449
   title: Reject duplicate elements when decoding BTreeSet model fields
   description: Reject duplicate BTreeSet elements during Serde deserialization with an index diagnostic so decode agrees with maps and the uniqueItems JSON Schema.
-  status: active
+  status: completed
   assignee: antigravity://lane-k/1
   depends_on:
   - NH-433
   git_branch: dkubb/fix/next-batch-8
+  evidence: 'PR #32 (ec13f64a): BTreeSet model fields and collection domains reject duplicate elements on decode; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-450
   title: Report domain errors and field labels at ingress cap boundaries
   description: Report domain length errors when an exact non-normalizing cap equals the domain maximum, report unrecognized closed-set wire values cleanly, label invalid or duplicate map keys, and preserve Duration structural field labels.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: completed
+  assignee: antigravity://lane-v/1
   depends_on:
   - NH-433
+  git_branch: dkubb/fix/ingress-cap-domain-errors
+  evidence: 'PR #37 (0a4adaa8): domain length errors, closed-set wire diagnostics, bounded model keys, Duration field labels, and canonical UUID errors at decode boundaries; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-451
   title: Validate integer bound literal suffixes against carrier types
   description: Reject integer domain bound suffixes that overflow their suffix type or disagree with the carrier type, improve each_char parse diagnostics, and document JSON Schema integer-float semantics.
@@ -4491,41 +4497,48 @@ tasks:
 - id: NH-453
   title: Reject lossy Option payloads in models and collections at compile time
   description: Reject Option<Option<T>> and Option<()> payloads (not implementing NonNullWire) in models and collections so generated values always round-trip cleanly across wire formats.
-  status: active
+  status: completed
   assignee: antigravity://lane-k/1
   depends_on:
   - NH-435
   git_branch: dkubb/fix/next-batch-8
+  evidence: 'PR #32 (ec13f64a): compile-time refusal of lossy Option<Option<T>> and Option<()> wire payloads via NonNullWire; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-454
   title: Reject non-JSON-encodable map key types in serde-emitting models and domains
   description: Reject BTreeMap keys whose Serde representation is not a JSON string key (such as Option, tuple, or Vec) across serde-emitting models and collection domains.
-  status: active
+  status: completed
   assignee: antigravity://lane-q/1
   depends_on:
   - NH-437
   git_branch: dkubb/fix/non-json-map-keys
+  evidence: 'PR #34 (2c476878): VALUE_FLAG_NON_JSON_MAP_KEY + JsonMapKeyCarrier guard across serde-emitting models and collection domains; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-455
   title: Reword verin to describe size limits and allowlists without security vocabulary
   description: Reword docs, comments, test and example names, and private identifiers so verin describes its limits as modelling a finite real world (size limits, decode limits, external input) instead of DoS, untrusted, hostile, adversarial, or traversal wording, keeping every claim (what is limited, by how much, and when it is checked). Split into atomic Change (prose) and Rename (per identifier or file family) commits; the "exceeds ingress cap" error text is a separate Change that reports the domain limit. Done when searching for those terms finds nothing in verin text except where a commit message explains why.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-w/1
   depends_on:
   - NH-437
   - NH-450
+  git_branch: dkubb/change/reword-size-limits
 - id: NH-456
   title: Enforce feature-additive acceptance for Refined, arrays, derives, and borrowed fields
   description: 'Propagate missing serde, schemars, and proptest capability flags through #[derive(verin::Value)], inline borrowed &str fields, Refined<C, P> fields, and arrays over length 32, and remove unnecessary K: JsonSchema bounds on generic TotalMap collections.'
-  status: pending
-  assignee: https://github.com/dkubb
+  status: completed
+  assignee: antigravity://lane-u/1
   depends_on:
   - NH-445
+  git_branch: dkubb/fix/feature-additive-flags
+  evidence: 'PR #38 (7f617beb): feature-additive boundary flags for inline borrowed str, Refined predicates, arrays at length edges, 8-level derive Value propagation, and OpenAPI-safe generic collection schema names; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-457
   title: Align plain model field JSON Schemas with Serde decoding
   description: 'Emit verin-owned JSON Schemas for plain primitive integers, f32, Result variants (additionalProperties: false), and Duration model fields so schema validation and Serde decoding agree.'
-  status: pending
-  assignee: https://github.com/dkubb
+  status: completed
+  assignee: antigravity://lane-t/1
   depends_on:
   - NH-438
+  git_branch: dkubb/change/contract-docs-444-457-473
+  evidence: 'PR #33 (13cd68ed): documented schemars-owned schemas for plain model fields vs verin-owned schemas for refined fields; 12/12 CI green; multi-model review clean'
 - id: NH-458
   title: Ensure constructive proptest strategies cover all inhabited domain values
   description: Use full allowed alphabets for byte-range and inline model string strategies, occasionally sample declared collection maxima and longer unbounded strings, and fix IsNfc starter-plus-jamo coverage.
@@ -4554,18 +4567,21 @@ tasks:
 - id: NH-461
   title: Reject distinct Vec domains longer than a small element domain allows
   description: Diagnose distinct Vec domains whose min length exceeds a small element domain cardinality. The trim and normal_relative_path endpoint and dot-segment rules, with the macro-expansion differential over small alphabets, moved to AR-3 through AR-3d.
-  status: active
+  status: completed
   assignee: antigravity://lane-s/1
   depends_on:
   - NH-439
   git_branch: dkubb/fix/distinct-cardinality
+  evidence: 'PR #36 (c78b52f7): DistinctMinWithinCardinality + Value::__VERIN_MAX_CARDINALITY across BTreeMap, distinct Vec, and model len_entries; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-473
   title: Clarify or enforce defining-module model invariant boundaries
   description: Document the defining-module trust boundary for model fields or store inline-constrained model fields in Refined wrappers so methods in the defining module cannot silently break field invariants.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: completed
+  assignee: antigravity://lane-t/1
   depends_on:
   - NH-433
+  git_branch: dkubb/change/contract-docs-444-457-473
+  evidence: 'PR #33 (13cd68ed): documented defining-module trust boundary for model fields and try_new revalidation; 12/12 CI green; multi-model review clean'
 - id: NH-474
   title: Improve diagnostics for length and range rules on wrong carriers
   description: Emit clear compile-time diagnostics when len, len_entries, or integer range rules are attached to unsupported carrier types instead of cascading internal trait errors.
