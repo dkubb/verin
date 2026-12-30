@@ -353,6 +353,7 @@ pub fn expand_duration_domain_with_emit(
         DurationConstraint::AtLeast(min) => (min.as_nanos(), DURATION_MAX_NANOS),
         DurationConstraint::AtMost(max) => (0, max.as_nanos()),
     };
+    let max_cardinality = (arb_max - arb_min) + 1;
     let arb_impl = emit.proptest.apply(name, emit_duration_arbitrary(name, arb_min, arb_max));
     let value_flags = emit.value_flags_body(false, None);
     let value_json_unique = emit.value_json_unique_body(crate::ValueJsonUnique::NonNull);
@@ -483,6 +484,8 @@ pub fn expand_duration_domain_with_emit(
                 #value_flags
                 #value_json_unique
                 #value_non_json_map_key
+                const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                    ::core::option::Option::Some(#max_cardinality);
             }
 
             impl ::verin::DomainType for #name {
@@ -1115,6 +1118,30 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(full_dur.contains("DurationInRange"));
+                let expected_full = format!(
+                    "__VERIN_MAX_CARDINALITY : :: core :: option :: Option < :: core :: primitive :: u128 > = :: core :: option :: Option :: Some ({}u128)",
+                    verin_core::DURATION_MAX_NANOS + 1
+                );
+                prop_assert!(full_dur.contains(&expected_full));
+
+                let two_nanos = expand_duration_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dur_ty,
+                    &DurationConstraint::InRange(
+                        OrderedRange::try_new(
+                            core::time::Duration::from_nanos(1),
+                            core::time::Duration::from_nanos(2),
+                        )
+                        .unwrap(),
+                    ),
+                    false,
+                )
+                .to_string();
+                prop_assert!(two_nanos.contains(
+                    "__VERIN_MAX_CARDINALITY : :: core :: option :: Option < :: core :: primitive :: u128 > = :: core :: option :: Option :: Some (2u128)"
+                ));
 
                 let al = expand_duration_domain(
                     &vis,
@@ -1126,6 +1153,11 @@ mod proptests {
                 )
                 .to_string();
                 prop_assert!(al.contains("DurationAtLeast"));
+                let expected_al = format!(
+                    "Some ({}u128)",
+                    verin_core::DURATION_MAX_NANOS - d_a.as_nanos() + 1
+                );
+                prop_assert!(al.contains(&expected_al));
 
                 let am = expand_duration_domain(
                     &vis,
@@ -1138,6 +1170,8 @@ mod proptests {
                 .to_string();
                 prop_assert!(am.contains("DurationAtMost"));
                 prop_assert!(!am.contains("Arbitrary"));
+                let expected_am = format!("Some ({}u128)", d_hi.as_nanos() + 1);
+                prop_assert!(am.contains(&expected_am));
             }
         }
     }

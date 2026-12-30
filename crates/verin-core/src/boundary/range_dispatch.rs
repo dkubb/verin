@@ -102,6 +102,9 @@ pub trait IntOrDecimalRange<const MIN: i128, const MAX: i128>: Sized + Sealed {
     type Gate: Gate;
     /// Carrier-specific schema and generator dispatcher.
     type Kind: IntOrDecimalRangeKind<Self, MIN, MAX>;
+    /// Maximum distinct cardinality of this range, or `None` when unbounded.
+    #[doc(hidden)]
+    const MAX_CARDINALITY: Option<u128>;
 }
 
 macro_rules! impl_int_or_decimal_range_for_ints {
@@ -111,6 +114,8 @@ macro_rules! impl_int_or_decimal_range_for_ints {
                 type Predicate = Within<MIN, MAX>;
                 type Gate = WithinGate<$ty, MIN, MAX>;
                 type Kind = IntRangeKind;
+                const MAX_CARDINALITY: Option<u128> =
+                    crate::primitive::numeric_range_cardinality::<$ty>(MIN, MAX);
             }
         )+
     };
@@ -149,6 +154,7 @@ impl<const MIN: i128, const MAX: i128> IntOrDecimalRange<MIN, MAX> for Decimal {
     type Predicate = DecimalInRange<MIN, 0, MAX, 0>;
     type Gate = DecimalRangeGate<MIN, 0, MAX, 0>;
     type Kind = DecimalRangeKind;
+    const MAX_CARDINALITY: Option<u128> = None;
 }
 
 /// Marker selecting binary-float (`f32`/`f64`) range dispatch.
@@ -327,4 +333,21 @@ impl<
     type Predicate = DecimalInRange<MIN_M, MIN_S, MAX_M, MAX_S>;
     type Gate = DecimalRangeGate<MIN_M, MIN_S, MAX_M, MAX_S>;
     type Kind = DecimalRangeKind;
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroI8;
+
+    use super::IntOrDecimalRange;
+
+    #[test]
+    fn exposes_exact_cardinality_for_ints_and_none_for_decimal() {
+        const {
+            assert!(matches!(<u8 as IntOrDecimalRange<1, 3>>::MAX_CARDINALITY, Some(3)));
+            assert!(matches!(<NonZeroI8 as IntOrDecimalRange<-2, 2>>::MAX_CARDINALITY, Some(4)));
+            #[cfg(feature = "decimal")]
+            assert!(<rust_decimal::Decimal as IntOrDecimalRange<1, 3>>::MAX_CARDINALITY.is_none());
+        }
+    }
 }

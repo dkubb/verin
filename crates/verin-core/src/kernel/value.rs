@@ -129,6 +129,13 @@ pub trait Value: ValueSeal {
     /// and unit enums with string/key `serde` remain valid map keys.
     #[doc(hidden)]
     const __VERIN_NON_JSON_MAP_KEY: bool = false;
+
+    /// Internal upper bound on the number of distinct `Ord`-comparable values
+    /// of `Self`, or `None` when unknown or unbounded (`>= 2^128`). Defaults to
+    /// `None` so custom `Value` implementations remain backwards-compatible and
+    /// never trigger false rejections.
+    #[doc(hidden)]
+    const __VERIN_MAX_CARDINALITY: Option<u128> = None;
 }
 
 /// Hidden trait implemented by `#[derive(verin::Value)]` to type-check every
@@ -350,14 +357,68 @@ pub const fn check_refined_json_map_key<T: Value, P>(_value: &crate::kernel::Ref
     let () = AssertJsonMapKeyCarrier::<T>::OK;
 }
 
+/// Return `limit` when `max_cardinality` is `Some(limit)`, or `0` when
+/// unbounded (`None`, in which case [`distinct_min_within_cardinality`] always
+/// returns `true`).
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn cardinality_limit(max_cardinality: Option<u128>) -> u128 {
+    match max_cardinality {
+        Some(limit) => limit,
+        None => 0,
+    }
+}
+
+/// Return `true` when `min` does not exceed `max_cardinality` (`None` means
+/// unknown or unbounded, which is always allowed).
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn distinct_min_within_cardinality(max_cardinality: Option<u128>, min: usize) -> bool {
+    match max_cardinality {
+        Some(limit) => (min as u128) <= limit,
+        None => true,
+    }
+}
+
+/// Convert a finite `usize` cardinality into `Option<u128>`.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn usize_cardinality(count: usize) -> Option<u128> {
+    Some(count as u128)
+}
+
+/// Compile-time guard rejecting `distinct` `Vec` domains and `BTreeMap`
+/// `len_entries` domains or model fields whose minimum length exceeds the
+/// carrier's known maximum distinct cardinality.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "minimum distinct length `{MIN}` exceeds maximum cardinality `{MAX}` of `{T}`",
+    label = "`{T}` has at most `{MAX}` distinct values, so a minimum of `{MIN}` is uninhabited",
+    note = "reduce the minimum length to at most `{MAX}` or widen `{T}` so at least `{MIN}` distinct values exist"
+)]
+pub trait DistinctMinWithinCardinality<T: ?Sized, const MIN: usize, const MAX: u128, const OK: bool>
+{
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+    for ()
+{
+}
+
 macro_rules! impl_value_json_key_primitives {
-    ($($ty:ty),* $(,)?) => {
+    ($($ty:ty => $card:expr),* $(,)?) => {
         $(
             impl ValueSeal for $ty {}
             impl Value for $ty {
                 const __VERIN_JSON_UNIQUE: bool = true;
                 const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
                 const __VERIN_JSON_KEY_UNIQUE: bool = true;
+                const __VERIN_MAX_CARDINALITY: Option<u128> = $card;
             }
         )*
     };
@@ -368,6 +429,7 @@ impl Value for () {
     const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = true;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = Some(1);
 }
 impl ValueSeal for f32 {}
 impl Value for f32 {}
@@ -382,47 +444,49 @@ impl Value for Duration {
     const __VERIN_JSON_UNIQUE: bool = true;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = Some(crate::primitive::DURATION_MAX_NANOS + 1);
 }
 
 impl_value_json_key_primitives!(
-    bool,
-    char,
-    i8,
-    i16,
-    i32,
-    i64,
-    i128,
-    isize,
-    u8,
-    u16,
-    u32,
-    u64,
-    u128,
-    usize,
-    NonZeroI8,
-    NonZeroI16,
-    NonZeroI32,
-    NonZeroI64,
-    NonZeroI128,
-    NonZeroIsize,
-    NonZeroU8,
-    NonZeroU16,
-    NonZeroU32,
-    NonZeroU64,
-    NonZeroU128,
-    NonZeroUsize,
-    str,
-    String,
-    IpAddr,
-    Ipv4Addr,
-    Ipv6Addr,
-    SocketAddrV4,
+    bool => Some(2),
+    char => Some(1_112_064),
+    i8 => Some(1_u128 << 8),
+    i16 => Some(1_u128 << 16),
+    i32 => Some(1_u128 << 32),
+    i64 => Some(1_u128 << 64),
+    i128 => None,
+    isize => (usize::MAX as u128).checked_add(1),
+    u8 => Some(1_u128 << 8),
+    u16 => Some(1_u128 << 16),
+    u32 => Some(1_u128 << 32),
+    u64 => Some(1_u128 << 64),
+    u128 => None,
+    usize => (usize::MAX as u128).checked_add(1),
+    NonZeroI8 => Some((1_u128 << 8) - 1),
+    NonZeroI16 => Some((1_u128 << 16) - 1),
+    NonZeroI32 => Some((1_u128 << 32) - 1),
+    NonZeroI64 => Some((1_u128 << 64) - 1),
+    NonZeroI128 => Some(u128::MAX),
+    NonZeroIsize => Some(usize::MAX as u128),
+    NonZeroU8 => Some((1_u128 << 8) - 1),
+    NonZeroU16 => Some((1_u128 << 16) - 1),
+    NonZeroU32 => Some((1_u128 << 32) - 1),
+    NonZeroU64 => Some((1_u128 << 64) - 1),
+    NonZeroU128 => Some(u128::MAX),
+    NonZeroUsize => Some(usize::MAX as u128),
+    str => None,
+    String => None,
+    IpAddr => None,
+    Ipv4Addr => None,
+    Ipv6Addr => None,
+    SocketAddrV4 => None,
 );
 
 impl<T: ?Sized> ValueSeal for PhantomData<T> {}
 impl<T: ?Sized> Value for PhantomData<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = Some(1);
 }
 impl<T: Value + ?Sized> ValueSeal for &T {}
 impl<T: Value + ?Sized> Value for &T {
@@ -431,6 +495,7 @@ impl<T: Value + ?Sized> Value for &T {
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = T::__VERIN_NON_JSON_MAP_KEY;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = T::__VERIN_MAX_CARDINALITY;
 }
 impl<T: Value> ValueSeal for [T] {}
 impl<T: Value> Value for [T] {
@@ -445,6 +510,16 @@ impl<T: Value, const N: usize> Value for [T; N] {
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
+    #[allow(clippy::cast_possible_truncation)]
+    const __VERIN_MAX_CARDINALITY: Option<u128> = if N == 0 {
+        Some(1)
+    } else {
+        match T::__VERIN_MAX_CARDINALITY {
+            Some(base) if base <= 1 => Some(base),
+            Some(base) if N <= u32::MAX as usize => base.checked_pow(N as u32),
+            _ => None,
+        }
+    };
 }
 impl<T: Value + ?Sized> ValueSeal for Box<T> {}
 impl<T: Value + ?Sized> Value for Box<T> {
@@ -453,6 +528,7 @@ impl<T: Value + ?Sized> Value for Box<T> {
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = T::__VERIN_NON_JSON_MAP_KEY;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = T::__VERIN_MAX_CARDINALITY;
 }
 impl<B: ToOwned + Value + ?Sized> ValueSeal for Cow<'_, B> where B::Owned: Value {}
 impl<B: ToOwned + Value + ?Sized> Value for Cow<'_, B>
@@ -467,6 +543,7 @@ where
         B::__VERIN_JSON_KEY_UNIQUE && B::Owned::__VERIN_JSON_KEY_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool =
         B::__VERIN_NON_JSON_MAP_KEY || B::Owned::__VERIN_NON_JSON_MAP_KEY;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = B::__VERIN_MAX_CARDINALITY;
 }
 impl<T: Value> ValueSeal for Vec<T> {}
 impl<T: Value> Value for Vec<T> {
@@ -498,12 +575,21 @@ impl<T: Value> Value for Option<T> {
         | ((T::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NULLABLE_WIRE) << 1);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = match T::__VERIN_MAX_CARDINALITY {
+        Some(n) => n.checked_add(1),
+        None => None,
+    };
 }
 impl<T: Value, E: Value> ValueSeal for Result<T, E> {}
 impl<T: Value, E: Value> Value for Result<T, E> {
     const __VERIN_BOUNDARY_FLAGS: u8 =
         (T::__VERIN_BOUNDARY_FLAGS | E::__VERIN_BOUNDARY_FLAGS) & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
+    const __VERIN_MAX_CARDINALITY: Option<u128> =
+        match (T::__VERIN_MAX_CARDINALITY, E::__VERIN_MAX_CARDINALITY) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            _ => None,
+        };
 }
 
 macro_rules! impl_value_tuples {
@@ -516,6 +602,16 @@ macro_rules! impl_value_tuples {
                 const __VERIN_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
                 const __VERIN_NON_NULL_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
                 const __VERIN_NON_JSON_MAP_KEY: bool = true;
+                const __VERIN_MAX_CARDINALITY: Option<u128> = {
+                    let mut acc: Option<u128> = Some(1);
+                    $(
+                        acc = match (acc, $name::__VERIN_MAX_CARDINALITY) {
+                            (Some(a), Some(b)) => a.checked_mul(b),
+                            _ => None,
+                        };
+                    )+
+                    acc
+                };
             }
         )+
     };
@@ -1649,6 +1745,176 @@ mod tests {
                 VALUE_FLAG_NON_JSON_MAP_KEY
             );
         }
+
+        #[test]
+        fn computes_max_cardinality_constants_for_builtin_and_custom_carriers() {
+            use core::marker::PhantomData;
+            use core::num::{
+                NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize,
+                NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
+            };
+            use core::time::Duration;
+
+            struct CustomCarrier;
+            impl ValueSeal for CustomCarrier {}
+            impl Value for CustomCarrier {}
+
+            const {
+                assert!(matches!(<() as Value>::__VERIN_MAX_CARDINALITY, Some(1)));
+                assert!(matches!(<bool as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
+                assert!(matches!(<char as Value>::__VERIN_MAX_CARDINALITY, Some(1_112_064)));
+                assert!(matches!(<u8 as Value>::__VERIN_MAX_CARDINALITY, Some(256)));
+                assert!(matches!(<i8 as Value>::__VERIN_MAX_CARDINALITY, Some(256)));
+                assert!(matches!(<u16 as Value>::__VERIN_MAX_CARDINALITY, Some(65_536)));
+                assert!(matches!(<i16 as Value>::__VERIN_MAX_CARDINALITY, Some(65_536)));
+                assert!(matches!(<u32 as Value>::__VERIN_MAX_CARDINALITY, Some(4_294_967_296)));
+                assert!(matches!(<i32 as Value>::__VERIN_MAX_CARDINALITY, Some(4_294_967_296)));
+                assert!(matches!(
+                    <u64 as Value>::__VERIN_MAX_CARDINALITY,
+                    Some(18_446_744_073_709_551_616)
+                ));
+                assert!(matches!(
+                    <i64 as Value>::__VERIN_MAX_CARDINALITY,
+                    Some(18_446_744_073_709_551_616)
+                ));
+                assert!(<u128 as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<i128 as Value>::__VERIN_MAX_CARDINALITY.is_none());
+
+                assert!(matches!(<NonZeroU8 as Value>::__VERIN_MAX_CARDINALITY, Some(255)));
+                assert!(matches!(<NonZeroI8 as Value>::__VERIN_MAX_CARDINALITY, Some(255)));
+                assert!(matches!(<NonZeroU16 as Value>::__VERIN_MAX_CARDINALITY, Some(65_535)));
+                assert!(matches!(<NonZeroI16 as Value>::__VERIN_MAX_CARDINALITY, Some(65_535)));
+                assert!(matches!(
+                    <NonZeroU32 as Value>::__VERIN_MAX_CARDINALITY,
+                    Some(4_294_967_295)
+                ));
+                assert!(matches!(
+                    <NonZeroI32 as Value>::__VERIN_MAX_CARDINALITY,
+                    Some(4_294_967_295)
+                ));
+                assert!(matches!(
+                    <NonZeroU64 as Value>::__VERIN_MAX_CARDINALITY,
+                    Some(18_446_744_073_709_551_615)
+                ));
+                assert!(matches!(
+                    <NonZeroI64 as Value>::__VERIN_MAX_CARDINALITY,
+                    Some(18_446_744_073_709_551_615)
+                ));
+                assert!(matches!(<NonZeroU128 as Value>::__VERIN_MAX_CARDINALITY, Some(u128::MAX)));
+                assert!(matches!(<NonZeroI128 as Value>::__VERIN_MAX_CARDINALITY, Some(u128::MAX)));
+
+                assert!(<String as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<str as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<f32 as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<f64 as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<CustomCarrier as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                #[cfg(feature = "chrono")]
+                assert!(<chrono::NaiveDate as Value>::__VERIN_MAX_CARDINALITY.is_none());
+
+                assert!(matches!(<PhantomData<String> as Value>::__VERIN_MAX_CARDINALITY, Some(1)));
+                assert!(matches!(<&bool as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
+                assert!(matches!(<Box<u8> as Value>::__VERIN_MAX_CARDINALITY, Some(256)));
+                assert!(matches!(<Cow<'static, bool> as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
+                assert!(<Cow<'static, str> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(matches!(<Refined<bool, ()> as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
+                assert!(<Refined<String, ()> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+
+                assert!(matches!(<Option<()> as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
+                assert!(matches!(<Option<bool> as Value>::__VERIN_MAX_CARDINALITY, Some(3)));
+                assert!(<Option<NonZeroU128> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<Option<String> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+
+                assert!(matches!(<Result<bool, ()> as Value>::__VERIN_MAX_CARDINALITY, Some(3)));
+                assert!(<Result<NonZeroU128, ()> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<Result<bool, String> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+
+                assert!(matches!(<(bool, bool) as Value>::__VERIN_MAX_CARDINALITY, Some(4)));
+                assert!(matches!(<(bool, u8, ()) as Value>::__VERIN_MAX_CARDINALITY, Some(512)));
+                assert!(<(bool, String) as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<(u64, u64, u64) as Value>::__VERIN_MAX_CARDINALITY.is_none());
+
+                assert!(matches!(<[String; 0] as Value>::__VERIN_MAX_CARDINALITY, Some(1)));
+                assert!(matches!(<[(); 4] as Value>::__VERIN_MAX_CARDINALITY, Some(1)));
+                assert!(matches!(<[bool; 3] as Value>::__VERIN_MAX_CARDINALITY, Some(8)));
+                assert!(<[u8; 16] as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<[String; 2] as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<Vec<bool> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<BTreeMap<bool, bool> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(<BTreeSet<bool> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+            }
+
+            assert_eq!(
+                <usize as Value>::__VERIN_MAX_CARDINALITY,
+                (usize::MAX as u128).checked_add(1)
+            );
+            assert_eq!(
+                <isize as Value>::__VERIN_MAX_CARDINALITY,
+                (usize::MAX as u128).checked_add(1)
+            );
+            assert_eq!(<NonZeroUsize as Value>::__VERIN_MAX_CARDINALITY, Some(usize::MAX as u128));
+            assert_eq!(<NonZeroIsize as Value>::__VERIN_MAX_CARDINALITY, Some(usize::MAX as u128));
+            assert_eq!(
+                <Duration as Value>::__VERIN_MAX_CARDINALITY,
+                Some(crate::primitive::DURATION_MAX_NANOS + 1)
+            );
+        }
+    }
+
+    mod cardinality_limit {
+        use super::super::cardinality_limit;
+
+        #[test]
+        fn returns_limit_or_zero_when_unbounded() {
+            assert_eq!(cardinality_limit(None), 0);
+            assert_eq!(cardinality_limit(Some(0)), 0);
+            assert_eq!(cardinality_limit(Some(2)), 2);
+            assert_eq!(cardinality_limit(Some(u128::MAX)), u128::MAX);
+        }
+    }
+
+    mod distinct_min_within_cardinality {
+        use super::super::{
+            DistinctMinWithinCardinality, cardinality_limit, distinct_min_within_cardinality,
+        };
+
+        #[test]
+        fn allows_unbounded_or_within_limit_and_rejects_above_limit() {
+            assert!(distinct_min_within_cardinality(None, 0));
+            assert!(distinct_min_within_cardinality(None, usize::MAX));
+            assert!(distinct_min_within_cardinality(Some(0), 0));
+            assert!(!distinct_min_within_cardinality(Some(0), 1));
+            assert!(distinct_min_within_cardinality(Some(2), 2));
+            assert!(!distinct_min_within_cardinality(Some(2), 3));
+            assert!(distinct_min_within_cardinality(Some(256), 256));
+            assert!(!distinct_min_within_cardinality(Some(256), 257));
+            assert!(distinct_min_within_cardinality(Some(u128::MAX), usize::MAX));
+
+            const {
+                let () = <() as DistinctMinWithinCardinality<
+                    bool,
+                    2,
+                    { cardinality_limit(Some(2)) },
+                    { distinct_min_within_cardinality(Some(2), 2) },
+                >>::CHECK;
+                let () = <() as DistinctMinWithinCardinality<
+                    alloc::string::String,
+                    99,
+                    { cardinality_limit(None) },
+                    { distinct_min_within_cardinality(None, 99) },
+                >>::CHECK;
+            }
+        }
+    }
+
+    mod usize_cardinality {
+        use super::super::usize_cardinality;
+
+        #[test]
+        fn widens_usize_count_into_some_u128() {
+            assert_eq!(usize_cardinality(0), Some(0));
+            assert_eq!(usize_cardinality(3), Some(3));
+            assert_eq!(usize_cardinality(usize::MAX), Some(usize::MAX as u128));
+        }
     }
 }
 
@@ -1934,6 +2200,74 @@ mod proptests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    mod cardinality_limit {
+        use proptest::prelude::*;
+
+        use super::super::cardinality_limit;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn unwraps_limit_or_defaults_to_zero(limit in any::<u128>()) {
+                prop_assert_eq!(cardinality_limit(Some(limit)), limit);
+                prop_assert_eq!(cardinality_limit(None), 0);
+            }
+        }
+    }
+
+    mod distinct_min_within_cardinality {
+        use proptest::prelude::*;
+
+        use super::super::distinct_min_within_cardinality;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn compares_min_against_optional_limit(limit in any::<u128>(), min in any::<usize>()) {
+                prop_assert!(distinct_min_within_cardinality(None, min));
+                prop_assert_eq!(
+                    distinct_min_within_cardinality(Some(limit), min),
+                    (min as u128) <= limit
+                );
+                if let Ok(exact) = usize::try_from(limit)
+                    && exact < usize::MAX
+                {
+                    prop_assert!(distinct_min_within_cardinality(Some(limit), exact));
+                    prop_assert!(!distinct_min_within_cardinality(Some(limit), exact + 1));
+                }
+            }
+        }
+    }
+
+    mod usize_cardinality {
+        use proptest::prelude::*;
+
+        use super::super::usize_cardinality;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_widens_losslessly(count in any::<usize>()) {
+                prop_assert_eq!(usize_cardinality(count), Some(count as u128));
             }
         }
     }

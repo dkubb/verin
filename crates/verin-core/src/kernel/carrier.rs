@@ -185,6 +185,7 @@ impl<T: Value, P> Value for Refined<T, P> {
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = T::__VERIN_NON_JSON_MAP_KEY;
+    const __VERIN_MAX_CARDINALITY: Option<u128> = T::__VERIN_MAX_CARDINALITY;
 }
 
 impl<T: Value, P> Refined<T, P> {

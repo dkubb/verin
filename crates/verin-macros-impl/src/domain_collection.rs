@@ -142,6 +142,21 @@ fn emit_generic_json_map_key_assert(
     }
 }
 
+fn emit_cardinality_guard(item_ty: &TokenStream, min: &UsizeBound, name: &Ident) -> TokenStream {
+    let min_const = min.const_usize_arg(name);
+    let min_rt = min.runtime_usize_expr(name);
+    quote! {
+        const _: () = {
+            let () = <() as ::verin::__private::DistinctMinWithinCardinality<
+                #item_ty,
+                #min_const,
+                { ::verin::__private::cardinality_limit(<#item_ty as ::verin::Value>::__VERIN_MAX_CARDINALITY) },
+                { ::verin::__private::distinct_min_within_cardinality(<#item_ty as ::verin::Value>::__VERIN_MAX_CARDINALITY, #min_rt) },
+            >>::CHECK;
+        };
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 fn check_collection_limits(name: &syn::Ident) {
@@ -430,6 +445,14 @@ pub fn expand_collection_domain_with_emit(
             let serde_impls = crate::wrap_with_attrs(&allow_dep, serde_impls);
             let schema_impls = crate::wrap_with_attrs(&allow_dep, schema_impls);
             let arb_impl = crate::wrap_with_attrs(&allow_dep, arb_impl);
+            let cardinality_guard = if is_generic || min.lit_value() == Some(0) {
+                TokenStream::new()
+            } else {
+                let key_ty_check = quote!(
+                    <<#name as ::verin::DomainType>::Raw as ::verin::__private::MapCarrier>::Key
+                );
+                crate::wrap_with_attrs(&allow_dep, emit_cardinality_guard(&key_ty_check, min, name))
+            };
             let field_check = if is_generic {
                 TokenStream::new()
             } else {
@@ -448,6 +471,7 @@ pub fn expand_collection_domain_with_emit(
             quote! {
                 #allow_dep
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
+                #cardinality_guard
                 #field_check
 
                 /// Domain validation error returned when constructing this map.
@@ -800,6 +824,12 @@ fn expand_vec_domain(
             let lp = quote! { ::verin::LenItems<#min_const, #max_const> };
             match distinct {
                 Some(d) => {
+                    if !is_generic && matches!(d, VecDistinct::Ord) && min.lit_value() != Some(0) {
+                        let elem_ty_check = quote!(
+                            <<#name as ::verin::DomainType>::Raw as ::verin::__private::SeqCarrier>::Elem
+                        );
+                        gates.push(emit_cardinality_guard(&elem_ty_check, min, name));
+                    }
                     let dp = build_distinct_tokens(
                         vis,
                         name,
@@ -1428,8 +1458,20 @@ mod tests {
             )
             .to_string();
             assert!(scalar_map_out.contains(":: verin :: __private :: verus !"));
+            assert!(scalar_map_out.contains("DistinctMinWithinCardinality"));
             assert!(scalar_map_out.contains("verus_try_new"));
             assert!(!scalar_map_out.contains("mod __verin_verus_"));
+
+            let generic_map_out = expand_collection_domain(
+                &vis,
+                &name,
+                &syn::parse_quote!(<K, V>),
+                &attrs,
+                &syn::parse_quote!(BTreeMap<K, V>),
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 8) } },
+            )
+            .to_string();
+            assert!(!generic_map_out.contains("DistinctMinWithinCardinality"));
 
             let map_bad_val_out = expand_collection_domain(
                 &vis,
@@ -1452,6 +1494,7 @@ mod tests {
             )
             .to_string();
             assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
+            assert!(!map_out.contains("DistinctMinWithinCardinality"));
             assert!(!map_out.contains(":: verin :: __private :: verus !"));
 
             let no_prop_emit =
@@ -1535,9 +1578,36 @@ mod tests {
             )
             .to_string();
             assert!(len_distinct_ord.contains("Distinct"));
+            assert!(len_distinct_ord.contains("DistinctMinWithinCardinality"));
             assert!(len_distinct_ord.contains("pub fn first"));
             assert!(len_distinct_ord.contains("pub fn last"));
             assert!(len_distinct_ord.contains("__verin_assert_wire_elem"));
+
+            let len_zero_distinct = expand_collection_domain(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(0, 5), distinct: Some(VecDistinct::Ord) },
+                },
+            )
+            .to_string();
+            assert!(!len_zero_distinct.contains("DistinctMinWithinCardinality"));
+
+            let generic_distinct = expand_collection_domain(
+                &vis,
+                &name,
+                &syn::parse_quote!(<T>),
+                &attrs,
+                &syn::parse_quote!(Vec<T>),
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 5), distinct: Some(VecDistinct::Ord) },
+                },
+            )
+            .to_string();
+            assert!(!generic_distinct.contains("DistinctMinWithinCardinality"));
 
             let no_serde_emit =
                 crate::EmitControls::parse_attr_options(&quote::quote!(no_serde), "#[m]").unwrap();
@@ -1593,6 +1663,7 @@ mod tests {
             )
             .to_string();
             assert!(len_distinct_by.contains("DistinctBy"));
+            assert!(!len_distinct_by.contains("DistinctMinWithinCardinality"));
             assert!(len_distinct_by.contains("check_distinct_by"));
             assert!(len_distinct_by.contains("VALUE_FLAG_NO_SERDE"));
             assert!(!len_distinct_by.contains("WireKeyPreserving"));

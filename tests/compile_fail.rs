@@ -43,8 +43,17 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if requires_uuid_feature && !cfg!(feature = "uuid") {
                 return None;
             }
-            let requires_chrono_feature =
-                matches!(name, "date_domain_valid.rs" | "reject_date_domain_wrong_carrier.rs");
+            let requires_chrono_feature = matches!(
+                name,
+                "date_domain_valid.rs"
+                    | "reject_date_domain_wrong_carrier.rs"
+                    | "date_distinct_vec_within_cardinality.rs"
+                    | "reject_date_distinct_vec_exceeds_cardinality.rs"
+                    | "date_map_len_entries_within_cardinality.rs"
+                    | "reject_date_map_len_entries_exceeds_cardinality.rs"
+                    | "date_model_len_entries_within_cardinality.rs"
+                    | "reject_date_model_len_entries_exceeds_cardinality.rs"
+            );
             if requires_chrono_feature && !cfg!(feature = "chrono") {
                 return None;
             }

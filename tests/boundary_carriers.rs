@@ -1329,6 +1329,37 @@ mod date_domain_macro {
     const fn assert_wire<T: WireInjective + NonNullWire>() {}
 
     #[test]
+    fn reports_exact_max_cardinality_for_date_domains() {
+        #[verin::domain(2026-01-01..=2026-01-02)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct TwoDays(NaiveDate);
+
+        #[verin::domain(+262142-12-30..)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct LastTwoDays(NaiveDate);
+
+        #[verin::domain(..=-262143-01-02)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct FirstTwoDays(NaiveDate);
+
+        #[verin::domain(-262143-01-01..=+262142-12-31)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct AllDays(NaiveDate);
+
+        assert_eq!(<Day as Value>::__VERIN_MAX_CARDINALITY, Some(365));
+        assert_eq!(<SingleDay as Value>::__VERIN_MAX_CARDINALITY, Some(1));
+        assert_eq!(<TwoDays as Value>::__VERIN_MAX_CARDINALITY, Some(2));
+        assert_eq!(<AllDays as Value>::__VERIN_MAX_CARDINALITY, Some(191_491_529));
+        assert_eq!(<NaiveDate as Value>::__VERIN_MAX_CARDINALITY, None);
+        assert_eq!(<FromDay as Value>::__VERIN_MAX_CARDINALITY, None);
+        assert_eq!(<UntilDay as Value>::__VERIN_MAX_CARDINALITY, None);
+        assert_eq!(<CanonAtMost as Value>::__VERIN_MAX_CARDINALITY, None);
+        assert_eq!(<CanonAtLeast as Value>::__VERIN_MAX_CARDINALITY, None);
+        assert_eq!(<LastTwoDays as Value>::__VERIN_MAX_CARDINALITY, None);
+        assert_eq!(<FirstTwoDays as Value>::__VERIN_MAX_CARDINALITY, None);
+    }
+
+    #[test]
     fn validates_bounds_traits_canonical_from_str_and_flags() {
         assert_wire::<Day>();
         assert_wire::<FromDay>();

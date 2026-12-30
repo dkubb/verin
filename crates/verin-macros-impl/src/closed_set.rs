@@ -152,6 +152,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         ));
     };
     let count = entries.len();
+    let count_u128 = count as u128;
 
     item_enum.attrs.push(syn::parse_quote!(#[allow(clippy::exhaustive_enums)]));
     let vis = &item_enum.vis;
@@ -509,6 +510,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         impl ::verin::Value for #name {
             #value_flags
             #value_json_unique
+            const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                ::core::option::Option::Some(#count_u128);
         }
 
         #allow_dep
@@ -774,6 +777,38 @@ mod tests {
         #[test]
         fn compares_neighbours_for_wire_proofs() {
             super::super::check_wire_pairs(&["ab", "a", "aa", "aaa", "猫", "aaé", "", "éx", "éy"]);
+        }
+
+        #[test]
+        fn emits_exact_variant_count_as_value_max_cardinality() {
+            let one = expand(
+                &quote!(),
+                quote!(
+                    enum Solo {
+                        Only,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(one.contains(
+                "const __VERIN_MAX_CARDINALITY : :: core :: option :: Option < :: core :: primitive :: u128 > = :: core :: option :: Option :: Some (1u128)"
+            ));
+            let three = expand(
+                &quote!(),
+                quote!(
+                    enum Tri {
+                        A,
+                        B,
+                        C,
+                    }
+                ),
+            )
+            .unwrap()
+            .to_string();
+            assert!(three.contains(
+                "const __VERIN_MAX_CARDINALITY : :: core :: option :: Option < :: core :: primitive :: u128 > = :: core :: option :: Option :: Some (3u128)"
+            ));
         }
 
         /// Extracts brace-delimited bodies following `header` in token-stream string output.
