@@ -932,19 +932,19 @@ impl<'de> Deserializer<'de> for BinaryBytesDe<'de> {
 /// Hostile non-human-readable byte-sequence deserializer advertising
 /// `size_hint = usize::MAX` and counting exact element reads.
 #[cfg(feature = "uuid")]
-struct HostileBinarySeqDe<'a> {
+struct CountingBinarySeqDe<'a> {
     total: usize,
     pulled: &'a AtomicUsize,
 }
 
 #[cfg(feature = "uuid")]
-struct HostileBinarySeqAccess<'a> {
+struct CountingBinarySeqAccess<'a> {
     remaining: usize,
     pulled: &'a AtomicUsize,
 }
 
 #[cfg(feature = "uuid")]
-impl<'de> SeqAccess<'de> for HostileBinarySeqAccess<'_> {
+impl<'de> SeqAccess<'de> for CountingBinarySeqAccess<'_> {
     type Error = TestErr;
 
     fn size_hint(&self) -> Option<usize> {
@@ -970,7 +970,7 @@ impl<'de> SeqAccess<'de> for HostileBinarySeqAccess<'_> {
 }
 
 #[cfg(feature = "uuid")]
-impl<'de> Deserializer<'de> for HostileBinarySeqDe<'_> {
+impl<'de> Deserializer<'de> for CountingBinarySeqDe<'_> {
     type Error = TestErr;
 
     fn is_human_readable(&self) -> bool {
@@ -978,7 +978,7 @@ impl<'de> Deserializer<'de> for HostileBinarySeqDe<'_> {
     }
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_seq(HostileBinarySeqAccess { remaining: self.total, pulled: self.pulled })
+        visitor.visit_seq(CountingBinarySeqAccess { remaining: self.total, pulled: self.pulled })
     }
 
     serde::forward_to_deserialize_any! {
@@ -1077,14 +1077,14 @@ fn uuid_serde_binary_wire_parity() {
     // Hostile binary sequence rejected with 0 elements read on both:
     let pulled_seq = AtomicUsize::new(0);
     assert!(
-        Refined::<Uuid, UuidVersion<7>>::deserialize(HostileBinarySeqDe {
+        Refined::<Uuid, UuidVersion<7>>::deserialize(CountingBinarySeqDe {
             total: 100_000,
             pulled: &pulled_seq,
         })
         .is_err()
     );
     assert!(
-        EventId::deserialize(HostileBinarySeqDe { total: 100_000, pulled: &pulled_seq }).is_err()
+        EventId::deserialize(CountingBinarySeqDe { total: 100_000, pulled: &pulled_seq }).is_err()
     );
     assert_eq!(
         pulled_seq.load(Ordering::SeqCst),
