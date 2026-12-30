@@ -4258,6 +4258,96 @@ where
     }
 }
 
+/// Tag matching `Refined<Vec<T>, LenItems<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagRefinedVec;
+
+impl SeedTag for SeedTagRefinedVec {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by
+/// `MatchSeed<SeedTagRefinedVec, Refined<Vec<T>, LenItems<MIN, MAX>>>[()]`.
+#[doc(hidden)]
+pub struct MatchRefinedVecSeed<'de, T, const MIN: usize, const MAX: usize>(
+    PhantomData<fn(&'de ()) -> T>,
+);
+
+impl<T, const MIN: usize, const MAX: usize> MatchRefinedVecSeed<'_, T, MIN, MAX> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T: Value, const MIN: usize, const MAX: usize> core::ops::Index<()>
+    for MatchSeed<'de, SeedTagRefinedVec, Refined<Vec<T>, LenItems<MIN, MAX>>>
+{
+    type Output = MatchRefinedVecSeed<'de, T, MIN, MAX>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchRefinedVecSeed::INSTANCE
+    }
+}
+
+impl<'de, T: Value, const MIN: usize, const MAX: usize, S, F> SeedRun1<'de, F>
+    for MatchRefinedVecSeed<'de, T, MIN, MAX>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = RefinedVecLabeledSeed<MIN, MAX, S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        RefinedVecLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagRefinedMap;
+
+impl SeedTag2 for SeedTagRefinedMap {}
+
+/// Type-checked witness returned by
+/// `MatchSeed<SeedTagRefinedMap, Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>>[()]`.
+#[doc(hidden)]
+pub struct MatchRefinedMapSeed<'de, K, V, const MIN: usize, const MAX: usize>(
+    PhantomData<SeedWitnessMarker<'de, K, V>>,
+);
+
+impl<K, V, const MIN: usize, const MAX: usize> MatchRefinedMapSeed<'_, K, V, MIN, MAX> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, K: Value + Ord, V: Value, const MIN: usize, const MAX: usize> core::ops::Index<()>
+    for MatchSeed<'de, SeedTagRefinedMap, Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>>
+{
+    type Output = MatchRefinedMapSeed<'de, K, V, MIN, MAX>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchRefinedMapSeed::INSTANCE
+    }
+}
+
+impl<'de, K: Value + Ord, V: Value, const MIN: usize, const MAX: usize, KS, VS, FK, FV>
+    SeedRun2<'de, FK, FV> for MatchRefinedMapSeed<'de, K, V, MIN, MAX>
+where
+    KS: LabeledSeed<'de, Value = K>,
+    VS: LabeledSeed<'de, Value = V>,
+    FK: FnOnce(ComposedSeedDispatch<'de, K>) -> KS,
+    FV: FnOnce(ComposedSeedDispatch<'de, V>) -> VS,
+{
+    type Out = RefinedMapLabeledSeed<MIN, MAX, KS, VS>;
+
+    #[inline]
+    fn run2(&self, fk: FK, fv: FV) -> Self::Out {
+        RefinedMapLabeledSeed(fk(ComposedSeedDispatch::SELECT), fv(ComposedSeedDispatch::SELECT))
+    }
+}
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
@@ -10286,6 +10376,60 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn refined_seed_tags_dispatch_len_items_and_len_entries() {
+            use alloc::collections::{BTreeMap, BTreeSet};
+            use alloc::string::{String, ToString};
+            use alloc::vec::Vec;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagRefinedMap,
+                SeedTagRefinedVec, seed_leaf, seed_on, seed_run, seed_run2,
+            };
+            use crate::kernel::Refined;
+            use crate::primitive::{LenEntries, LenItems};
+
+            let root = FieldLabel::Single("outer");
+            let rvec_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<
+                        '_,
+                        Refined<Vec<BTreeSet<ComposableOrd>>, LenItems<0, 3>>,
+                    >::SELECT,
+                    SeedTagRefinedVec,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(rvec_seed, root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+
+            let rmap_seed = seed_run2(
+                &seed_on(
+                    &ComposedSeedDispatch::<
+                        '_,
+                        Refined<BTreeMap<String, BTreeSet<ComposableOrd>>, LenEntries<0, 3>>,
+                    >::SELECT,
+                    SeedTagRefinedMap,
+                )[()],
+                |k| seed_leaf(&seed_on(&k, SeedLeaf)[()]),
+                |v| seed_leaf(&seed_on(&v, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(rmap_seed, root)
+                    .deserialize(serde_json::json!({ "k": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `k`: duplicate set element at index 1"
             );
         }
     }
