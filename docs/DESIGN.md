@@ -181,11 +181,17 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
       envelopes, `Url`, `Decimal`, `Duration`, non-singleton date ranges, wide
       `i128` outward bounds, rounded rational float endpoints, and
       `distinct_by`), the exported JSON Schema is a sound superset of all
-      valid canonical outputs. Unannotated map fields delegate to Schemars,
-      which can drop key length and integer bounds even inside wrappers. Apply
-      `len_entries` to the map itself for Verin key projection; for unknown key
-      alternatives or wide integer ranges this projection can still admit extra
-      names. Callers still validate via `try_new` or `Deserialize`. For
+      valid canonical outputs. Plain (unannotated) model fields delegate to
+      `schemars`' own schema, which remains a sound superset of valid canonical
+      JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
+      cannot serialize to JSON) but can accept payloads decoding refuses
+      (integers 32 bits or wider without `maximum`, `f32` overflow values,
+      extra keys on `Result` variants, and unannotated `BTreeMap` key length
+      and integer bounds even inside wrappers) and emits only the object form
+      of `Duration` (while Serde also accepts `[secs, nanos]`). Apply
+      `len_entries` to a map field itself for Verin key projection; for unknown
+      key alternatives or wide integer ranges this projection can still accept
+      extra names. Callers still validate via `try_new` or `Deserialize`. For
       normalized domains, check ingress against an independent normalizer,
       canonical values against the carried predicate, and serialized outputs
       against the exported schema; verify both wire round trips separately

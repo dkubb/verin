@@ -347,7 +347,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     enforce the exact literal set). Note that wire equality (e.g. `"1.0"` vs
     `"1.00"` for `Decimal`) and opaque predicates (trim, NFC, relative path,
     non-singleton dates, `distinct_by`) remain enforced by `try_new` /
-    `Deserialize`. Raw collection elements, keys, and
+    `Deserialize`. Plain (unannotated) model fields delegate to `schemars`' own
+    schema, which remains a sound superset of valid canonical
+    JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
+    cannot serialize to JSON) but can accept payloads decoding refuses
+    (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
+    keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
+    and emits only the object form of `Duration` (while Serde also accepts
+    `[secs, nanos]`). Raw collection elements, keys, and
     values inherit their `schemars` formats; with `chrono04` or `url2`, strict
     format checks can reject a valid `NaiveDate` in year `+10000` or a `Url`
     ending in a bare `%`, so treat `format` as an annotation in that case.
