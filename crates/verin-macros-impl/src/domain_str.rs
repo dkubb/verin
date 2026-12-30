@@ -675,7 +675,7 @@ fn compile_path_pred(
             },
             ErrorVariantSpec {
                 key: VariantKey::Builtin(BuiltinVariantKey::ParentSegment),
-                def: quote! { /// Path contained a `..` traversal segment.
+                def: quote! { /// Path contained a `..` parent-directory segment.
                 ParentSegment, },
                 display: quote! { Self::ParentSegment => ::core::fmt::Formatter::write_str(#f_var, "path must not contain `..` parent segments"), },
             },

@@ -1,4 +1,4 @@
-//! `serde::Serialize` and DoS-capped `serde::Deserialize` emission for
+//! `serde::Serialize` and size-limited `serde::Deserialize` emission for
 //! `verin-macros` expansions.
 
 use proc_macro2::TokenStream;
@@ -988,7 +988,7 @@ pub struct ModelSerdeField<'a> {
     pub reader: Option<RefinedReader<'a>>,
 }
 
-/// Emit strict flat-struct `Serialize` + DoS-capped `Deserialize` for
+/// Emit strict flat-struct `Serialize` + size-limited `Deserialize` for
 /// `#[verin::model]` (rejecting unknown, duplicate, and missing fields).
 #[cfg(feature = "serde")]
 #[allow(clippy::too_many_lines)]
