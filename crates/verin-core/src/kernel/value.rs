@@ -786,6 +786,10 @@ mod tests {
                         format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new()),
                         "CheckedModelSeal"
                     );
+                    assert_eq!(
+                        format!("{:#?}", CheckedModelSeal::<(Vec<u8>,)>::new()),
+                        "CheckedModelSeal"
+                    );
                 }
             }
         }
