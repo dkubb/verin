@@ -516,9 +516,10 @@ tasks:
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
-  status: active
+  status: completed
   assignee: antigravity://lane-m/1
   git_branch: dkubb/fix/ci-fuzz-and-flakes
+  evidence: 'PR #28 (b47eac03, commits e1733027..46854e8b): structured labeled Serde error delegation with bounded OwnedUnexpected and static-dispatch nested visitors plus deterministic proptest branch coverage; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-464
   title: Balance emit_model_arbitrary pair tree for wide models
   description: Combine model field strategies and destructuring patterns as a balanced binary tree of pairs so 64+-field models compile with any::<T>() under the default recursion limit.
@@ -534,9 +535,10 @@ tasks:
 - id: NH-466
   title: Seal Value against hand-written interior-mutable impls
   description: Prevent safe hand-written impl verin::Value for interior-mutable types like RefCell<u8> by sealing Value behind a hidden derive/core-only supertrait (or documenting the safety contract if external impls must remain open) with a compile-fail regression.
-  status: active
+  status: completed
   assignee: antigravity://lane-p/1
   git_branch: dkubb/fix/value-seal-and-ip
+  evidence: 'PR #30 (8328a9bf, commits ea38211d, f0861eb3): sealed Value behind hidden macro-only ValueSeal supertrait with native Verus ExValue parity, zero new TCB sites, and compile-fail UI tests; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-467
   title: Document same-carrier widens_to rule and improve diagnostic
   description: Document that widens_to requires source and target domains to share the same integer carrier type, and emit a clearer compile-time diagnostic naming both types when carriers differ.
@@ -560,9 +562,10 @@ tasks:
 - id: NH-471
   title: Implement Value for core::net IP and socket address types
   description: Implement verin::Value for core::net IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6, and SocketAddr so IpAddr, Ipv4Addr, Ipv6Addr, and SocketAddrV4 can use their WireInjective and NonNullWire impls while SocketAddrV6 and SocketAddr remain usable in models and still refused by distinct vectors.
-  status: active
+  status: completed
   assignee: antigravity://lane-p/1
   git_branch: dkubb/fix/value-seal-and-ip
+  evidence: 'PR #30 (8328a9bf, commit bcce72c0): implemented Value for core::net IP and socket address types with wire-injective markers on IpAddr/Ipv4Addr/Ipv6Addr/SocketAddrV4 and UI refusal on distinct SocketAddrV6/SocketAddr; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-472
   title: Update stale Kani and MSRV numbers in docs/PLAN.md
   description: Update docs/PLAN.md S9 gate from Kani 9/9 to Kani 16/16 and S17 gate from MSRV 1.85.0 to MSRV 1.100.1 to match Cargo.toml and CI.
@@ -4421,10 +4424,11 @@ tasks:
 - id: NH-445
   title: Make URL, Decimal, UUID, and date serde impls feature-additive
   description: Ensure models and collections containing URL, Decimal, UUID, or NaiveDate domains compile monotonically when verin/serde is enabled without companion *-serde features (either via Cargo weak dependency features or consistent feature-independent opt-out flags).
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - NH-437
+  evidence: 'PR #29 (dee94d9e, commits 6b9e76ae..848e9006): weak dependency features activate carrier serde automatically with backward-compatible aliases, updated docs, and 11-slice feature-matrix; 12/12 CI green; dual-seed 100.00% 4-axis coverage; tri-model review clean'
 - id: NH-446
   title: Avoid stack overflow in recursive model proptest strategies
   description: Route Option, Box, and unconstrained Vec or BTreeMap fields of recursive models through the lazy depth-limited proptest path so any::<T>() never overflows the stack.
@@ -4495,10 +4499,11 @@ tasks:
 - id: NH-454
   title: Reject non-JSON-encodable map key types in serde-emitting models and domains
   description: Reject BTreeMap keys whose Serde representation is not a JSON string key (such as Option, tuple, or Vec) across serde-emitting models and collection domains.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-q/1
   depends_on:
   - NH-437
+  git_branch: dkubb/fix/non-json-map-keys
 - id: NH-455
   title: Reword verin to describe size limits and allowlists without security vocabulary
   description: Reword docs, comments, test and example names, and private identifiers so verin describes its limits as modelling a finite real world (size limits, decode limits, external input) instead of DoS, untrusted, hostile, adversarial, or traversal wording, keeping every claim (what is limited, by how much, and when it is checked). Split into atomic Change (prose) and Rename (per identifier or file family) commits; the "exceeds ingress cap" error text is a separate Change that reports the domain limit. Done when searching for those terms finds nothing in verin text except where a commit message explains why.
@@ -4549,10 +4554,11 @@ tasks:
 - id: NH-461
   title: Reject distinct Vec domains longer than a small element domain allows
   description: Diagnose distinct Vec domains whose min length exceeds a small element domain cardinality. The trim and normal_relative_path endpoint and dot-segment rules, with the macro-expansion differential over small alphabets, moved to AR-3 through AR-3d.
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://lane-s/1
   depends_on:
   - NH-439
+  git_branch: dkubb/fix/distinct-cardinality
 - id: NH-473
   title: Clarify or enforce defining-module model invariant boundaries
   description: Document the defining-module trust boundary for model fields or store inline-constrained model fields in Refined wrappers so methods in the defining module cannot silently break field invariants.
