@@ -32,8 +32,8 @@ pub use crate::boundary::field_label::FieldLabel;
 use crate::boundary::field_label::strip_error_decoration;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::boundary::labeled_de::{
-    deserialize_seed_capturing_key, deserialize_seed_prefixing_structural, deserialize_with_label,
-    structural_body,
+    deserialize_seed_capturing_key, deserialize_seed_deferring_label,
+    deserialize_seed_prefixing_structural, deserialize_with_label, structural_body,
 };
 pub use crate::boundary::wire::{NonNullWire, WireInjective};
 use crate::composition::{And, Or};
@@ -2798,10 +2798,11 @@ where
         }
     }
 
-    deserialize_seed_prefixing_structural(
+    deserialize_seed_deferring_label(
         deserializer,
-        TotalMapVisitor { label, val_seed, _key: PhantomData },
         label,
+        TotalMapVisitor { label: FieldLabel::None, val_seed, _key: PhantomData },
+        TotalMapVisitor { label, val_seed, _key: PhantomData },
     )
 }
 
@@ -2906,10 +2907,11 @@ where
         }
     }
 
-    deserialize_seed_prefixing_structural(
+    deserialize_seed_deferring_label(
         deserializer,
-        TotalMapVisitor { label, val_seed, _key: PhantomData },
         label,
+        TotalMapVisitor { label: FieldLabel::None, val_seed, _key: PhantomData },
+        TotalMapVisitor { label, val_seed, _key: PhantomData },
     )
 }
 

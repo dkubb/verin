@@ -89,6 +89,8 @@ pub use boundary::float::{
     FloatRangeError, FloatRangeGate, FloatSuffixCarrier, assert_float_suffix_carrier,
     f32_inward_bounds, rational_to_f64_exact, reduce_decimal_to_rational,
 };
+#[cfg(feature = "serde")]
+pub use boundary::labeled_de::deserialize_labeled_struct;
 #[cfg(feature = "regex")]
 pub use boundary::pattern::{MatchesRegex, PatternMismatch, RegexPattern};
 pub use boundary::range_dispatch::{

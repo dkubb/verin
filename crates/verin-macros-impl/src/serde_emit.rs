@@ -1147,14 +1147,12 @@ pub fn emit_model_serde(
 
                         let #hr_var =
                             ::verin::__private::serde::Deserializer::is_human_readable(&#deserializer);
-                        ::verin::__private::prefix_structural_err(
-                            ::verin::__private::serde::Deserializer::deserialize_struct(
-                                #deserializer,
-                                #struct_name_str,
-                                #fields_const,
-                                #visitor { human_readable: #hr_var, label: #label_var },
-                            ),
+                        ::verin::__private::deserialize_labeled_struct(
+                            #deserializer,
                             #label_var,
+                            #struct_name_str,
+                            #fields_const,
+                            #visitor { human_readable: #hr_var, label: #label_var },
                         )
                     }
                 }

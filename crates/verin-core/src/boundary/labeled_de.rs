@@ -536,6 +536,147 @@ where
     }
 }
 
+fn run_deferred_label_direct<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    unlabeled: S,
+    _labeled: S,
+) -> Result<S::Value, D::Error> {
+    deserializer.deserialize_newtype_struct("", NestedLabelVisitor { seed: unlabeled, label })
+}
+
+fn run_deferred_label_concrete<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    _unlabeled: S,
+    labeled: S,
+) -> Result<S::Value, D::Error> {
+    crate::boundary::serde::prefix_structural_err(labeled.deserialize(deserializer), label)
+}
+
+type DeferredLabelFn<'de, S, D> =
+    fn(
+        D,
+        FieldLabel<'_>,
+        S,
+        S,
+    ) -> Result<<S as DeserializeSeed<'de>>::Value, <D as Deserializer<'de>>::Error>;
+
+/// Deserialize a container seed that emits [`FieldLabel`] structural errors
+/// (`missing_field`, `duplicate_field`, `unknown_field`), deferring `label`
+/// onto [`NestedLabelVisitor`] when running directly inside an outer
+/// [`LabeledDeserializer`] so structured field errors survive intact.
+#[inline]
+pub(crate) fn deserialize_seed_deferring_label<'de, S, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    unlabeled: S,
+    labeled: S,
+) -> Result<S::Value, D::Error>
+where
+    S: DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    match label {
+        FieldLabel::None => unlabeled.deserialize(deserializer),
+        FieldLabel::Single(_)
+        | FieldLabel::Nested(_, _)
+        | FieldLabel::Index(_, _)
+        | FieldLabel::Key(_, _) => {
+            let run: DeferredLabelFn<'de, S, D> = select_by_bool(
+                is_labeled_deserializer::<D>(),
+                run_deferred_label_direct::<S, D>,
+                run_deferred_label_concrete::<S, D>,
+            );
+            run(deserializer, label, unlabeled, labeled)
+        }
+    }
+}
+
+fn run_labeled_struct_direct<'de, T, V, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    _name: &'static str,
+    _fields: &'static [&'static str],
+    _visitor: V,
+) -> Result<T, D::Error>
+where
+    T: Deserialize<'de>,
+    V: Visitor<'de, Value = T>,
+    D: Deserializer<'de>,
+{
+    deserializer
+        .deserialize_newtype_struct("", NestedLabelVisitor { seed: PhantomData::<T>, label })
+}
+
+fn run_labeled_struct_concrete<'de, T, V, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    name: &'static str,
+    fields: &'static [&'static str],
+    visitor: V,
+) -> Result<T, D::Error>
+where
+    T: Deserialize<'de>,
+    V: Visitor<'de, Value = T>,
+    D: Deserializer<'de>,
+{
+    crate::boundary::serde::prefix_structural_err(
+        deserializer.deserialize_struct(name, fields, visitor),
+        label,
+    )
+}
+
+type LabeledStructFn<'de, T, V, D> = fn(
+    D,
+    FieldLabel<'_>,
+    &'static str,
+    &'static [&'static str],
+    V,
+) -> Result<T, <D as Deserializer<'de>>::Error>;
+
+/// Deserialize a generated `#[verin::model]` struct while carrying `label`.
+///
+/// When running directly inside an outer [`LabeledDeserializer`] with a
+/// non-empty `label`, delegates to `T::deserialize` (which runs
+/// `T::deserialize_labeled` with [`FieldLabel::None`]) under
+/// [`NestedLabelVisitor`], preserving structured `missing_field`,
+/// `duplicate_field`, and `unknown_field` errors (including expected field
+/// lists) until outermost error materialization.
+///
+/// # Errors
+///
+/// Returns a `serde` error if decoding or model validation fails.
+#[doc(hidden)]
+#[inline]
+pub fn deserialize_labeled_struct<'de, T, V, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    name: &'static str,
+    fields: &'static [&'static str],
+    visitor: V,
+) -> Result<T, D::Error>
+where
+    T: Deserialize<'de>,
+    V: Visitor<'de, Value = T>,
+    D: Deserializer<'de>,
+{
+    match label {
+        FieldLabel::None => deserializer.deserialize_struct(name, fields, visitor),
+        FieldLabel::Single(_)
+        | FieldLabel::Nested(_, _)
+        | FieldLabel::Index(_, _)
+        | FieldLabel::Key(_, _) => {
+            let run: LabeledStructFn<'de, T, V, D> = select_by_bool(
+                is_labeled_deserializer::<D>(),
+                run_labeled_struct_direct::<T, V, D>,
+                run_labeled_struct_concrete::<T, V, D>,
+            );
+            run(deserializer, label, name, fields, visitor)
+        }
+    }
+}
+
 /// Maximum UTF-8 byte length of a captured map key in Serde error paths.
 const MAX_KEY_LABEL_BYTES: usize = 64;
 /// Prefix budget leaving room for `"..."` when truncating a long key label.
@@ -1950,7 +2091,8 @@ mod tests {
             ErasedVisitor as _, KeyCaptureMap, LabelDispatch, LabeledDeserializer,
             MAX_KEY_LABEL_BYTES, MAX_UNEXPECTED_BYTES, MapSlot, NestedKeyCaptureVisitor,
             NewtypeKind, SeedSlot, TAG_PRIMARY, TAG_SECONDARY, VariantReq, VisitVal,
-            VisitorAdapter, VisitorSlot, deserialize_seed_capturing_key,
+            VisitorAdapter, VisitorSlot, deserialize_labeled_struct,
+            deserialize_seed_capturing_key, deserialize_seed_deferring_label,
             deserialize_seed_prefixing_structural, deserialize_with_label, find_custom_tag,
             finish_erased, finish_inner, has_erased_probe, is_custom_erased,
             is_erased_error_by_name, is_labeled_deserializer_by_name, probe_erased, select_by_bool,
@@ -3114,6 +3256,142 @@ mod tests {
                 deserialize_with_label::<LabeledLeafU16, _>(&mut syntax_de, outer).err().unwrap();
             assert!(syntax_err.is_syntax());
             assert!(!format!("{syntax_err}").contains("field `"));
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct MiniModel(u8);
+        struct MiniVisitor<'a>(FieldLabel<'a>);
+        impl Visitor<'_> for MiniVisitor<'_> {
+            type Value = MiniModel;
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("mini model")
+            }
+            fn visit_u8<E: de::Error>(self, v: u8) -> Result<Self::Value, E> {
+                match v {
+                    0 => Ok(MiniModel(0)),
+                    1 => Err(self.0.unknown_field("extra", &["ok"])),
+                    2 => Err(self.0.missing_field("ok")),
+                    _ => Err(self.0.duplicate_field("ok")),
+                }
+            }
+        }
+        impl<'de> DeserializeSeed<'de> for MiniVisitor<'_> {
+            type Value = MiniModel;
+            fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_u8(self)
+            }
+        }
+        impl<'de> Deserialize<'de> for MiniModel {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                deserialize_labeled_struct(
+                    d,
+                    FieldLabel::None,
+                    "MiniModel",
+                    &["ok"],
+                    MiniVisitor(FieldLabel::None),
+                )
+            }
+        }
+        struct NestedStructCall;
+        impl<'de> Deserialize<'de> for NestedStructCall {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let label = FieldLabel::Single("child");
+                deserialize_labeled_struct(d, label, "MiniModel", &["ok"], MiniVisitor(label))
+                    .map(|_| Self)
+            }
+        }
+        struct NestedSeedCall;
+        impl<'de> Deserialize<'de> for NestedSeedCall {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let label = FieldLabel::Single("scores");
+                deserialize_seed_deferring_label(
+                    d,
+                    label,
+                    MiniVisitor(FieldLabel::None),
+                    MiniVisitor(label),
+                )
+                .map(|_| Self)
+            }
+        }
+
+        #[test]
+        fn defers_nested_struct_and_seed_field_errors_without_flattening() {
+            let u8_de = serde::de::value::U8Deserializer::<FormatErr>::new;
+            let (outer, child) = (FieldLabel::Single("outer"), FieldLabel::Single("child"));
+            assert_eq!(
+                deserialize_labeled_struct(
+                    u8_de(0),
+                    FieldLabel::None,
+                    "MiniModel",
+                    &["ok"],
+                    MiniVisitor(FieldLabel::None),
+                )
+                .unwrap(),
+                MiniModel(0)
+            );
+            assert_eq!(
+                deserialize_seed_deferring_label(
+                    u8_de(0),
+                    FieldLabel::None,
+                    MiniVisitor(FieldLabel::None),
+                    MiniVisitor(FieldLabel::None),
+                )
+                .unwrap(),
+                MiniModel(0)
+            );
+            assert_eq!(
+                deserialize_labeled_struct(
+                    u8_de(1),
+                    child,
+                    "MiniModel",
+                    &["ok"],
+                    MiniVisitor(child)
+                )
+                .unwrap_err()
+                .0,
+                "field `child`: fmt-field(extra, [\"ok\"])"
+            );
+            assert_eq!(
+                deserialize_seed_deferring_label(
+                    u8_de(2),
+                    child,
+                    MiniVisitor(FieldLabel::None),
+                    MiniVisitor(child),
+                )
+                .unwrap_err()
+                .0,
+                "field `child`: fmt-missing(ok)"
+            );
+            assert!(deserialize_with_label::<NestedStructCall, _>(u8_de(0), outer).is_ok());
+            assert!(deserialize_with_label::<NestedSeedCall, _>(u8_de(0), outer).is_ok());
+            for (code, suffix) in
+                [(1u8, "fmt-field(extra, [\"ok\"])"), (2, "fmt-missing(ok)"), (3, "fmt-dup(ok)")]
+            {
+                assert_eq!(
+                    deserialize_with_label::<NestedStructCall, _>(u8_de(code), outer)
+                        .err()
+                        .unwrap()
+                        .0,
+                    format!("field `outer`: field `child`: {suffix}")
+                );
+                assert_eq!(
+                    deserialize_with_label::<NestedSeedCall, _>(u8_de(code), outer)
+                        .err()
+                        .unwrap()
+                        .0,
+                    format!("field `outer`: field `scores`: {suffix}")
+                );
+            }
+            let type_err = deserialize_with_label::<NestedStructCall, _>(
+                serde::de::value::BoolDeserializer::<FormatErr>::new(true),
+                outer,
+            )
+            .err()
+            .unwrap();
+            assert_eq!(
+                type_err.0,
+                "field `outer`: field `child`: fmt-type(boolean `true`, mini model)"
+            );
         }
 
         #[test]
