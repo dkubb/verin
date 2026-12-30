@@ -1,0 +1,107 @@
+error[E0277]: `&'static str` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+ --> tests/ui/reject_model_inline_borrowed_str_all_features.rs:1:1
+  |
+1 | #[verin::model(no_proptest, no_serde)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `&'static str` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+  |
+  = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<&'static str, 2>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<&'static str, 0>` is implemented for it
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `StrRule<LenChars<1, 2>>: verin_core::boundary::schemars::FieldSchema<&str>` is not satisfied
+ --> tests/ui/reject_model_inline_borrowed_str_all_features.rs:1:1
+  |
+1 | #[verin::model(no_proptest, no_serde)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `PredicateSchema<&str>` is not implemented for `StrRule<LenChars<1, 2>>`
+  |
+help: the trait `PredicateSchema<&str>` is not implemented for `StrRule<LenChars<1, 2>>`
+      but trait `PredicateSchema<String>` is implemented for it
+ --> crates/verin-core/src/algebra/schema.rs
+  |
+  | impl<P: StrSchemaOf> PredicateSchema<String> for StrRule<P> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `String`, found `&str`
+  = note: required for `StrRule<LenChars<1, 2>>` to implement `verin_core::boundary::schemars::FieldSchema<&str>`
+note: required by a bound in `verin::__private::field_rule_schemars`
+ --> crates/verin-core/src/boundary/schemars.rs
+  |
+  | pub fn field_rule_schemars<P: FieldSchema<T>, M, T>(_field: fn(&M) -> &T) -> JsonSchemaVal {
+  |                               ^^^^^^^^^^^^^^ required by this bound in `field_rule_schemars`
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `&'static str` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+ --> tests/ui/reject_model_inline_borrowed_str_all_features.rs:8:1
+  |
+8 | #[verin::model(no_proptest, no_serde)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `&'static str` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+  |
+  = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<&'static str, 2>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<&'static str, 0>` is implemented for it
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `StrRule<LenBytes<1, 2>>: verin_core::boundary::schemars::FieldSchema<&str>` is not satisfied
+ --> tests/ui/reject_model_inline_borrowed_str_all_features.rs:8:1
+  |
+8 | #[verin::model(no_proptest, no_serde)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `PredicateSchema<&str>` is not implemented for `StrRule<LenBytes<1, 2>>`
+  |
+help: the trait `PredicateSchema<&str>` is not implemented for `StrRule<LenBytes<1, 2>>`
+      but trait `PredicateSchema<String>` is implemented for it
+ --> crates/verin-core/src/algebra/schema.rs
+  |
+  | impl<P: StrSchemaOf> PredicateSchema<String> for StrRule<P> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `String`, found `&str`
+  = note: required for `StrRule<LenBytes<1, 2>>` to implement `verin_core::boundary::schemars::FieldSchema<&str>`
+note: required by a bound in `verin::__private::field_rule_schemars`
+ --> crates/verin-core/src/boundary/schemars.rs
+  |
+  | pub fn field_rule_schemars<P: FieldSchema<T>, M, T>(_field: fn(&M) -> &T) -> JsonSchemaVal {
+  |                               ^^^^^^^^^^^^^^ required by this bound in `field_rule_schemars`
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `&'static str` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_model_inline_borrowed_str_all_features.rs:15:1
+   |
+15 | #[verin::model(no_proptest, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `&'static str` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<&'static str, 2>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<&'static str, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `StrRule<NonEmpty>: verin_core::boundary::schemars::FieldSchema<&str>` is not satisfied
+  --> tests/ui/reject_model_inline_borrowed_str_all_features.rs:15:1
+   |
+15 | #[verin::model(no_proptest, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `PredicateSchema<&str>` is not implemented for `StrRule<NonEmpty>`
+   |
+help: the trait `PredicateSchema<&str>` is not implemented for `StrRule<NonEmpty>`
+      but trait `PredicateSchema<String>` is implemented for it
+  --> crates/verin-core/src/algebra/schema.rs
+   |
+   | impl<P: StrSchemaOf> PredicateSchema<String> for StrRule<P> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `String`, found `&str`
+   = note: required for `StrRule<NonEmpty>` to implement `verin_core::boundary::schemars::FieldSchema<&str>`
+note: required by a bound in `verin::__private::field_rule_schemars`
+  --> crates/verin-core/src/boundary/schemars.rs
+   |
+   | pub fn field_rule_schemars<P: FieldSchema<T>, M, T>(_field: fn(&M) -> &T) -> JsonSchemaVal {
+   |                               ^^^^^^^^^^^^^^ required by this bound in `field_rule_schemars`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)

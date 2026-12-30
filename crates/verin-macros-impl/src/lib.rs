@@ -409,6 +409,7 @@ impl EmitControls {
     pub(crate) fn emit_field_check(
         &self,
         allow_raw_carrier: bool,
+        forbid_borrowed_schemars: bool,
         ty: &proc_macro2::TokenStream,
     ) -> proc_macro2::TokenStream {
         if allow_raw_carrier {
@@ -442,11 +443,24 @@ impl EmitControls {
                 { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NON_JSON_MAP_KEY }
             >>::CHECK;
         };
-        let check_schemars = quote::quote! {
-            let () = <() as ::verin::__private::FieldSupportsSchemars<
-                #ty,
-                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }
-            >>::CHECK;
+        let check_schemars = if forbid_borrowed_schemars {
+            quote::quote! {
+                let () = <() as ::verin::__private::FieldSupportsSchemars<
+                    #ty,
+                    {
+                        <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS
+                            & (::verin::__private::VALUE_FLAG_NO_SCHEMARS
+                                | ::verin::__private::VALUE_FLAG_BORROWED)
+                    }
+                >>::CHECK;
+            }
+        } else {
+            quote::quote! {
+                let () = <() as ::verin::__private::FieldSupportsSchemars<
+                    #ty,
+                    { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }
+                >>::CHECK;
+            }
         };
         if !self.proptest.skips_emit() {
             let serde_check = self.serde.apply_cfg(check_serde);
@@ -1010,11 +1024,11 @@ mod tests {
             let ty = quote!(MyField);
             assert!(
                 default_ec
-                    .emit_field_check(true, &ty)
+                    .emit_field_check(true, false, &ty)
                     .to_string()
                     .contains("AssertValue > :: CHECK ;")
             );
-            let both_default = default_ec.emit_field_check(false, &ty).to_string();
+            let both_default = default_ec.emit_field_check(false, false, &ty).to_string();
             assert!(both_default.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_default.contains("OwnedBoundaryCarrier < MyField"));
             assert!(both_default.contains("FieldSupportsProptest < MyField"));
@@ -1023,7 +1037,7 @@ mod tests {
             assert!(both_default.contains("FieldSupportsSchemars < MyField"));
             let no_prop_ec =
                 EmitControls::parse_attr_options(&quote!(no_proptest), "#[m]").unwrap();
-            let both_no_prop = no_prop_ec.emit_field_check(false, &ty).to_string();
+            let both_no_prop = no_prop_ec.emit_field_check(false, false, &ty).to_string();
             assert!(both_no_prop.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("OwnedBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("FieldSupportsSerde < MyField"));
@@ -1032,7 +1046,7 @@ mod tests {
             assert!(!both_no_prop.contains("FieldSupportsProptest"));
             assert!(
                 never_ec
-                    .emit_field_check(false, &ty)
+                    .emit_field_check(false, false, &ty)
                     .to_string()
                     .contains("NoRawBoundaryCarrier < MyField")
             );
@@ -1041,7 +1055,7 @@ mod tests {
                     .unwrap();
             assert!(
                 no_schema_ec
-                    .emit_field_check(false, &ty)
+                    .emit_field_check(false, false, &ty)
                     .to_string()
                     .contains("OwnedBoundaryCarrier < MyField")
             );
@@ -1052,11 +1066,11 @@ mod tests {
             .unwrap();
             assert!(
                 neither_ec
-                    .emit_field_check(false, &ty)
+                    .emit_field_check(false, false, &ty)
                     .to_string()
                     .contains("AssertValue > :: CHECK ;")
             );
-            let cfg_check = cfg_ec.emit_field_check(false, &ty).to_string();
+            let cfg_check = cfg_ec.emit_field_check(false, false, &ty).to_string();
             assert!(cfg_check.contains("NoRawBoundaryCarrier < MyField"));
             assert!(cfg_check.contains("OwnedBoundaryCarrier < MyField"));
             assert!(cfg_check.contains("# [cfg (feature = \"wire\")]"));
@@ -1069,7 +1083,7 @@ mod tests {
             assert!(manual_prop.proptest.skips_emit());
             assert!(
                 manual_prop
-                    .emit_field_check(false, &ty)
+                    .emit_field_check(false, false, &ty)
                     .to_string()
                     .contains("AssertValue > :: CHECK ;")
             );
@@ -1162,7 +1176,7 @@ mod tests {
             assert!(manual_serde_check.contains("Deserialize"));
             assert!(default_ec.apply_manual_serde_check(&quote::format_ident!("MyDom")).is_empty());
             let manual_serde_field =
-                manual_serde_ec.emit_field_check(false, &quote!(MyField)).to_string();
+                manual_serde_ec.emit_field_check(false, false, &quote!(MyField)).to_string();
             assert!(manual_serde_field.contains("NoRawBoundaryCarrier < MyField"));
             assert!(!manual_serde_field.contains("OwnedBoundaryCarrier"));
             assert!(!manual_serde_field.contains("FieldSupportsSerde"));
@@ -1206,11 +1220,22 @@ mod tests {
                 default_ec.apply_manual_schemars_check(&quote::format_ident!("MyDom")).is_empty()
             );
             let manual_schema_field =
-                manual_schema_ec.emit_field_check(false, &quote!(MyField)).to_string();
+                manual_schema_ec.emit_field_check(false, false, &quote!(MyField)).to_string();
             assert!(manual_schema_field.contains("OwnedBoundaryCarrier < MyField"));
             assert!(manual_schema_field.contains("FieldSupportsSerde < MyField"));
             assert!(!manual_schema_field.contains("NoRawBoundaryCarrier"));
             assert!(!manual_schema_field.contains("FieldSupportsSchemars"));
+
+            let no_prop_serde =
+                EmitControls::parse_attr_options(&quote!(no_proptest, no_serde), "#[m]").unwrap();
+            let borrowed_str_schema =
+                no_prop_serde.emit_field_check(false, true, &quote!(MyField)).to_string();
+            assert!(borrowed_str_schema.contains("FieldSupportsSchemars < MyField"));
+            assert!(
+                borrowed_str_schema.contains(
+                    "VALUE_FLAG_NO_SCHEMARS | :: verin :: __private :: VALUE_FLAG_BORROWED"
+                )
+            );
         }
 
         #[test]

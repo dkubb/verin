@@ -457,7 +457,7 @@ pub fn expand_collection_domain_with_emit(
                 TokenStream::new()
             } else {
                 let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
-                let check = emit.emit_field_check(false, &raw_ty);
+                let check = emit.emit_field_check(false, false, &raw_ty);
                 crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
             };
             let value_impl_body = emit.value_flags_body(
@@ -1137,7 +1137,7 @@ fn expand_vec_domain(
         TokenStream::new()
     } else {
         let raw_ty = quote!(<#name as ::verin::DomainType>::Raw);
-        let check = effective_emit.emit_field_check(false, &raw_ty);
+        let check = effective_emit.emit_field_check(false, false, &raw_ty);
         crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
     };
     let vec_value_impl_body = effective_emit.value_flags_body(
