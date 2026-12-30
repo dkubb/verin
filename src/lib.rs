@@ -284,7 +284,7 @@ pub mod __private {
     #[cfg(feature = "schemars")]
     pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
     #[cfg(feature = "serde")]
-    pub use verin_core::boundary::serde::serde;
+    pub use verin_core::boundary::serde::{SeedAt, serde};
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};
     #[cfg(feature = "url")]

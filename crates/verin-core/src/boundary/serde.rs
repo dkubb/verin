@@ -576,7 +576,11 @@ pub trait LabeledSeed<'de>: Copy {
     ) -> Result<Self::Value, D::Error>;
 }
 
-struct SeedAt<'a, S>(S, FieldLabel<'a>);
+/// Adapter binding a [`LabeledSeed`] to a concrete [`FieldLabel`] so it
+/// implements `serde::de::DeserializeSeed`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedAt<'a, S>(pub S, pub FieldLabel<'a>);
 
 impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for SeedAt<'_, S> {
     type Value = S::Value;
@@ -8774,6 +8778,35 @@ mod tests {
             assert_eq!(
                 seed.deserialize_at(serde_json::json!([4, 4]), root).unwrap_err().to_string(),
                 "field `outer`: duplicate set element at index 1"
+            );
+        }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct ComposableOrd(u8);
+
+        impl crate::kernel::ValueSeal for ComposableOrd {}
+        impl crate::Value for ComposableOrd {}
+
+        impl<'de> serde::Deserialize<'de> for ComposableOrd {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                u8::deserialize(d).map(Self)
+            }
+        }
+
+        fn dup_seed<T: Clone>(v: &T) -> T {
+            v.clone()
+        }
+
+        #[test]
+        fn seed_at_delegates_labeled_seed_deserialization() {
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledItemSeed, Plain, SeedAt};
+
+            let root = FieldLabel::Single("outer");
+            let plain_ord = LabeledItemSeed::<ComposableOrd, Plain>::new(root);
+            assert_eq!(
+                dup_seed(&SeedAt(plain_ord, root)).deserialize(serde_json::json!(4)).unwrap(),
+                ComposableOrd(4)
             );
         }
     }
