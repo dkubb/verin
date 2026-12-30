@@ -292,7 +292,9 @@ pub mod __private {
         serde,
     };
     #[cfg(feature = "proptest")]
-    pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};
+    pub use verin_core::boundary::testing::{
+        ModelField, bounded_map_strategy_with, map_container_part, model_strategy, proptest,
+    };
     #[cfg(feature = "url")]
     pub use verin_core::boundary::url::Url;
     #[cfg(all(feature = "proptest", feature = "decimal"))]

@@ -3033,6 +3033,31 @@ where
     }
 }
 
+/// Package a container strategy with a non-empty predicate for
+/// [`bounded_map_strategy_with`].
+#[doc(hidden)]
+pub fn map_container_part<T: 'static>(
+    strat: BoxedStrategy<T>,
+) -> (BoxedStrategy<T>, Box<dyn Fn() -> bool>) {
+    (strat, Box::new(|| false))
+}
+
+/// Build a length-constrained `BTreeMap<K, V>` strategy using custom lazy key
+/// and value strategy builders.
+#[doc(hidden)]
+pub fn bounded_map_strategy_with<K, V>(
+    min_len: usize,
+    max_len: usize,
+    keys: impl FnOnce() -> (BoxedStrategy<K>, Box<dyn Fn() -> bool>),
+    values: impl FnOnce() -> (BoxedStrategy<V>, Box<dyn Fn() -> bool>),
+) -> BoxedStrategy<BTreeMap<K, V>>
+where
+    K: Ord + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+{
+    bounded_map_with_entries(min_len, max_len, keys, values)
+}
+
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
 /// with entry count in `min_len..=max_len`.
 pub fn bounded_map_strategy<K, V>(min_len: usize, max_len: usize) -> BoxedStrategy<BTreeMap<K, V>>
@@ -13144,6 +13169,55 @@ mod tests {
             let total = <TotalMap<TestTier, Vec<u8>> as ModelLeaf>::leaf();
             assert_eq!(total.get(TestTier::Free).as_slice(), [] as [u8; 0]);
             assert_eq!(total.get(TestTier::Pro).as_slice(), [] as [u8; 0]);
+        }
+    }
+
+    mod bounded_map_strategy_with {
+        use alloc::boxed::Box;
+        use alloc::collections::BTreeMap;
+
+        use proptest::prelude::*;
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{bounded_map_strategy_with, map_container_part};
+
+        #[test]
+        fn covers_reject_zero_bounded_and_fixed_map_plans() {
+            fn key_part() -> (BoxedStrategy<u8>, Box<dyn Fn() -> bool>) {
+                map_container_part(proptest::arbitrary::any::<u8>().boxed())
+            }
+
+            fn val_part() -> (BoxedStrategy<u8>, Box<dyn Fn() -> bool>) {
+                map_container_part(proptest::strategy::Just(1_u8).boxed())
+            }
+
+            assert!(!key_part().1());
+            assert!(!val_part().1());
+
+            let mut rng = TestRunner::deterministic();
+            assert!(
+                bounded_map_strategy_with::<u8, u8>(3, 1, key_part, val_part)
+                    .new_tree(&mut rng)
+                    .is_err()
+            );
+            assert_eq!(
+                bounded_map_strategy_with::<u8, u8>(0, 0, key_part, val_part)
+                    .new_tree(&mut rng)
+                    .unwrap()
+                    .current(),
+                BTreeMap::new()
+            );
+            let bounded = bounded_map_strategy_with::<u8, u8>(0, 2, key_part, val_part);
+            let mut saw_non_empty = false;
+            for _ in 0..16 {
+                let drawn = bounded.new_tree(&mut rng).unwrap().current();
+                assert!(drawn.len() <= 2);
+                saw_non_empty |= !drawn.is_empty();
+            }
+            assert!(saw_non_empty);
+            let fixed = bounded_map_strategy_with::<u8, u8>(1, 1, key_part, val_part);
+            assert_eq!(fixed.new_tree(&mut rng).unwrap().current().len(), 1);
         }
     }
 }
