@@ -1381,7 +1381,7 @@ fn integer_alias_named_decimal_supports_closed_and_one_sided_ranges() {
         }
     }
 
-    #[cfg(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal"))))]
+    #[cfg(feature = "serde")]
     {
         let d: Digit = serde_json::from_str("4").unwrap();
         assert_eq!(d.into_inner(), 4);

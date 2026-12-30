@@ -18,11 +18,11 @@ pub struct UntilDay(NaiveDate);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SingleDay(NaiveDate);
 
-#[verin::domain(len(0..=2), distinct, serde_cfg(feature = "chrono-serde"))]
+#[verin::domain(len(0..=2), distinct)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Days(Vec<Day>);
 
-#[verin::model(serde_cfg(feature = "chrono-serde"))]
+#[verin::model]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     day: Option<Day>,

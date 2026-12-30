@@ -67,7 +67,9 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
             if requires_decimal_feature && !cfg!(feature = "decimal") {
                 return None;
             }
-            if name == "reject_distinct_raw_url.rs" && !cfg!(feature = "url-serde") {
+            if name == "reject_distinct_raw_url.rs"
+                && !(cfg!(feature = "url") && cfg!(feature = "serde"))
+            {
                 return None;
             }
             if matches!(

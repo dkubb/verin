@@ -254,13 +254,13 @@ Reach for the smallest tool that expresses your invariant:
 | Feature | Enables |
 | --- | --- |
 | *(default)* | `#![no_std]` + `alloc` kernel, numeric/index/string/path/duration/collection primitives, `ClosedSet`, `TotalMap`, `ValidationReport`, `Schema`, proc-macros |
-| `serde` | DoS-capped streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde |
+| `serde` | DoS-capped streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde (automatically enables carrier serde when combined with `chrono`, `decimal`, `url`, or `uuid`) |
 | `schemars` | `schemars 1.2` `JsonSchema` export derived from canonical `Schema` |
 | `proptest` | Constructive `Arbitrary` impls and `verin::testing` (`assert_boundaries`, `prop_total`) |
-| `chrono` / `chrono-serde` | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`) |
-| `decimal` / `decimal-serde` | `rust_decimal::Decimal` range and `max_scale` predicates |
-| `url` / `url-serde` | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs |
-| `uuid` / `uuid-serde` | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `uuid_v3`, `uuid_v4`, `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`) validating variant + version |
+| `chrono` (`chrono-serde`) | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`); `chrono-serde` aliases `chrono` + `serde` |
+| `decimal` (`decimal-serde`) | `rust_decimal::Decimal` range and `max_scale` predicates; `decimal-serde` aliases `decimal` + `serde` |
+| `url` (`url-serde`) | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs; `url-serde` aliases `url` + `serde` |
+| `uuid` (`uuid-serde`) | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `uuid_v3`, `uuid_v4`, `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`) validating variant + version; `uuid-serde` aliases `uuid` + `serde` |
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
 | `verus` | Optional `vstd` bridge for `cargo verus verify` |
@@ -282,10 +282,11 @@ crate using a Cargo-compatible version so both crates share the same types.
 
 ### Decimal Wire Formats
 
-With `decimal-serde`, `rust_decimal` owns serialization and its Cargo features
-select the wire format. Because Cargo unifies features across every dependent
-of one `rust_decimal` version, another dependency can alter your domain wire
-format. Measured with `rust_decimal` 1.43.0 and Bincode 1.3.3:
+With `decimal` and `serde` (or the `decimal-serde` alias), `rust_decimal` owns
+serialization and its Cargo features select the wire format. Because Cargo
+unifies features across every dependent of one `rust_decimal` version, another
+dependency can alter your domain wire format. Measured with `rust_decimal`
+1.43.0 and Bincode 1.3.3:
 
 | `rust_decimal` features | JSON output | JSON input | Bincode round trip |
 | --- | --- | --- | --- |

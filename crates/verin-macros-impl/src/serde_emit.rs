@@ -601,38 +601,38 @@ pub fn emit_string_serde(
 
 /// Emit transparent `Serialize` + canonical-wire `Deserialize` for a
 /// `chrono::NaiveDate` domain delegating to `Refined<Inner, Pred>` when
-/// `chrono-serde` is enabled.
-#[cfg(feature = "chrono-serde")]
+/// `serde` is enabled (target-gated on `chrono` + `serde`).
+#[cfg(feature = "serde")]
 pub fn emit_date_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
     let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
     quote! { ::verin::__verin_if_chrono_serde! { #serde_impls } }
 }
 
-#[cfg(not(feature = "chrono-serde"))]
+#[cfg(not(feature = "serde"))]
 pub fn emit_date_serde(_name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStream) -> TokenStream {
     TokenStream::new()
 }
 
-/// Emit `Serialize` + `Deserialize` for a `Decimal` domain when `decimal-serde`
-/// is enabled.
+/// Emit `Serialize` + `Deserialize` for a `Decimal` domain when `serde`
+/// is enabled (target-gated on `decimal` + `serde`).
 ///
 /// Intentionally does **not** emit `WireInjective`: downstream
 /// `rust_decimal/serde-float` feature unification can switch `Decimal::serialize`
 /// from lossless string output to lossy `f64`.
-#[cfg(feature = "decimal-serde")]
+#[cfg(feature = "serde")]
 pub fn emit_decimal_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
     let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
     quote! { ::verin::__verin_if_decimal_serde! { #serde_impls } }
 }
 
-#[cfg(not(feature = "decimal-serde"))]
+#[cfg(not(feature = "serde"))]
 pub fn emit_decimal_serde(_name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStream) -> TokenStream {
     TokenStream::new()
 }
 
 /// Emit `Serialize` + 2,048-byte-capped `Deserialize` for an `http_url` domain
-/// when `url-serde` is enabled.
-#[cfg(feature = "url-serde")]
+/// when `serde` is enabled (target-gated on `url` + `serde`).
+#[cfg(feature = "serde")]
 pub fn emit_url_serde(name: &Ident) -> TokenStream {
     let ser_ty = crate::hygienic_ident("__VerinSer");
     let de_ty = crate::hygienic_ident("__VerinDe");
@@ -692,22 +692,22 @@ pub fn emit_url_serde(name: &Ident) -> TokenStream {
     } }
 }
 
-#[cfg(not(feature = "url-serde"))]
+#[cfg(not(feature = "serde"))]
 pub fn emit_url_serde(_name: &Ident) -> TokenStream {
     TokenStream::new()
 }
 
 /// Emit transparent `Serialize` + `Deserialize` for a versioned UUID domain
-/// delegating to `Refined<Inner, UuidVersion<V>>` when `uuid-serde` is enabled
-/// (36-byte capped hyphenated string on human-readable formats, 16 raw bytes on
-/// binary formats).
-#[cfg(feature = "uuid-serde")]
+/// delegating to `Refined<Inner, UuidVersion<V>>` when `serde` is enabled
+/// (target-gated on `uuid` + `serde`; 36-byte capped hyphenated string on
+/// human-readable formats, 16 raw bytes on binary formats).
+#[cfg(feature = "serde")]
 pub fn emit_uuid_serde(name: &Ident, inner_ty: &Type, pred_ty: &TokenStream) -> TokenStream {
     let serde_impls = emit_refined_serde(name, inner_ty, pred_ty);
     quote! { ::verin::__verin_if_uuid_serde! { #serde_impls } }
 }
 
-#[cfg(not(feature = "uuid-serde"))]
+#[cfg(not(feature = "serde"))]
 pub fn emit_uuid_serde(_name: &Ident, _inner_ty: &Type, _pred_ty: &TokenStream) -> TokenStream {
     TokenStream::new()
 }
@@ -797,11 +797,6 @@ pub fn emit_model_serde(
     is_infallible: bool,
     field_allow: &TokenStream,
 ) -> TokenStream {
-    #[cfg(not(feature = "chrono-serde"))]
-    if has_date_fields {
-        return TokenStream::new();
-    }
-
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     for f in fields {
@@ -1551,14 +1546,14 @@ mod tests {
             let ty: syn::Type = syn::parse_quote!(Decimal);
             let pred = quote!(::verin::DecimalMaxScale<2>);
             let rendered = emit_decimal_serde(&name, &ty, &pred).to_string();
-            #[cfg(feature = "decimal-serde")]
+            #[cfg(feature = "serde")]
             {
                 assert!(rendered.starts_with(":: verin :: __verin_if_decimal_serde ! {"));
                 assert!(rendered.contains("Serialize for Price"));
                 assert!(rendered.contains("Deserialize < 'de > for Price"));
                 assert!(!rendered.contains("WireInjective"));
             }
-            #[cfg(not(feature = "decimal-serde"))]
+            #[cfg(not(feature = "serde"))]
             assert_eq!(rendered, "");
         }
     }
@@ -1572,13 +1567,13 @@ mod tests {
         fn emits_url_serde_according_to_feature() {
             let name = format_ident!("WebhookUrl");
             let rendered = emit_url_serde(&name).to_string();
-            #[cfg(feature = "url-serde")]
+            #[cfg(feature = "serde")]
             {
                 assert!(rendered.starts_with(":: verin :: __verin_if_url_serde ! {"));
                 assert!(rendered.contains("Serialize for WebhookUrl"));
                 assert!(rendered.contains("HTTP_URL_MAX_LEN"));
             }
-            #[cfg(not(feature = "url-serde"))]
+            #[cfg(not(feature = "serde"))]
             assert_eq!(rendered, "");
         }
     }
@@ -1594,13 +1589,13 @@ mod tests {
             let ty: syn::Type = syn::parse_quote!(uuid::Uuid);
             let pred = quote!(::verin::UuidVersion<7u8>);
             let rendered = emit_uuid_serde(&name, &ty, &pred).to_string();
-            #[cfg(feature = "uuid-serde")]
+            #[cfg(feature = "serde")]
             {
                 assert!(rendered.starts_with(":: verin :: __verin_if_uuid_serde ! {"));
                 assert!(rendered.contains("Serialize for OrderId"));
                 assert!(rendered.contains("Refined < < Self as :: verin :: DomainType > :: Raw , < Self as :: verin :: DomainType > :: Predicate >"));
             }
-            #[cfg(not(feature = "uuid-serde"))]
+            #[cfg(not(feature = "serde"))]
             assert_eq!(rendered, "");
         }
     }
@@ -1709,13 +1704,8 @@ mod tests {
                 assert!(!infallible_out.contains("Booking :: try_new"));
                 assert!(empty_out.contains("Serialize for Booking"));
                 assert!(!plain_out.contains("__verin_if_chrono_serde"));
-                #[cfg(feature = "chrono-serde")]
-                {
-                    assert!(date_out.starts_with(":: verin :: __verin_if_chrono_serde ! {"));
-                    assert!(date_out.contains("Serialize for Booking"));
-                }
-                #[cfg(not(feature = "chrono-serde"))]
-                assert_eq!(date_out, "");
+                assert!(date_out.starts_with(":: verin :: __verin_if_chrono_serde ! {"));
+                assert!(date_out.contains("Serialize for Booking"));
             }
             #[cfg(not(feature = "serde"))]
             {
@@ -2026,13 +2016,13 @@ mod proptests {
                 let ty: syn::Type = syn::parse_quote!(Decimal);
                 let pred = quote!(::verin::DecimalMaxScale<4>);
                 let rendered = emit_decimal_serde(&name, &ty, &pred).to_string();
-                #[cfg(feature = "decimal-serde")]
+                #[cfg(feature = "serde")]
                 {
                     let expected = format!("Serialize for {name}");
                     prop_assert!(rendered.contains(&expected));
                     prop_assert!(!rendered.contains("WireInjective"));
                 }
-                #[cfg(not(feature = "decimal-serde"))]
+                #[cfg(not(feature = "serde"))]
                 prop_assert!(rendered.is_empty());
             }
         }
@@ -2055,12 +2045,12 @@ mod proptests {
             fn emits_url_serde_for_any_name(suffix in 1u32..1000u32) {
                 let name = format_ident!("UrlDom{suffix}");
                 let rendered = emit_url_serde(&name).to_string();
-                #[cfg(feature = "url-serde")]
+                #[cfg(feature = "serde")]
                 {
                     let expected = format!("Serialize for {name}");
                     prop_assert!(rendered.contains(&expected));
                 }
-                #[cfg(not(feature = "url-serde"))]
+                #[cfg(not(feature = "serde"))]
                 prop_assert!(rendered.is_empty());
             }
         }
@@ -2085,13 +2075,13 @@ mod proptests {
                 let ty: syn::Type = syn::parse_quote!(uuid::Uuid);
                 let pred = quote!(::verin::UuidVersion<4u8>);
                 let rendered = emit_uuid_serde(&name, &ty, &pred).to_string();
-                #[cfg(feature = "uuid-serde")]
+                #[cfg(feature = "serde")]
                 {
                     let expected = format!("Serialize for {name}");
                     prop_assert!(rendered.contains(&expected));
                     prop_assert!(rendered.contains("Refined < < Self as :: verin :: DomainType > :: Raw , < Self as :: verin :: DomainType > :: Predicate >"));
                 }
-                #[cfg(not(feature = "uuid-serde"))]
+                #[cfg(not(feature = "serde"))]
                 prop_assert!(rendered.is_empty());
             }
         }
@@ -2209,35 +2199,18 @@ mod proptests {
                     emit_model_serde(&name, &[], has_dates, false, &quote!()).to_string();
                 #[cfg(feature = "serde")]
                 {
-                    #[cfg(not(feature = "chrono-serde"))]
-                    if has_dates {
-                        prop_assert!(rendered.is_empty());
-                        prop_assert!(infallible_rendered.is_empty());
-                        prop_assert!(empty_rendered.is_empty());
-                    } else {
-                        let expected = format!("Serialize for {name}");
-                        prop_assert!(rendered.contains(&expected));
-                        prop_assert!(infallible_rendered.contains(&expected));
-                        let expected_new = format!("{name} :: new");
-                        prop_assert!(infallible_rendered.contains(&expected_new));
-                        let expected_empty = format!("Serialize for {name}");
-                        prop_assert!(empty_rendered.contains(&expected_empty));
-                    }
-                    #[cfg(feature = "chrono-serde")]
-                    {
-                        let expected = format!("Serialize for {name}");
-                        prop_assert!(rendered.contains(&expected));
-                        prop_assert!(rendered.contains("DeserializeLabeled"));
-                        prop_assert!(rendered.contains("next_value_seed"));
-                        prop_assert!(rendered.contains("SpecDispatch"));
-                        prop_assert!(rendered.contains("RefinedSeqSeed"));
-                        prop_assert!(rendered.contains("RefinedMapSeed"));
-                        prop_assert!(rendered.contains("deserialize_capped_string_with_label"));
-                        let expected_new = format!("{name} :: new");
-                        prop_assert!(infallible_rendered.contains(&expected_new));
-                        let expected_empty = format!("Serialize for {name}");
-                        prop_assert!(empty_rendered.contains(&expected_empty));
-                    }
+                    let expected = format!("Serialize for {name}");
+                    prop_assert!(rendered.contains(&expected));
+                    prop_assert!(rendered.contains("DeserializeLabeled"));
+                    prop_assert!(rendered.contains("next_value_seed"));
+                    prop_assert!(rendered.contains("SpecDispatch"));
+                    prop_assert!(rendered.contains("RefinedSeqSeed"));
+                    prop_assert!(rendered.contains("RefinedMapSeed"));
+                    prop_assert!(rendered.contains("deserialize_capped_string_with_label"));
+                    let expected_new = format!("{name} :: new");
+                    prop_assert!(infallible_rendered.contains(&expected_new));
+                    let expected_empty = format!("Serialize for {name}");
+                    prop_assert!(empty_rendered.contains(&expected_empty));
                 }
                 #[cfg(not(feature = "serde"))]
                 {

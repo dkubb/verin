@@ -1,6 +1,6 @@
 //! Versioned UUIDs decoded through Serde's content buffer (untagged, tagged,
 //! and flattened containers) compared against direct binary and JSON reads.
-#![cfg(feature = "uuid-serde")]
+#![cfg(all(feature = "serde", feature = "uuid"))]
 
 use serde::de::value::{BytesDeserializer, Error, MapDeserializer, SeqDeserializer};
 use serde::de::{DeserializeOwned, IntoDeserializer, Visitor};

@@ -2575,7 +2575,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
     assert!(syntax.is_syntax(), "expected native syntax category: {syntax}");
 
     // Nominal UUID (37-byte cap) & URL (2,049-byte cap) preserve field identity in BOTH positions.
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(all(feature = "serde", feature = "uuid"))]
     {
         #[verin::domain(uuid_v4)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2610,7 +2610,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         assert!(ebad.contains("field `right`: "), "{ebad}");
     }
 
-    #[cfg(feature = "url-serde")]
+    #[cfg(all(feature = "serde", feature = "url"))]
     {
         #[verin::domain(http_url)]
         #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2938,7 +2938,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         }
     }
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(all(feature = "serde", feature = "uuid"))]
     {
         #[verin::domain(uuid_v4)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3650,7 +3650,7 @@ mod deserialize {
                     }
                 }
 
-                #[cfg(feature = "uuid-serde")]
+                #[cfg(all(feature = "serde", feature = "uuid"))]
                 #[test]
                 fn uuid_bytes_keep_the_parent_and_child() {
                     use serde::Deserialize;
@@ -6141,7 +6141,7 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         assert!(err.starts_with("field `item`: "), "expected label for {bad}, got: {err}");
     }
 
-    #[cfg(feature = "url-serde")]
+    #[cfg(all(feature = "serde", feature = "url"))]
     {
         #[verin::model(no_schemars, no_proptest)]
         #[derive(Debug)]
@@ -6168,7 +6168,7 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         );
     }
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(all(feature = "serde", feature = "uuid"))]
     {
         #[verin::model(no_schemars, no_proptest)]
         #[derive(Debug)]
@@ -6180,7 +6180,7 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         assert!(err.starts_with("field `item`: "), "unexpected uuid err: {err}");
     }
 
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(all(feature = "serde", feature = "chrono"))]
     {
         #[verin::model(no_schemars, no_proptest)]
         #[derive(Debug)]
@@ -6192,7 +6192,7 @@ fn direct_duration_url_uuid_and_date_fields_preserve_model_field_labels() {
         assert!(err.starts_with("field `item`: "), "unexpected date err: {err}");
     }
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(all(feature = "serde", feature = "decimal"))]
     {
         #[verin::model(no_schemars, no_proptest)]
         #[derive(Debug)]

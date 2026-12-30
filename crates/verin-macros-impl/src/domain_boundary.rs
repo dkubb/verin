@@ -1396,9 +1396,7 @@ fn expand_int_or_decimal_range(
         &syn::Generics::default(),
         &[],
     ));
-    let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
-    let emit_range_serde =
-        emit.apply_serde(quote! { ::verin::__verin_if_range_serde! { #refined_serde } });
+    let emit_range_serde = emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #emit_range_serde });
     let schema_impls = crate::wrap_with_attrs(
         &allow_dep,
@@ -1543,9 +1541,10 @@ fn expand_float_or_decimal_range(
         emit,
         crate::ValueJsonUnique::None,
     );
-    let refined_serde = emit_refined_serde(name, inner_ty, &pred_ty);
-    let range_serde = quote! { ::verin::__verin_if_range_serde! { #refined_serde } };
-    let serde_impls = crate::wrap_with_attrs(&allow_dep, emit.apply_serde(range_serde));
+    let serde_impls = crate::wrap_with_attrs(
+        &allow_dep,
+        emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty)),
+    );
     let schema_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_schemars(emit_float_or_decimal_json_schema(

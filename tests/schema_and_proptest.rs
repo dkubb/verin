@@ -1897,7 +1897,7 @@ fn strict_json_schema_format_validation_accepts_all_valid_dates_and_urls() {
             validator.is_valid(&sample_value),
             "strict format validation rejected {sample_value}: {schema}"
         );
-        #[cfg(feature = "chrono-serde")]
+        #[cfg(feature = "serde")]
         {
             let wire = serde_json::to_string(&model).unwrap();
             let roundtrip: UnboundedDates = serde_json::from_str(&wire).unwrap();
@@ -1936,7 +1936,7 @@ fn strict_json_schema_format_validation_accepts_all_valid_dates_and_urls() {
                 validator.is_valid(&canonical),
                 "strict format validation rejected {canonical}: {schema}"
             );
-            #[cfg(feature = "url-serde")]
+            #[cfg(feature = "serde")]
             {
                 let wire = serde_json::to_string(&hook).unwrap();
                 let decoded: Webhook = serde_json::from_str(&wire).unwrap();
@@ -2434,7 +2434,7 @@ fn i128_json_schema_tokens_enclose_exact_singleton_values() {
     }
 }
 
-#[cfg(all(feature = "schemars", feature = "chrono-serde"))]
+#[cfg(all(feature = "schemars", feature = "serde", feature = "chrono"))]
 #[test]
 fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
     use chrono::NaiveDate;
@@ -2532,7 +2532,7 @@ fn strict_date_schema_rejects_malformed_dates_in_all_range_forms() {
     }
 }
 
-#[cfg(all(feature = "schemars", feature = "chrono-serde"))]
+#[cfg(all(feature = "schemars", feature = "serde", feature = "chrono"))]
 #[test]
 fn date_domain_json_schema_matches_wire_across_range_singleton_and_containers() {
     use std::collections::BTreeMap;
@@ -3705,7 +3705,7 @@ fn json_schema_soundness_and_precision_regressions() {
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct TwoLetterMap(BTreeMap<TwoLetterKey, u8>);
 
-    #[cfg(all(feature = "url", any(not(feature = "serde"), feature = "url-serde")))]
+    #[cfg(feature = "url")]
     {
         #[verin::domain(http_url)]
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -7670,7 +7670,7 @@ fn total_map_json_schema_and_model_field_match_wire_contract() {
     }
 }
 
-#[cfg(feature = "url-serde")]
+#[cfg(all(feature = "serde", feature = "url"))]
 #[test]
 fn http_url_wire_decoding_agrees_with_json_schema() {
     use proptest::prelude::*;

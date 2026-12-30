@@ -395,7 +395,7 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
     assert_eq!(StrCap::Uncapped.with_normalization_slack(), StrCap::Uncapped);
 
     // Feature-gated foreign carriers:
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(feature = "chrono")]
     {
         use chrono::NaiveDate;
         use verin::{DateAtLeast, DateAtMost, DateInRange, DateParseError, ymd_to_ce_days};
@@ -484,7 +484,7 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
         }
     }
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "decimal")]
     {
         use rust_decimal::Decimal;
         use verin::{DecimalInRange, DecimalMaxScale};
@@ -493,7 +493,7 @@ fn all_deserialize_rule_impls_and_macro_serde_roundtrip() {
         let _: Refined<Decimal, DecimalMaxScale<2>> = serde_json::from_str(r#""12.34""#).unwrap();
     }
 
-    #[cfg(feature = "url-serde")]
+    #[cfg(feature = "url")]
     {
         use url::Url;
         use verin::{HttpUrl, HttpUrlError};
@@ -638,10 +638,10 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
 }
 
 /// Non-human-readable binary deserializer emitting raw `&[u8]`.
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 struct BinaryBytesDe<'a>(&'a [u8]);
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl<'de> Deserializer<'de> for BinaryBytesDe<'de> {
     type Error = TestErr;
 
@@ -662,19 +662,19 @@ impl<'de> Deserializer<'de> for BinaryBytesDe<'de> {
 
 /// Hostile non-human-readable byte-sequence deserializer advertising
 /// `size_hint = usize::MAX` and counting exact element reads.
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 struct HostileBinarySeqDe<'a> {
     total: usize,
     pulled: &'a AtomicUsize,
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 struct HostileBinarySeqAccess<'a> {
     remaining: usize,
     pulled: &'a AtomicUsize,
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl<'de> SeqAccess<'de> for HostileBinarySeqAccess<'_> {
     type Error = TestErr;
 
@@ -700,7 +700,7 @@ impl<'de> SeqAccess<'de> for HostileBinarySeqAccess<'_> {
     }
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl<'de> Deserializer<'de> for HostileBinarySeqDe<'_> {
     type Error = TestErr;
 
@@ -719,21 +719,21 @@ impl<'de> Deserializer<'de> for HostileBinarySeqDe<'_> {
     }
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 struct CountingUuidSeqDe<'a> {
     total: usize,
     pulled: &'a AtomicUsize,
     val: &'a str,
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 struct CountingUuidSeqAccess<'a> {
     remaining: usize,
     pulled: &'a AtomicUsize,
     val: &'a str,
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl<'de> SeqAccess<'de> for CountingUuidSeqAccess<'de> {
     type Error = TestErr;
 
@@ -754,7 +754,7 @@ impl<'de> SeqAccess<'de> for CountingUuidSeqAccess<'de> {
     }
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl<'de> Deserializer<'de> for CountingUuidSeqDe<'de> {
     type Error = TestErr;
 
@@ -777,7 +777,7 @@ impl<'de> Deserializer<'de> for CountingUuidSeqDe<'de> {
     }
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 #[test]
 fn uuid_serde_binary_wire_parity() {
     use uuid::Uuid;
@@ -824,7 +824,7 @@ fn uuid_serde_binary_wire_parity() {
     );
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 #[test]
 fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
     use uuid::Uuid;
@@ -1166,7 +1166,7 @@ mod text_as_bytes {
         assert_eq!(read(b" ab "), Ok(code("ab")));
         assert_eq!(read(b"business"), Ok(Cabin::Business));
 
-        #[cfg(feature = "uuid-serde")]
+        #[cfg(feature = "uuid")]
         {
             #[verin::domain(uuid_v7, no_proptest)]
             #[derive(Debug, PartialEq, Eq)]

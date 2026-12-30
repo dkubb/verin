@@ -555,7 +555,7 @@ fn refined_normalized_string_predicates_round_trip_and_enforce_caps() {
     check_norm_refined!(AsciiTrimLower, "a", trim_ascii, ascii_lowercase);
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(all(feature = "serde", feature = "decimal"))]
 #[test]
 fn decimal_json_validates_the_value_delivered_by_the_parser() {
     use rust_decimal::Decimal;
@@ -598,7 +598,7 @@ fn decimal_json_validates_the_value_delivered_by_the_parser() {
     }
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(all(feature = "serde", feature = "decimal"))]
 #[test]
 fn decimal_text_and_json_round_trips() {
     use rust_decimal::Decimal;
@@ -625,7 +625,7 @@ fn decimal_text_and_json_round_trips() {
     assert_eq!(serde_json::from_str::<Price>(&canonical).unwrap(), from_num);
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(all(feature = "serde", feature = "decimal"))]
 mod decimal_codec {
     use rust_decimal::Decimal;
     use serde::de::{DeserializeOwned, Deserializer, IntoDeserializer, Visitor, value};
@@ -773,7 +773,7 @@ mod decimal_codec {
     }
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(all(feature = "serde", feature = "decimal"))]
 mod decimal_zero {
     use rust_decimal::Decimal;
 
@@ -913,7 +913,7 @@ mod decimal_zero {
     }
 }
 
-#[cfg(feature = "chrono-serde")]
+#[cfg(all(feature = "serde", feature = "chrono"))]
 #[test]
 fn chrono_date_four_digit_and_extended_year_json_round_trips() {
     use chrono::NaiveDate;
@@ -990,7 +990,7 @@ fn chrono_date_four_digit_and_extended_year_json_round_trips() {
     );
 }
 
-#[cfg(all(feature = "chrono-serde", feature = "proptest"))]
+#[cfg(all(feature = "serde", feature = "chrono", feature = "proptest"))]
 mod date_domain_roundtrip_proptests {
     use chrono::NaiveDate;
     use proptest::prelude::*;
@@ -1028,7 +1028,7 @@ mod date_domain_roundtrip_proptests {
     }
 }
 
-#[cfg(feature = "url-serde")]
+#[cfg(all(feature = "serde", feature = "url"))]
 #[test]
 fn http_url_text_and_json_round_trips() {
     use url::Url;
@@ -1056,7 +1056,7 @@ fn http_url_text_and_json_round_trips() {
     assert_eq!(serde_json::from_str::<Webhook>(&canonical).unwrap(), from_upper_host);
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(all(feature = "serde", feature = "uuid"))]
 #[test]
 fn all_seven_rfc9562_uuid_versions_text_and_json_round_trips() {
     use uuid::Uuid;
@@ -1323,7 +1323,7 @@ mod compact_seq_codec {
         Ok(value)
     }
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(all(feature = "serde", feature = "uuid"))]
     mod serialize {
         use super::{from_compact_seq, to_compact_seq};
         use uuid::Uuid;
@@ -1719,10 +1719,11 @@ mod proptests {
     }
 
     #[cfg(all(
-        feature = "decimal-serde",
-        feature = "chrono-serde",
-        feature = "url-serde",
-        feature = "uuid-serde"
+        feature = "serde",
+        feature = "decimal",
+        feature = "chrono",
+        feature = "url",
+        feature = "uuid"
     ))]
     mod boundary_carriers {
         use proptest::prelude::*;
@@ -2747,7 +2748,7 @@ mod closed_set_width {
     }
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(all(feature = "serde", feature = "decimal"))]
 mod exact_decimal {
     use rust_decimal::Decimal;
 

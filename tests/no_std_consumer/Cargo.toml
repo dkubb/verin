@@ -12,8 +12,9 @@ description  = "Standalone #![no_std] + alloc downstream consumer fixture verify
 chrono       = { version = "0.4", default-features = false }
 rust_decimal = { version = "1.37", default-features = false }
 serde        = { version = "1.0", default-features = false, features = ["alloc"] }
+url          = { version = "2.5", default-features = false }
 uuid         = { version = "1.16", default-features = false }
-verin        = { path = "../..", default-features = false, features = ["chrono", "decimal", "serde", "unicode", "uuid", "uuid-serde"] }
+verin        = { path = "../..", default-features = false, features = ["chrono", "decimal", "serde", "unicode", "url", "uuid"] }
 
 # Build dependencies can unify extra features onto `verin-macros` that the library above lacks.
 [build-dependencies]

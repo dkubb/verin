@@ -267,6 +267,14 @@ enum FeatureSlice {
     Proptest,
     #[verin(wire = "schemars,proptest")]
     SchemaAndProptest,
+    #[verin(wire = "chrono,serde")]
+    ChronoAndSerde,
+    #[verin(wire = "decimal,serde")]
+    DecimalAndSerde,
+    #[verin(wire = "url,serde")]
+    UrlAndSerde,
+    #[verin(wire = "uuid,serde")]
+    UuidAndSerde,
     #[verin(wire = "verus")]
     Verus,
     #[verin(wire = "all-features")]
@@ -298,6 +306,50 @@ impl FeatureSlice {
                 "--test",
                 "schema_and_proptest",
             ],
+            Self::ChronoAndSerde => &[
+                "test",
+                "--locked",
+                "-p",
+                "verin",
+                "--no-default-features",
+                "--features",
+                "chrono,serde",
+                "--test",
+                "carrier_serde_additivity",
+            ],
+            Self::DecimalAndSerde => &[
+                "test",
+                "--locked",
+                "-p",
+                "verin",
+                "--no-default-features",
+                "--features",
+                "decimal,serde",
+                "--test",
+                "carrier_serde_additivity",
+            ],
+            Self::UrlAndSerde => &[
+                "test",
+                "--locked",
+                "-p",
+                "verin",
+                "--no-default-features",
+                "--features",
+                "url,serde",
+                "--test",
+                "carrier_serde_additivity",
+            ],
+            Self::UuidAndSerde => &[
+                "test",
+                "--locked",
+                "-p",
+                "verin",
+                "--no-default-features",
+                "--features",
+                "uuid,serde",
+                "--test",
+                "carrier_serde_additivity",
+            ],
             Self::Verus => {
                 &["check", "--workspace", "--no-default-features", "--features", "verus"]
             }
@@ -306,8 +358,9 @@ impl FeatureSlice {
     }
 }
 
-/// Check the workspace feature matrix and compile `schema_and_proptest`
-/// with only its declared `schemars` and `proptest` features.
+/// Check the workspace feature matrix, compile `schema_and_proptest`
+/// with only its declared `schemars` and `proptest` features, and test
+/// carrier+`serde` feature additivity without legacy `*-serde` aliases.
 pub fn feature_matrix(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     for &slice in FeatureSlice::members() {
@@ -1467,7 +1520,7 @@ mod tests {
         fn checks_each_feature_slice_and_stops_at_the_first_error() {
             let mut r = FakeRunner::default();
             feature_matrix(Path::new("/repo"), &mut r).unwrap();
-            assert_eq!(r.status_calls.len(), 7);
+            assert_eq!(r.status_calls.len(), 11);
             assert!(r.status_calls[0].args.contains(&"--no-default-features".to_owned()));
             assert_eq!(
                 r.status_calls[1].args,
@@ -1489,8 +1542,26 @@ mod tests {
                     "schema_and_proptest",
                 ]
             );
-            assert!(r.status_calls[5].args.contains(&"verus".to_owned()));
-            assert!(r.status_calls[6].args.contains(&"--all-features".to_owned()));
+            for (idx, features) in
+                [(5, "chrono,serde"), (6, "decimal,serde"), (7, "url,serde"), (8, "uuid,serde")]
+            {
+                assert_eq!(
+                    r.status_calls[idx].args,
+                    [
+                        "test",
+                        "--locked",
+                        "-p",
+                        "verin",
+                        "--no-default-features",
+                        "--features",
+                        features,
+                        "--test",
+                        "carrier_serde_additivity",
+                    ]
+                );
+            }
+            assert!(r.status_calls[9].args.contains(&"verus".to_owned()));
+            assert!(r.status_calls[10].args.contains(&"--all-features".to_owned()));
 
             for step in 0..r.status_calls.len() {
                 let mut fail = FakeRunner::default();
@@ -1798,15 +1869,15 @@ mod tests {
                 stderr: String::new(),
             }));
             ci(root, &mut r).unwrap();
-            assert_eq!(r.status_calls.len(), 21);
+            assert_eq!(r.status_calls.len(), 25);
 
             // The fixture has one example. The last check is mado.
             let commands = [
                 "fmt", "fmt", "clippy", "clippy", "clippy", "check", "check", "check", "check",
-                "check", "check", "check", "test", "test", "test", "test", "run", "run", "doc",
-                "doc", "check",
+                "check", "test", "test", "test", "test", "check", "check", "test", "test", "test",
+                "test", "run", "run", "doc", "doc", "check",
             ];
-            for fail_status in 0..21 {
+            for fail_status in 0..25 {
                 let mut f = FakeRunner::default();
                 f.push_output(Ok(CommandOutput {
                     success: false,
@@ -2487,7 +2558,7 @@ mod proptests {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 feature_matrix(&root, &mut r).unwrap();
-                prop_assert_eq!(r.status_calls.len(), 7);
+                prop_assert_eq!(r.status_calls.len(), 11);
                 for call in &r.status_calls {
                     prop_assert_eq!(call.cwd.as_deref(), Some(root.as_path()));
                 }
@@ -2793,7 +2864,7 @@ mod proptests {
                 failure_persistence: None,
                 ..Config::default()
             })
-            .run(&(0usize..21, 0u16..=u16::MAX), |(index, id)| {
+            .run(&(0usize..25, 0u16..=u16::MAX), |(index, id)| {
                 let mut runner = FakeRunner::default();
                 runner.push_output(Ok(CommandOutput {
                     success: false,
