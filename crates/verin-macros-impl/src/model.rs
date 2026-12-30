@@ -130,6 +130,19 @@ fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<(i128, Option<crate:
     Ok((val, suffix.map(|suffix| crate::IntSuffixSpan { suffix, span: lit.span() })))
 }
 
+fn is_inline_duration_lit(expr: &syn::Expr) -> bool {
+    matches!(
+        crate::peel_expr_group(expr),
+        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(lit), .. })
+            if matches!(lit.suffix(), "ns" | "us" | "ms" | "s" | "m" | "h" | "d")
+    )
+}
+
+fn looks_like_inline_duration_range(range: &syn::ExprRange) -> bool {
+    range.start.as_deref().is_some_and(is_inline_duration_lit)
+        || range.end.as_deref().is_some_and(is_inline_duration_lit)
+}
+
 impl Parse for ParsedFieldConstraint {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut suffixes = crate::RangeIntSuffixes::default();
@@ -140,6 +153,34 @@ impl Parse for ParsedFieldConstraint {
                 "bytes" => FieldConstraint::Bytes(parse_usize_range(input)?),
                 "chars" => FieldConstraint::Chars(parse_usize_range(input)?),
                 "non_empty" => FieldConstraint::NonEmpty,
+                other
+                    if crate::domain_boundary::Rfc9562Version::from_clause(other).is_some()
+                        || matches!(
+                            other,
+                            "http_url"
+                                | "finite"
+                                | "printable_line"
+                                | "normalize"
+                                | "normal_relative_path"
+                                | "index_below"
+                                | "each_char"
+                                | "distinct"
+                                | "distinct_by"
+                                | "max_scale"
+                                | "predicate"
+                                | "widens_to"
+                                | "borrowed"
+                                | "const_param"
+                                | "error_copy"
+                        ) =>
+                {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!(
+                            "`{other}` is a `#[verin::domain(...)]` clause and is not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead (inline model fields support `len`, `len_entries`, `chars`, `bytes`, `non_empty`, integer literal ranges, and date literal ranges)"
+                        ),
+                    ));
+                }
                 other => {
                     return Err(syn::Error::new(
                         ident.span(),
@@ -153,36 +194,55 @@ impl Parse for ParsedFieldConstraint {
                 DateRangeConstraint::AtLeast(min_days) => FieldConstraint::DateAtLeast(min_days),
                 DateRangeConstraint::AtMost(max_days) => FieldConstraint::DateAtMost(max_days),
             }
-        } else if input.parse::<Token![..=]>().is_ok() {
-            let (max, max_suffix) = parse_signed_i128(input)?;
-            suffixes = crate::RangeIntSuffixes::new(None, max_suffix);
-            FieldConstraint::NumAtMost(max)
         } else {
-            let span = input.span();
-            let (min, min_suffix) = parse_signed_i128(input)?;
+            let range_fork = input.fork();
+            if let Ok(range) = range_fork.parse::<syn::ExprRange>() {
+                if crate::domain_boundary::looks_like_float_or_decimal_range(&range) {
+                    return Err(syn::Error::new(
+                        range.span(),
+                        "float and `Decimal` ranges are not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead",
+                    ));
+                }
+                if looks_like_inline_duration_range(&range) {
+                    return Err(syn::Error::new(
+                        range.span(),
+                        "`Duration` ranges are not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead",
+                    ));
+                }
+            }
             if input.parse::<Token![..=]>().is_ok() {
                 let (max, max_suffix) = parse_signed_i128(input)?;
-                suffixes = crate::RangeIntSuffixes::new(min_suffix, max_suffix);
-                let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
-                    syn::Error::new(span, "numeric range minimum must be <= maximum")
-                })?;
-                FieldConstraint::NumWithin(ordered)
-            } else if input.parse::<Token![..]>().is_ok() {
-                if !input.is_empty() && !input.peek(Token![,]) {
-                    return Err(input.error("use inclusive `..=` numeric ranges like `0..=100`"));
-                }
-                suffixes = crate::RangeIntSuffixes::new(min_suffix, None);
-                FieldConstraint::NumAtLeast(min)
+                suffixes = crate::RangeIntSuffixes::new(None, max_suffix);
+                FieldConstraint::NumAtMost(max)
             } else {
-                return Err(input.error("expected `..=` or `..` after numeric bound"));
+                let span = input.span();
+                let (min, min_suffix) = parse_signed_i128(input)?;
+                if input.parse::<Token![..=]>().is_ok() {
+                    let (max, max_suffix) = parse_signed_i128(input)?;
+                    suffixes = crate::RangeIntSuffixes::new(min_suffix, max_suffix);
+                    let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
+                        syn::Error::new(span, "numeric range minimum must be <= maximum")
+                    })?;
+                    FieldConstraint::NumWithin(ordered)
+                } else if input.parse::<Token![..]>().is_ok() {
+                    if !input.is_empty() && !input.peek(Token![,]) {
+                        return Err(
+                            input.error("use inclusive `..=` numeric ranges like `0..=100`")
+                        );
+                    }
+                    suffixes = crate::RangeIntSuffixes::new(min_suffix, None);
+                    FieldConstraint::NumAtLeast(min)
+                } else {
+                    return Err(input.error("expected `..=` or `..` after numeric bound"));
+                }
             }
         };
 
         drop(input.parse::<Token![,]>());
         if !input.is_empty() {
-            return Err(
-                input.error("unexpected trailing tokens in `#[verin(...)]` field constraint")
-            );
+            return Err(input.error(
+                "unexpected trailing tokens in `#[verin(...)]` field constraint; inline model fields accept a single constraint (`len`, `len_entries`, `chars`, `bytes`, `non_empty`, integer literal range, or date literal range) — define a `#[verin::domain(...)]` newtype for combined clauses",
+            ));
         }
         Ok(Self { constraint, suffixes })
     }
@@ -2516,6 +2576,51 @@ mod tests {
                     (quote!(-1u8..=5), "unary `-`"),
                     (quote!(-0usize..=5), "unary `-`"),
                     (quote!(9999999999999999999999999999999999999999..=1), "number too large"),
+                ] {
+                    let err = syn::parse2::<FieldConstraint>(bad).err().unwrap();
+                    assert!(
+                        err.to_string().contains(expected_msg),
+                        "expected `{expected_msg}` in `{err}`"
+                    );
+                }
+            }
+
+            #[test]
+            fn rejects_domain_only_inline_field_constraints() {
+                for (bad, expected_msg) in [
+                    (
+                        quote!(http_url),
+                        "`http_url` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(uuid_v1),
+                        "`uuid_v1` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(uuid_v4),
+                        "`uuid_v4` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(widens_to(Wide)),
+                        "`widens_to` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(finite),
+                        "`finite` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(0.00..=9.99, max_scale = 2),
+                        "float and `Decimal` ranges are not supported inline",
+                    ),
+                    (quote!(0..=1.5), "float and `Decimal` ranges are not supported inline"),
+                    (quote!(..=1.5), "float and `Decimal` ranges are not supported inline"),
+                    (quote!(250ms..=30s), "`Duration` ranges are not supported inline"),
+                    (quote!(0..=30s), "`Duration` ranges are not supported inline"),
+                    (quote!(..=30s), "`Duration` ranges are not supported inline"),
+                    (
+                        quote!(len(1..=5), distinct),
+                        "unexpected trailing tokens in `#[verin(...)]` field constraint",
+                    ),
                 ] {
                     let err = syn::parse2::<FieldConstraint>(bad).err().unwrap();
                     assert!(
