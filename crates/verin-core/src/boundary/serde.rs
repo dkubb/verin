@@ -3690,6 +3690,414 @@ where
     }
 }
 
+/// Marker trait for 1-closure container seed tags.
+#[doc(hidden)]
+pub trait SeedTag: Copy {
+    /// Dead argument passed to the closure when a tag does not match.
+    type Fallback<'de>;
+}
+
+/// Marker trait for 2-closure container seed tags (`BTreeMap`, `Result`,
+/// `Refined<BTreeMap, LenEntries>`).
+#[doc(hidden)]
+pub trait SeedTag2: Copy {}
+
+/// Leaf index tag selecting the terminal [`LabeledSeed`] for a field or child.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedLeaf;
+
+/// Selection trait executed by [`seed_on`] to pair a carrier with a tag without
+/// method calls.
+#[doc(hidden)]
+pub trait SeedSelect<'de, Tag> {
+    /// Resulting type-checked matcher (indexed via `[()]`).
+    type Selected;
+
+    /// Pair `self` with `tag`.
+    fn select(&self, tag: Tag) -> Self::Selected;
+}
+
+/// Pair a dispatch carrier with `tag` without calling any method on the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_on<'de, C: SeedSelect<'de, Tag>, Tag>(carrier: &C, tag: Tag) -> C::Selected {
+    C::select(carrier, tag)
+}
+
+/// Dispatch trait executed by [`seed_run`] on a witness returned by
+/// `seed_on(&carrier, tag)[()]`.
+#[doc(hidden)]
+pub trait SeedRun1<'de, F> {
+    /// Resulting seed (or `()` inside an unmatched dead branch).
+    type Out;
+
+    /// Build the seed from `f`.
+    fn run(&self, f: F) -> Self::Out;
+}
+
+/// Dispatch trait executed by [`seed_run2`] on a witness returned by
+/// `seed_on(&carrier, tag)[()]`.
+#[doc(hidden)]
+pub trait SeedRun2<'de, F0, F1> {
+    /// Resulting seed (or `()` inside an unmatched dead branch).
+    type Out;
+
+    /// Build the seed from `f0` and `f1`.
+    fn run2(&self, f0: F0, f1: F1) -> Self::Out;
+}
+
+/// Dispatch trait executed by [`seed_leaf`] on a witness returned by
+/// `seed_on(&carrier, SeedLeaf)[()]`.
+#[doc(hidden)]
+pub trait SeedLeafRun<'de> {
+    /// Resulting leaf seed (or `()` inside an unmatched dead branch).
+    type Out;
+
+    /// Build the terminal leaf seed.
+    fn leaf(&self) -> Self::Out;
+}
+
+/// Run a 1-closure seed builder against a type-checked witness without calling
+/// any method on the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_run<'de, W: SeedRun1<'de, F>, F>(witness: &W, f: F) -> W::Out {
+    W::run(witness, f)
+}
+
+/// Run a 2-closure seed builder against a type-checked witness without calling
+/// any method on the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_run2<'de, W: SeedRun2<'de, F0, F1>, F0, F1>(witness: &W, f0: F0, f1: F1) -> W::Out {
+    W::run2(witness, f0, f1)
+}
+
+/// Resolve a terminal leaf seed against a witness without calling any method on
+/// the carrier.
+#[doc(hidden)]
+#[inline]
+pub fn seed_leaf<'de, W: SeedLeafRun<'de>>(witness: &W) -> W::Out {
+    W::leaf(witness)
+}
+
+type SeedWitnessMarker<'de, Tag, T> = fn(&'de ()) -> (Tag, T);
+
+/// Placeholder child passed into dead closures when a container tag misses.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NoMatchSeed<'de>(PhantomData<fn(&'de ())>);
+
+/// Zero-sized witness produced by [`seed_on`] on [`NoMatchSeed`].
+#[doc(hidden)]
+pub struct NoMatchWitness<'de, Tag>(PhantomData<fn(&'de ()) -> Tag>);
+
+impl<'de, Tag> SeedSelect<'de, Tag> for NoMatchSeed<'de> {
+    type Selected = NoMatchWitness<'de, Tag>;
+
+    #[inline]
+    fn select(&self, _: Tag) -> Self::Selected {
+        NoMatchWitness(PhantomData)
+    }
+}
+
+impl<Tag> core::ops::Index<()> for NoMatchWitness<'_, Tag> {
+    type Output = Self;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        self
+    }
+}
+
+impl<'de, Tag: SeedTag, R, F: FnOnce(Tag::Fallback<'de>) -> R> SeedRun1<'de, F>
+    for NoMatchWitness<'de, Tag>
+{
+    type Out = ();
+
+    #[inline]
+    fn run(&self, _f: F) {}
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for NoMatchWitness<'de, Tag>
+{
+    type Out = ();
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) {}
+}
+
+impl<'de> SeedLeafRun<'de> for NoMatchWitness<'de, SeedLeaf> {
+    type Out = ();
+
+    #[inline]
+    fn leaf(&self) {}
+}
+
+/// Fallback witness selecting plain labeled `serde::Deserialize`.
+#[doc(hidden)]
+pub struct FallbackPlainSeed<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<Tag, T> FallbackPlainSeed<'_, Tag, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, Tag: SeedTag, T: Deserialize<'de>, R, F: FnOnce(Tag::Fallback<'de>) -> R> SeedRun1<'de, F>
+    for FallbackPlainSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Plain>;
+
+    #[inline]
+    fn run(&self, _f: F) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    T: Deserialize<'de>,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for FallbackPlainSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Plain>;
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> SeedLeafRun<'de> for FallbackPlainSeed<'de, SeedLeaf, T> {
+    type Out = LabeledItemSeed<'static, T, Plain>;
+
+    #[inline]
+    fn leaf(&self) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+/// Terminal fallback tier for unmatched container tags when `T` only implements
+/// `serde::Deserialize`.
+#[doc(hidden)]
+pub struct PlainSeedFallback<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<'de, Tag, T: Deserialize<'de>> core::ops::Index<()> for PlainSeedFallback<'de, Tag, T> {
+    type Output = FallbackPlainSeed<'de, Tag, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &FallbackPlainSeed::INSTANCE
+    }
+}
+
+/// Fallback witness selecting duplicate-rejecting `SetPlain` decoding.
+#[doc(hidden)]
+pub struct FallbackSetPlainSeed<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<Tag, T> FallbackSetPlainSeed<'_, Tag, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, Tag: SeedTag, E: Deserialize<'de> + Ord, R, F: FnOnce(Tag::Fallback<'de>) -> R>
+    SeedRun1<'de, F> for FallbackSetPlainSeed<'de, Tag, BTreeSet<E>>
+{
+    type Out = LabeledItemSeed<'static, BTreeSet<E>, SetPlain>;
+
+    #[inline]
+    fn run(&self, _f: F) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    E: Deserialize<'de> + Ord,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for FallbackSetPlainSeed<'de, Tag, BTreeSet<E>>
+{
+    type Out = LabeledItemSeed<'static, BTreeSet<E>, SetPlain>;
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<'de, E: Deserialize<'de> + Ord> SeedLeafRun<'de>
+    for FallbackSetPlainSeed<'de, SeedLeaf, BTreeSet<E>>
+{
+    type Out = LabeledItemSeed<'static, BTreeSet<E>, SetPlain>;
+
+    #[inline]
+    fn leaf(&self) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+/// Middle fallback tier for unmatched container tags when `T` is a plain `BTreeSet`.
+#[doc(hidden)]
+pub struct SetPlainSeedFallback<'de, Tag, T>(PlainSeedFallback<'de, Tag, T>);
+
+impl<'de, Tag, T> core::ops::Deref for SetPlainSeedFallback<'de, Tag, T> {
+    type Target = PlainSeedFallback<'de, Tag, T>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'de, Tag, E: Deserialize<'de> + Ord> core::ops::Index<()>
+    for SetPlainSeedFallback<'de, Tag, BTreeSet<E>>
+{
+    type Output = FallbackSetPlainSeed<'de, Tag, BTreeSet<E>>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &FallbackSetPlainSeed::INSTANCE
+    }
+}
+
+/// Fallback witness selecting [`DeserializeLabeled`].
+#[doc(hidden)]
+pub struct FallbackLabeledSeed<'de, Tag, T>(PhantomData<SeedWitnessMarker<'de, Tag, T>>);
+
+impl<Tag, T> FallbackLabeledSeed<'_, Tag, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, Tag: SeedTag, T: DeserializeLabeled<'de>, R, F: FnOnce(Tag::Fallback<'de>) -> R>
+    SeedRun1<'de, F> for FallbackLabeledSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Labeled>;
+
+    #[inline]
+    fn run(&self, _f: F) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<
+    'de,
+    Tag: SeedTag2,
+    T: DeserializeLabeled<'de>,
+    R0,
+    R1,
+    F0: FnOnce(NoMatchSeed<'de>) -> R0,
+    F1: FnOnce(NoMatchSeed<'de>) -> R1,
+> SeedRun2<'de, F0, F1> for FallbackLabeledSeed<'de, Tag, T>
+{
+    type Out = LabeledItemSeed<'static, T, Labeled>;
+
+    #[inline]
+    fn run2(&self, _f0: F0, _f1: F1) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+impl<'de, T: DeserializeLabeled<'de>> SeedLeafRun<'de> for FallbackLabeledSeed<'de, SeedLeaf, T> {
+    type Out = LabeledItemSeed<'static, T, Labeled>;
+
+    #[inline]
+    fn leaf(&self) -> Self::Out {
+        LabeledItemSeed::new(FieldLabel::None)
+    }
+}
+
+/// Highest fallback tier for unmatched container tags when `T: DeserializeLabeled`.
+#[doc(hidden)]
+pub struct LabeledSeedFallback<'de, Tag, T>(SetPlainSeedFallback<'de, Tag, T>);
+
+impl<'de, Tag, T> core::ops::Deref for LabeledSeedFallback<'de, Tag, T> {
+    type Target = SetPlainSeedFallback<'de, Tag, T>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'de, Tag, T: DeserializeLabeled<'de>> core::ops::Index<()>
+    for LabeledSeedFallback<'de, Tag, T>
+{
+    type Output = FallbackLabeledSeed<'de, Tag, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &FallbackLabeledSeed::INSTANCE
+    }
+}
+
+/// Type-checked container seed matcher produced by [`seed_on`].
+///
+/// Indexing `[()]` resolves through `core::ops::Index` and `core::ops::Deref`
+/// lang items: concrete container matchers match first, while shadowed names,
+/// unsized `Box<str>`, and custom rules deref cleanly to fallback tiers without
+/// calling any methods on the carrier.
+#[doc(hidden)]
+pub struct MatchSeed<'de, Tag, T>(LabeledSeedFallback<'de, Tag, T>);
+
+impl<'de, Tag, T> core::ops::Deref for MatchSeed<'de, Tag, T> {
+    type Target = LabeledSeedFallback<'de, Tag, T>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Zero-sized carrier used by `#[verin::model]` and collection macros to
+/// compose duplicate-rejecting [`LabeledSeed`]s via [`seed_on`] and `[()]` with
+/// zero method calls.
+#[doc(hidden)]
+pub struct ComposedSeedDispatch<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> ComposedSeedDispatch<'_, T> {
+    /// Zero-sized dispatch carrier for `T`.
+    pub const SELECT: Self = Self(PhantomData);
+
+    /// Construct a composable seed dispatch carrier for the field borrowed by
+    /// `_field`, inferring its concrete type without repeating user type names.
+    #[must_use]
+    #[inline]
+    pub const fn of_field<M>(_field: fn(&M) -> &T) -> Self {
+        Self::SELECT
+    }
+
+    /// Convert a [`SpecDispatch`] projection into a [`ComposedSeedDispatch`]
+    /// for the same field or element type.
+    #[must_use]
+    #[inline]
+    pub const fn from_spec(_: &SpecDispatch<'_, T>) -> Self {
+        Self::SELECT
+    }
+}
+
+impl<'de, Tag, T> SeedSelect<'de, Tag> for ComposedSeedDispatch<'de, T> {
+    type Selected = MatchSeed<'de, Tag, T>;
+
+    #[inline]
+    fn select(&self, _: Tag) -> Self::Selected {
+        MatchSeed(LabeledSeedFallback(SetPlainSeedFallback(PlainSeedFallback(PhantomData))))
+    }
+}
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
@@ -9500,6 +9908,119 @@ mod tests {
             let ok_cow: Cow<'static, [BTreeSet<ComposableOrd>]> =
                 SeedAt(cow_slice, root).deserialize(serde_json::json!([[1]])).unwrap();
             assert_eq!(ok_cow.len(), 1);
+        }
+
+        #[test]
+        fn index_seed_dispatch_fallbacks_cover_all_tiers_and_no_match() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, NoMatchSeed, SeedAt, SeedLeaf, SeedTag, SeedTag2,
+                SpecDispatch, seed_leaf, seed_on, seed_run, seed_run2,
+            };
+
+            struct FieldHolder {
+                value: u8,
+            }
+            fn field_value(h: &FieldHolder) -> &u8 {
+                &h.value
+            }
+
+            #[derive(Clone, Copy)]
+            struct TestTag1;
+            impl SeedTag for TestTag1 {
+                type Fallback<'de> = NoMatchSeed<'de>;
+            }
+
+            #[derive(Clone, Copy)]
+            struct TestTag2;
+            impl SeedTag2 for TestTag2 {}
+
+            fn dead_seed(d: NoMatchSeed<'_>) {
+                seed_leaf(&seed_on(&d, SeedLeaf)[()]);
+            }
+
+            let holder = FieldHolder { value: 1 };
+            assert_eq!(*field_value(&holder), 1);
+
+            let root = FieldLabel::Single("outer");
+            let u8_carrier = ComposedSeedDispatch::of_field(field_value);
+            assert_eq!(
+                SeedAt(seed_leaf(&seed_on(&u8_carrier, SeedLeaf)[()]), root)
+                    .deserialize(serde_json::json!(7))
+                    .unwrap(),
+                7
+            );
+            assert_eq!(
+                SeedAt(seed_run(&seed_on(&u8_carrier, TestTag1)[()], dead_seed), root)
+                    .deserialize(serde_json::json!(8))
+                    .unwrap(),
+                8
+            );
+            assert_eq!(
+                SeedAt(seed_run2(&seed_on(&u8_carrier, TestTag2)[()], dead_seed, dead_seed), root)
+                    .deserialize(serde_json::json!(9))
+                    .unwrap(),
+                9
+            );
+
+            let set_carrier = ComposedSeedDispatch::from_spec(&SpecDispatch::<
+                '_,
+                BTreeSet<ComposableOrd>,
+            >::new());
+            assert_eq!(
+                SeedAt(seed_leaf(&seed_on(&set_carrier, SeedLeaf)[()]), root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(seed_run(&seed_on(&set_carrier, TestTag1)[()], dead_seed), root)
+                    .deserialize(serde_json::json!([2, 2]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(seed_run2(&seed_on(&set_carrier, TestTag2)[()], dead_seed, dead_seed), root)
+                    .deserialize(serde_json::json!([3, 3]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+
+            let plain_carrier = ComposedSeedDispatch::<'_, ComposableOrd>::SELECT;
+            assert_eq!(
+                SeedAt(seed_leaf(&seed_on(&plain_carrier, SeedLeaf)[()]), root)
+                    .deserialize(serde_json::json!(4))
+                    .unwrap(),
+                ComposableOrd(4)
+            );
+            assert_eq!(
+                SeedAt(seed_run(&seed_on(&plain_carrier, TestTag1)[()], dead_seed), root)
+                    .deserialize(serde_json::json!(5))
+                    .unwrap(),
+                ComposableOrd(5)
+            );
+            assert_eq!(
+                SeedAt(
+                    seed_run2(&seed_on(&plain_carrier, TestTag2)[()], dead_seed, dead_seed),
+                    root
+                )
+                .deserialize(serde_json::json!(6))
+                .unwrap(),
+                ComposableOrd(6)
+            );
+
+            let nm: NoMatchSeed<'_> = dup_seed(&NoMatchSeed(PhantomData));
+            dead_seed(nm);
+            seed_run(&seed_on(&nm, TestTag1)[()], dead_seed);
+            seed_run2(&seed_on(&nm, TestTag2)[()], dead_seed, dead_seed);
         }
     }
 }
