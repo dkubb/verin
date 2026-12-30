@@ -2367,6 +2367,72 @@ pub fn lazy_any<T: Arbitrary + 'static>() -> BoxedStrategy<T> {
     LazyStrategy::new(proptest::arbitrary::any::<T>).boxed()
 }
 
+#[derive(Debug)]
+struct LazyArrayStrategy<S, const N: usize>(S);
+
+struct LazyArrayTree<T, const N: usize> {
+    trees: [T; N],
+    cursor: usize,
+    last: Option<usize>,
+}
+
+impl<S: Strategy, const N: usize> Strategy for LazyArrayStrategy<S, N> {
+    type Tree = LazyArrayTree<S::Tree, N>;
+    type Value = [S::Value; N];
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        let mut slots: [Option<S::Tree>; N] = [const { None }; N];
+        for slot in &mut slots {
+            *slot = Some(self.0.new_tree(runner)?);
+        }
+        Ok(LazyArrayTree { trees: slots.map(Option::unwrap), cursor: 0, last: None })
+    }
+}
+
+impl<T: ValueTree, const N: usize> ValueTree for LazyArrayTree<T, N> {
+    type Value = [T::Value; N];
+
+    fn current(&self) -> Self::Value {
+        core::array::from_fn(|idx| self.trees[idx].current())
+    }
+
+    fn simplify(&mut self) -> bool {
+        while self.cursor < N {
+            if self.trees[self.cursor].simplify() {
+                self.last = Some(self.cursor);
+                return true;
+            }
+            self.cursor += 1;
+        }
+        self.last = None;
+        false
+    }
+
+    fn complicate(&mut self) -> bool {
+        if let Some(idx) = self.last {
+            let stepped = self.trees[idx].complicate();
+            if !stepped {
+                self.last = None;
+            }
+            stepped
+        } else {
+            false
+        }
+    }
+}
+
+/// Defer building the element strategy for fixed-size arrays `[T; N]` until
+/// drawn.
+#[doc(hidden)]
+pub fn lazy_array_strategy<T, const N: usize>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<[T; N]>
+where
+    T: core::fmt::Debug + 'static,
+{
+    LazyArrayStrategy::<_, N>(LazyStrategy::new(item)).boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13517,6 +13583,44 @@ mod tests {
             let strategy = lazy_any::<u8>();
             let _val = strategy.new_tree(&mut rng).unwrap().current();
             drop(strategy);
+        }
+    }
+
+    mod lazy_array {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{FromTree, LazyArrayStrategy, lazy_array_strategy, rejecting_strategy};
+
+        #[test]
+        fn draws_shrinks_and_propagates_item_errors() {
+            let mut rng = TestRunner::deterministic();
+            let lazy_arr = lazy_array_strategy::<u8, 2>(|| proptest::strategy::Just(3_u8).boxed());
+            assert_eq!(lazy_arr.new_tree(&mut rng).unwrap().current(), [3, 3]);
+
+            let arr_s =
+                LazyArrayStrategy::<_, 2>(FromTree(proptest::num::u8::BinarySearch::new(10)));
+            let mut tree = arr_s.new_tree(&mut rng).unwrap();
+            let [orig_a, orig_b] = tree.current();
+            assert!(!tree.complicate());
+            assert!(tree.simplify());
+            assert!(tree.current()[0] < orig_a);
+            assert!(tree.complicate());
+            while tree.complicate() {}
+            assert_eq!(tree.current(), [orig_a, orig_b]);
+            while tree.simplify() {}
+            assert_eq!(tree.current(), [orig_a, 0]);
+            assert!(!tree.simplify());
+            assert!(!tree.complicate());
+
+            let mut full = arr_s.new_tree(&mut rng).unwrap();
+            while full.simplify() {}
+            assert_eq!(full.current(), [0, 0]);
+
+            let ok_arr = LazyArrayStrategy::<_, 2>(proptest::strategy::Just(7_u8).boxed());
+            assert_eq!(ok_arr.new_tree(&mut rng).unwrap().current(), [7, 7]);
+            let fail_arr = LazyArrayStrategy::<_, 2>(rejecting_strategy::<u8>("no item"));
+            assert!(fail_arr.new_tree(&mut rng).is_err());
         }
     }
 }
