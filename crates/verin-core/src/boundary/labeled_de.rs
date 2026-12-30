@@ -434,17 +434,18 @@ fn store_and_erase<E: Display>(err: E, errs: &mut Vec<Option<E>>) -> ErasedError
 // Custom seed errors cross an underlying `Deserializer` / `MapAccess` via a
 // private tagged sentinel (`\0__verin_c0\0` or `\0__verin_c1\0`) because
 // `serde::de::Error` has no `'static` bound, no `PartialEq`, and no typed
-// payload slot. `CustomTagFinder` recovers both the verbatim tag and its
-// `str::escape_default` form (`\u{0}__verin_c{0|1}\u{0}`) so labels and seed
-// error identity survive for formats whose `de::Error::custom` retains message
-// text (or applies `escape_default`). When a format rewrites `custom()` text
-// in some other way, the underlying format's error comes back unchanged and
-// without a label, and if that error includes its own rendering of the tag
-// (for example NUL written as `\0`), that rendering can reach the user.
-// Tag-like text immediately before a real tag (such as `\0__verin_c1` right
-// before `\0__verin_c0\0`) can also be misread as tag 1 using tag 0's opening
-// NUL as its closing NUL (returning the format error unchanged if slot 1 is
-// empty, or the wrong seed error if both slots are full).
+// payload slot. `CustomTagFinder` recovers the verbatim tag, its
+// `str::escape_default` form (`\u{0}__verin_c{0|1}\u{0}`), and its `Debug`
+// string-escape form (`\0__verin_c{0|1}\0`, used by formats such as
+// `ciborium`) so labels and seed error identity survive for formats whose
+// `de::Error::custom` retains or standard-escapes message text. When a format
+// rewrites `custom()` text in some other way, the underlying format's error
+// comes back unchanged and without a label, and if that error includes its own
+// rendering of the tag, that rendering can reach the user. Tag-like text
+// immediately before a real tag (such as `\0__verin_c1` right before
+// `\0__verin_c0\0`) can also be misread as tag 1 using tag 0's opening NUL as
+// its closing NUL (returning the format error unchanged if slot 1 is empty, or
+// the wrong seed error if both slots are full).
 const TAG_PRIMARY: u8 = b'0';
 const TAG_SECONDARY: u8 = b'1';
 
@@ -499,17 +500,25 @@ impl TagMatcher {
 struct CustomTagFinder {
     raw: TagMatcher,
     escaped: TagMatcher,
+    debug_escaped: TagMatcher,
+}
+
+impl CustomTagFinder {
+    fn found(&self) -> Option<u8> {
+        self.raw.found.or(self.escaped.found).or(self.debug_escaped.found)
+    }
 }
 
 impl fmt::Write for CustomTagFinder {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        if self.raw.found.is_some() || self.escaped.found.is_some() {
+        if self.found().is_some() {
             return Ok(());
         }
         for &byte in s.as_bytes() {
             self.raw.push(byte);
             self.escaped.push(byte);
-            if self.raw.found.is_some() || self.escaped.found.is_some() {
+            self.debug_escaped.push(byte);
+            if self.found().is_some() {
                 return Ok(());
             }
         }
@@ -521,9 +530,10 @@ fn find_custom_tag(err: &dyn Display) -> Option<u8> {
     let mut finder = CustomTagFinder {
         raw: TagMatcher::new(b"\0__verin_c", b"\0"),
         escaped: TagMatcher::new(b"\\u{0}__verin_c", b"\\u{0}"),
+        debug_escaped: TagMatcher::new(b"\\0__verin_c", b"\\0"),
     };
     let _ = write!(finder, "{err}");
-    finder.raw.found.or(finder.escaped.found)
+    finder.found()
 }
 
 fn take_tagged_custom(
@@ -2376,6 +2386,24 @@ mod tests {
             );
         }
 
+        struct DebugWrapErr(String);
+        impl fmt::Debug for DebugWrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({:?})", self.0)
+            }
+        }
+        impl fmt::Display for DebugWrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({:?})", self.0)
+            }
+        }
+        impl core::error::Error for DebugWrapErr {}
+        impl de::Error for DebugWrapErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
         #[test]
         fn recovers_raw_and_escape_default_custom_tags() {
             struct ByteByByte<'a>(&'a str);
@@ -2420,6 +2448,15 @@ mod tests {
             assert_eq!(find_custom_tag(&ByteByByte("\0__verin_c1\0")), Some(TAG_SECONDARY));
             assert_eq!(find_custom_tag(&ByteByByte(&esc_primary)), Some(TAG_PRIMARY));
             assert_eq!(find_custom_tag(&ByteByByte(&esc_secondary)), Some(TAG_SECONDARY));
+            let dbg_primary = format!("{:?}", format!("{}", CustomTag(TAG_PRIMARY)));
+            let dbg_secondary = format!("{:?}", format!("{}", CustomTag(TAG_SECONDARY)));
+            assert_eq!(find_custom_tag(&format_args!("{dbg_primary} trailing")), Some(TAG_PRIMARY));
+            assert_eq!(
+                find_custom_tag(&format_args!("\\0__verin_c0\\X{dbg_secondary} trailing")),
+                Some(TAG_SECONDARY)
+            );
+            assert_eq!(find_custom_tag(&ByteByByte(&dbg_primary)), Some(TAG_PRIMARY));
+            assert_eq!(find_custom_tag(&ByteByByte(&dbg_secondary)), Some(TAG_SECONDARY));
             assert_eq!(find_custom_tag(&"plain error"), None);
             // Escaping `de::Error::custom` (`escape_default`) still recovers the stored custom
             // error text with its field label instead of leaking the escaped tag.
@@ -2432,6 +2469,47 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(esc_res.into_error(&mut slot_errs, label).0, "field `x`: bad-escaped");
+        }
+
+        #[test]
+        fn recovers_debug_escaped_custom_tag_through_nested_sequence() {
+            struct DebugWrapSeqDe;
+            impl<'de> Deserializer<'de> for DebugWrapSeqDe {
+                type Error = DebugWrapErr;
+                fn deserialize_any<V: Visitor<'de>>(
+                    self,
+                    visitor: V,
+                ) -> Result<V::Value, DebugWrapErr> {
+                    struct OneSeq;
+                    impl<'de> SeqAccess<'de> for OneSeq {
+                        type Error = DebugWrapErr;
+                        fn next_element_seed<T: DeserializeSeed<'de>>(
+                            &mut self,
+                            seed: T,
+                        ) -> Result<Option<T::Value>, DebugWrapErr> {
+                            seed.deserialize(
+                                serde::de::value::BoolDeserializer::<DebugWrapErr>::new(true),
+                            )
+                            .map(Some)
+                        }
+                    }
+                    visitor.visit_seq(OneSeq)
+                }
+                serde::forward_to_deserialize_any! {
+                    bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                    bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                    tuple_struct map struct enum identifier ignored_any
+                }
+            }
+
+            let outer = FieldLabel::Single("x");
+            assert_eq!(format!("{:?}", DebugWrapErr(String::from("dbg"))), "Wrap(\"dbg\")");
+            let debug_nested_err =
+                deserialize_with_label::<Vec<u8>, _>(DebugWrapSeqDe, outer).unwrap_err();
+            assert_eq!(
+                format!("{debug_nested_err}"),
+                "Wrap(\"field `x`: invalid type: boolean `true`, expected u8\")"
+            );
         }
 
         struct CustomSeed(&'static str);
