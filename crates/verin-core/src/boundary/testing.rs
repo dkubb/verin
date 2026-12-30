@@ -2360,6 +2360,13 @@ where
     LazyResultStrategy { ok: LazyStrategy::new(ok), err: LazyStrategy::new(err) }.boxed()
 }
 
+/// Defer calling `proptest::arbitrary::any::<T>()` until drawn so recursive
+/// model strategies never recurse eagerly while building.
+#[doc(hidden)]
+pub fn lazy_any<T: Arbitrary + 'static>() -> BoxedStrategy<T> {
+    LazyStrategy::new(proptest::arbitrary::any::<T>).boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13495,6 +13502,21 @@ mod tests {
             for _ in 0..32 {
                 assert!(fail_fallback.new_tree(&mut rng).is_err());
             }
+        }
+    }
+
+    mod lazy_any {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::lazy_any;
+
+        #[test]
+        fn draws_arbitrary_value_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_any::<u8>();
+            let _val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(strategy);
         }
     }
 }
