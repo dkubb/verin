@@ -1503,15 +1503,39 @@ mod proptests {
                 let wire_a = wire_a.into_inner();
                 let wire_b = wire_b.into_inner();
                 let name = format_ident!("Set{suffix}");
-                let vis_cases: [(proc_macro2::TokenStream, &str, &str, bool); 6] = [
-                    (quote!(pub), "open", "pub open spec fn", true),
-                    (quote!(pub(crate)), "open (crate)", "pub open (crate) spec fn", false),
-                    (quote!(pub(super)), "open (super)", "pub open (super) spec fn", false),
-                    (quote!(pub(self)), "closed", "spec fn", false),
-                    (quote!(pub(in self)), "closed", "spec fn", false),
-                    (quote!(), "closed", "spec fn", false),
+                let vis_cases: [(proc_macro2::TokenStream, &str, &str, &str, bool); 6] = [
+                    (quote!(pub), "open", "pub open spec fn", "pub const fn refined_index", true),
+                    (
+                        quote!(pub(crate)),
+                        "open (crate)",
+                        "pub open (crate) spec fn",
+                        "pub (crate) const fn refined_index",
+                        false,
+                    ),
+                    (
+                        quote!(pub(super)),
+                        "open (super)",
+                        "pub open (super) spec fn",
+                        "pub (super) const fn refined_index",
+                        false,
+                    ),
+                    (
+                        quote!(pub(self)),
+                        "closed",
+                        "spec fn",
+                        "pub (self) const fn refined_index",
+                        false,
+                    ),
+                    (
+                        quote!(pub(in self)),
+                        "closed",
+                        "spec fn",
+                        "pub (in self) const fn refined_index",
+                        false,
+                    ),
+                    (quote!(), "closed", "spec fn", "const fn refined_index", false),
                 ];
-                let (ref vis, trait_vis, inherent_vis, is_pub) = vis_cases[vis_idx];
+                let (ref vis, trait_vis, inherent_vis, refined_sig, is_pub) = vis_cases[vis_idx];
                 let trait_hdr = format!(
                     "impl :: verin :: __private :: __verus_internal :: VerusClosedSet for {name} {{"
                 );
@@ -1536,13 +1560,9 @@ mod proptests {
                 let trait_view_sig = format!("{trait_vis} spec fn view");
                 let trait_wire_sig = format!("{trait_vis} spec fn spec_wire_bytes");
                 let inherent_wire_sig = format!("{inherent_vis} spec_wire_bytes");
-                if is_pub {
-                    prop_assert!(distinct_out.contains("open spec fn view"));
-                    prop_assert!(distinct_out.contains("pub const fn refined_index"));
-                } else {
-                    prop_assert!(distinct_out.contains(&trait_view_sig));
-                    prop_assert!(distinct_out.contains("const fn refined_index"));
-                }
+                prop_assert!(distinct_out.contains(&trait_view_sig));
+                prop_assert!(distinct_out.contains(refined_sig));
+                prop_assert_eq!(distinct_out.contains("pub const fn refined_index"), is_pub);
                 // Trait `spec_wire_bytes` is always emitted; inherent `spec_wire_bytes` is omitted
                 // unless opted in via `#[verin::closed_set(spec_wire_bytes)]` (L199).
                 let distinct_trait = extract_impl_bodies(&distinct_out, &trait_hdr);
