@@ -1,7 +1,7 @@
 //! Self-hosted canonical `Schema` algebra and `OpenAPI` / JSON Schema export.
 //!
 //! Least-power choice: declare the domain invariant ONCE on the Rust type and
-//! derive runtime validation, `serde` `DoS` caps, `Schema` intersection checks,
+//! derive runtime validation, `serde` size limits, `Schema` intersection checks,
 //! AND `schemars` JSON Schema / `OpenAPI` from that single verified source of truth.
 
 use verin::{DomainType, Schema};

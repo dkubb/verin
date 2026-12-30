@@ -3,7 +3,7 @@
 //! Least-power choice: reach for a custom `Predicate` only when a domain rule
 //! cannot be expressed with built-in primitives (such as ISO-13616 MOD-97 IBAN
 //! check digits). Combine built-in rules (`normalize`, `chars`, `each_char`)
-//! with the custom predicate so `verin` still handles length/charset/DoS bounds
+//! with the custom predicate so `verin` still handles length, charset, and decode limits
 //! and generates a flat domain error enum.
 
 use verin::Predicate;

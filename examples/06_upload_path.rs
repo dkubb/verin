@@ -1,8 +1,8 @@
-//! Path-traversal-safe relative upload path (`UploadPath`).
+//! Normalized relative upload path without `..` segments (`UploadPath`).
 //!
 //! Least-power choice: `normal_relative_path` rejects empty strings, Unix/Windows
 //! absolute roots, drive prefixes, UNC paths, backslashes, control/NUL bytes,
-//! empty segments, `.` segments, and `..` parent traversal — with zero regex
+//! empty segments, `.` segments, and `..` parent segments — with zero regex
 //! and zero filesystem syscalls.
 
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let full = resolve_object_path(Path::new("/var/data/tenant-42"), clean.as_domain_ref());
     assert_eq!(full, PathBuf::from("/var/data/tenant-42/invoices/2026/receipt.pdf"));
 
-    // Rejects parent traversal, Unix roots, Windows drives, and NUL bytes:
+    // Rejects `..` parent segments, Unix roots, Windows drives, and NUL bytes:
     assert_eq!(UploadPath::try_from("../etc/passwd"), Err(UploadPathError::ParentSegment));
     assert_eq!(UploadPath::try_from("/etc/passwd"), Err(UploadPathError::AbsoluteRoot));
     assert_eq!(

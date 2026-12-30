@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(apply_discount(promo, 100), 85);
     assert_eq!(apply_discount(promo, u64::MAX), 15_679_732_462_653_118_873);
 
-    // Runtime construction from untrusted integer or string (CLI / query param).
+    // Runtime construction from an external integer or string (CLI / query param).
     let half_off = DiscountRate::try_new(50)?;
     let parsed = DiscountRate::from_str("50")?;
     assert_eq!(half_off, parsed);
