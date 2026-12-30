@@ -125,34 +125,6 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - AR-1
-- id: AR-5
-  title: Share the macro's alphabet mask update between its three folds
-  description: |-
-    Problem: three folds apply the same ASCII alphabet update for
-    each_char and printable_line: StrPlan::record
-    (domain_str.rs:1539-1544), the written-clause fold for schema
-    projection (1836-1841) and ExactCharset::from_domain (1042-1084),
-    which also tracks exact non-ASCII literals. Only the second and third
-    apply the ASCII case postcondition (1842-1854 and 1074-1082).
-    StrPlan is built before the normalization plan and also serves
-    error-variant validation (domain.rs:559-585).
-
-    Change: extract (a) the per-predicate ASCII mask update and (b) the
-    case-postcondition ASCII mask (u128) into private functions; all
-    three folds use (a) and the latter two use (b). Keep the
-    accumulators separate: StrPlan's ordered accumulation, the
-    conservative non-ASCII flag of the schema fold, and ExactCharset's
-    exact non-ASCII intersection (replacing it with the conservative
-    CharSet intersection would accept disjoint non-ASCII alphabets
-    again, algebra/schema.rs:435-460).
-
-    Acceptance: every fold uses the shared ASCII update, only the latter
-    two apply the shared case mask, and the duplicates are deleted;
-    ordered-error, schema, sampling, disjoint-alphabet, satisfiability
-    and Verus eligibility tests pass unchanged; no new public API,
-    feature dependency or TCB site. Gates as AR-1.
-  status: pending
-  assignee: https://github.com/dkubb
 - id: AR-6
   title: Check generated invalid carriers against independently predicted errors
   description: |-
