@@ -165,6 +165,14 @@ pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 ///
 /// The list may be empty. Every field is still checked for `verin::Value`.
+///
+/// The derive propagates field boundary capability flags across up to eight
+/// nested or mutually recursive derived wrappers so enclosing `#[verin::model]`
+/// and `#[verin::domain]` items stay feature-additive. If a derived wrapper
+/// supplies a custom boundary impl (such as `#[serde(with = ...)]` or a
+/// handwritten `Serialize`/`Deserialize`/`JsonSchema`/`Arbitrary`) over
+/// flagged fields, opt out of the enclosing macro's check with `manual_serde`,
+/// `manual_schemars`, or `manual_proptest`.
 #[proc_macro_derive(Value, attributes(verin_value_bounds))]
 pub fn derive_value(input: TokenStream) -> TokenStream {
     verin_macros_impl::value::expand(input.into())

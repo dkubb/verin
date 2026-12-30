@@ -362,6 +362,48 @@ impl EmitControls {
         extra_omit_proptest: bool,
         base_flags: Option<proc_macro2::TokenStream>,
     ) -> proc_macro2::TokenStream {
+        self.value_flags_const(
+            &quote::quote!(__VERIN_BOUNDARY_FLAGS),
+            extra_omit_proptest,
+            base_flags,
+        )
+    }
+
+    /// Emit stratified boundary-flag constants (`__VERIN_BOUNDARY_FLAGS` and
+    /// `__VERIN_BOUNDARY_FLAGS_D0`..`__VERIN_BOUNDARY_FLAGS_D7`) for a
+    /// generic collection domain wrapping `inner_ty`.
+    pub(crate) fn value_flags_body_for_generic_inner(
+        &self,
+        inner_ty: &syn::Type,
+    ) -> proc_macro2::TokenStream {
+        const LEVELS: [&str; 9] = [
+            "__VERIN_BOUNDARY_FLAGS",
+            "__VERIN_BOUNDARY_FLAGS_D0",
+            "__VERIN_BOUNDARY_FLAGS_D1",
+            "__VERIN_BOUNDARY_FLAGS_D2",
+            "__VERIN_BOUNDARY_FLAGS_D3",
+            "__VERIN_BOUNDARY_FLAGS_D4",
+            "__VERIN_BOUNDARY_FLAGS_D5",
+            "__VERIN_BOUNDARY_FLAGS_D6",
+            "__VERIN_BOUNDARY_FLAGS_D7",
+        ];
+        let items = LEVELS.iter().map(|level| {
+            let ident = quote::format_ident!("{level}");
+            self.value_flags_const(
+                &quote::quote!(#ident),
+                false,
+                Some(quote::quote! { <#inner_ty as ::verin::Value>::#ident }),
+            )
+        });
+        quote::quote! { #(#items)* }
+    }
+
+    fn value_flags_const(
+        &self,
+        const_name: &proc_macro2::TokenStream,
+        extra_omit_proptest: bool,
+        base_flags: Option<proc_macro2::TokenStream>,
+    ) -> proc_macro2::TokenStream {
         let mut parts: Vec<proc_macro2::TokenStream> = Vec::new();
         if let Some(base) = base_flags {
             let mut clear_bits: Vec<proc_macro2::TokenStream> = Vec::new();
@@ -399,7 +441,7 @@ impl EmitControls {
             proc_macro2::TokenStream::new()
         } else {
             quote::quote! {
-                const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 = #(#parts)|*;
+                const #const_name: ::core::primitive::u8 = #(#parts)|*;
             }
         }
     }

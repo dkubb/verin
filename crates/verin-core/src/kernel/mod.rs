@@ -20,6 +20,7 @@ pub use traits::{
     force_gate,
 };
 pub use value::Value;
+pub(crate) use value::for_all_boundary_flag_levels;
 #[doc(hidden)]
 pub use value::{
     AssertJsonMapKeyCarrier, AssertValue, CheckValueFields, CheckedModelSeal,

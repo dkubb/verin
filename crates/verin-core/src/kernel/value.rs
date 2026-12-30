@@ -107,6 +107,41 @@ pub trait Value: ValueSeal {
     #[doc(hidden)]
     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
 
+    /// Stratified depth-0 boundary flags used by `#[derive(verin::Value)]`
+    /// so mutually recursive or type-alias-recursive derived structs never
+    /// create const-evaluation cycles (`E0391`).
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D0: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
+    /// Stratified depth-1 boundary flags used by `#[derive(verin::Value)]`
+    /// to propagate flags through nested derived wrappers without cycles.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D1: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
+    /// Stratified depth-2 boundary flags.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D2: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
+    /// Stratified depth-3 boundary flags.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D3: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
+    /// Stratified depth-4 boundary flags.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D4: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
+    /// Stratified depth-5 boundary flags.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D5: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
+    /// Stratified depth-6 boundary flags.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D6: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
+    /// Stratified depth-7 boundary flags.
+    #[doc(hidden)]
+    const __VERIN_BOUNDARY_FLAGS_D7: u8 = Self::__VERIN_BOUNDARY_FLAGS;
+
     /// Internal flag indicating that distinct Rust values of `Self` serialize
     /// to JSON values distinct under JSON Schema equality (`uniqueItems`).
     #[doc(hidden)]
@@ -488,9 +523,92 @@ impl<T: ?Sized> Value for PhantomData<T> {
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
     const __VERIN_MAX_CARDINALITY: Option<u128> = Some(1);
 }
+macro_rules! for_all_boundary_flag_levels {
+    ($mac:ident $(, $($arg:tt)*)?) => {
+        $mac!(__VERIN_BOUNDARY_FLAGS $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D0 $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D1 $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D2 $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D3 $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D4 $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D5 $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D6 $(, $($arg)*)?);
+        $mac!(__VERIN_BOUNDARY_FLAGS_D7 $(, $($arg)*)?);
+    };
+}
+pub(crate) use for_all_boundary_flag_levels;
+
+macro_rules! emit_borrowed_flag {
+    ($level:ident, $ty:ty) => {
+        const $level: u8 = VALUE_FLAG_BORROWED | <$ty as Value>::$level;
+    };
+}
+
+macro_rules! emit_clear_nullable_flag {
+    ($level:ident, $ty:ty) => {
+        const $level: u8 = <$ty as Value>::$level & !VALUE_FLAG_NULLABLE_WIRE;
+    };
+}
+
+macro_rules! emit_array_flag {
+    ($level:ident, $ty:ty, $len:ident) => {
+        const $level: u8 = if $len == 0 {
+            <$ty as Value>::$level
+                & !(VALUE_FLAG_NULLABLE_WIRE
+                    | VALUE_FLAG_NO_SCHEMARS
+                    | VALUE_FLAG_LOSSY_OPTION
+                    | VALUE_FLAG_NON_JSON_MAP_KEY)
+        } else {
+            (<$ty as Value>::$level & !VALUE_FLAG_NULLABLE_WIRE)
+                | if $len > 32 { VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_SCHEMARS } else { 0 }
+        };
+    };
+}
+
+macro_rules! emit_passthrough_flag {
+    ($level:ident, $ty:ty) => {
+        const $level: u8 = <$ty as Value>::$level;
+    };
+}
+
+macro_rules! emit_cow_flag {
+    ($level:ident, $ty:ty) => {
+        const $level: u8 = <$ty as Value>::$level | <<$ty as ToOwned>::Owned as Value>::$level;
+    };
+}
+
+macro_rules! emit_btree_map_flag {
+    ($level:ident, $k:ty, $v:ty) => {
+        const $level: u8 = ((<$k as Value>::$level | <$v as Value>::$level)
+            & !VALUE_FLAG_NULLABLE_WIRE)
+            | if <$k as Value>::__VERIN_NON_JSON_MAP_KEY { VALUE_FLAG_NON_JSON_MAP_KEY } else { 0 };
+    };
+}
+
+macro_rules! emit_option_flag {
+    ($level:ident, $ty:ty) => {
+        const $level: u8 = <$ty as Value>::$level
+            | VALUE_FLAG_NULLABLE_WIRE
+            | ((<$ty as Value>::$level & VALUE_FLAG_NULLABLE_WIRE) << 1);
+    };
+}
+
+macro_rules! emit_result_flag {
+    ($level:ident, $t:ty, $e:ty) => {
+        const $level: u8 =
+            (<$t as Value>::$level | <$e as Value>::$level) & !VALUE_FLAG_NULLABLE_WIRE;
+    };
+}
+
+macro_rules! emit_tuple_flag {
+    ($level:ident, $($name:ident),+) => {
+        const $level: u8 = ($($name::$level)|*) & !VALUE_FLAG_NULLABLE_WIRE;
+    };
+}
+
 impl<T: Value + ?Sized> ValueSeal for &T {}
 impl<T: Value + ?Sized> Value for &T {
-    const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_BORROWED | T::__VERIN_BOUNDARY_FLAGS;
+    for_all_boundary_flag_levels!(emit_borrowed_flag, T);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
@@ -499,23 +617,14 @@ impl<T: Value + ?Sized> Value for &T {
 }
 impl<T: Value> ValueSeal for [T] {}
 impl<T: Value> Value for [T] {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
+    for_all_boundary_flag_levels!(emit_clear_nullable_flag, T);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value, const N: usize> ValueSeal for [T; N] {}
 impl<T: Value, const N: usize> Value for [T; N] {
-    const __VERIN_BOUNDARY_FLAGS: u8 = if N == 0 {
-        T::__VERIN_BOUNDARY_FLAGS
-            & !(VALUE_FLAG_NULLABLE_WIRE
-                | VALUE_FLAG_NO_SCHEMARS
-                | VALUE_FLAG_LOSSY_OPTION
-                | VALUE_FLAG_NON_JSON_MAP_KEY)
-    } else {
-        (T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE)
-            | if N > 32 { VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_SCHEMARS } else { 0 }
-    };
+    for_all_boundary_flag_levels!(emit_array_flag, T, N);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
@@ -532,7 +641,7 @@ impl<T: Value, const N: usize> Value for [T; N] {
 }
 impl<T: Value + ?Sized> ValueSeal for Box<T> {}
 impl<T: Value + ?Sized> Value for Box<T> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS;
+    for_all_boundary_flag_levels!(emit_passthrough_flag, T);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
@@ -544,7 +653,7 @@ impl<B: ToOwned + Value + ?Sized> Value for Cow<'_, B>
 where
     B::Owned: Value,
 {
-    const __VERIN_BOUNDARY_FLAGS: u8 = B::__VERIN_BOUNDARY_FLAGS | B::Owned::__VERIN_BOUNDARY_FLAGS;
+    for_all_boundary_flag_levels!(emit_cow_flag, B);
     const __VERIN_JSON_UNIQUE: bool = B::__VERIN_JSON_UNIQUE && B::Owned::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool =
         B::__VERIN_NON_NULL_JSON_UNIQUE && B::Owned::__VERIN_NON_NULL_JSON_UNIQUE;
@@ -556,32 +665,28 @@ where
 }
 impl<T: Value> ValueSeal for Vec<T> {}
 impl<T: Value> Value for Vec<T> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
+    for_all_boundary_flag_levels!(emit_clear_nullable_flag, T);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<K: Value, V: Value> ValueSeal for BTreeMap<K, V> {}
 impl<K: Value, V: Value> Value for BTreeMap<K, V> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = ((K::__VERIN_BOUNDARY_FLAGS | V::__VERIN_BOUNDARY_FLAGS)
-        & !VALUE_FLAG_NULLABLE_WIRE)
-        | if K::__VERIN_NON_JSON_MAP_KEY { VALUE_FLAG_NON_JSON_MAP_KEY } else { 0 };
+    for_all_boundary_flag_levels!(emit_btree_map_flag, K, V);
     const __VERIN_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value> ValueSeal for BTreeSet<T> {}
 impl<T: Value> Value for BTreeSet<T> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
+    for_all_boundary_flag_levels!(emit_clear_nullable_flag, T);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value> ValueSeal for Option<T> {}
 impl<T: Value> Value for Option<T> {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS
-        | VALUE_FLAG_NULLABLE_WIRE
-        | ((T::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NULLABLE_WIRE) << 1);
+    for_all_boundary_flag_levels!(emit_option_flag, T);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
     const __VERIN_MAX_CARDINALITY: Option<u128> = match T::__VERIN_MAX_CARDINALITY {
@@ -591,8 +696,7 @@ impl<T: Value> Value for Option<T> {
 }
 impl<T: Value, E: Value> ValueSeal for Result<T, E> {}
 impl<T: Value, E: Value> Value for Result<T, E> {
-    const __VERIN_BOUNDARY_FLAGS: u8 =
-        (T::__VERIN_BOUNDARY_FLAGS | E::__VERIN_BOUNDARY_FLAGS) & !VALUE_FLAG_NULLABLE_WIRE;
+    for_all_boundary_flag_levels!(emit_result_flag, T, E);
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
     const __VERIN_MAX_CARDINALITY: Option<u128> =
         match (T::__VERIN_MAX_CARDINALITY, E::__VERIN_MAX_CARDINALITY) {
@@ -606,8 +710,7 @@ macro_rules! impl_value_tuples {
         $(
             impl<$($name: Value),+> ValueSeal for ($($name,)+) {}
             impl<$($name: Value),+> Value for ($($name,)+) {
-                const __VERIN_BOUNDARY_FLAGS: u8 =
-                    ($($name::__VERIN_BOUNDARY_FLAGS)|*) & !VALUE_FLAG_NULLABLE_WIRE;
+                for_all_boundary_flag_levels!(emit_tuple_flag, $($name),+);
                 const __VERIN_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
                 const __VERIN_NON_NULL_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
                 const __VERIN_NON_JSON_MAP_KEY: bool = true;

@@ -1,0 +1,909 @@
+error[E0277]: `WrappedNoSerde` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:48:1
+   |
+48 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `WrappedNoSerde` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<WrappedNoSerde, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<WrappedNoSerde, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `WrappedNoSerde: serde::Serialize` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:48:1
+   |
+48 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `WrappedNoSerde`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:8:1
+   |
+ 8 | pub struct WrappedNoSerde(pub NoSerdeNames);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `WrappedNoSerde` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `WrappedNoSerde: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:48:1
+   |
+48 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `WrappedNoSerde`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:8:1
+   |
+ 8 | pub struct WrappedNoSerde(pub NoSerdeNames);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `WrappedNoSerde` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, WrappedNoSerde, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `WrappedNoSerde: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:48:1
+   |
+48 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `WrappedNoSerde`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:8:1
+   |
+ 8 | pub struct WrappedNoSerde(pub NoSerdeNames);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `WrappedNoSerde` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, WrappedNoSerde, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `WrappedNoSchemars` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:54:1
+   |
+54 | #[verin::model(no_proptest, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `WrappedNoSchemars` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<WrappedNoSchemars, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<WrappedNoSchemars, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `WrappedNoSchemars: verin::__private::schemars::JsonSchema` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:54:1
+   |
+54 | #[verin::model(no_proptest, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::schemars::JsonSchema` is not implemented for `WrappedNoSchemars`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:15:1
+   |
+15 | pub struct WrappedNoSchemars(pub NoSchemarsDigit);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+             &'a T
+             &'a mut T
+             ()
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+note: required by a bound in `verin::__private::field_schemars`
+  --> crates/verin-core/src/boundary/schemars.rs
+   |
+   | pub fn field_schemars<M, T: schemars::JsonSchema>(
+   |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `WrappedNoProptest` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:60:1
+   |
+60 | #[verin::model(no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `WrappedNoProptest` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<WrappedNoProptest, 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<WrappedNoProptest, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `WrappedNoProptest: verin::__private::RecursiveField` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:60:1
+   |
+60 | #[verin::model(no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::RecursiveField` is not implemented for `WrappedNoProptest`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:22:1
+   |
+22 | pub struct WrappedNoProptest(pub NoProptestDigit);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::RecursiveField`:
+             ()
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+             (T0, T1, T2, T3, T4, T5, T6, T7)
+           and $N others
+   = note: required for `verin_core::boundary::testing::ArbRecursive<verin::__private::FieldLeaf, WrappedNoProptest>` to implement `std::ops::Index<()>`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `L3` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `L3` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<L3, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<L3, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `L3` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `L3` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<L3, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<L3, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `L3: serde::Serialize` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `L3`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:29:1
+   |
+29 | pub struct L3(pub L2);
+   | ^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `L3` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `L3: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `L3`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:29:1
+   |
+29 | pub struct L3(pub L2);
+   | ^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `L3` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, L3, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `L3: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `L3`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:29:1
+   |
+29 | pub struct L3(pub L2);
+   | ^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `L3` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, L3, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `L3: verin::__private::schemars::JsonSchema` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:66:1
+   |
+66 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::schemars::JsonSchema` is not implemented for `L3`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:29:1
+   |
+29 | pub struct L3(pub L2);
+   | ^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+             &'a T
+             &'a mut T
+             ()
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+note: required by a bound in `verin::__private::field_schemars`
+  --> crates/verin-core/src/boundary/schemars.rs
+   |
+   | pub fn field_schemars<M, T: schemars::JsonSchema>(
+   |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `C1` contains a borrowed reference (`&T` or borrowed domain view) that is not allowed across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:72:1
+   |
+72 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use an owned type such as `String`, `Box<str>`, or `Cow<'static, str>`
+   |
+   = note: borrowed references lack `proptest::Arbitrary` and `serde::Deserialize`; use an owned carrier or opt out with `no_proptest, no_serde, no_schemars`
+help: the trait `OwnedBoundaryCarrier<C1, 2>` is not implemented for `()`
+      but trait `OwnedBoundaryCarrier<C1, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> OwnedBoundaryCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `C1: serde::Serialize` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:72:1
+   |
+72 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `C1`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:32:1
+   |
+32 | pub struct C1(pub Vec<C2>);
+   | ^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `C1` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `C1: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:72:1
+   |
+72 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `C1`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:32:1
+   |
+32 | pub struct C1(pub Vec<C2>);
+   | ^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `C1` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, C1, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `C1: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:72:1
+   |
+72 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `C1`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:32:1
+   |
+32 | pub struct C1(pub Vec<C2>);
+   | ^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `C1` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, C1, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `C1: verin::__private::schemars::JsonSchema` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:72:1
+   |
+72 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::schemars::JsonSchema` is not implemented for `C1`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:32:1
+   |
+32 | pub struct C1(pub Vec<C2>);
+   | ^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+             &'a T
+             &'a mut T
+             ()
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+note: required by a bound in `verin::__private::field_schemars`
+  --> crates/verin-core/src/boundary/schemars.rs
+   |
+   | pub fn field_schemars<M, T: schemars::JsonSchema>(
+   |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `ExplicitBound<u8>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `ExplicitBound<u8>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<ExplicitBound<u8>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<ExplicitBound<u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `ExplicitBound<u8>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `ExplicitBound<u8>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<ExplicitBound<u8>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<ExplicitBound<u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `ExplicitBound<u8>: serde::Serialize` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `ExplicitBound<u8>`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:40:1
+   |
+40 | pub struct ExplicitBound<T>(pub T, pub [u8; 33]);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `ExplicitBound<u8>` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `ExplicitBound<u8>: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `ExplicitBound<u8>`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:40:1
+   |
+40 | pub struct ExplicitBound<T>(pub T, pub [u8; 33]);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `ExplicitBound<u8>` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, ExplicitBound<u8>, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `ExplicitBound<u8>: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `ExplicitBound<u8>`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:40:1
+   |
+40 | pub struct ExplicitBound<T>(pub T, pub [u8; 33]);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `ExplicitBound<u8>` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, ExplicitBound<u8>, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `ExplicitBound<u8>: verin::__private::schemars::JsonSchema` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:78:1
+   |
+78 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::schemars::JsonSchema` is not implemented for `ExplicitBound<u8>`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:40:1
+   |
+40 | pub struct ExplicitBound<T>(pub T, pub [u8; 33]);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+             &'a T
+             &'a mut T
+             ()
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+           and $N others
+note: required by a bound in `verin::__private::field_schemars`
+  --> crates/verin-core/src/boundary/schemars.rs
+   |
+   | pub fn field_schemars<M, T: schemars::JsonSchema>(
+   |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `RecLossyOption` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<RecLossyOption, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<RecLossyOption, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `RecNonJsonMap` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<RecNonJsonMap, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<RecNonJsonMap, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `RecLossyOption: serde::Serialize` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `RecLossyOption`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:43:1
+   |
+43 | pub struct RecLossyOption(pub Option<Option<Box<Self>>>);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `RecLossyOption` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `RecNonJsonMap: serde::Serialize` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Serialize` is not implemented for `RecNonJsonMap`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:46:1
+   |
+46 | pub struct RecNonJsonMap(pub BTreeMap<Option<u8>, Box<Self>>);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `RecNonJsonMap` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             &'a T
+             &'a mut T
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `RecLossyOption: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `RecLossyOption`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:43:1
+   |
+43 | pub struct RecLossyOption(pub Option<Option<Box<Self>>>);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `RecLossyOption` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, RecLossyOption, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `RecNonJsonMap: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `RecNonJsonMap`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:46:1
+   |
+46 | pub struct RecNonJsonMap(pub BTreeMap<Option<u8>, Box<Self>>);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `RecNonJsonMap` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, RecNonJsonMap, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::SeqAccess::next_element_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait SeqAccess<'de> {
+...
+   |     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+   |     where
+   |         T: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `RecLossyOption: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `RecLossyOption`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:43:1
+   |
+43 | pub struct RecLossyOption(pub Option<Option<Box<Self>>>);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `RecLossyOption` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, RecLossyOption, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `RecNonJsonMap: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:84:1
+   |
+84 | #[verin::model(no_proptest, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `RecNonJsonMap`
+  --> tests/ui/reject_derive_value_boundary_flags_all_features.rs:46:1
+   |
+46 | pub struct RecNonJsonMap(pub BTreeMap<Option<u8>, Box<Self>>);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `RecNonJsonMap` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &'a Path
+             &'a [u8]
+             &'a str
+             ()
+             (T,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledItemSeed<'_, RecNonJsonMap, verin::__private::Plain>` to implement `verin::__private::serde::de::DeserializeSeed<'_>`
+note: required by a bound in `verin::__private::serde::de::MapAccess::next_value_seed`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   | pub trait MapAccess<'de> {
+...
+   |     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+   |     where
+   |         V: DeserializeSeed<'de>;
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value_seed`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
