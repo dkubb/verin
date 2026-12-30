@@ -47,6 +47,8 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
                 name,
                 "date_domain_valid.rs"
                     | "reject_date_domain_wrong_carrier.rs"
+                    | "date_distinct_vec_within_cardinality.rs"
+                    | "reject_date_distinct_vec_exceeds_cardinality.rs"
                     | "date_map_len_entries_within_cardinality.rs"
                     | "reject_date_map_len_entries_exceeds_cardinality.rs"
             );

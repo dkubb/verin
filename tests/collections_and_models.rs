@@ -8491,3 +8491,64 @@ fn btree_map_len_entries_accepts_exact_cardinality_boundaries() {
         );
     }
 }
+
+#[test]
+fn distinct_vec_accepts_exact_cardinality_boundaries() {
+    #[verin::domain(1..=3)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Three(u8);
+
+    #[verin::domain(1ns..=2ns)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct TwoNanos(core::time::Duration);
+
+    #[verin::domain(len(3..=3), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ThreeOfThree(Vec<Three>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoBools(Vec<bool>);
+
+    #[verin::domain(len(2..=2), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TwoTwoNanos(Vec<TwoNanos>);
+
+    let vals = vec![Three::const_new::<1>(), Three::const_new::<2>(), Three::const_new::<3>()];
+    assert_eq!(ThreeOfThree::try_new(vals).unwrap().as_inner().len(), 3);
+    assert_eq!(TwoBools::try_new(vec![false, true]).unwrap().as_inner().len(), 2);
+    assert_eq!(
+        TwoTwoNanos::try_new(vec![
+            TwoNanos::const_from_nanos::<1>(),
+            TwoNanos::const_from_nanos::<2>(),
+        ])
+        .unwrap()
+        .as_inner()
+        .len(),
+        2
+    );
+
+    #[cfg(feature = "chrono")]
+    {
+        use chrono::NaiveDate;
+
+        #[verin::domain(2026-01-01..=2026-01-02)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct TwoDays(NaiveDate);
+
+        #[verin::domain(len(2..=2), distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct TwoTwoDays(Vec<TwoDays>);
+
+        assert_eq!(
+            TwoTwoDays::try_new(vec![
+                TwoDays::try_new(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()).unwrap(),
+                TwoDays::try_new(NaiveDate::from_ymd_opt(2026, 1, 2).unwrap()).unwrap(),
+            ])
+            .unwrap()
+            .as_inner()
+            .len(),
+            2
+        );
+    }
+}

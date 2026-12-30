@@ -824,6 +824,12 @@ fn expand_vec_domain(
             let lp = quote! { ::verin::LenItems<#min_const, #max_const> };
             match distinct {
                 Some(d) => {
+                    if !is_generic && matches!(d, VecDistinct::Ord) && min.lit_value() != Some(0) {
+                        let elem_ty_check = quote!(
+                            <<#name as ::verin::DomainType>::Raw as ::verin::__private::SeqCarrier>::Elem
+                        );
+                        gates.push(emit_cardinality_guard(&elem_ty_check, min, name));
+                    }
                     let dp = build_distinct_tokens(
                         vis,
                         name,
@@ -1572,9 +1578,36 @@ mod tests {
             )
             .to_string();
             assert!(len_distinct_ord.contains("Distinct"));
+            assert!(len_distinct_ord.contains("DistinctMinWithinCardinality"));
             assert!(len_distinct_ord.contains("pub fn first"));
             assert!(len_distinct_ord.contains("pub fn last"));
             assert!(len_distinct_ord.contains("__verin_assert_wire_elem"));
+
+            let len_zero_distinct = expand_collection_domain(
+                &vis,
+                &name,
+                &no_gen,
+                &attrs,
+                &vec_ty,
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(0, 5), distinct: Some(VecDistinct::Ord) },
+                },
+            )
+            .to_string();
+            assert!(!len_zero_distinct.contains("DistinctMinWithinCardinality"));
+
+            let generic_distinct = expand_collection_domain(
+                &vis,
+                &name,
+                &syn::parse_quote!(<T>),
+                &attrs,
+                &syn::parse_quote!(Vec<T>),
+                &CollectionDomainArgs {
+                    kind: CollectionKind::VecLen { len: r(1, 5), distinct: Some(VecDistinct::Ord) },
+                },
+            )
+            .to_string();
+            assert!(!generic_distinct.contains("DistinctMinWithinCardinality"));
 
             let no_serde_emit =
                 crate::EmitControls::parse_attr_options(&quote::quote!(no_serde), "#[m]").unwrap();
@@ -1630,6 +1663,7 @@ mod tests {
             )
             .to_string();
             assert!(len_distinct_by.contains("DistinctBy"));
+            assert!(!len_distinct_by.contains("DistinctMinWithinCardinality"));
             assert!(len_distinct_by.contains("check_distinct_by"));
             assert!(len_distinct_by.contains("VALUE_FLAG_NO_SERDE"));
             assert!(!len_distinct_by.contains("WireKeyPreserving"));
