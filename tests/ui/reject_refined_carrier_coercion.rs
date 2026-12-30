@@ -2,10 +2,8 @@ use core::any::TypeId;
 use core::marker::PhantomData;
 use verin::{Predicate, Refined, Value};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Value)]
 struct Tag<F>(PhantomData<fn() -> F>);
-
-impl<F: 'static> Value for Tag<F> {}
 
 struct OnlyForAll;
 impl<F: 'static> Predicate<Tag<F>> for OnlyForAll {

@@ -475,6 +475,8 @@ pub fn expand_duration_domain_with_emit(
                 }
             }
 
+            impl ::verin::__private::ValueSeal for #name {}
+
             impl ::verin::Value for #name {
                 #value_flags
                 #value_json_unique

@@ -12,6 +12,7 @@ use crate::primitive::numeric::{AtMost, RangeError};
 /// Verified decimal fractional scale in `0..=28`.
 pub(crate) type DecimalScale = Refined<u32, AtMost<28>>;
 
+impl crate::kernel::ValueSeal for Decimal {}
 impl Value for Decimal {
     const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
 }

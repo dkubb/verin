@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use core::time::Duration;
 
 /// Percentage discount in `0..=100`.
@@ -110,6 +111,31 @@ pub struct Confidence(f64);
 #[verin::domain(len(1..=8), distinct_by(Port::as_inner))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortList(Vec<Port>);
+
+/// Bounded distinct IP address list.
+#[verin::domain(len(1..=4), distinct, no_schemars)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedIps(Vec<IpAddr>);
+
+/// Network endpoint model holding all `core::net` address carriers.
+#[verin::model(no_schemars)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkTarget {
+    /// Allowed peer IP addresses.
+    allowed: AllowedIps,
+    /// Target IP address.
+    ip: IpAddr,
+    /// Target socket address.
+    sock: SocketAddr,
+    /// Target IPv4 socket address.
+    sock_v4: SocketAddrV4,
+    /// Target IPv6 socket address.
+    sock_v6: SocketAddrV6,
+    /// Target IPv4 address.
+    v4: Ipv4Addr,
+    /// Target IPv6 address.
+    v6: Ipv6Addr,
+}
 
 /// Derived value struct checking `#[derive(verin::Value)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
@@ -340,6 +366,26 @@ mod tests {
         assert_eq!(patch.original().as_slice(), b"old");
         assert_eq!(patch.replacement().as_slice(), b"new");
         assert!(BytePatch::try_new(b"same".to_vec(), b"same".to_vec()).is_err());
+
+        let allowed = AllowedIps::try_new(vec![
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ])
+        .expect("valid ips");
+        let target = NetworkTarget::new(
+            allowed,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080)),
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080),
+            SocketAddrV6::new(Ipv6Addr::LOCALHOST, 8080, 0, 0),
+            Ipv4Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+        );
+        let target_json = serde_json::to_string(&target).expect("serialize target");
+        assert_eq!(
+            serde_json::from_str::<NetworkTarget>(&target_json).expect("roundtrip target"),
+            target
+        );
         assert!(exercise_private_fixtures());
     }
 

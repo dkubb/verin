@@ -59,6 +59,11 @@ All notable changes to `verin` are documented in this file.
     constructors: add a `Float32Interval` arm or `_`, add `..` to patterns, and
     set `opaque: false` for exact variant lists or `true` when further
     constrained).
+- `Value` implementations for `core::net` address types (`IpAddr`, `Ipv4Addr`,
+    `Ipv6Addr`, `SocketAddr`, `SocketAddrV4`, `SocketAddrV6`), with
+    wire-injective and JSON-uniqueness markers on `IpAddr`, `Ipv4Addr`,
+    `Ipv6Addr`, and `SocketAddrV4` while `SocketAddrV6` and `SocketAddr` remain
+    excluded from `WireInjective`.
 - Self-hosted `xtask` automation crate using `verin` (JSON 4-axis 100.00%
     coverage gate, `verus_syn`/`syn` AST verifier, shellcheck/shfmt linter,
     example runner, and `llms-full.txt` generator), 17 runnable examples,
@@ -68,6 +73,12 @@ All notable changes to `verin` are documented in this file.
 
 ### Changed
 
+- `verin::Value` is now sealed behind `#[doc(hidden)]` macro-only supertrait
+    `verin::__private::ValueSeal` so ordinary hand-written `impl verin::Value`
+    blocks fail at compile time and direct callers to `#[derive(verin::Value)]`
+    (do not implement `verin::__private::ValueSeal` manually; doing so for an
+    interior-mutable type breaks `Value`'s no-interior-mutability contract under
+    `#![forbid(unsafe_code)]`).
 - `#[verin::domain]` const bounds now reject glob imports (`use ...::*;`) beside
     `Self` so a glob cannot silently shadow the domain type; import the needed
     names explicitly instead.

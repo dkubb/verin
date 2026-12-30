@@ -2978,7 +2978,7 @@ mod shadowed_scalar_distinct_vec {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
     struct BadOrd {
         a: core::primitive::u8,
         b: core::primitive::u8,
@@ -2995,8 +2995,6 @@ mod shadowed_scalar_distinct_vec {
             Some(self.cmp(other))
         }
     }
-
-    impl verin::Value for BadOrd {}
 
     #[allow(non_camel_case_types)]
     type u8 = BadOrd;

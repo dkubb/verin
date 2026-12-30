@@ -273,6 +273,7 @@ mod tests {
             #[derive(Debug, PartialEq, Eq)]
             struct Small(Refined<u8, Within<1, 10>>);
 
+            impl crate::kernel::ValueSeal for Small {}
             impl Value for Small {}
 
             impl DomainType for Small {
@@ -361,6 +362,7 @@ mod proptests {
             #[derive(Debug, PartialEq, Eq)]
             struct Small(Refined<u8, Within<1, 10>>);
 
+            impl crate::kernel::ValueSeal for Small {}
             impl Value for Small {}
 
             impl DomainType for Small {

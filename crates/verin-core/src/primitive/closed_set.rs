@@ -137,6 +137,7 @@ mod tests {
                 Blue,
             }
 
+            impl crate::kernel::ValueSeal for Color {}
             impl Value for Color {}
 
             impl ClosedSet for Color {
@@ -281,6 +282,7 @@ mod proptests {
                 Pro,
             }
 
+            impl crate::kernel::ValueSeal for Tier {}
             impl Value for Tier {}
 
             impl ClosedSet for Tier {

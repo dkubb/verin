@@ -12,7 +12,7 @@ use vstd::utf8::encode_utf8;
 use crate::boundary::date::{spec_ce_days, spec_ce_days_to_ymd, spec_valid_ymd};
 use crate::composition::{And, Either};
 use crate::kernel::sealed::{Sealed, SealedImplies};
-use crate::kernel::{Gate, Implies, Refined, Value, force_gate};
+use crate::kernel::{Gate, Implies, Refined, Value, ValueSeal, force_gate};
 use crate::primitive::normalize::spec_is_ascii_ws_char;
 use crate::primitive::path::{
     check_normal_relative_path_bytes, spec_normal_relative_path, spec_path_err,
@@ -45,7 +45,7 @@ pub trait ExSealedImplies<T: Value, W> {
 
 #[verifier::external_trait_specification]
 #[allow(missing_docs)]
-pub trait ExValue {
+pub trait ExValue: ValueSeal {
     type ExternalTraitSpecificationFor: Value;
 }
 

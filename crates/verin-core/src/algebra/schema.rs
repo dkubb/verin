@@ -3045,6 +3045,7 @@ mod tests {
                 Red,
                 Blue,
             }
+            impl crate::kernel::ValueSeal for Color {}
             impl Value for Color {}
             impl ClosedSet for Color {
                 const COUNT: usize = 2;
@@ -5268,6 +5269,7 @@ mod proptests {
                 Pro,
                 Enterprise,
             }
+            impl crate::kernel::ValueSeal for Tier {}
             impl Value for Tier {}
             impl ClosedSet for Tier {
                 const COUNT: usize = 3;

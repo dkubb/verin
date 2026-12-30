@@ -410,7 +410,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     on `#[verin::domain]` or `#[verin::closed_set]`. Always place
     `#[verin::domain]`, `#[verin::closed_set]`, and `#[verin::model]` as the
     outermost attribute above any `#[derive(...)]`.
-- Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) via `Value`, or
+- Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) and ordinary
+    hand-written `impl verin::Value` blocks (sealed behind the macro-only
+    `#[doc(hidden)]` `verin::__private::ValueSeal` hook; use
+    `#[derive(verin::Value)]` and never implement the hidden seal manually), or
     mismatched carrier types on string/duration domains.
 - Inverted bounds (`10..=5`, `chars(5..=2)`, `index_below(0)`, out-of-width
     literals like `..=300` on `u8`).

@@ -1459,6 +1459,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             const _: () = {
                 #( #field_value_checks )*
 
+                impl ::verin::__private::ValueSeal for #name {}
+
                 impl ::verin::Value for #name {
                     #value_flags
                 }
@@ -1864,6 +1866,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
 
             impl ::core::error::Error for #err_name {}
+
+            impl ::verin::__private::ValueSeal for #name {}
 
             impl ::verin::Value for #name {
                 #value_flags

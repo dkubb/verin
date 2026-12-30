@@ -503,6 +503,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         }
 
         #allow_dep
+        impl ::verin::__private::ValueSeal for #name {}
+
+        #allow_dep
         impl ::verin::Value for #name {
             #value_flags
             #value_json_unique

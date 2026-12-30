@@ -445,6 +445,8 @@ pub fn expand_collection_domain_with_emit(
                     #self_alias_def
                     #error_def
 
+                    impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #struct_where {}
+
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
                         #value_impl_body
                     }
@@ -1088,6 +1090,7 @@ fn expand_vec_domain(
     ) {
         (false, _) | (true, crate::EmitControl::Never | crate::EmitControl::Manual) => (
             quote! {
+                impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #struct_where {}
                 impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
                     #vec_value_impl_body
                 }
@@ -1100,6 +1103,7 @@ fn expand_vec_domain(
             let wire_where = crate::extend_where_clause(base_where, &wire_extra);
             (
                 quote! {
+                    impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #wire_where {}
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #wire_where {
                         #vec_value_impl_body
                     }
@@ -1117,9 +1121,13 @@ fn expand_vec_domain(
             (
                 quote! {
                     #[cfg(#meta)]
+                    impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #wire_where {}
+                    #[cfg(#meta)]
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #wire_where {
                         #vec_value_impl_body
                     }
+                    #[cfg(not(#meta))]
+                    impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #struct_where {}
                     #[cfg(not(#meta))]
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
                         #vec_value_impl_body
@@ -2031,6 +2039,70 @@ mod tests {
                 expand_collection_domain(&vis, &name, &no_gen, &[], &alias_ty, &args).to_string();
             assert!(rendered.contains("SeqCarrier > :: Elem"));
             assert!(!rendered.contains("__verin_if_not_verus"));
+        }
+
+        #[test]
+        fn pairs_value_seal_bounds_and_cfg_gates_with_value_on_generic_distinct_vecs() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("GenDistinct");
+            let generics: syn::Generics = syn::parse_quote!(<T>);
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<T>);
+            let args = CollectionDomainArgs {
+                kind: CollectionKind::VecLen {
+                    len: crate::bounds::UsizeRange::try_new(
+                        crate::bounds::UsizeBound::Lit(0),
+                        crate::bounds::UsizeBound::Lit(4),
+                    )
+                    .unwrap(),
+                    distinct: Some(VecDistinct::Ord),
+                },
+            };
+
+            let default_out = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &generics,
+                &[],
+                &vec_ty,
+                &args,
+                &crate::EmitControls::default(),
+            )
+            .to_string();
+            let base_where = "where < Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: verin :: Value , Vec < T > : :: verin :: Value , < Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: core :: cmp :: Ord";
+            let wire_bound = "< Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: verin :: WireInjective";
+            assert!(
+                default_out.contains(&format!(
+                    "impl < T > :: verin :: __private :: ValueSeal for GenDistinct < T > {base_where} , {wire_bound} {{ }}"
+                )),
+                "unexpected default_out: {default_out}"
+            );
+
+            let cfg_emit = crate::EmitControls {
+                serde: crate::EmitControl::Cfg(syn::parse_quote!(feature = "wire")),
+                ..crate::EmitControls::default()
+            };
+            let cfg_out = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &generics,
+                &[],
+                &vec_ty,
+                &args,
+                &cfg_emit,
+            )
+            .to_string();
+            assert!(
+                cfg_out.contains(&format!(
+                    "# [cfg (feature = \"wire\")] impl < T > :: verin :: __private :: ValueSeal for GenDistinct < T > {base_where} , {wire_bound} {{ }}"
+                )),
+                "unexpected cfg_out (wire): {cfg_out}"
+            );
+            assert!(
+                cfg_out.contains(&format!(
+                    "# [cfg (not (feature = \"wire\"))] impl < T > :: verin :: __private :: ValueSeal for GenDistinct < T > {base_where} {{ }}"
+                )),
+                "unexpected cfg_out (not wire): {cfg_out}"
+            );
         }
     }
 }

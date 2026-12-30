@@ -75,6 +75,8 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let impls = quote! {
         #allow_dep
         impl #impl_generics ::verin::Value for #owner #ty_generics #where_clause {}
+        #allow_dep
+        impl #impl_generics ::verin::__private::ValueSeal for #owner #ty_generics #where_clause {}
         #field_checks
     };
     Ok(if alias.is_empty() {
@@ -316,7 +318,7 @@ mod tests {
             assert!(output.starts_with("const _ : () = { type __VerinDomainOwner <"));
             let target = "for __VerinDomainOwner < Tree , U > \
                           where Tree : :: verin :: Value , U : :: verin :: Value {";
-            assert_eq!(output.matches(target).count(), 2);
+            assert_eq!(output.matches(target).count(), 3);
         }
 
         #[test]
@@ -349,6 +351,9 @@ mod tests {
             .to_string();
             assert!(named.contains(
                 "impl < 'a , T , const N : usize > :: verin :: Value for S < 'a , T , { N } > where [T ; N] : :: verin :: Value { }"
+            ));
+            assert!(named.contains(
+                "impl < 'a , T , const N : usize > :: verin :: __private :: ValueSeal for S < 'a , T , { N } > where [T ; N] : :: verin :: Value { }"
             ));
             assert!(named.contains(
                 "impl < 'a , T , const N : usize > :: verin :: __private :: CheckValueFields for S < 'a , T , { N } > where [T ; N] : :: verin :: Value"
@@ -459,12 +464,12 @@ mod tests {
             })
             .unwrap()
             .to_string();
-            assert_eq!(out.matches("# [allow (deprecated)]").count(), 2);
+            assert_eq!(out.matches("# [allow (deprecated)]").count(), 3);
             for gate in [r#"feature = "first""#, "second"] {
                 let attr = format!("# [cfg_attr ({gate} , allow (deprecated))]");
-                assert_eq!(out.matches(&attr).count(), 2);
+                assert_eq!(out.matches(&attr).count(), 3);
             }
-            assert_eq!(out.matches("# [allow (warnings)]").count(), 2);
+            assert_eq!(out.matches("# [allow (warnings)]").count(), 3);
             assert!(!out.contains("dead_code"));
             assert!(!out.contains("expect"));
         }

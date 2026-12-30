@@ -208,12 +208,11 @@ fn refined_try_push_restores_capacity_before_panicking_item_drop() {
 
     // Ledger #26: if dropping the rejected item panics during rollback,
     // both elements and original capacity must already be restored.
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, verin::Value)]
     struct PanicDrop {
         id: u8,
         arm: bool,
     }
-    impl verin::Value for PanicDrop {}
     impl Drop for PanicDrop {
         fn drop(&mut self) {
             assert!(!self.arm, "simulated panic dropping rejected item");
@@ -866,7 +865,7 @@ fn rejected_field_only_and_owned_models_drop_safely() {
         }
     }
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, verin::Value)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct DropCounter(u8);
     #[cfg(feature = "schemars")]
@@ -878,7 +877,6 @@ fn rejected_field_only_and_owned_models_drop_safely() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for DropCounter {}
     impl Drop for DropCounter {
         fn drop(&mut self) {
             OWNED_FIELD_DROPS.fetch_add(1, Ordering::SeqCst);
@@ -950,7 +948,7 @@ fn panicking_model_check_drops_owned_fields_across_all_routes() {
 
     static UNWIND_DROPS: AtomicUsize = AtomicUsize::new(0);
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, verin::Value)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct UnwindProbe(u8);
     #[cfg(feature = "schemars")]
@@ -962,7 +960,6 @@ fn panicking_model_check_drops_owned_fields_across_all_routes() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for UnwindProbe {}
     impl Drop for UnwindProbe {
         fn drop(&mut self) {
             UNWIND_DROPS.fetch_add(1, Ordering::SeqCst);
@@ -2321,10 +2318,11 @@ fn s14_2_composite_collection_and_serde_caps_soundness_regressions() {
 #[cfg(feature = "serde")]
 #[test]
 fn aliased_map_values_keep_the_enclosing_model_path() {
-    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(
+        serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value,
+    )]
     #[serde(transparent)]
     struct CustomKey(String);
-    impl verin::Value for CustomKey {}
 
     #[verin::domain(1..=5)]
     #[derive(Debug, PartialEq, Eq)]
@@ -3107,10 +3105,9 @@ mod deserialize {
     }
 
     /// Plain string newtype implementing `Value` without `DeserializeLabeled`.
-    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, verin::Value)]
     #[serde(transparent)]
     pub struct Name(String);
-    impl verin::Value for Name {}
 
     /// Layout `a` places `Port` on even indices and `b` on odd indices so both
     /// fields together exercise every position at widths 2..=8.
@@ -3338,10 +3335,18 @@ mod deserialize {
         struct Batch<T = Cell>(Vec<T>);
 
         /// Text with ordinary Serde only.
-        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+        #[derive(
+            Debug,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+            verin::Value,
+        )]
         #[serde(transparent)]
         struct Text(String);
-        impl verin::Value for Text {}
 
         /// Custom item rule that consumes the field label in `deserialize_raw_field_label`.
         struct Even;
@@ -4244,8 +4249,8 @@ mod collection_carriers {
         pub(super) struct Table<K, V: Kind>(BTreeMap<K, V>);
     }
 
+    #[derive(verin::Value)]
     struct Tagged<T, Owner>(T, PhantomData<fn() -> Owner>);
-    impl<T: verin::Value, Owner> verin::Value for Tagged<T, Owner> {}
 
     #[verin::domain(len(1..=2), no_proptest)]
     struct Batch<T: verin::Value>(std::vec::Vec<Tagged<T, Self>>);
@@ -5213,12 +5218,13 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
 
     use serde::{Deserialize, Serialize};
     use serde_json::error::Category;
+    use verin::Value;
 
     #[verin::domain(1..=100, no_proptest)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     struct Port(u16);
 
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, Value)]
     struct PlainWrap {
         port: Port,
     }
@@ -5231,7 +5237,6 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
             Port::json_schema(generator)
         }
     }
-    impl verin::Value for PlainWrap {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5341,7 +5346,7 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, verin::Value)]
     struct Wrapped(u8);
     impl<'de> Deserialize<'de> for Wrapped {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5359,7 +5364,6 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for Wrapped {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5368,7 +5372,7 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
         port: Port,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, verin::Value)]
     struct AltWrapped(u8);
     impl<'de> Deserialize<'de> for AltWrapped {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5386,7 +5390,6 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for AltWrapped {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5429,7 +5432,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     struct Port(u16);
 
     // Bug 2: structural Serde errors below two nested models keep no field label.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct PlainLeaf {
         n: u8,
     }
@@ -5442,7 +5445,6 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for PlainLeaf {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5451,7 +5453,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
         port: Port,
     }
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct PlainWrapper {
         inner: Inner,
     }
@@ -5464,7 +5466,6 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
             Inner::json_schema(generator)
         }
     }
-    impl verin::Value for PlainWrapper {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5511,11 +5512,11 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     enum Kind {
         A,
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct TupleAndEnumLeaf {
         pair: (u8, u8),
         kind: Kind,
@@ -5529,7 +5530,6 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for TupleAndEnumLeaf {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5538,7 +5538,7 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
         port: Port,
     }
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct DetailWrapper {
         inner: InnerDetail,
     }
@@ -5551,7 +5551,6 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
             InnerDetail::json_schema(generator)
         }
     }
-    impl verin::Value for DetailWrapper {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5590,7 +5589,7 @@ fn labeled_adapter_keeps_first_native_error() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, verin::Value)]
     struct KeepFirstSeq;
     impl<'de> Deserialize<'de> for KeepFirstSeq {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5623,9 +5622,8 @@ fn labeled_adapter_keeps_first_native_error() {
             Vec::<u8>::json_schema(generator)
         }
     }
-    impl verin::Value for KeepFirstSeq {}
 
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, verin::Value)]
     struct KeepFirstMap;
     impl<'de> Deserialize<'de> for KeepFirstMap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5658,7 +5656,6 @@ fn labeled_adapter_keeps_first_native_error() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for KeepFirstMap {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5694,7 +5691,7 @@ fn labeled_adapter_allows_arbitrary_field_names() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct ProbeNamedField {
         #[serde(rename = "\0__verin_erased_probe__")]
         value: u8,
@@ -5708,7 +5705,6 @@ fn labeled_adapter_allows_arbitrary_field_names() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for ProbeNamedField {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5717,7 +5713,7 @@ fn labeled_adapter_allows_arbitrary_field_names() {
         port: Port,
     }
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     #[serde(deny_unknown_fields)]
     struct StrictLeaf {
         ok: u8,
@@ -5731,7 +5727,6 @@ fn labeled_adapter_allows_arbitrary_field_names() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for StrictLeaf {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5902,7 +5897,7 @@ fn labeled_adapter_preserves_nested_generated_model_and_total_map_field_errors()
         scores: TotalMap<ScoreKey, Port>,
     }
 
-    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct PlainWrap<T>(T);
 
     #[cfg(feature = "schemars")]
@@ -5914,7 +5909,6 @@ fn labeled_adapter_preserves_nested_generated_model_and_total_map_field_errors()
             T::json_schema(generator)
         }
     }
-    impl<T: verin::Value> verin::Value for PlainWrap<T> {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug, PartialEq, Eq)]
@@ -5996,7 +5990,7 @@ fn labeled_adapter_supports_flattened_structs_inside_models() {
         port: Port,
     }
 
-    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct FlatOuter {
         #[serde(flatten)]
         inner: FlatInner,
@@ -6011,7 +6005,6 @@ fn labeled_adapter_supports_flattened_structs_inside_models() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for FlatOuter {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug, PartialEq, Eq)]
@@ -6051,7 +6044,7 @@ fn recursive_model_deserialization_handles_deep_nesting() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct PlainLink {
         child: Box<RecPlain>,
     }
@@ -6064,7 +6057,6 @@ fn recursive_model_deserialization_handles_deep_nesting() {
             Port::json_schema(generator)
         }
     }
-    impl verin::Value for PlainLink {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -6886,4 +6878,196 @@ fn recursive_collection_domains_compile_and_construct_without_const_cycles() {
 
     let b = TreeB::try_new(vec![]).unwrap();
     assert_eq!(TreeA::try_new(vec![b]).unwrap().as_inner().len(), 1);
+}
+
+#[test]
+fn core_net_addresses_work_in_distinct_domains() {
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+
+    #[verin::domain(len(0..=4), distinct, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctIps(Vec<IpAddr>);
+
+    #[verin::domain(len(0..=4), distinct, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctV4s(Vec<Ipv4Addr>);
+
+    #[verin::domain(len(0..=4), distinct, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctV6s(Vec<Ipv6Addr>);
+
+    #[verin::domain(len(0..=4), distinct, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctSockV4s(Vec<SocketAddrV4>);
+
+    #[verin::domain(len(0..=4), distinct, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctOptIps(Vec<Option<IpAddr>>);
+
+    #[verin::domain(len(0..=4), distinct, no_serde, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InMemorySockV6s(Vec<SocketAddrV6>);
+
+    #[verin::domain(len(0..=4), distinct, no_serde, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct InMemorySocks(Vec<SocketAddr>);
+
+    let v4 = Ipv4Addr::LOCALHOST;
+    let v4_b = Ipv4Addr::new(10, 0, 0, 1);
+    let v6 = Ipv6Addr::LOCALHOST;
+    let v6_b = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    let ip_v4 = IpAddr::V4(v4);
+    let ip_v6 = IpAddr::V6(v6);
+    let sock_v4 = SocketAddrV4::new(v4, 8080);
+    let sock_v4_b = SocketAddrV4::new(v4_b, 8443);
+    let sock_v6_a = SocketAddrV6::new(v6, 8080, 1, 0);
+    let sock_v6_b = SocketAddrV6::new(v6, 8080, 2, 0);
+    let sock_a = SocketAddr::V6(sock_v6_a);
+    let sock_b = SocketAddr::V6(sock_v6_b);
+
+    let ips = DistinctIps::try_new(vec![ip_v4, ip_v6]).unwrap();
+    assert_eq!(ips.as_inner().as_slice(), &[ip_v4, ip_v6]);
+    assert!(DistinctIps::try_new(vec![ip_v4, ip_v4]).is_err());
+
+    let v4s = DistinctV4s::try_new(vec![v4, v4_b]).unwrap();
+    assert_eq!(v4s.as_inner().len(), 2);
+    assert!(DistinctV4s::try_new(vec![v4, v4]).is_err());
+
+    let v6s = DistinctV6s::try_new(vec![v6, v6_b]).unwrap();
+    assert_eq!(v6s.as_inner().len(), 2);
+    assert!(DistinctV6s::try_new(vec![v6, v6]).is_err());
+
+    let sock_v4s = DistinctSockV4s::try_new(vec![sock_v4, sock_v4_b]).unwrap();
+    assert_eq!(sock_v4s.as_inner().len(), 2);
+    assert!(DistinctSockV4s::try_new(vec![sock_v4, sock_v4]).is_err());
+
+    let opt_ips = DistinctOptIps::try_new(vec![None, Some(ip_v4), Some(ip_v6)]).unwrap();
+    assert_eq!(opt_ips.as_inner().len(), 3);
+    assert!(DistinctOptIps::try_new(vec![None, None]).is_err());
+
+    // Distinct SocketAddrV6/SocketAddr vectors remain allowed in memory with `no_serde`.
+    assert!(InMemorySockV6s::try_new(vec![sock_v6_a, sock_v6_b]).is_ok());
+    assert!(InMemorySockV6s::try_new(vec![sock_v6_a, sock_v6_a]).is_err());
+    assert!(InMemorySocks::try_new(vec![sock_a, sock_b]).is_ok());
+    assert!(InMemorySocks::try_new(vec![sock_a, sock_a]).is_err());
+
+    #[cfg(feature = "serde")]
+    {
+        let ips_json = serde_json::to_string(&ips).unwrap();
+        assert_eq!(ips_json, r#"["127.0.0.1","::1"]"#);
+        assert_eq!(serde_json::from_str::<DistinctIps>(&ips_json).unwrap(), ips);
+        assert!(serde_json::from_str::<DistinctIps>(r#"["127.0.0.1","127.0.0.1"]"#).is_err());
+
+        assert_eq!(
+            serde_json::from_str::<DistinctV4s>(&serde_json::to_string(&v4s).unwrap()).unwrap(),
+            v4s
+        );
+        assert_eq!(
+            serde_json::from_str::<DistinctV6s>(&serde_json::to_string(&v6s).unwrap()).unwrap(),
+            v6s
+        );
+        assert_eq!(
+            serde_json::from_str::<DistinctSockV4s>(&serde_json::to_string(&sock_v4s).unwrap())
+                .unwrap(),
+            sock_v4s
+        );
+        assert_eq!(
+            serde_json::from_str::<DistinctOptIps>(&serde_json::to_string(&opt_ips).unwrap())
+                .unwrap(),
+            opt_ips
+        );
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        let config = Config {
+            cases: 16,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        TestRunner::new(config)
+            .run(&any::<DistinctIps>(), |sample| {
+                prop_assert!(sample.as_inner().len() <= 4);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn core_net_addresses_work_in_models() {
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+
+    #[verin::domain(len(0..=4), distinct, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctIps(Vec<IpAddr>);
+
+    #[verin::model(no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NetworkEndpoints {
+        ip: IpAddr,
+        v4: Ipv4Addr,
+        v6: Ipv6Addr,
+        sock_v4: SocketAddrV4,
+        sock_v6: SocketAddrV6,
+        sock: SocketAddr,
+        allowlist: DistinctIps,
+    }
+
+    let v4 = Ipv4Addr::LOCALHOST;
+    let v6 = Ipv6Addr::LOCALHOST;
+    let ip_v4 = IpAddr::V4(v4);
+    let sock_v4 = SocketAddrV4::new(v4, 8080);
+    let sock_v6 = SocketAddrV6::new(v6, 8080, 1, 0);
+    let sock = SocketAddr::V6(sock_v6);
+    let ips = DistinctIps::try_new(vec![ip_v4, IpAddr::V6(v6)]).unwrap();
+
+    let model = NetworkEndpoints::new(ip_v4, v4, v6, sock_v4, sock_v6, sock, ips.clone());
+    assert_eq!(*model.ip(), ip_v4);
+    assert_eq!(*model.v4(), v4);
+    assert_eq!(*model.v6(), v6);
+    assert_eq!(*model.sock_v4(), sock_v4);
+    assert_eq!(*model.sock_v6(), sock_v6);
+    assert_eq!(*model.sock(), sock);
+    assert_eq!(model.allowlist(), &ips);
+
+    #[cfg(feature = "serde")]
+    {
+        let model_no_flow = NetworkEndpoints::new(
+            ip_v4,
+            v4,
+            v6,
+            sock_v4,
+            SocketAddrV6::new(v6, 8080, 0, 0),
+            SocketAddr::V4(sock_v4),
+            ips,
+        );
+        let model_json = serde_json::to_string(&model_no_flow).unwrap();
+        assert_eq!(serde_json::from_str::<NetworkEndpoints>(&model_json).unwrap(), model_no_flow);
+    }
+
+    #[cfg(feature = "proptest")]
+    {
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, TestRunner};
+
+        let config = Config {
+            cases: 16,
+            max_local_rejects: 0,
+            max_global_rejects: 0,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        TestRunner::new(config)
+            .run(&any::<NetworkEndpoints>(), |sample| {
+                prop_assert!(sample.allowlist().as_inner().len() <= 4);
+                Ok(())
+            })
+            .unwrap();
+    }
 }

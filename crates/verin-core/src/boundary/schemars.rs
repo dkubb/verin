@@ -5832,6 +5832,7 @@ mod tests {
             enum Key {
                 A,
             }
+            impl crate::kernel::ValueSeal for Key {}
             impl VerinValue for Key {}
             impl ClosedSet for Key {
                 const COUNT: usize = 1;
@@ -5854,6 +5855,7 @@ mod tests {
                 enum Key {
                     B,
                 }
+                impl crate::kernel::ValueSeal for Key {}
                 impl VerinValue for Key {}
                 impl ClosedSet for Key {
                     const COUNT: usize = 1;
@@ -8589,6 +8591,7 @@ mod proptests {
             Business,
         }
 
+        impl crate::kernel::ValueSeal for Tier {}
         impl VerinValue for Tier {}
 
         impl ClosedSet for Tier {
@@ -8616,6 +8619,7 @@ mod proptests {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         enum EmptyKey {}
 
+        impl crate::kernel::ValueSeal for EmptyKey {}
         impl VerinValue for EmptyKey {}
 
         impl ClosedSet for EmptyKey {

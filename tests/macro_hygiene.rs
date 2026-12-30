@@ -4004,11 +4004,19 @@ mod macro_hidden_wire_marker {
 
     /// Socket address wrapper whose IPv6 flow label JSON drops on the wire.
     #[derive(
-        serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord,
+        serde::Serialize,
+        serde::Deserialize,
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        verin::Value,
     )]
     #[serde(transparent)]
     pub struct Endpoint(SocketAddrV6);
-    impl verin::Value for Endpoint {}
 
     // JSON encodes both `None` and `Some(None)` as `null`.
     hidden_types!(lossy, key: super::super::Endpoint, value: Option<Option<u8>>);
@@ -5805,11 +5813,10 @@ mod domain_own_name {
         };
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
     enum Color {
         Red,
     }
-    impl verin::Value for Color {}
     #[verin::domain(len(0..=1), no_proptest, no_serde, no_schemars)]
     struct Red<T>(Vec<(T, byte!())>);
     #[verin::domain(len(0..=1), no_proptest, no_serde, no_schemars)]
