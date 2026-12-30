@@ -716,6 +716,8 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
     Predicate<Decimal> for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
 {
     type Error = RangeError<Decimal>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Decimal) -> Result<(), Self::Error> {
@@ -763,6 +765,8 @@ pub struct DecimalMaxScale<const MAX_SCALE: u32>;
 
 impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
     type Error = DecimalScaleError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Decimal) -> Result<(), Self::Error> {

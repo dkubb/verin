@@ -204,6 +204,8 @@ pub struct UuidVersion<const V: u8>;
 
 impl<const V: u8> Predicate<Uuid> for UuidVersion<V> {
     type Error = UuidVersionError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Uuid) -> Result<(), Self::Error> {

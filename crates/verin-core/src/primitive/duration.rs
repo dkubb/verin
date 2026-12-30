@@ -253,6 +253,8 @@ impl<const MIN_NANOS: u128, const MAX_NANOS: u128> Predicate<Duration>
     for DurationInRange<MIN_NANOS, MAX_NANOS>
 {
     type Error = DurationRangeError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
@@ -269,6 +271,8 @@ pub struct DurationAtLeast<const MIN_NANOS: u128>;
 
 impl<const MIN_NANOS: u128> Predicate<Duration> for DurationAtLeast<MIN_NANOS> {
     type Error = DurationBelowMin;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {
@@ -285,6 +289,8 @@ pub struct DurationAtMost<const MAX_NANOS: u128>;
 
 impl<const MAX_NANOS: u128> Predicate<Duration> for DurationAtMost<MAX_NANOS> {
     type Error = DurationAboveMax;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Duration) -> Result<(), Self::Error> {

@@ -209,6 +209,7 @@ pub struct Within<const MIN: i128, const MAX: i128>;
 
 impl<T: Numeric, const MIN: i128, const MAX: i128> Predicate<T> for Within<MIN, MAX> {
     type Error = RangeError<T>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {
@@ -241,6 +242,7 @@ pub struct AtLeast<const MIN: i128>;
 
 impl<T: Numeric, const MIN: i128> Predicate<T> for AtLeast<MIN> {
     type Error = BelowMin<T>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {
@@ -266,6 +268,7 @@ pub struct AtMost<const MAX: i128>;
 
 impl<T: Numeric, const MAX: i128> Predicate<T> for AtMost<MAX> {
     type Error = AboveMax<T>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {

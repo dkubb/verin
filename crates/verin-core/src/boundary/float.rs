@@ -686,6 +686,7 @@ pub struct Finite;
 
 impl<T: FloatCarrier> Predicate<T> for Finite {
     type Error = FiniteError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {
@@ -911,6 +912,7 @@ impl<
 > Predicate<T> for FloatInRange<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
 {
     type Error = FloatRangeError<T>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &T) -> Result<(), Self::Error> {

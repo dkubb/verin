@@ -154,6 +154,8 @@ impl<L: NonEmptyVec, R> NonEmptyVec for And<L, R> {
 
 impl<T, const MIN: usize, const MAX: usize> Predicate<Vec<T>> for LenItems<MIN, MAX> {
     type Error = LenError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+    const __VERIN_PRESERVES_RAW_CARRIER: bool = true;
 
     #[inline]
     fn check(value: &Vec<T>) -> Result<(), Self::Error> {
@@ -185,6 +187,8 @@ impl<K: Ord, V, const MIN: usize, const MAX: usize> Predicate<BTreeMap<K, V>>
     for LenEntries<MIN, MAX>
 {
     type Error = LenError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+    const __VERIN_PRESERVES_RAW_CARRIER: bool = true;
 
     #[inline]
     fn check(value: &BTreeMap<K, V>) -> Result<(), Self::Error> {
@@ -280,6 +284,8 @@ pub struct DistinctBy<C>(PhantomData<fn() -> C>);
 
 impl<T, C: DistinctChecker<T>> Predicate<Vec<T>> for DistinctBy<C> {
     type Error = DuplicateError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+    const __VERIN_PRESERVES_RAW_CARRIER: bool = true;
 
     #[inline]
     fn check(value: &Vec<T>) -> Result<(), Self::Error> {
@@ -305,6 +311,8 @@ pub struct Distinct;
 
 impl<T: Ord> Predicate<Vec<T>> for Distinct {
     type Error = DuplicateError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
+    const __VERIN_PRESERVES_RAW_CARRIER: bool = true;
 
     #[inline]
     fn check(value: &Vec<T>) -> Result<(), Self::Error> {

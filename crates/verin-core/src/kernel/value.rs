@@ -1187,7 +1187,10 @@ mod tests {
             assert_eq!(<BTreeMap<String, BTreeSet<u8>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             assert_eq!(<Result<u8, String> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             assert_eq!(<(u8, String) as Value>::__VERIN_BOUNDARY_FLAGS, 0);
-            assert_eq!(<Refined<u8, Within<0, 10>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(
+                <Refined<u8, Within<0, 10>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
             assert_eq!(<core::net::IpAddr as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             assert_eq!(<core::net::Ipv4Addr as Value>::__VERIN_BOUNDARY_FLAGS, 0);
             assert_eq!(<core::net::Ipv6Addr as Value>::__VERIN_BOUNDARY_FLAGS, 0);
@@ -1220,9 +1223,10 @@ mod tests {
                 VALUE_FLAG_BORROWED
             );
             assert_eq!(<(u8, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
+            let refined_custom = VALUE_FLAG_NO_SCHEMARS;
             assert_eq!(
-                <Refined<&'static str, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_BORROWED
+                <Refined<&'static str, AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED | refined_custom
             );
 
             #[cfg(feature = "chrono")]
@@ -1235,7 +1239,10 @@ mod tests {
                     <Option<chrono::NaiveDate> as Value>::__VERIN_BOUNDARY_FLAGS,
                     VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NULLABLE_WIRE
                 );
-                assert_eq!(<Refined<chrono::NaiveDate, ()> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+                assert_eq!(
+                    <Refined<chrono::NaiveDate, AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
+                    refined_custom
+                );
                 assert_eq!(
                     <(chrono::NaiveDate, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
                     VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED
@@ -1253,6 +1260,163 @@ mod tests {
         }
 
         #[test]
+        fn computes_per_predicate_boundary_flags_for_refined() {
+            struct CustomChar;
+            impl crate::primitive::CharPredicate for CustomChar {
+                fn test(ch: char) -> bool {
+                    ch == 'x'
+                }
+            }
+
+            assert!(<CustomChar as crate::primitive::CharPredicate>::test('x'));
+            assert_eq!(
+                <Refined<u8, Within<0, 10>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<usize, crate::primitive::IndexBelow<4>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<core::time::Duration, crate::primitive::DurationAtMost<1_000_000>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<String, crate::primitive::StrRule<crate::primitive::NonEmpty>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<Box<str>, crate::primitive::StrRule<crate::primitive::NonEmpty>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<u8, crate::composition::Or<Within<1, 2>, Within<4, 5>>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<
+                    String,
+                    crate::primitive::StrRule<
+                        crate::composition::Or<
+                            crate::primitive::LenBytes<1, 2>,
+                            crate::primitive::LenBytes<4, 5>,
+                        >,
+                    >,
+                > as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<
+                    String,
+                    crate::primitive::StrRule<
+                        crate::primitive::EachChar<crate::primitive::AsciiDigit>,
+                    >,
+                > as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<
+                    String,
+                    crate::primitive::StrRule<crate::primitive::EachChar<CustomChar>>,
+                > as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<String, crate::primitive::StrRule<AnyTestPred>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            #[cfg(feature = "chrono")]
+            assert_eq!(
+                <Refined<chrono::NaiveDate, crate::boundary::date::DateAtLeast<0>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            #[cfg(feature = "decimal")]
+            assert_eq!(
+                <Refined<rust_decimal::Decimal, crate::boundary::decimal::DecimalMaxScale<2>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            #[cfg(feature = "uuid")]
+            assert_eq!(
+                <Refined<uuid::Uuid, crate::boundary::uuid::UuidVersion<4>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+            );
+            #[cfg(feature = "url")]
+            assert_eq!(
+                <Refined<url::Url, crate::boundary::url::HttpUrl> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+        }
+
+        #[test]
+        fn tracks_collection_distinct_and_raw_carrier_flags() {
+            struct SelfKey;
+            impl crate::primitive::DistinctChecker<u8> for SelfKey {
+                fn check_distinct(items: &[u8]) -> Result<(), crate::primitive::DuplicateError> {
+                    crate::primitive::check_distinct_by(items, |x| x)
+                }
+            }
+            assert_eq!(
+                <SelfKey as crate::primitive::DistinctChecker<u8>>::check_distinct(&[1]),
+                Ok(())
+            );
+
+            assert_eq!(
+                <Refined<Vec<u8>, crate::primitive::Distinct> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            assert_eq!(
+                <Refined<Vec<u8>, crate::primitive::DistinctBy<SelfKey>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SCHEMARS
+            );
+            #[cfg(feature = "chrono")]
+            {
+                assert_eq!(
+                    <Refined<Vec<chrono::NaiveDate>, crate::primitive::LenItems<1, 2>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_SCHEMARS
+                );
+                assert_eq!(
+                    <Refined<
+                        Vec<chrono::NaiveDate>,
+                        crate::composition::And<crate::primitive::LenItems<1, 2>, AnyTestPred>,
+                    > as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_SCHEMARS
+                );
+                assert_eq!(
+                    <Refined<
+                        chrono::NaiveDate,
+                        crate::composition::And<crate::boundary::date::DateAtLeast<0>, AnyTestPred>,
+                    > as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
+                );
+            }
+            #[cfg(feature = "url")]
+            {
+                assert_eq!(
+                    <Refined<
+                        Vec<Refined<url::Url, crate::boundary::url::HttpUrl>>,
+                        crate::primitive::LenItems<1, 2>,
+                    > as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_NO_SCHEMARS
+                );
+                assert_eq!(
+                    <Refined<
+                        Vec<Refined<url::Url, crate::boundary::url::HttpUrl>>,
+                        crate::primitive::Distinct,
+                    > as Value>::__VERIN_BOUNDARY_FLAGS,
+                    VALUE_FLAG_NO_SCHEMARS
+                );
+            }
+        }
+
+        struct AnyTestPred;
+        impl<T: ?Sized> crate::kernel::Predicate<T> for AnyTestPred {
+            type Error = ();
+            fn check(_: &T) -> Result<(), ()> {
+                Ok(())
+            }
+        }
+
+        #[test]
         fn clears_only_raw_carrier_flag_on_refined_preserving_arbitrary_bits() {
             const SENTINEL: u8 = 1 << 7;
 
@@ -1263,14 +1427,15 @@ mod tests {
                     VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | SENTINEL;
             }
 
+            assert_eq!(<AnyTestPred as crate::kernel::Predicate<u8>>::check(&0), Ok(()));
             assert_eq!(Synthetic(1).0, 1);
             assert_eq!(
                 <Option<Synthetic> as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_BORROWED | VALUE_FLAG_NULLABLE_WIRE | SENTINEL
             );
             assert_eq!(
-                <Refined<Synthetic, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_BORROWED | SENTINEL
+                <Refined<Synthetic, AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_BORROWED | VALUE_FLAG_NO_SCHEMARS | SENTINEL
             );
         }
 
@@ -1302,8 +1467,8 @@ mod tests {
                 VALUE_FLAG_RAW_CARRIER | VALUE_FLAG_NO_PROPTEST
             );
             assert_eq!(
-                <Refined<OptOutProptest, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_NO_PROPTEST
+                <Refined<OptOutProptest, AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST | VALUE_FLAG_NO_SCHEMARS
             );
         }
 
@@ -1336,8 +1501,8 @@ mod tests {
                 VALUE_FLAG_NO_SERDE
             );
             assert_eq!(
-                <Refined<NoSerdeCarrier, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_NO_SERDE
+                <Refined<NoSerdeCarrier, AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_SCHEMARS
             );
             assert_eq!(
                 <(NoSerdeCarrier, &'static str) as Value>::__VERIN_BOUNDARY_FLAGS,
@@ -1380,7 +1545,7 @@ mod tests {
                 VALUE_FLAG_NO_SCHEMARS
             );
             assert_eq!(
-                <Refined<NoSchemarsCarrier, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                <Refined<NoSchemarsCarrier, AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_NO_SCHEMARS
             );
             assert_eq!(
@@ -1459,8 +1624,8 @@ mod tests {
                 assert!(<BTreeSet<u8> as Value>::__VERIN_JSON_UNIQUE);
                 assert!(<(u8, String) as Value>::__VERIN_JSON_UNIQUE);
                 assert!(!<(u8, f64) as Value>::__VERIN_JSON_UNIQUE);
-                assert!(<Refined<u8, ()> as Value>::__VERIN_JSON_KEY_UNIQUE);
-                assert!(!<Refined<f64, ()> as Value>::__VERIN_JSON_UNIQUE);
+                assert!(<Refined<u8, AnyTestPred> as Value>::__VERIN_JSON_KEY_UNIQUE);
+                assert!(!<Refined<f64, AnyTestPred> as Value>::__VERIN_JSON_UNIQUE);
 
                 assert!(<BTreeMap<String, u8> as Value>::__VERIN_JSON_UNIQUE);
                 assert!(<BTreeMap<u8, Option<u8>> as Value>::__VERIN_JSON_UNIQUE);
@@ -1533,8 +1698,8 @@ mod tests {
                 VALUE_FLAG_NULLABLE_WIRE
             );
             assert_eq!(
-                <Refined<(), ()> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_NULLABLE_WIRE
+                <Refined<(), AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE | VALUE_FLAG_NO_SCHEMARS
             );
             let () = <() as NoLossyOptionWire<
                 (),
@@ -1589,7 +1754,10 @@ mod tests {
             assert_eq!(<Option<Box<()>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
             assert_eq!(<Option<Box<PhantomData<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
             assert_eq!(<Option<Cow<'static, ()>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
-            assert_eq!(<Option<Refined<(), ()>> as Value>::__VERIN_BOUNDARY_FLAGS, both);
+            assert_eq!(
+                <Option<Refined<(), AnyTestPred>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                both | VALUE_FLAG_NO_SCHEMARS
+            );
             assert_eq!(
                 <Vec<Option<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_LOSSY_OPTION
@@ -1651,7 +1819,7 @@ mod tests {
                 assert!(!<SocketAddr as Value>::__VERIN_NON_JSON_MAP_KEY);
                 assert!(!<SocketAddrV4 as Value>::__VERIN_NON_JSON_MAP_KEY);
                 assert!(!<SocketAddrV6 as Value>::__VERIN_NON_JSON_MAP_KEY);
-                assert!(!<Refined<u8, ()> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<Refined<u8, AnyTestPred> as Value>::__VERIN_NON_JSON_MAP_KEY);
                 assert!(!<CustomKey as Value>::__VERIN_NON_JSON_MAP_KEY);
                 #[cfg(feature = "chrono")]
                 assert!(!<chrono::NaiveDate as Value>::__VERIN_NON_JSON_MAP_KEY);
@@ -1677,7 +1845,7 @@ mod tests {
                 assert!(<&Option<u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
                 assert!(<Box<Option<u8>> as Value>::__VERIN_NON_JSON_MAP_KEY);
                 assert!(<Cow<'static, [u8]> as Value>::__VERIN_NON_JSON_MAP_KEY);
-                assert!(<Refined<Option<u8>, ()> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Refined<Option<u8>, AnyTestPred> as Value>::__VERIN_NON_JSON_MAP_KEY);
             }
         }
 
@@ -1737,8 +1905,8 @@ mod tests {
                 VALUE_FLAG_NON_JSON_MAP_KEY
             );
             assert_eq!(
-                <Refined<BTreeMap<Option<u8>, u8>, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
-                VALUE_FLAG_NON_JSON_MAP_KEY
+                <Refined<BTreeMap<Option<u8>, u8>, AnyTestPred> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY | VALUE_FLAG_NO_SCHEMARS
             );
             assert_eq!(
                 <(u8, BTreeMap<Result<u8, u8>, u8>) as Value>::__VERIN_BOUNDARY_FLAGS,
@@ -1755,6 +1923,7 @@ mod tests {
             };
             use core::time::Duration;
 
+            type P = AnyTestPred;
             struct CustomCarrier;
             impl ValueSeal for CustomCarrier {}
             impl Value for CustomCarrier {}
@@ -1816,8 +1985,8 @@ mod tests {
                 assert!(matches!(<Box<u8> as Value>::__VERIN_MAX_CARDINALITY, Some(256)));
                 assert!(matches!(<Cow<'static, bool> as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
                 assert!(<Cow<'static, str> as Value>::__VERIN_MAX_CARDINALITY.is_none());
-                assert!(matches!(<Refined<bool, ()> as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
-                assert!(<Refined<String, ()> as Value>::__VERIN_MAX_CARDINALITY.is_none());
+                assert!(matches!(<Refined<bool, P> as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
+                assert!(<Refined<String, P> as Value>::__VERIN_MAX_CARDINALITY.is_none());
 
                 assert!(matches!(<Option<()> as Value>::__VERIN_MAX_CARDINALITY, Some(2)));
                 assert!(matches!(<Option<bool> as Value>::__VERIN_MAX_CARDINALITY, Some(3)));

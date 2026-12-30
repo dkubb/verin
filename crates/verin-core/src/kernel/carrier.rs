@@ -177,10 +177,14 @@ vstd::prelude::verus! {
     }
 }
 
-impl<T: Value, P> crate::kernel::ValueSeal for Refined<T, P> {}
-impl<T: Value, P> Value for Refined<T, P> {
-    const __VERIN_BOUNDARY_FLAGS: u8 =
-        T::__VERIN_BOUNDARY_FLAGS & !crate::kernel::VALUE_FLAG_RAW_CARRIER;
+impl<T: Value, P: Predicate<T>> crate::kernel::ValueSeal for Refined<T, P> {}
+impl<T: Value, P: Predicate<T>> Value for Refined<T, P> {
+    const __VERIN_BOUNDARY_FLAGS: u8 = (if P::__VERIN_PRESERVES_RAW_CARRIER {
+        T::__VERIN_BOUNDARY_FLAGS
+    } else {
+        T::__VERIN_BOUNDARY_FLAGS & !crate::kernel::VALUE_FLAG_RAW_CARRIER
+    }) | P::__VERIN_REFINED_BOUNDARY_FLAGS
+        | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;

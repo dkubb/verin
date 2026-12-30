@@ -206,6 +206,7 @@ pub(crate) fn check_parts(url: &Url) -> Result<(), HttpUrlError> {
 
 impl Predicate<Url> for HttpUrl {
     type Error = HttpUrlError;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Url) -> Result<(), Self::Error> {

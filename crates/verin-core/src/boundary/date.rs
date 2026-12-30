@@ -360,6 +360,8 @@ impl<const MIN_DAYS: i32, const MAX_DAYS: i32> Predicate<NaiveDate>
     for DateInRange<MIN_DAYS, MAX_DAYS>
 {
     type Error = RangeError<NaiveDate>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
@@ -381,6 +383,8 @@ pub struct DateAtLeast<const MIN_DAYS: i32>;
 #[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32> Predicate<NaiveDate> for DateAtLeast<MIN_DAYS> {
     type Error = BelowMin<NaiveDate>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
@@ -399,6 +403,8 @@ pub struct DateAtMost<const MAX_DAYS: i32>;
 #[cfg(feature = "chrono")]
 impl<const MAX_DAYS: i32> Predicate<NaiveDate> for DateAtMost<MAX_DAYS> {
     type Error = AboveMax<NaiveDate>;
+    const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
+        crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &NaiveDate) -> Result<(), Self::Error> {
