@@ -1,0 +1,75 @@
+error[E0080]: evaluation panicked: verin: BTreeMap key type cannot serialize as a JSON object key under serde_json; use a JSON-key-encodable key type or opt out with `no_serde`, `manual_serde`, or inactive `serde_cfg(...)`
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `verin::__private::AssertJsonMapKeyCarrier::<std::collections::BTreeMap<std::option::Option<u8>, u8>>::OK` failed here
+  |
+ ::: crates/verin-core/src/kernel/value.rs
+  |
+  |       pub const OK: () = assert!(
+  |  ________________________-
+  | |         (T::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NON_JSON_MAP_KEY) == 0,
+  | |         "verin: BTreeMap key type cannot serialize as a JSON object key under serde_json; \
+  | |          use a JSON-key-encodable key type or opt out with `no_serde`, `manual_serde`, or \
+  | |          inactive `serde_cfg(...)`"
+  | |     );
+  | |_____- in this macro invocation
+
+note: erroneous constant encountered
+ --> tests/ui/reject_generic_non_json_map_keys.rs:3:1
+  |
+3 | #[verin::domain(len_entries(0..=3))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this note originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: the above error was encountered while instantiating `fn _::_::<impl GenericMap<Option<u8>, u8>>::try_new`
+  --> tests/ui/reject_generic_non_json_map_keys.rs:20:13
+   |
+20 |     let _ = GenericMap::<Option<u8>, u8>::try_new(BTreeMap::new());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: erroneous constant encountered
+ --> tests/ui/reject_generic_non_json_map_keys.rs:7:1
+  |
+7 | #[verin::domain(len_entries(0..=3))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this note originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: verin: BTreeMap key type cannot serialize as a JSON object key under serde_json; use a JSON-key-encodable key type or opt out with `no_serde`, `manual_serde`, or inactive `serde_cfg(...)`
+ --> $RUST/core/src/panic.rs
+  |
+  = note: evaluation of `verin::__private::AssertJsonMapKeyCarrier::<std::vec::Vec<std::collections::BTreeMap<std::option::Option<u8>, u8>>>::OK` failed here
+  |
+ ::: crates/verin-core/src/kernel/value.rs
+  |
+  |       pub const OK: () = assert!(
+  |  ________________________-
+  | |         (T::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NON_JSON_MAP_KEY) == 0,
+  | |         "verin: BTreeMap key type cannot serialize as a JSON object key under serde_json; \
+  | |          use a JSON-key-encodable key type or opt out with `no_serde`, `manual_serde`, or \
+  | |          inactive `serde_cfg(...)`"
+  | |     );
+  | |_____- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/reject_generic_non_json_map_keys.rs:11:1
+   |
+11 | #[verin::domain(len(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: the above error was encountered while instantiating `fn _::_::<impl GenericVec<BTreeMap<Option<u8>, u8>>>::try_new`
+  --> tests/ui/reject_generic_non_json_map_keys.rs:22:13
+   |
+22 |     let _ = GenericVec::<BTreeMap<Option<u8>, u8>>::try_new(Vec::new());
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: erroneous constant encountered
+  --> tests/ui/reject_generic_non_json_map_keys.rs:15:1
+   |
+15 | #[verin::domain(len(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

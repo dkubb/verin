@@ -119,6 +119,29 @@ pub(crate) fn extract_map_kv_types_opt(ty: &Type) -> Option<(&Type, &Type)> {
     }
 }
 
+fn emit_generic_json_map_key_assert(
+    is_generic: bool,
+    emit: &crate::EmitControls,
+    inner_ty: &Type,
+) -> TokenStream {
+    if !is_generic {
+        return TokenStream::new();
+    }
+    let stmt = quote! {
+        let () = ::verin::__private::AssertJsonMapKeyCarrier::<#inner_ty>::OK;
+    };
+    match &emit.serde {
+        crate::EmitControl::Default => stmt,
+        crate::EmitControl::Cfg(meta) => quote! {
+            #[cfg(#meta)]
+            {
+                #stmt
+            }
+        },
+        crate::EmitControl::Never | crate::EmitControl::Manual => TokenStream::new(),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 fn check_collection_limits(name: &syn::Ident) {
@@ -314,6 +337,7 @@ pub fn expand_collection_domain_with_emit(
                 crate::ProptestControl::Manual => emit.proptest.apply_manual_check(name),
             };
             let allow_dep = crate::domain_allow(attrs);
+            let generic_key_assert = emit_generic_json_map_key_assert(is_generic, emit, inner_ty);
             let lt = &generics.lt_token;
             let params = &generics.params;
             let gt = &generics.gt_token;
@@ -371,6 +395,7 @@ pub fn expand_collection_domain_with_emit(
                             /// Returns an error variant when `raw` violates the entry count bound.
                             #[inline]
                             #vis fn try_new(#owner: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
+                                #generic_key_assert
                                 match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#owner) {
                                     ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
                                     ::core::result::Result::Err(::verin::LenError { actual: #owner }) => {
@@ -418,6 +443,8 @@ pub fn expand_collection_domain_with_emit(
                     quote! { <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
                 }),
             );
+            let value_non_json_map_key =
+                emit.value_non_json_map_key_body(crate::ValueNonJsonMapKey::Forbidden);
             quote! {
                 #allow_dep
                 const _: () = ::verin::__private::force_gate::<::verin::__private::LenGate<#min_const, #max_const>>();
@@ -449,6 +476,7 @@ pub fn expand_collection_domain_with_emit(
 
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
                         #value_impl_body
+                        #value_non_json_map_key
                     }
 
                     impl #impl_generics ::core::convert::AsRef<#inner_ty> for #self_ref #ty_generics #struct_where {
@@ -502,6 +530,7 @@ pub fn expand_collection_domain_with_emit(
                             fn from_refined(
                                 #owner: ::verin::Refined<Self::Raw, Self::Predicate>,
                             ) -> Self {
+                                #generic_key_assert
                                 Self(#owner)
                             }
 
@@ -968,6 +997,15 @@ fn expand_vec_domain(
         VecSpec::Len(..) | VecSpec::DistinctOnly(_) => None,
     });
 
+    let effective_emit = if emit_serde || matches!(emit.serde, crate::EmitControl::Manual) {
+        emit.clone()
+    } else {
+        let mut adjusted = emit.clone();
+        adjusted.serde = crate::EmitControl::Never;
+        adjusted
+    };
+    let vec_generic_key_assert =
+        emit_generic_json_map_key_assert(is_generic, &effective_emit, inner_ty);
     let lt = &generics.lt_token;
     let params = &generics.params;
     let gt = &generics.gt_token;
@@ -1020,6 +1058,7 @@ fn expand_vec_domain(
                     /// Returns an error variant when `raw` violates any collection constraint.
                     #[inline]
                     #vis fn try_new(#owner: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
+                        #vec_generic_key_assert
                         match ::verin::Refined::try_new(#owner) {
                             ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
                             ::core::result::Result::Err(#owner) => ::core::result::Result::Err(#map_err_expr),
@@ -1064,13 +1103,6 @@ fn expand_vec_domain(
         (plain_struct_and_impl, TokenStream::new())
     };
 
-    let effective_emit = if emit_serde || matches!(emit.serde, crate::EmitControl::Manual) {
-        emit.clone()
-    } else {
-        let mut adjusted = emit.clone();
-        adjusted.serde = crate::EmitControl::Never;
-        adjusted
-    };
     let vec_field_check = if is_generic {
         TokenStream::new()
     } else {
@@ -1084,6 +1116,8 @@ fn expand_vec_domain(
             quote! { <#inner_ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS }
         }),
     );
+    let vec_non_json_map_key =
+        effective_emit.value_non_json_map_key_body(crate::ValueNonJsonMapKey::Forbidden);
     let (value_impl, domain_where) = match (
         is_generic && matches!(raw_distinct, Some(VecDistinct::Ord)),
         &emit.serde,
@@ -1093,6 +1127,7 @@ fn expand_vec_domain(
                 impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #struct_where {}
                 impl #impl_generics ::verin::Value for #self_ref #ty_generics #struct_where {
                     #vec_value_impl_body
+                    #vec_non_json_map_key
                 }
             },
             struct_where.clone(),
@@ -1106,6 +1141,7 @@ fn expand_vec_domain(
                     impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #wire_where {}
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #wire_where {
                         #vec_value_impl_body
+                        #vec_non_json_map_key
                     }
                 },
                 wire_where,
@@ -1125,6 +1161,7 @@ fn expand_vec_domain(
                     #[cfg(#meta)]
                     impl #impl_generics ::verin::Value for #self_ref #ty_generics #wire_where {
                         #vec_value_impl_body
+                        #vec_non_json_map_key
                     }
                     #[cfg(not(#meta))]
                     impl #impl_generics ::verin::__private::ValueSeal for #self_ref #ty_generics #struct_where {}
@@ -1185,6 +1222,7 @@ fn expand_vec_domain(
 
                     #[inline]
                     fn try_new(#owner: Self::Raw) -> ::core::result::Result<Self, Self::Error> {
+                        #vec_generic_key_assert
                         match ::verin::Refined::try_new(#owner) {
                             ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
                             ::core::result::Result::Err(#owner) => ::core::result::Result::Err(#map_err_expr),
@@ -1215,6 +1253,7 @@ fn expand_vec_domain(
                     fn from_refined(
                         #owner: ::verin::Refined<Self::Raw, Self::Predicate>,
                     ) -> Self {
+                        #vec_generic_key_assert
                         Self(#owner)
                     }
 
@@ -1891,6 +1930,50 @@ mod tests {
             )
             .to_string();
             assert!(!generic_manual_serde_map.contains("__verin_if_serde"));
+            assert!(!generic_manual_serde_map.contains("AssertJsonMapKeyCarrier"));
+
+            let cfg_serde_emit = crate::EmitControls::parse_attr_options(
+                &quote::quote!(serde_cfg(feature = "w")),
+                "#[m]",
+            )
+            .unwrap();
+            let partial_gen: syn::Generics = syn::parse_quote!(<V>);
+            let partial_map_ty: syn::Type = syn::parse_quote!(BTreeMap<Option<u8>, V>);
+            let partial_default = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &partial_gen,
+                &attrs,
+                &partial_map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &crate::EmitControls::default(),
+            )
+            .to_string();
+            assert!(!partial_default.contains(":: JsonMapKeyCarrier"));
+            assert!(partial_default.contains("AssertJsonMapKeyCarrier"));
+            let partial_cfg = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &partial_gen,
+                &attrs,
+                &partial_map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &cfg_serde_emit,
+            )
+            .to_string();
+            assert!(partial_cfg.contains("# [cfg (feature = \"w\")]"));
+            assert!(partial_cfg.contains("AssertJsonMapKeyCarrier"));
+            let partial_manual = super::super::expand_collection_domain_with_emit(
+                &vis,
+                &name,
+                &partial_gen,
+                &attrs,
+                &partial_map_ty,
+                &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(1, 4) } },
+                &manual_serde_emit,
+            )
+            .to_string();
+            assert!(!partial_manual.contains("AssertJsonMapKeyCarrier"));
 
             let manual_schema_emit =
                 crate::EmitControls::parse_attr_options(&quote::quote!(manual_schemars), "#[m]")

@@ -1736,9 +1736,13 @@ mod btree_set_duplicates {
         #[derive(Debug, PartialEq, Eq)]
         struct WrappedSetMapDomain(BTreeMap<String, Option<BTreeSet<CustomId>>>);
 
+        #[verin::domain(1..=9)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct SmallKey(u8);
+
         #[verin::domain(len_entries(0..=3), no_proptest, no_schemars)]
         #[derive(Debug, PartialEq, Eq)]
-        struct WrappedKeyMapDomain(BTreeMap<Option<BTreeSet<CustomId>>, u8>);
+        struct WrappedKeyMapDomain(BTreeMap<Box<SmallKey>, u8>);
 
         let dom_list = serde_json::from_str::<CustomSetListDomain>("[[1,1]]").unwrap_err();
         assert!(
@@ -1768,21 +1772,14 @@ mod btree_set_duplicates {
             "key `a`: duplicate set element at index 1 at line 1 column 10"
         );
 
-        // Exercise composed key-seed decoding on a map domain whose key wraps a third-party set.
-        let ok_key_de = serde::de::value::MapDeserializer::<_, serde_json::Error>::new(
-            [(serde_json::json!([1, 2]), serde_json::json!(7))].into_iter(),
-        );
-        let ok_key_map =
-            <WrappedKeyMapDomain as serde::Deserialize>::deserialize(ok_key_de).unwrap();
+        // Exercise composed key-seed decoding on a map domain whose key uses a
+        // transparent `Box` container around a refined JSON-encodable key.
+        let ok_key_map: WrappedKeyMapDomain = serde_json::from_str(r#"{"5":7}"#).unwrap();
         assert_eq!(ok_key_map.as_inner().len(), 1);
 
-        let dup_key_de = serde::de::value::MapDeserializer::<_, serde_json::Error>::new(
-            [(serde_json::json!([1, 1]), serde_json::json!(7))].into_iter(),
-        );
-        let err_key_map = <WrappedKeyMapDomain as serde::Deserialize>::deserialize(dup_key_de)
-            .unwrap_err()
-            .to_string();
-        assert_eq!(err_key_map, "duplicate set element at index 1");
+        let err_key_map =
+            serde_json::from_str::<WrappedKeyMapDomain>(r#"{"99":7}"#).unwrap_err().to_string();
+        assert_eq!(err_key_map, "value 99 exceeds the allowed maximum at line 1 column 5");
     }
 
     mod shadowed_serde_containers {
@@ -1800,7 +1797,7 @@ mod btree_set_duplicates {
         #[derive(Debug, PartialEq, Eq)]
         struct ShadowedModel {
             vec_opt: Vec<std::collections::BTreeSet<u8>>,
-            swapped_map: BTreeMap<u8, std::collections::BTreeSet<CustomId>>,
+            swapped_map: BTreeMap<std::collections::BTreeSet<CustomId>, String>,
             swapped_res: Result<std::collections::BTreeSet<CustomId>, u8>,
             custom_box: Box<std::collections::BTreeSet<CustomId>>,
         }

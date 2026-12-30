@@ -3952,10 +3952,10 @@ mod map_length_limits {
             #[verin(len_entries(0..=1))]
             single: BTreeMap<bool, bool>,
         }
-        #[verin::domain(len_entries(0..=1))]
+        #[verin::domain(len_entries(0..=1), no_serde)]
         #[derive(Debug)]
         struct Slot(BTreeMap<(), u8>);
-        #[verin::domain(len_entries(0..=0))]
+        #[verin::domain(len_entries(0..=0), no_serde)]
         #[derive(Debug)]
         struct Empty(BTreeMap<(), u8>);
 
@@ -8238,5 +8238,158 @@ fn core_net_addresses_work_in_models() {
                 Ok(())
             })
             .unwrap();
+    }
+}
+
+#[test]
+fn macro_types_set_and_clear_non_json_map_key_flags() {
+    use core::time::Duration;
+    use std::collections::BTreeMap;
+
+    #[verin::domain(1..=9)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Digit(u8);
+
+    #[verin::domain(chars(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct Label(String);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Mode {
+        #[verin(wire = "a")]
+        A,
+    }
+
+    #[verin::domain(1ms..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Timeout(Duration);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Ratio(f64);
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct FiniteF32(f32);
+
+    #[verin::domain(len(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct Items(Vec<u8>);
+
+    #[verin::domain(len_entries(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct Table(BTreeMap<u8, u8>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct CompModel {
+        d: Digit,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct CheckedModel {
+        #[verin(1..=9)]
+        d: u8,
+    }
+
+    #[verin::model(manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct ManualModel {
+        d: Digit,
+    }
+
+    #[cfg(feature = "serde")]
+    impl serde::Serialize for ManualModel {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_u8(*self.d().as_inner())
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    impl<'de> serde::Deserialize<'de> for ManualModel {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            Ok(Self::new(Digit::deserialize(d)?))
+        }
+    }
+
+    #[verin::domain(len_entries(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericMap<K, V>(BTreeMap<K, V>);
+
+    #[verin::domain(len_entries(0..=2), manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericManualSerdeMap<K, V>(BTreeMap<K, V>);
+
+    const {
+        assert!(!<Digit as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(!<Label as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(!<Mode as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(!<Ratio as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(!<FiniteF32 as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(!<ManualModel as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+
+        assert!(<Timeout as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(<Items as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(<Table as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(<CompModel as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        assert!(<CheckedModel as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+
+        assert!(<GenericMap<u8, u8> as verin::Value>::__VERIN_BOUNDARY_FLAGS == 0);
+        assert!(
+            <GenericMap<Option<u8>, u8> as verin::Value>::__VERIN_BOUNDARY_FLAGS
+                == verin::__private::VALUE_FLAG_NON_JSON_MAP_KEY
+        );
+        assert!(
+            <GenericManualSerdeMap<Option<u8>, u8> as verin::Value>::__VERIN_BOUNDARY_FLAGS == 0
+        );
+    }
+}
+
+#[test]
+fn boundary_domain_types_keep_non_json_map_key_clear() {
+    #[cfg(feature = "decimal")]
+    {
+        #[verin::domain(0.0..=10.0)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct DecRange(rust_decimal::Decimal);
+
+        const {
+            assert!(!<DecRange as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    {
+        #[verin::domain(2025-01-01..=2025-12-31)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct DayKey(chrono::NaiveDate);
+
+        const {
+            assert!(!<DayKey as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        }
+    }
+
+    #[cfg(feature = "url")]
+    {
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+        struct HookUrl(url::Url);
+
+        const {
+            assert!(!<HookUrl as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        }
+    }
+
+    #[cfg(feature = "uuid")]
+    {
+        #[verin::domain(uuid_v4)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct EntityId(uuid::Uuid);
+
+        const {
+            assert!(!<EntityId as verin::Value>::__VERIN_NON_JSON_MAP_KEY);
+        }
     }
 }

@@ -3739,25 +3739,25 @@ fn json_schema_soundness_and_precision_regressions() {
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct RawU8Map(BTreeMap<u8, u8>);
 
-    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[verin::domain(len_entries(0..=2), no_proptest, no_serde)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct DurationKeyMap(BTreeMap<Timeout, u8>);
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct RecursiveKeyNode {
         #[verin(len_entries(0..=2))]
         children: BTreeMap<RecursiveKeyNode, u8>,
     }
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct NestedRecursiveKeyNode {
         #[verin(len_entries(0..=2))]
         children: BTreeMap<u8, BTreeMap<NestedRecursiveKeyNode, u8>>,
     }
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct UnconstrainedRecursiveMapNode {
         #[verin(1..=10)]
@@ -3765,7 +3765,7 @@ fn json_schema_soundness_and_precision_regressions() {
         children: BTreeMap<UnconstrainedRecursiveMapNode, u8>,
     }
 
-    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[verin::domain(len_entries(0..=2), no_proptest, no_serde)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct ResultKeyMap(BTreeMap<Result<u8, u8>, u8>);
 
@@ -3839,11 +3839,11 @@ fn json_schema_soundness_and_precision_regressions() {
     assert!(!km_validator.is_valid(&json!({"letters": {"ab": 1}, "seats": {"4": 1}})));
 
     // Collection-domain recursion through inline `BTreeMap` keys terminates cleanly.
-    #[verin::domain(len(0..=2), no_proptest)]
+    #[verin::domain(len(0..=2), no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct Forest(Vec<BTreeMap<Forest, u8>>);
 
-    #[verin::domain(len_entries(0..=2), no_proptest)]
+    #[verin::domain(len_entries(0..=2), no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct Tree(BTreeMap<u8, BTreeMap<Tree, u8>>);
 
@@ -3866,7 +3866,7 @@ fn json_schema_soundness_and_precision_regressions() {
         children: Vec<BackfillNode>,
     }
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq)]
     struct BackfillParent {
         keys: BTreeMap<BackfillNode, u8>,
@@ -3962,14 +3962,14 @@ mod embedded_nodes {
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct Node {
         keys: BTreeMap<Node, bool>,
         children: Vec<Node>,
     }
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct Reversed {
         children: Vec<Reversed>,
@@ -4001,11 +4001,17 @@ mod embedded_nodes {
         }
     }
 
-    fn check<P: JsonSchema + serde::de::DeserializeOwned + serde::Serialize>(
-        inline: bool,
-        depth: u8,
-        leaf: &Value,
-    ) {
+    fn build_wire(valid: bool, depth: u8, leaf: &Value) -> Value {
+        let mut child = if valid { leaf.clone() } else { json!({"node": leaf}) };
+        for _ in 0..depth {
+            let mut parent = leaf.clone();
+            parent["children"] = json!([child]);
+            child = parent;
+        }
+        json!({"node": child})
+    }
+
+    fn check_schema<P: JsonSchema>(inline: bool, depth: u8, leaf: &Value) {
         let schema: Value = schemars::generate::SchemaSettings::default()
             .with(|s| s.inline_subschemas = inline)
             .into_generator()
@@ -4014,19 +4020,24 @@ mod embedded_nodes {
         let validator = jsonschema::validator_for(&schema).unwrap();
 
         for valid in [true, false] {
-            let mut child = if valid { leaf.clone() } else { json!({"node": leaf}) };
-            for _ in 0..depth {
-                let mut parent = leaf.clone();
-                parent["children"] = json!([child]);
-                child = parent;
-            }
-            let wire = json!({"node": child});
+            let wire = build_wire(valid, depth, leaf);
+            assert_eq!(validator.is_valid(&wire), valid, "{schema}");
+        }
+    }
+
+    fn check<P: JsonSchema + serde::de::DeserializeOwned + serde::Serialize>(
+        inline: bool,
+        depth: u8,
+        leaf: &Value,
+    ) {
+        check_schema::<P>(inline, depth, leaf);
+        for valid in [true, false] {
+            let wire = build_wire(valid, depth, leaf);
             let typed = serde_json::from_str::<P>(&wire.to_string());
             assert_eq!(typed.is_ok(), valid);
             if let Ok(value) = typed {
                 assert_eq!(serde_json::to_value(value).unwrap(), wire);
             }
-            assert_eq!(validator.is_valid(&wire), valid, "{schema}");
         }
     }
 
@@ -4035,10 +4046,10 @@ mod embedded_nodes {
         check::<Parent<Simple, false>>(inline, depth, &leaf);
         check::<Parent<Simple, true>>(inline, depth, &leaf);
         let leaf = json!({"keys": {}, "children": []});
-        check::<Parent<Node, false>>(inline, depth, &leaf);
-        check::<Parent<Reversed, false>>(inline, depth, &leaf);
-        check::<Parent<Node, true>>(inline, depth, &leaf);
-        check::<Parent<Reversed, true>>(inline, depth, &leaf);
+        check_schema::<Parent<Node, false>>(inline, depth, &leaf);
+        check_schema::<Parent<Reversed, false>>(inline, depth, &leaf);
+        check_schema::<Parent<Node, true>>(inline, depth, &leaf);
+        check_schema::<Parent<Reversed, true>>(inline, depth, &leaf);
     }
 
     mod tests {
@@ -4094,7 +4105,7 @@ fn recursive_schema_identity_and_custom_definitions_path() {
 
     macro_rules! holder {
         ($name:ident) => {
-            #[verin::model(no_proptest)]
+            #[verin::model(no_proptest, no_serde)]
             #[derive(Debug, Eq, PartialEq)]
             struct $name {
                 keys: BTreeMap<inner::Node, u8>,
@@ -4108,7 +4119,7 @@ fn recursive_schema_identity_and_custom_definitions_path() {
     holder!(Node2);
     holder!(Parent);
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq)]
     struct Earlier {
         node: inner::Node,
@@ -4125,14 +4136,14 @@ fn recursive_schema_identity_and_custom_definitions_path() {
     #[derive(Debug, Eq, PartialEq)]
     struct SmallMap(BTreeMap<SmallKey, u8>);
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
     struct RecMap {
         #[verin(len_entries(0..=2))]
         children: BTreeMap<RecMap, u8>,
     }
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Eq, PartialEq)]
     struct RecParent {
         #[verin(len(0..=2))]
@@ -4242,22 +4253,22 @@ fn recursive_schema_identity_and_custom_definitions_path() {
     let mut bad = ok.clone();
     bad["node"]["id"] = json!(0);
 
-    check_serde_and_paths::<Parent>(&ok, &bad);
-    check_serde_and_paths::<Earlier>(&ok, &bad);
+    check_all_paths::<Parent>(&ok, &bad);
+    check_all_paths::<Earlier>(&ok, &bad);
     let ok_list = json!([ok]);
     let bad_list = json!([bad]);
-    check_serde_and_paths::<Vec<Parent>>(&ok_list, &bad_list);
-    check_serde_and_paths::<Vec<Node>>(&ok_list, &bad_list);
-    check_serde_and_paths::<Vec<Node2>>(&ok_list, &bad_list);
-    check_serde_and_paths::<(Vec<CollidingNever>, Parent)>(&json!([[], ok]), &json!([[], bad]));
-    check_serde_and_paths::<(Parent, Vec<CollidingNever>)>(&json!([ok, []]), &json!([bad, []]));
+    check_all_paths::<Vec<Parent>>(&ok_list, &bad_list);
+    check_all_paths::<Vec<Node>>(&ok_list, &bad_list);
+    check_all_paths::<Vec<Node2>>(&ok_list, &bad_list);
+    check_all_paths::<(Vec<CollidingNever>, Parent)>(&json!([[], ok]), &json!([[], bad]));
+    check_all_paths::<(Parent, Vec<CollidingNever>)>(&json!([ok, []]), &json!([bad, []]));
     check_serde_and_paths::<SmallMap>(&json!({"2": 3}), &json!({"8": 3}));
 
     let rec_empty = json!({"children":{}});
     let rec_nonempty = json!({"children":{"k":1}});
-    check_serde_and_paths::<RecMap>(&rec_empty, &rec_nonempty);
-    check_serde_and_paths::<Vec<RecMap>>(&json!([rec_empty]), &json!([rec_nonempty]));
-    check_serde_and_paths::<RecParent>(
+    check_all_paths::<RecMap>(&rec_empty, &rec_nonempty);
+    check_all_paths::<Vec<RecMap>>(&json!([rec_empty]), &json!([rec_nonempty]));
+    check_all_paths::<RecParent>(
         &json!({"children":[{"children":{}}]}),
         &json!({"children":[{"children":{"k":1}}]}),
     );
@@ -4755,7 +4766,7 @@ fn recursive_vec_boxed_key_escaped_refs_and_mixed_f32_schema_regressions() {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
     struct VecRecChildren(BTreeMap<VecRecKey, u8>);
 
-    #[verin::model(no_proptest)]
+    #[verin::model(no_proptest, no_serde)]
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
     struct BoxedRec {
         #[verin(len_entries(0..=2))]
@@ -7130,32 +7141,47 @@ mod optional_keys {
         Business,
     }
 
-    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[verin::domain(len_entries(1..=2), no_proptest, no_serde)]
     #[derive(Debug)]
     struct Codes(BTreeMap<Option<Code>, u8>);
 
-    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[verin::domain(len_entries(1..=2), no_proptest, no_serde)]
     #[derive(Debug)]
     struct Months(BTreeMap<Option<Month>, u8>);
 
-    #[verin::domain(len_entries(1..=2), no_proptest)]
+    #[verin::domain(len_entries(1..=2), no_proptest, no_serde)]
     #[derive(Debug)]
     struct Cabins(BTreeMap<Option<Cabin>, u8>);
 
-    fn check<T: DeserializeOwned + schemars::JsonSchema>(names: &[(&str, bool)]) {
-        let schema = jsonschema::validator_for(schemars::schema_for!(T).as_value()).unwrap();
+    fn check<S: schemars::JsonSchema, D: DeserializeOwned>(names: &[(&str, bool)]) {
+        let schema = jsonschema::validator_for(schemars::schema_for!(S).as_value()).unwrap();
         for &(name, accepted) in names {
             let wire = json!({ name: 1 });
-            assert_eq!(serde_json::from_str::<T>(&wire.to_string()).is_ok(), accepted, "{name}");
+            assert_eq!(serde_json::from_str::<D>(&wire.to_string()).is_ok(), accepted, "{name}");
             assert_eq!(schema.is_valid(&wire), accepted, "{name}");
         }
     }
 
     #[test]
     fn schema_accepts_the_names_that_the_reader_accepts() {
-        check::<Codes>(&[("A", true), ("AB", false), ("a", false), ("", false)]);
-        check::<Months>(&[("1", true), ("12", true), ("0", false), ("13", false), ("x", false)]);
-        check::<Cabins>(&[("economy", true), ("first", false), ("null", false)]);
+        check::<Codes, BTreeMap<Option<Code>, u8>>(&[
+            ("A", true),
+            ("AB", false),
+            ("a", false),
+            ("", false),
+        ]);
+        check::<Months, BTreeMap<Option<Month>, u8>>(&[
+            ("1", true),
+            ("12", true),
+            ("0", false),
+            ("13", false),
+            ("x", false),
+        ]);
+        check::<Cabins, BTreeMap<Option<Cabin>, u8>>(&[
+            ("economy", true),
+            ("first", false),
+            ("null", false),
+        ]);
     }
 }
 
