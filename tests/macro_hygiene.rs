@@ -5388,6 +5388,52 @@ mod model_field_types_behind_macros {
                 0_u8.__verin_item_part(()),
             );
         }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn constrained_map_arb_bindings_survive_caller_constants_and_blanket_traits() {
+            use std::collections::BTreeMap;
+
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            const __verin_m: () = ();
+            const __verin_ak: () = ();
+            const __verin_av: () = ();
+            const __verin_ad_0: () = ();
+
+            trait EvilConstrainedMap: Sized {
+                fn key(self) {}
+                fn val(self) {}
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_item_part(self, _s: ()) {}
+            }
+            impl<T> EvilConstrainedMap for T {}
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedConstrainedMapModel {
+                #[verin(len_entries(0..=2))]
+                entries: BTreeMap<u8, Option<Box<Self>>>,
+            }
+
+            let _ = (__verin_m, __verin_ak, __verin_av, __verin_ad_0);
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<MaskedConstrainedMapModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            let _ = (
+                0_u8.key(),
+                0_u8.val(),
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_item_part(()),
+            );
+        }
     }
 
     #[cfg(feature = "serde")]

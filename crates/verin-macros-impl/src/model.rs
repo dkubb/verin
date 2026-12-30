@@ -659,6 +659,60 @@ fn emit_len_items_arb(
     }
 }
 
+fn emit_len_entries_arb(
+    field_ty: &Type,
+    field_carrier: &TokenStream,
+    min: usize,
+    max: usize,
+    reserved: &std::collections::BTreeSet<String>,
+    masks: &mut std::collections::BTreeMap<String, Ident>,
+) -> TokenStream {
+    let key_var = alloc_arb_var("__verin_ak", reserved, masks);
+    let val_var = alloc_arb_var("__verin_av", reserved, masks);
+    let (key_expr, val_expr) =
+        if let Some(crate::container_path::ContainerKind::BTreeMap(k_ty, v_ty)) =
+            crate::container_path::classify_container(field_ty)
+        {
+            (
+                emit_composed_arb(k_ty, &quote!(#key_var), 0, reserved, masks),
+                emit_composed_arb(v_ty, &quote!(#val_var), 0, reserved, masks),
+            )
+        } else {
+            (
+                quote! {
+                    ::verin::__private::field_leaf(
+                        &::verin::__private::field_on(&#key_var, ::verin::__private::FieldLeaf)[()],
+                    )
+                },
+                quote! {
+                    ::verin::__private::field_leaf(
+                        &::verin::__private::field_on(&#val_var, ::verin::__private::FieldLeaf)[()],
+                    )
+                },
+            )
+        };
+    quote! {
+        ::verin::__private::bounded_map_strategy_with(
+            #min,
+            #max,
+            || {
+                let #key_var = ::verin::__private::ModelField::key(&(#field_carrier));
+                ::verin::__private::field_item_part(
+                    &::verin::__private::field_item_part_on(&#key_var)[()],
+                    #key_expr,
+                )
+            },
+            || {
+                let #val_var = ::verin::__private::ModelField::val(&(#field_carrier));
+                ::verin::__private::field_item_part(
+                    &::verin::__private::field_item_part_on(&#val_var)[()],
+                    #val_expr,
+                )
+            },
+        )
+    }
+}
+
 fn emit_masked_field_arb(
     field_ident: &Ident,
     reserved: &std::collections::BTreeSet<String>,
@@ -707,13 +761,9 @@ fn field_arb_spec(
             })
         }
         FieldConstraint::LenEntries(range) => {
-            let (min, max) = (range.min(), range.max());
-            quote! {
-                ::verin::__private::bounded_map_strategy::<
-                    <#resolved_ty as ::verin::__private::MapCarrier>::Key,
-                    <#resolved_ty as ::verin::__private::MapCarrier>::Value,
-                >(#min, #max)
-            }
+            emit_masked_field_arb(field_ident, reserved, |carrier, masks| {
+                emit_len_entries_arb(field_ty, carrier, range.min(), range.max(), reserved, masks)
+            })
         }
         FieldConstraint::Bytes(range) => {
             let (min, max) = (range.min(), range.max());
@@ -3175,7 +3225,7 @@ mod tests {
                 assert!(multi.contains("Arbitrary"));
                 assert!(multi.contains("date_range_strategy"));
                 assert!(multi.contains("field_bounded_vec"));
-                assert!(multi.contains("bounded_map_strategy"));
+                assert!(multi.contains("bounded_map_strategy_with"));
                 assert!(multi.contains("text_field_strategy"));
                 assert!(multi.contains("bounded_int_strategy"));
                 assert!(multi.contains("field_leaf"));
@@ -3276,8 +3326,9 @@ mod tests {
             {
                 assert!(aliases.contains("field_bounded_vec"));
                 assert!(aliases.contains("ModelField :: elem"));
-                assert!(aliases.contains("bounded_map_strategy"));
-                assert!(aliases.contains("MapCarrier"));
+                assert!(aliases.contains("bounded_map_strategy_with"));
+                assert!(aliases.contains("ModelField :: key"));
+                assert!(aliases.contains("ModelField :: val"));
             }
 
             let verus_one = expand(
@@ -4062,6 +4113,21 @@ mod tests {
             let alias_tokens =
                 super::super::emit_len_items_arb(&alias_ty, &carrier, 0, 3, &reserved, &mut masks);
             assert_eq!(method_calls(alias_tokens), Vec::<String>::new());
+
+            let map_ty: syn::Type = syn::parse_quote!(BTreeMap<u8, Option<u8>>);
+            let map_tokens =
+                super::super::emit_len_entries_arb(&map_ty, &carrier, 0, 3, &reserved, &mut masks);
+            assert_eq!(method_calls(map_tokens), Vec::<String>::new());
+            let map_alias_ty: syn::Type = syn::parse_quote!(MyMapAlias);
+            let map_alias_tokens = super::super::emit_len_entries_arb(
+                &map_alias_ty,
+                &carrier,
+                0,
+                3,
+                &reserved,
+                &mut masks,
+            );
+            assert_eq!(method_calls(map_alias_tokens), Vec::<String>::new());
         }
     }
 }
@@ -4850,7 +4916,7 @@ mod proptests {
                     prop_assert!(multi.contains("Arbitrary"));
                     prop_assert!(multi.contains("date_range_strategy"));
                     prop_assert!(multi.contains("field_bounded_vec"));
-                    prop_assert!(multi.contains("bounded_map_strategy"));
+                    prop_assert!(multi.contains("bounded_map_strategy_with"));
                     prop_assert!(multi.contains("text_field_strategy"));
                     prop_assert!(multi.contains("bounded_int_strategy"));
                     prop_assert!(multi.contains("field_leaf"));
@@ -5010,8 +5076,9 @@ mod proptests {
                 {
                     prop_assert!(ok_aliases.contains("field_bounded_vec"));
                     prop_assert!(ok_aliases.contains("ModelField :: elem"));
-                    prop_assert!(ok_aliases.contains("bounded_map_strategy"));
-                    prop_assert!(ok_aliases.contains("MapCarrier"));
+                    prop_assert!(ok_aliases.contains("bounded_map_strategy_with"));
+                    prop_assert!(ok_aliases.contains("ModelField :: key"));
+                    prop_assert!(ok_aliases.contains("ModelField :: val"));
                 }
 
                 let ok_verus_one = expand(

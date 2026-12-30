@@ -5933,6 +5933,8 @@ mod recursive_models {
                 struct ShadowedConstrainedVec {
                     #[verin(len(1..=2))]
                     items: Vec<u8>,
+                    #[verin(len_entries(1..=2))]
+                    entries: BTreeMap<u8, u16>,
                 }
 
                 #[test]
@@ -5946,6 +5948,7 @@ mod recursive_models {
                         drop(rs.new_tree(&mut rng).unwrap());
                         let drawn = cs.new_tree(&mut rng).unwrap().current();
                         assert!((1..=2).contains(&drawn.items().len()));
+                        assert!((1..=2).contains(&drawn.entries().len()));
                     }
                 }
             }
@@ -6149,6 +6152,197 @@ mod recursive_models {
                         32,
                         256,
                     );
+                }
+            }
+
+            mod constrained_recursive_maps {
+                use std::borrow::Cow;
+                use std::collections::BTreeMap;
+
+                use proptest::arbitrary::any;
+                use proptest::strategy::{Strategy, ValueTree};
+                use proptest::test_runner::TestRunner;
+
+                use super::Hand;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                struct ConstrainedMapResNode {
+                    #[verin(len_entries(1..=1))]
+                    kids: BTreeMap<u8, Result<u8, Box<Self>>>,
+                }
+
+                impl ConstrainedMapResNode {
+                    fn depth(&self) -> usize {
+                        1 + self
+                            .kids()
+                            .values()
+                            .filter_map(|v| v.as_ref().err().map(|c| c.depth()))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                }
+
+                type ChildRes = Result<u8, Box<AliasedConstrainedMapNode>>;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                struct AliasedConstrainedMapNode {
+                    #[verin(len_entries(1..=1))]
+                    kids: BTreeMap<u8, ChildRes>,
+                }
+
+                impl AliasedConstrainedMapNode {
+                    fn depth(&self) -> usize {
+                        1 + self
+                            .kids()
+                            .values()
+                            .filter_map(|v| v.as_ref().err().map(|c| c.depth()))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                }
+
+                type MapResAlias = BTreeMap<u8, Result<u8, Box<MapAliasConstrainedNode>>>;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                struct MapAliasConstrainedNode {
+                    #[verin(len_entries(1..=1))]
+                    kids: MapResAlias,
+                }
+
+                impl MapAliasConstrainedNode {
+                    fn depth(&self) -> usize {
+                        1 + self
+                            .kids()
+                            .values()
+                            .filter_map(|v| v.as_ref().err().map(|c| c.depth()))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                }
+
+                type CowMapChild = Result<Cow<'static, u8>, Box<ConstrainedMapCowNode>>;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                struct ConstrainedMapCowNode {
+                    #[verin(len_entries(1..=1))]
+                    kids: BTreeMap<u8, CowMapChild>,
+                }
+
+                impl ConstrainedMapCowNode {
+                    fn depth(&self) -> usize {
+                        1 + self
+                            .kids()
+                            .values()
+                            .filter_map(|v| v.as_ref().err().map(|c| c.depth()))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                }
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct ConstrainedMixedMapNode {
+                    #[verin(len_entries(0..=3))]
+                    mixed: BTreeMap<u8, (Hand, Vec<Self>)>,
+                }
+
+                impl ConstrainedMixedMapNode {
+                    fn depth(&self) -> usize {
+                        1 + self
+                            .mixed()
+                            .values()
+                            .flat_map(|(_, xs)| xs.iter().map(Self::depth))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                }
+
+                fn assert_map_arm_shrinks<M, T>(
+                    depth_of: fn(&M) -> usize,
+                    val_of: fn(&M) -> &Result<T, Box<M>>,
+                ) where
+                    M: proptest::arbitrary::Arbitrary + core::fmt::Debug + PartialEq + Clone,
+                    T: core::fmt::Debug + PartialEq + Clone,
+                {
+                    let mut rng = TestRunner::deterministic();
+                    let s = any::<M>();
+                    let mut proved_ok = false;
+                    let mut proved_err = false;
+                    for _ in 0..128 {
+                        let mut tree = s.new_tree(&mut rng).unwrap();
+                        let orig = tree.current();
+                        let start_depth = depth_of(&orig);
+                        assert!(start_depth <= 5);
+                        let orig_val = val_of(&orig).clone();
+                        let expect_ok = orig_val.is_ok();
+                        if (expect_ok && proved_ok) || (!expect_ok && proved_err) {
+                            continue;
+                        }
+                        while tree.simplify() {
+                            let cur = tree.current();
+                            let cur_val = val_of(&cur);
+                            assert_eq!(cur_val.is_ok(), expect_ok);
+                            assert!(depth_of(&cur) <= start_depth);
+                            if *cur_val != orig_val {
+                                assert!(tree.complicate());
+                                let back = tree.current();
+                                let back_val = val_of(&back);
+                                assert_eq!(back_val.is_ok(), expect_ok);
+                                assert!(depth_of(&back) <= start_depth);
+                                assert_ne!(back_val, cur_val);
+                                if expect_ok {
+                                    proved_ok = true;
+                                } else {
+                                    proved_err = true;
+                                }
+                                break;
+                            }
+                        }
+                        if proved_ok && proved_err {
+                            break;
+                        }
+                    }
+                    assert!(proved_ok);
+                    assert!(proved_err);
+                    super::assert_result_shrinks_exhaustively(
+                        &s,
+                        |m| val_of(m).is_ok(),
+                        depth_of,
+                        32,
+                        256,
+                    );
+                }
+
+                #[test]
+                fn constrained_map_direct_aliased_whole_alias_and_cow_shrink_within_arm() {
+                    assert_map_arm_shrinks::<ConstrainedMapResNode, u8>(
+                        ConstrainedMapResNode::depth,
+                        |m| m.kids().values().next().unwrap(),
+                    );
+                    assert_map_arm_shrinks::<AliasedConstrainedMapNode, u8>(
+                        AliasedConstrainedMapNode::depth,
+                        |m| m.kids().values().next().unwrap(),
+                    );
+                    assert_map_arm_shrinks::<MapAliasConstrainedNode, u8>(
+                        MapAliasConstrainedNode::depth,
+                        |m| m.kids().values().next().unwrap(),
+                    );
+                    assert_map_arm_shrinks::<ConstrainedMapCowNode, Cow<'static, u8>>(
+                        ConstrainedMapCowNode::depth,
+                        |m| m.kids().values().next().unwrap(),
+                    );
+
+                    let mut rng = TestRunner::deterministic();
+                    let mixed_s = any::<ConstrainedMixedMapNode>();
+                    for _ in 0..24 {
+                        let drawn = mixed_s.new_tree(&mut rng).unwrap().current();
+                        assert!(drawn.depth() <= 5);
+                        assert!(drawn.mixed().len() <= 3);
+                    }
                 }
             }
         }
