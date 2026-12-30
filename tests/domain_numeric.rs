@@ -1443,3 +1443,8 @@ fn suffixed_integer_bounds_support_matching_carriers_shadowed_aliases_and_deprec
         assert_eq!(*DepDecimalInt::try_new(3).unwrap().as_inner(), 3);
     }
 }
+
+#[test]
+fn closed_set_domains_report_exact_max_cardinality() {
+    assert_eq!(<TestTier as Value>::__VERIN_MAX_CARDINALITY, Some(2));
+}
