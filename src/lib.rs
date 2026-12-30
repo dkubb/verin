@@ -19,7 +19,7 @@
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "serde")]
-#[doc(alias = "dos_cap")]
+#[doc(alias = "size_limit")]
 #[doc(alias = "serde_cap")]
 pub use verin_core::CapPolicy;
 #[doc(alias = "newtype")]
