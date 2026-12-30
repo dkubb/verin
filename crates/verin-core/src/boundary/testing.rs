@@ -2684,6 +2684,29 @@ impl<T: RecursiveField + Ord> RecursiveField for alloc::collections::BTreeSet<T>
     }
 }
 
+impl<T: RecursiveField> RecursiveField for Box<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_box_strategy(T::recursive_strategy)
+    }
+}
+
+impl<T: RecursiveField> RecursiveField for Box<[T]> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_box_slice_strategy(T::recursive_strategy)
+    }
+}
+
+impl<B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static> RecursiveField
+    for alloc::borrow::Cow<'static, B>
+where
+    Self: Arbitrary,
+    B::Owned: RecursiveField,
+{
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_cow_strategy(B::Owned::recursive_strategy)
+    }
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -14163,6 +14186,18 @@ mod tests {
             let mut rng = TestRunner::deterministic();
             draw_once::<BTreeSet<u8>>(&mut rng);
             draw_once::<BTreeSet<bool>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_smart_pointer_recursive_field_impls() {
+            use alloc::borrow::Cow;
+
+            let mut rng = TestRunner::deterministic();
+            draw_once::<Box<u8>>(&mut rng);
+            draw_once::<Box<[u8]>>(&mut rng);
+            draw_once::<Cow<'static, str>>(&mut rng);
+            draw_once::<Cow<'static, u8>>(&mut rng);
+            draw_once::<Result<Cow<'static, u8>, Box<u8>>>(&mut rng);
         }
     }
 }
