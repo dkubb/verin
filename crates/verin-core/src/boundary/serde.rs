@@ -29,9 +29,10 @@ use serde::de::{
 use serde::ser::{Serialize, Serializer};
 
 pub use crate::boundary::field_label::FieldLabel;
+use crate::boundary::field_label::strip_error_decoration;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::boundary::labeled_de::{
-    deserialize_seed_capturing_key, deserialize_with_label, is_structural_data_msg,
+    deserialize_seed_capturing_key, deserialize_with_label, structural_body,
 };
 pub use crate::boundary::wire::{NonNullWire, WireInjective};
 use crate::composition::{And, Or};
@@ -442,7 +443,11 @@ pub fn prefix_structural_err<T, E: de::Error>(
                 return Err(err);
             }
             let msg = alloc::format!("{err}");
-            if is_structural_data_msg(&msg) { Err(label.format_err(msg)) } else { Err(err) }
+            if let Some(body) = structural_body(strip_error_decoration::<E>(&msg)) {
+                Err(label.format_err(body))
+            } else {
+                Err(err)
+            }
         }
     }
 }
@@ -6918,6 +6923,164 @@ mod tests {
                 assert_eq!(error(rest), over_cap);
                 assert!(error(json!(1)).is_some());
             }
+        }
+    }
+
+    mod prefix_structural_err {
+        use alloc::format;
+        use alloc::string::String;
+        use core::fmt::{self, Formatter};
+
+        use serde::de;
+
+        use super::super::{FieldLabel, prefix_structural_err};
+
+        struct WrapErr(String);
+        impl fmt::Debug for WrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({})", self.0)
+            }
+        }
+        impl fmt::Display for WrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({})", self.0)
+            }
+        }
+        impl core::error::Error for WrapErr {}
+        impl de::Error for WrapErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
+        struct NewlineErr(String);
+        impl fmt::Debug for NewlineErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                writeln!(f, "{}", self.0)
+            }
+        }
+        impl fmt::Display for NewlineErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                writeln!(f, "{}", self.0)
+            }
+        }
+        impl core::error::Error for NewlineErr {}
+        impl de::Error for NewlineErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
+        struct DebugWrapErr(String);
+        impl fmt::Debug for DebugWrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({:?})", self.0)
+            }
+        }
+        impl fmt::Display for DebugWrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({:?})", self.0)
+            }
+        }
+        impl core::error::Error for DebugWrapErr {}
+        impl de::Error for DebugWrapErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
+        #[test]
+        fn avoids_double_wrapping_decorated_format_errors() {
+            let label = FieldLabel::Single("x");
+            assert_eq!(format!("{:?}", WrapErr(String::from("dbg"))), "Wrap(dbg)");
+            assert_eq!(format!("{:?}", NewlineErr(String::from("dbg"))), "dbg\n");
+
+            assert_eq!(prefix_structural_err::<u8, WrapErr>(Ok(1), label).unwrap(), 1);
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, WrapErr>(
+                        Err(WrapErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        FieldLabel::None,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(invalid type: boolean `true`, expected u8)"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, WrapErr>(
+                        Err(WrapErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(field `x`: invalid type: boolean `true`, expected u8)"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, WrapErr>(
+                        Err(WrapErr(String::from("Syntax(5)"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(Syntax(5))"
+            );
+
+            assert_eq!(prefix_structural_err::<u8, NewlineErr>(Ok(1), label).unwrap(), 1);
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, NewlineErr>(
+                        Err(NewlineErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        FieldLabel::None,
+                    )
+                    .unwrap_err()
+                ),
+                "invalid type: boolean `true`, expected u8\n"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, NewlineErr>(
+                        Err(NewlineErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "field `x`: invalid type: boolean `true`, expected u8\n"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, NewlineErr>(
+                        Err(NewlineErr(String::from("domain bad"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "domain bad\n"
+            );
+
+            // `{:?}`-escaping formats (such as `ciborium`) fail closed on decoration
+            // stripping so quoted structural errors are never double-escaped.
+            assert_eq!(format!("{:?}", DebugWrapErr(String::from("dbg"))), "Wrap(\"dbg\")");
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, DebugWrapErr>(
+                        Err(DebugWrapErr(String::from(
+                            "invalid type: string \"a\\\"b\", expected u8"
+                        ))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(\"invalid type: string \\\"a\\\\\\\"b\\\", expected u8\")"
+            );
         }
     }
 
