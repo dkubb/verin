@@ -1,0 +1,24 @@
+error[E0277]: cloning `Vec<Item>` is not statically guaranteed to preserve `DistinctBy<Checker<Items>>`
+  --> tests/ui/reject_distinct_by_non_copy_clone.rs:18:1
+   |
+18 | #[verin::domain(len(1..=5), distinct_by(item_id, wire_key_preserving))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ infallible `Clone` requires a clone-preserving carrier/predicate pair
+19 | #[derive(Debug, Clone, PartialEq)]
+   |                 ----- in this derive macro expansion
+   |
+   = help: the trait `verin_core::kernel::traits::ClonePreservingFor<DistinctBy<Checker<Items>>>` is not implemented for `Vec<Item>`
+   = note: use `try_clone()` to clone and re-verify opaque predicates or `distinct_by` projections over non-`Copy` items
+help: `Vec<T>` implements trait `verin_core::kernel::traits::ClonePreservingFor<P>`
+  --> crates/verin-core/src/kernel/carrier.rs
+   |
+   |   impl<T, const MIN: usize, const MAX: usize> ClonePreservingFor<LenItems<MIN, MAX>> for Vec<T> {}
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin_core::kernel::traits::ClonePreservingFor<LenItems<MIN, MAX>>`
+...
+   |   impl<T: Ord> ClonePreservingFor<Distinct> for Vec<T> {}
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `verin_core::kernel::traits::ClonePreservingFor<Distinct>`
+...
+   | / impl<T, L, R> ClonePreservingFor<And<L, R>> for Vec<T> where
+   | |     Self: ClonePreservingFor<L> + ClonePreservingFor<R>
+   | |_______________________________________________________^ `verin_core::kernel::traits::ClonePreservingFor<And<L, R>>`
+   = note: required for `Vec<Item>` to implement `verin_core::kernel::traits::ClonePreservingFor<And<LenItems<1, 5>, DistinctBy<Checker<Items>>>>`
+   = note: required for `Refined<Vec<Item>, And<LenItems<1, 5>, DistinctBy<Checker<Items>>>>` to implement `Clone`

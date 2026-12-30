@@ -590,7 +590,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     a positive named minimum, import `verin::DomainType` and call them on
     `.as_refined()`. Only a literal cap of zero or one removes the `Duplicate`
     error of `distinct` and `distinct_by` (elements then need no `Ord` for
-    `distinct`, while the key of `distinct_by` still needs it). `len_entries`
+    `distinct`, while the key of `distinct_by` still needs it). Infallible
+    `#[derive(Clone)]` on `distinct_by` requires `Copy` items so cloning cannot
+    alter key projections; for non-`Copy` items, omit `Clone` and call
+    `try_clone()`. `len_entries`
     map keys require `Ord` across all feature sets, `BTreeMap` keys in
     `serde`-emitting models and collection domains reject non-JSON-encodable
     key types (`Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`,
