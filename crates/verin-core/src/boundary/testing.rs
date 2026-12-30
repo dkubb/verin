@@ -2137,6 +2137,12 @@ where
     }
 }
 
+impl<T: ModelLeaf, const N: usize> ModelLeaf for [T; N] {
+    fn leaf() -> Self {
+        core::array::from_fn(|_| T::leaf())
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
@@ -13112,6 +13118,11 @@ mod tests {
             use alloc::borrow::Cow;
 
             assert_eq!(<Cow<'static, Option<u8>> as ModelLeaf>::leaf(), Cow::Owned(None));
+        }
+
+        #[test]
+        fn constructs_empty_values_for_fixed_array_carriers() {
+            assert_eq!(<[Option<u8>; 2] as ModelLeaf>::leaf(), [None, None]);
         }
     }
 }
