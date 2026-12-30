@@ -2554,6 +2554,15 @@ pub fn lazy_vec_strategy<T: core::fmt::Debug + 'static>(
     .boxed()
 }
 
+/// Defer building the element strategy for `Box<[T]>` and collapse to an empty
+/// boxed slice at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_box_slice_strategy<T: core::fmt::Debug + 'static>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Box<[T]>> {
+    lazy_vec_strategy(item).prop_map(Vec::into_boxed_slice).boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13904,6 +13913,31 @@ mod tests {
             assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), Vec::<u8>::new());
             let cow_empty: Cow<'static, [u8]> = cow_s.new_tree(&mut rng).unwrap().current();
             assert!(cow_empty.is_empty());
+        }
+    }
+
+    mod lazy_box_slice {
+        use alloc::boxed::Box;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_box_slice_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_empty_box_slice_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_box_slice_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), Box::<[u8]>::default());
         }
     }
 }
