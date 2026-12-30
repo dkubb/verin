@@ -3606,6 +3606,40 @@ where
     }
 }
 
+/// Composable [`LabeledSeed`] for a tuple of child [`LabeledSeed`]s.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct TupleLabeledSeed<S>(S);
+
+macro_rules! impl_tuple_labeled_seed {
+    ($($idx:tt: $ty:ident),+) => {
+        impl<'de, $($ty: LabeledSeed<'de>),+> LabeledSeed<'de> for TupleLabeledSeed<($($ty,)+)> {
+            type Value = ($($ty::Value,)+);
+
+            #[inline]
+            fn deserialize_at<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+                label: FieldLabel<'_>,
+            ) -> Result<Self::Value, D::Error> {
+                deserialize_seed_prefixing_structural(
+                    deserializer,
+                    TupleSeeds(($(SeedAt(self.0.$idx, label.index($idx)),)+)),
+                    label,
+                )
+            }
+        }
+    };
+}
+
+impl_tuple_labeled_seed!(0: S0, 1: S1);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5, 6: S6);
+impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5, 6: S6, 7: S7);
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
@@ -9344,6 +9378,72 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn tuple_labeled_seeds_reject_nested_set_duplicates_across_arities() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                FieldLabel, Labeled, LabeledItemSeed, SeedAt, SetPlain, TupleLabeledSeed,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let u = LabeledItemSeed::<u8, Labeled>::new(root);
+            let s = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, s))), root)
+                    .deserialize(serde_json::json!([1, [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, [3, 3]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 2: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, [4, 4]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 3: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, [5, 5]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 4: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, 5, [6, 6]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 5: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, 5, 6, [7, 7]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 6: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&TupleLabeledSeed((u, u, u, u, u, u, u, s))), root)
+                    .deserialize(serde_json::json!([1, 2, 3, 4, 5, 6, 7, [8, 8]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 7: duplicate set element at index 1"
             );
         }
     }
