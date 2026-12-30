@@ -3432,6 +3432,68 @@ impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for OptionLabeledSeed<S> {
     }
 }
 
+/// Composable [`LabeledSeed`] for `Refined<Vec<S::Value>, LenItems<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct RefinedVecLabeledSeed<const MIN: usize, const MAX: usize, S>(S);
+
+impl<'de, const MIN: usize, const MAX: usize, S> LabeledSeed<'de>
+    for RefinedVecLabeledSeed<MIN, MAX, S>
+where
+    S: LabeledSeed<'de>,
+    S::Value: Value,
+{
+    type Value = Refined<Vec<S::Value>, LenItems<MIN, MAX>>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_vec_with_policy_and_seed(
+            deserializer,
+            CapPolicy::SeqItems(MAX),
+            label,
+            self.0,
+        )?;
+        Refined::try_new(raw).map_err(|err| label.format_err(err))
+    }
+}
+
+/// Composable [`LabeledSeed`] for
+/// `Refined<BTreeMap<KS::Value, VS::Value>, LenEntries<MIN, MAX>>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct RefinedMapLabeledSeed<const MIN: usize, const MAX: usize, KS, VS>(KS, VS);
+
+impl<'de, const MIN: usize, const MAX: usize, KS, VS> LabeledSeed<'de>
+    for RefinedMapLabeledSeed<MIN, MAX, KS, VS>
+where
+    KS: LabeledSeed<'de>,
+    KS::Value: Value + Ord,
+    VS: LabeledSeed<'de>,
+    VS::Value: Value,
+{
+    type Value = Refined<BTreeMap<KS::Value, VS::Value>, LenEntries<MIN, MAX>>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        let raw = deserialize_map_with_policy_and_seeds(
+            deserializer,
+            CapPolicy::MapEntries(MAX),
+            label,
+            SeedAt(self.0, label),
+            self.1,
+        )?;
+        Refined::try_new(raw).map_err(|err| label.format_err(err))
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
@@ -9009,6 +9071,78 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn refined_collection_labeled_seeds_enforce_bounds_and_reject_duplicates() {
+            use alloc::collections::{BTreeMap, BTreeSet};
+            use alloc::string::{String, ToString};
+            use alloc::vec::Vec;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                FieldLabel, Labeled, LabeledItemSeed, RefinedMapLabeledSeed, RefinedVecLabeledSeed,
+                SeedAt, SetPlain,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            let str_seed = LabeledItemSeed::<String, Labeled>::new(root);
+
+            let ref_vec = dup_seed(&RefinedVecLabeledSeed::<1, 2, _>(set_plain));
+            let ok_vec: Vec<BTreeSet<ComposableOrd>> =
+                SeedAt(ref_vec, root).deserialize(serde_json::json!([[1]])).unwrap().into_inner();
+            assert_eq!(ok_vec.len(), 1);
+            assert!(
+                SeedAt(ref_vec, root)
+                    .deserialize(serde_json::json!([]))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
+            );
+            assert_eq!(
+                SeedAt(ref_vec, root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+            assert!(
+                SeedAt(ref_vec, root)
+                    .deserialize(serde_json::json!([[1], [2], [3]]))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
+            );
+
+            let ref_map = dup_seed(&RefinedMapLabeledSeed::<1, 2, _, _>(str_seed, set_plain));
+            let ok_map: BTreeMap<String, BTreeSet<ComposableOrd>> = SeedAt(ref_map, root)
+                .deserialize(serde_json::json!({ "a": [1] }))
+                .unwrap()
+                .into_inner();
+            assert_eq!(ok_map.len(), 1);
+            assert!(
+                SeedAt(ref_map, root)
+                    .deserialize(serde_json::json!({}))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
+            );
+            assert_eq!(
+                SeedAt(ref_map, root)
+                    .deserialize(serde_json::json!({ "a": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `a`: duplicate set element at index 1"
+            );
+            assert!(
+                SeedAt(ref_map, root)
+                    .deserialize(serde_json::json!({ "a": [1], "b": [2], "c": [3] }))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("field `outer`")
             );
         }
     }
