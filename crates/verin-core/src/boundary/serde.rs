@@ -3410,6 +3410,28 @@ impl<'de, K: ClosedSet, VS: LabeledSeed<'de>> LabeledSeed<'de> for TotalMapLabel
     }
 }
 
+/// Composable [`LabeledSeed`] for `Option<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct OptionLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for OptionLabeledSeed<S> {
+    type Value = Option<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_seed_prefixing_structural(
+            deserializer,
+            OptionVisitor(SeedAt(self.0, label)),
+            label,
+        )
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
@@ -8967,6 +8989,26 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: key `b`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn option_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledItemSeed, OptionLabeledSeed, SeedAt, SetPlain};
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&OptionLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
             );
         }
     }
