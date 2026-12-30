@@ -2103,6 +2103,12 @@ impl<T> ModelLeaf for Option<T> {
     }
 }
 
+impl<T: ModelLeaf> ModelLeaf for Box<T> {
+    fn leaf() -> Self {
+        Self::new(T::leaf())
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
@@ -13040,6 +13046,18 @@ mod tests {
                         .unwrap();
                 }
             }
+        }
+    }
+
+    mod model_leaf {
+        use alloc::boxed::Box;
+
+        use super::super::ModelLeaf;
+
+        #[test]
+        fn constructs_empty_values_for_box_carriers() {
+            assert_eq!(<Option<u8> as ModelLeaf>::leaf(), None);
+            assert_eq!(<Box<Option<u8>> as ModelLeaf>::leaf(), Box::new(None));
         }
     }
 }
