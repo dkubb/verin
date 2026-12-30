@@ -2937,6 +2937,36 @@ where
         .boxed()
 }
 
+fn bounded_map_with_entries<K, V, KF, VF>(
+    min_len: usize,
+    max_len: usize,
+    keys: impl FnOnce() -> (BoxedStrategy<K>, KF),
+    values: impl FnOnce() -> (BoxedStrategy<V>, VF),
+) -> BoxedStrategy<BTreeMap<K, V>>
+where
+    K: Ord + core::fmt::Debug + 'static,
+    V: core::fmt::Debug + 'static,
+    KF: Fn() -> bool + 'static,
+    VF: Fn() -> bool + 'static,
+{
+    match distinct_len_plan(min_len, max_len, is_bool::<K>()) {
+        DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
+        DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
+        DistinctLenPlan::Len(len_strat) => {
+            let (key_strat, key_is_empty) = keys();
+            let (val_strat, val_is_empty) = values();
+            let len_strat = len_strat
+                .prop_map(move |len| feasible_length(len, min_len, &key_is_empty))
+                .prop_map(move |len| feasible_length(len, min_len, &val_is_empty))
+                .boxed();
+            optional(
+                DistinctMapStrategy { len_strat, key_strat, val_strat, min_len }.boxed(),
+                min_len,
+            )
+        }
+    }
+}
+
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>` values
 /// with entry count in `min_len..=max_len`.
 pub fn bounded_map_strategy<K, V>(min_len: usize, max_len: usize) -> BoxedStrategy<BTreeMap<K, V>>
@@ -2944,26 +2974,20 @@ where
     K: Arbitrary + Ord + core::fmt::Debug + 'static,
     V: Arbitrary + core::fmt::Debug + 'static,
 {
-    match distinct_len_plan(min_len, max_len, is_bool::<K>()) {
-        DistinctLenPlan::Reject => rejecting_strategy("empty map length interval"),
-        DistinctLenPlan::Zero => empty_map_strategy::<K, V>(),
-        DistinctLenPlan::Len(len_strat) => {
+    bounded_map_with_entries(
+        min_len,
+        max_len,
+        || {
             let keys = child::<K>();
+            let probe = keys.clone();
+            (keys.boxed(), move || known_empty::<K>(probe.strategy()))
+        },
+        || {
             let values = child::<V>();
-            let len_strat = feasible_lengths(len_strat, min_len, &keys);
-            let len_strat = feasible_lengths(len_strat, min_len, &values);
-            optional(
-                DistinctMapStrategy {
-                    len_strat,
-                    key_strat: keys.boxed(),
-                    val_strat: values.boxed(),
-                    min_len,
-                }
-                .boxed(),
-                min_len,
-            )
-        }
-    }
+            let probe = values.clone();
+            (values.boxed(), move || known_empty::<V>(probe.strategy()))
+        },
+    )
 }
 
 /// Boundary-biased constructive `proptest` strategy for `BTreeMap<K, V>`
