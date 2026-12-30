@@ -3159,6 +3159,87 @@ impl<T: core::fmt::Debug + 'static, const N: usize> FieldRun1<BoxedStrategy<T>>
     }
 }
 
+/// Container tag for `BTreeMap<K, V>`.
+#[doc(hidden)]
+pub struct FieldTagMap;
+
+impl FieldTag2 for FieldTagMap {}
+
+/// Witness for `BTreeMap<K, V>` container dispatch.
+#[doc(hidden)]
+pub struct MatchMapField<K, V>(core::marker::PhantomData<fn() -> (K, V)>);
+
+impl<K, V> MatchMapField<K, V> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<K: Ord + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagMap, BTreeMap<K, V>>
+{
+    type Output = MatchMapField<K, V>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchMapField::INSTANCE
+    }
+}
+
+impl<K: Ord + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static>
+    FieldRun2<BoxedStrategy<K>, BoxedStrategy<V>> for MatchMapField<K, V>
+{
+    type Arg0 = ModelField<K>;
+    type Arg1 = ModelField<V>;
+    type Out = BoxedStrategy<BTreeMap<K, V>>;
+
+    fn run2(
+        &self,
+        fk: impl Fn(Self::Arg0) -> BoxedStrategy<K> + 'static,
+        fv: impl Fn(Self::Arg1) -> BoxedStrategy<V> + 'static,
+    ) -> Self::Out {
+        lazy_map_strategy(move || fk(ModelField::SELECT), move || fv(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `TotalMap<K, V>`.
+#[doc(hidden)]
+pub struct FieldTagTotalMap;
+
+impl FieldTag for FieldTagTotalMap {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `TotalMap<K, V>` container dispatch.
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+#[doc(hidden)]
+pub struct MatchTotalMapField<K, V>(core::marker::PhantomData<fn() -> (K, V)>);
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K, V> MatchTotalMapField<K, V> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagTotalMap, TotalMap<K, V>>
+{
+    type Output = MatchTotalMapField<K, V>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchTotalMapField::INSTANCE
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static>
+    FieldRun1<BoxedStrategy<V>> for MatchTotalMapField<K, V>
+{
+    type Arg = ModelField<V>;
+    type Out = BoxedStrategy<TotalMap<K, V>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<V> + 'static) -> Self::Out {
+        lazy_total_map_strategy::<K, V>(move || f(ModelField::SELECT))
+    }
+}
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15090,6 +15171,32 @@ mod tests {
             let mismatch = ModelField::<PlainArb>::SELECT;
             let fb = field_run(&field_on(&mismatch, FieldTagArr)[()], dead);
             let _ = fb.new_tree(&mut rng).unwrap().current();
+        }
+
+        #[test]
+        fn map_field_tags_dispatch_btree_map_and_total_map() {
+            use alloc::collections::BTreeMap;
+
+            use super::super::test_support::TestTier;
+            use super::super::{
+                FieldLeaf, FieldTagMap, FieldTagTotalMap, ModelField, TotalMap, field_leaf,
+                field_on, field_run, field_run2,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let map = ModelField::<BTreeMap<u8, PlainArb>>::SELECT;
+            let ms = field_run2(
+                &field_on(&map, FieldTagMap)[()],
+                |dk| field_leaf(&field_on(&dk, FieldLeaf)[()]),
+                |dv| field_leaf(&field_on(&dv, FieldLeaf)[()]),
+            );
+            drop(ms.new_tree(&mut rng).unwrap().current());
+
+            let total = ModelField::<TotalMap<TestTier, PlainArb>>::SELECT;
+            let ts = field_run(&field_on(&total, FieldTagTotalMap)[()], |dv| {
+                field_leaf(&field_on(&dv, FieldLeaf)[()])
+            });
+            drop(ts.new_tree(&mut rng).unwrap().current());
         }
     }
 }
