@@ -2127,6 +2127,16 @@ impl<T> ModelLeaf for alloc::collections::BTreeSet<T> {
     }
 }
 
+impl<B> ModelLeaf for alloc::borrow::Cow<'_, B>
+where
+    B: ?Sized + alloc::borrow::ToOwned,
+    B::Owned: ModelLeaf,
+{
+    fn leaf() -> Self {
+        Self::Owned(B::Owned::leaf())
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
@@ -13095,6 +13105,13 @@ mod tests {
             use alloc::collections::BTreeSet;
 
             assert!(<BTreeSet<u8> as ModelLeaf>::leaf().is_empty());
+        }
+
+        #[test]
+        fn constructs_empty_values_for_cow_carriers() {
+            use alloc::borrow::Cow;
+
+            assert_eq!(<Cow<'static, Option<u8>> as ModelLeaf>::leaf(), Cow::Owned(None));
         }
     }
 }
