@@ -576,9 +576,9 @@ pub trait LabeledSeed<'de>: Copy {
     ) -> Result<Self::Value, D::Error>;
 }
 
-struct AtLabel<'a, S>(S, FieldLabel<'a>);
+struct SeedAt<'a, S>(S, FieldLabel<'a>);
 
-impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for AtLabel<'_, S> {
+impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for SeedAt<'_, S> {
     type Value = S::Value;
 
     #[inline]
@@ -623,7 +623,7 @@ where
             let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
             let mut out = Vec::with_capacity(cap);
             while out.len() < self.max {
-                match seq.next_element_seed(AtLabel(self.seed, self.label.index(out.len())))? {
+                match seq.next_element_seed(SeedAt(self.seed, self.label.index(out.len())))? {
                     Some(item) => out.push(item),
                     None => return Ok(out),
                 }
@@ -680,9 +680,7 @@ where
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let cap = seq.size_hint().unwrap_or(0).min(64);
             let mut out = Vec::with_capacity(cap);
-            while let Some(item) =
-                seq.next_element_seed(AtLabel(self.1, self.0.index(out.len())))?
-            {
+            while let Some(item) = seq.next_element_seed(SeedAt(self.1, self.0.index(out.len())))? {
                 out.push(item);
             }
             Ok(out)
@@ -840,7 +838,7 @@ where
                         }
                         Entry::Vacant(slot) => {
                             let val_label = entry_value_label(&self.label, captured.as_deref());
-                            let v = map.next_value_seed(AtLabel(self.val_seed, val_label))?;
+                            let v = map.next_value_seed(SeedAt(self.val_seed, val_label))?;
                             slot.insert(v);
                             seen += 1;
                         }
@@ -925,7 +923,7 @@ where
                         return Ok(out);
                     };
                     let val_label = entry_value_label(&self.0, captured.as_deref());
-                    let v = map.next_value_seed(AtLabel(self.2, val_label))?;
+                    let v = map.next_value_seed(SeedAt(self.2, val_label))?;
                     out.insert(k, v);
                 }
             }
@@ -2776,7 +2774,7 @@ where
                     return Err(self.label.duplicate_field(key.as_str()));
                 }
                 let value =
-                    map.next_value_seed(AtLabel(self.val_seed, self.label.key(key.as_str())))?;
+                    map.next_value_seed(SeedAt(self.val_seed, self.label.key(key.as_str())))?;
                 slots[idx] = Some(value);
             }
             let mut values = Vec::with_capacity(K::COUNT);
@@ -2884,7 +2882,7 @@ where
                     return Err(self.label.duplicate_field(key.as_str()));
                 }
                 let value =
-                    map.next_value_seed(AtLabel(self.val_seed, self.label.key(key.as_str())))?;
+                    map.next_value_seed(SeedAt(self.val_seed, self.label.key(key.as_str())))?;
                 seen[idx] = true;
                 pairs.push((key, value));
             }
