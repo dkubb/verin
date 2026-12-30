@@ -3640,6 +3640,24 @@ impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5);
 impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5, 6: S6);
 impl_tuple_labeled_seed!(0: S0, 1: S1, 2: S2, 3: S3, 4: S4, 5: S5, 6: S6, 7: S7);
 
+/// Composable [`LabeledSeed`] for `Vec<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct VecLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for VecLabeledSeed<S> {
+    type Value = Vec<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_vec_with_seed(deserializer, label, self.0)
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
@@ -9445,6 +9463,43 @@ mod tests {
                     .to_string(),
                 "field `outer`: index 7: duplicate set element at index 1"
             );
+        }
+
+        #[test]
+        fn vec_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::borrow::Cow;
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use alloc::vec::Vec;
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                CowLabeledSeed, FieldLabel, LabeledItemSeed, SeedAt, SetPlain, VecLabeledSeed,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            let ok_vec: Vec<BTreeSet<ComposableOrd>> =
+                SeedAt(dup_seed(&VecLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([[1]]))
+                    .unwrap();
+            assert_eq!(ok_vec.len(), 1);
+            assert_eq!(
+                SeedAt(VecLabeledSeed(set_plain), root)
+                    .deserialize(serde_json::json!([[1], [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+            let cow_slice = CowLabeledSeed::<'static, [BTreeSet<ComposableOrd>], _>(
+                VecLabeledSeed(set_plain),
+                PhantomData,
+            );
+            let ok_cow: Cow<'static, [BTreeSet<ComposableOrd>]> =
+                SeedAt(cow_slice, root).deserialize(serde_json::json!([[1]])).unwrap();
+            assert_eq!(ok_cow.len(), 1);
         }
     }
 }
