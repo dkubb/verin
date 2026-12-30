@@ -2121,6 +2121,12 @@ impl<K, V> ModelLeaf for BTreeMap<K, V> {
     }
 }
 
+impl<T> ModelLeaf for alloc::collections::BTreeSet<T> {
+    fn leaf() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
@@ -13082,6 +13088,13 @@ mod tests {
             use alloc::collections::BTreeMap;
 
             assert!(<BTreeMap<u8, u8> as ModelLeaf>::leaf().is_empty());
+        }
+
+        #[test]
+        fn constructs_empty_values_for_btree_set_carriers() {
+            use alloc::collections::BTreeSet;
+
+            assert!(<BTreeSet<u8> as ModelLeaf>::leaf().is_empty());
         }
     }
 }

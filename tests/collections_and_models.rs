@@ -5210,6 +5210,40 @@ mod recursive_models {
                 }
                 assert!(reached_limit);
             }
+
+            #[test]
+            fn fills_required_btree_set_leaves_at_limit() {
+                use std::collections::BTreeSet;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct NestedSetLeaf {
+                    #[verin(len(0..=1))]
+                    next: Vec<Self>,
+                    #[verin(len(1..=1))]
+                    sets: Vec<BTreeSet<u8>>,
+                }
+
+                let mut rng = TestRunner::deterministic();
+                let strategy = any::<NestedSetLeaf>();
+                let mut reached_limit = false;
+                for _ in 0..256 {
+                    let root = strategy.new_tree(&mut rng).unwrap().current();
+                    let mut cur = &root;
+                    let mut depth = 1;
+                    while let Some(child) = cur.next().first() {
+                        cur = child;
+                        depth += 1;
+                    }
+                    assert!(depth <= 5);
+                    if depth == 5 {
+                        reached_limit = true;
+                        assert_eq!(cur.sets().as_slice(), [BTreeSet::<u8>::new()]);
+                        break;
+                    }
+                }
+                assert!(reached_limit);
+            }
         }
     }
 
