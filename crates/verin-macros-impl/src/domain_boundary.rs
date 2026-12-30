@@ -763,6 +763,8 @@ fn emit_domain_standard_impls(
         const _: () = {
             #local_masks
 
+            impl ::verin::__private::ValueSeal for #name {}
+
             impl ::verin::Value for #name {
                 #value_flags
                 #value_json_unique

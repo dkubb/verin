@@ -89,6 +89,8 @@ impl<K: ClosedSet, V: Hash> Hash for TotalMap<K, V> {
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<K: ClosedSet, V: Value> crate::kernel::ValueSeal for TotalMap<K, V> {}
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {
     const __VERIN_BOUNDARY_FLAGS: u8 = V::__VERIN_BOUNDARY_FLAGS;
     const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
@@ -731,6 +733,8 @@ vstd::prelude::verus! {
 }
 
 #[cfg(all(feature = "verus", verus_keep_ghost))]
+impl<K: VerusClosedSet, V: Value> crate::kernel::ValueSeal for TotalMap<K, V> {}
+#[cfg(all(feature = "verus", verus_keep_ghost))]
 impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {
     const __VERIN_BOUNDARY_FLAGS: u8 = V::__VERIN_BOUNDARY_FLAGS;
     const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
@@ -751,6 +755,7 @@ mod tests {
         Z,
     }
 
+    impl crate::kernel::ValueSeal for Axis {}
     impl Value for Axis {}
 
     impl ClosedSet for Axis {
@@ -992,6 +997,7 @@ mod proptests {
         Z,
     }
 
+    impl crate::kernel::ValueSeal for Axis {}
     impl Value for Axis {}
 
     impl ClosedSet for Axis {

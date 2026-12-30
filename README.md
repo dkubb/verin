@@ -18,8 +18,11 @@ error enums, DoS-capped `serde`, OpenAPI `schemars` export, constructive
     `pub(in crate::kernel)` and AST-audited by `xtask/src/verify.rs`.
 - **Pure carried invariants:** `Predicate<T>` borrows `&T`; ingress
     canonicalizers implement `Normalize<T>` and run strictly before checking.
-- **No interior mutability:** Carriers implement `Value`; `Cell`, `RefCell`,
-    and `Mutex` fail to compile.
+- **No interior mutability:** Carriers implement `Value`, sealed behind the
+    `#[doc(hidden)]` macro-only `verin::__private::ValueSeal` hook so ordinary
+    manual `impl verin::Value` blocks fail to compile (derive
+    `#[derive(verin::Value)]` on immutable types; never implement the hidden
+    seal manually); `Cell`, `RefCell`, and `Mutex` fail to compile.
 - **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
     with compile-time gate checks and zero runtime re-validation.
 - **DoS-capped `serde`:** `verin` checks borrowed string lengths before copying

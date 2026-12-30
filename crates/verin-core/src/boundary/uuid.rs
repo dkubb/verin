@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, Value, force_gate};
 
+impl crate::kernel::ValueSeal for Uuid {}
 impl Value for Uuid {
     const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
     const __VERIN_JSON_UNIQUE: bool = true;

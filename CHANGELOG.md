@@ -73,6 +73,12 @@ All notable changes to `verin` are documented in this file.
 
 ### Changed
 
+- `verin::Value` is now sealed behind `#[doc(hidden)]` macro-only supertrait
+    `verin::__private::ValueSeal` so ordinary hand-written `impl verin::Value`
+    blocks fail at compile time and direct callers to `#[derive(verin::Value)]`
+    (do not implement `verin::__private::ValueSeal` manually; doing so for an
+    interior-mutable type breaks `Value`'s no-interior-mutability contract under
+    `#![forbid(unsafe_code)]`).
 - `#[verin::domain]` const bounds now reject glob imports (`use ...::*;`) beside
     `Self` so a glob cannot silently shadow the domain type; import the needed
     names explicitly instead.

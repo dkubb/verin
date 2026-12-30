@@ -21,6 +21,8 @@ use crate::kernel::{Gate, Predicate, Value, force_gate};
 use crate::primitive::numeric::{AboveMax, BelowMin, RangeError};
 
 #[cfg(feature = "chrono")]
+impl crate::kernel::ValueSeal for NaiveDate {}
+#[cfg(feature = "chrono")]
 impl Value for NaiveDate {
     const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
     const __VERIN_JSON_UNIQUE: bool = true;

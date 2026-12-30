@@ -4640,6 +4640,7 @@ mod test_support {
                 B,
                 C,
             }
+            impl crate::kernel::ValueSeal for Key {}
             impl Value for Key {}
             fn check(tree: &impl ValueTree<Value = TotalMap<Key, u16>>, expected: &[u16]) {
                 let map = tree.current();
@@ -5456,6 +5457,7 @@ mod test_support {
         }
     }
 
+    impl<Raw: Value, Pred, S> crate::kernel::ValueSeal for TestDom<Raw, Pred, S> {}
     impl<Raw: Value, Pred, S> Value for TestDom<Raw, Pred, S> {}
 
     impl<Raw, Pred> DomainType for TestDom<Raw, Pred, PredSchema>
@@ -5652,6 +5654,7 @@ mod test_support {
         Free,
         Pro,
     }
+    impl crate::kernel::ValueSeal for TestTier {}
     impl Value for TestTier {}
     impl ClosedSet for TestTier {
         const COUNT: usize = 2;
@@ -7589,6 +7592,7 @@ mod tests {
             #[derive(Debug)]
             struct ExplicitAsciiTrim(crate::kernel::Refined<String, AsciiTrimPred>);
 
+            impl crate::kernel::ValueSeal for ExplicitAsciiTrim {}
             impl crate::kernel::Value for ExplicitAsciiTrim {}
 
             impl DomainType for ExplicitAsciiTrim {
@@ -8758,6 +8762,7 @@ mod tests {
         #[derive(Debug)]
         struct RecordingInt(Refined<i32, UnitRecordPred>);
 
+        impl crate::kernel::ValueSeal for RecordingInt {}
         impl Value for RecordingInt {}
 
         impl DomainType for RecordingInt {
@@ -8802,6 +8807,64 @@ mod tests {
             assert_eq!(rebuilt.into_inner(), 12);
         }
 
+        macro_rules! probe_nonzero_dom {
+            ($dom:ident, $ty:ty, $lo:expr, $hi:expr) => {{
+                #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+                struct $dom(crate::kernel::Refined<$ty, crate::primitive::Within<$lo, $hi>>);
+                impl crate::kernel::ValueSeal for $dom {}
+                impl crate::kernel::Value for $dom {}
+                impl crate::kernel::DomainType for $dom {
+                    type Raw = $ty;
+                    type Predicate = crate::primitive::Within<$lo, $hi>;
+                    type Error = crate::primitive::RangeError<$ty>;
+                    fn try_new(raw: Self::Raw) -> Result<Self, Self::Error> {
+                        crate::kernel::Refined::try_new(raw).map(Self)
+                    }
+                    fn as_inner(&self) -> &Self::Raw {
+                        self.0.as_inner()
+                    }
+                    fn into_inner(self) -> Self::Raw {
+                        self.0.into_inner()
+                    }
+                    fn as_refined(&self) -> &crate::kernel::Refined<Self::Raw, Self::Predicate> {
+                        &self.0
+                    }
+                    fn into_refined(self) -> crate::kernel::Refined<Self::Raw, Self::Predicate> {
+                        self.0
+                    }
+                    fn from_refined(r: crate::kernel::Refined<Self::Raw, Self::Predicate>) -> Self {
+                        Self(r)
+                    }
+                    fn schema() -> crate::algebra::Schema {
+                        <Self::Predicate as crate::algebra::PredicateSchema<Self::Raw>>::schema()
+                    }
+                }
+                assert_boundaries::<$dom>();
+                let mut runner =
+                    proptest::test_runner::TestRunner::new(proptest::test_runner::Config {
+                        cases: 4,
+                        max_local_rejects: 0,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    });
+                let strat = <$ty as super::super::RefinedSample>::refined_strategy::<
+                    crate::primitive::Within<$lo, $hi>,
+                >();
+                runner
+                    .run(&strat, |r| {
+                        let d = $dom::from_refined(r);
+                        assert_eq!(*d.as_inner(), *d.as_refined().as_inner());
+                        let _ = d.into_inner();
+                        Ok(())
+                    })
+                    .unwrap();
+                let sample =
+                    $dom::try_new(<$ty as crate::primitive::Numeric>::from_i128($hi).unwrap())
+                        .unwrap();
+                let _ = sample.into_refined();
+            }};
+        }
+
         #[test]
         fn probes_all_integer_widths_carrier_edges_opaque_and_strings() {
             use core::num::{
@@ -8832,70 +8895,6 @@ mod tests {
             assert_boundaries::<super::super::test_support::Utf8DenseStr>();
             assert_boundaries::<super::super::test_support::Utf8WideStr>();
             assert_boundaries::<super::super::test_support::SpaceOnlyStr>();
-
-            macro_rules! probe_nonzero_dom {
-                ($dom:ident, $ty:ty, $lo:expr, $hi:expr) => {{
-                    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-                    struct $dom(crate::kernel::Refined<$ty, crate::primitive::Within<$lo, $hi>>);
-                    impl crate::kernel::Value for $dom {}
-                    impl crate::kernel::DomainType for $dom {
-                        type Raw = $ty;
-                        type Predicate = crate::primitive::Within<$lo, $hi>;
-                        type Error = crate::primitive::RangeError<$ty>;
-                        fn try_new(raw: Self::Raw) -> Result<Self, Self::Error> {
-                            crate::kernel::Refined::try_new(raw).map(Self)
-                        }
-                        fn as_inner(&self) -> &Self::Raw {
-                            self.0.as_inner()
-                        }
-                        fn into_inner(self) -> Self::Raw {
-                            self.0.into_inner()
-                        }
-                        fn as_refined(
-                            &self,
-                        ) -> &crate::kernel::Refined<Self::Raw, Self::Predicate> {
-                            &self.0
-                        }
-                        fn into_refined(
-                            self,
-                        ) -> crate::kernel::Refined<Self::Raw, Self::Predicate> {
-                            self.0
-                        }
-                        fn from_refined(
-                            r: crate::kernel::Refined<Self::Raw, Self::Predicate>,
-                        ) -> Self {
-                            Self(r)
-                        }
-                        fn schema() -> crate::algebra::Schema {
-                            <Self::Predicate as crate::algebra::PredicateSchema<Self::Raw>>::schema(
-                            )
-                        }
-                    }
-                    assert_boundaries::<$dom>();
-                    let mut runner =
-                        proptest::test_runner::TestRunner::new(proptest::test_runner::Config {
-                            cases: 4,
-                            max_local_rejects: 0,
-                            failure_persistence: None,
-                            ..proptest::test_runner::Config::default()
-                        });
-                    let strat = <$ty as super::super::RefinedSample>::refined_strategy::<
-                        crate::primitive::Within<$lo, $hi>,
-                    >();
-                    runner
-                        .run(&strat, |r| {
-                            let d = $dom::from_refined(r);
-                            assert_eq!(*d.as_inner(), *d.as_refined().as_inner());
-                            let _ = d.into_inner();
-                            Ok(())
-                        })
-                        .unwrap();
-                    let sample =
-                        $dom::try_new(<$ty as crate::primitive::Numeric>::from_i128($hi).unwrap())
-                            .unwrap();
-                    let _ = sample.into_refined();
-                }};
-            }
 
             probe_nonzero_dom!(DomNzI8, NonZeroI8, -5, 5);
             probe_nonzero_dom!(DomNzI16, NonZeroI16, -5, 5);
@@ -10737,6 +10736,7 @@ mod tests {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         struct TestDay(Refined<NaiveDate, DateInRange<LO, HI>>);
 
+        impl crate::kernel::ValueSeal for TestDay {}
         impl Value for TestDay {}
 
         impl DomainType for TestDay {
@@ -12242,6 +12242,7 @@ mod tests {
                 core::sync::atomic::AtomicUsize::new(0);
             #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
             struct CountingKey(u8);
+            impl crate::kernel::ValueSeal for CountingKey {}
             impl crate::kernel::Value for CountingKey {}
             impl proptest::arbitrary::Arbitrary for CountingKey {
                 type Parameters = ();
@@ -14503,6 +14504,7 @@ mod proptests {
         #[derive(Debug)]
         struct PropRecordingInt(Refined<i32, PropRecordPred>);
 
+        impl crate::kernel::ValueSeal for PropRecordingInt {}
         impl Value for PropRecordingInt {}
 
         impl DomainType for PropRecordingInt {

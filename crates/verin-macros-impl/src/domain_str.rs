@@ -2261,6 +2261,8 @@ pub fn expand_string_domain_with_emit(
 
                 #ref_err_trait_impls
 
+                impl ::verin::__private::ValueSeal for #ref_name<'_> {}
+
                 impl ::verin::Value for #ref_name<'_> {
                     const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
                         ::verin::__private::VALUE_FLAG_BORROWED
@@ -2484,6 +2486,8 @@ pub fn expand_string_domain_with_emit(
                 }
 
                 impl ::core::error::Error for #err_name {}
+
+                impl ::verin::__private::ValueSeal for #name {}
 
                 impl ::verin::Value for #name {
                     #value_flags

@@ -1505,6 +1505,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             const _: () = {
                 #local_masks
 
+                impl ::verin::__private::ValueSeal for #name {}
+
                 impl ::verin::Value for #name {
                     #value_flags
                     #value_json_unique

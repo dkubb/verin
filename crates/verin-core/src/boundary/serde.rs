@@ -11521,6 +11521,7 @@ mod proptests {
             Business,
         }
 
+        impl crate::kernel::ValueSeal for Tier {}
         impl Value for Tier {}
 
         impl ClosedSet for Tier {

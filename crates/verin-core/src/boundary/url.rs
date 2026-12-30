@@ -11,6 +11,7 @@ pub use url::Url;
 use crate::kernel::{Predicate, Refined, Value};
 use crate::primitive::bytes_eq;
 
+impl crate::kernel::ValueSeal for Url {}
 impl Value for Url {
     const __VERIN_BOUNDARY_FLAGS: u8 = crate::kernel::VALUE_FLAG_RAW_CARRIER;
 }
