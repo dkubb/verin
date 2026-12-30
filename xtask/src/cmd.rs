@@ -1220,7 +1220,7 @@ mod tests {
             use super::super::super::TempEntryName;
 
             #[test]
-            fn accepts_safe_names_and_rejects_traversal_and_separators() {
+            fn accepts_safe_names_and_rejects_parent_segments_and_separators() {
                 assert!(TempEntryName::try_new("verin-llvm-cov-42.json".to_owned()).is_ok());
                 assert!(TempEntryName::try_new("mutants-tmp-99".to_owned()).is_ok());
                 for bad in
