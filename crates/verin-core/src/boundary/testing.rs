@@ -2678,6 +2678,12 @@ impl<T: RecursiveField, E: RecursiveField> RecursiveField for Result<T, E> {
     }
 }
 
+impl<T: RecursiveField + Ord> RecursiveField for alloc::collections::BTreeSet<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_set_strategy(T::recursive_strategy)
+    }
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -14148,6 +14154,15 @@ mod tests {
         fn builds_and_draws_result_recursive_field_impl() {
             let mut rng = TestRunner::deterministic();
             draw_once::<Result<u8, u8>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_set_recursive_field_impl() {
+            use alloc::collections::BTreeSet;
+
+            let mut rng = TestRunner::deterministic();
+            draw_once::<BTreeSet<u8>>(&mut rng);
+            draw_once::<BTreeSet<bool>>(&mut rng);
         }
     }
 }
