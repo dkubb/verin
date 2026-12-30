@@ -2506,11 +2506,13 @@ mod tests {
                     let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
                     let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
                     let serde = quote!(let () = <() as ::verin::__private::FieldSupportsSerde<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }>>::CHECK;);
+                    let lossy_option = quote!(let () = <() as ::verin::__private::NoLossyOptionWire<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_LOSSY_OPTION }>>::CHECK;);
                     let schemars = quote!(let () = <() as ::verin::__private::FieldSupportsSchemars<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }>>::CHECK;);
                     assert!(out.contains(&raw.to_string()));
                     assert!(out.contains(&owned.to_string()));
                     assert!(out.contains(&proptest.to_string()));
                     assert!(out.contains(&serde.to_string()));
+                    assert!(out.contains(&lossy_option.to_string()));
                     assert!(out.contains(&schemars.to_string()));
                 }
             }
@@ -4256,11 +4258,13 @@ mod proptests {
                             let owned = quote!(let () = <() as ::verin::__private::OwnedBoundaryCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_BORROWED }>>::CHECK;);
                             let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
                             let serde = quote!(let () = <() as ::verin::__private::FieldSupportsSerde<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }>>::CHECK;);
+                            let lossy_option = quote!(let () = <() as ::verin::__private::NoLossyOptionWire<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_LOSSY_OPTION }>>::CHECK;);
                             let schemars = quote!(let () = <() as ::verin::__private::FieldSupportsSchemars<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }>>::CHECK;);
                             prop_assert!(out.contains(&raw.to_string()));
                             prop_assert!(out.contains(&owned.to_string()));
                             prop_assert!(out.contains(&proptest.to_string()));
                             prop_assert!(out.contains(&serde.to_string()));
+                            prop_assert!(out.contains(&lossy_option.to_string()));
                             prop_assert!(out.contains(&schemars.to_string()));
                         }
                     }

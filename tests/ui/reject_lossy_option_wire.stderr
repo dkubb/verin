@@ -1,0 +1,164 @@
+error[E0277]: `Option<Option<Small>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+ --> tests/ui/reject_lossy_option_wire.rs:8:1
+  |
+8 | #[verin::model]
+  | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+  |
+  = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Option<Option<Small>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Option<Option<Small>>, 0>` is implemented for it
+ --> crates/verin-core/src/kernel/value.rs
+  |
+  | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<()>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:14:1
+   |
+14 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Option<()>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Option<()>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<PhantomData<u8>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:20:1
+   |
+20 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Option<PhantomData<u8>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Option<PhantomData<u8>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<PhantomData<u8>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:26:1
+   |
+26 | #[verin::model(no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Option<PhantomData<u8>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Option<PhantomData<u8>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<Box<Option<Small>>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:33:1
+   |
+33 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Option<Box<Option<Small>>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Option<Box<Option<Small>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<Option<Option<Small>>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:39:1
+   |
+39 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Vec<Option<Option<Small>>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Vec<Option<Option<Small>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, Option<Option<Small>>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:45:1
+   |
+45 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<BTreeMap<u8, Option<Option<Small>>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<BTreeMap<u8, Option<Option<Small>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeSet<Option<Option<Small>>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:51:1
+   |
+51 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<BTreeSet<Option<Option<Small>>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<BTreeSet<Option<Option<Small>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<Option<Option<Small>>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:57:1
+   |
+57 | #[verin::domain(len(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<Vec<Option<Option<Small>>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<Vec<Option<Option<Small>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<u8, Option<()>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:61:1
+   |
+61 | #[verin::domain(len_entries(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<BTreeMap<u8, Option<()>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<BTreeMap<u8, Option<()>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `GenericList<Option<Option<Small>>>` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire
+  --> tests/ui/reject_lossy_option_wire.rs:69:1
+   |
+69 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ replace the nested `Option` / `Option<()>` / `Option<PhantomData<_>>` with a tagged `enum` (or opt out with `no_serde` / `manual_serde`)
+   |
+   = note: `Some(None)`, `Some(())`, and `Some(PhantomData)` serialize as `null` and decode back as `None`, breaking JSON round trips; plain `()` and `PhantomData<_>` fields (not wrapped in `Option`) remain lossless, or define a tagged enum to distinguish all states on the wire
+help: the trait `NoLossyOptionWire<GenericList<Option<Option<Small>>>, 64>` is not implemented for `()`
+      but trait `NoLossyOptionWire<GenericList<Option<Option<Small>>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)

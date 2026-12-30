@@ -77,12 +77,12 @@ pub fn closed_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Generated Serde decoding delegates to `try_new` for checked models, so both
 /// forms of `#[verin::check]` must still hold on decoded fields for a round
 /// trip to succeed. Check sequence contents rather than allocation capacity,
-/// since codecs do not preserve spare capacity. Logical equality also depends
-/// on the codec preserving distinctions meaningful to the model: even with
-/// infallible `new`, JSON encodes `Some(None)` and `Some(())` as `null`, which
-/// decodes as `None` (while a missing field remains an error). When presence
-/// matters, use `#[verin::model(no_serde)]` and decode a tagged format through
-/// the constructor.
+/// since codecs do not preserve spare capacity. Generated Serde boundaries
+/// also reject `Option<T>` payloads whose inner wire form encodes as JSON
+/// `null` (`Option<Option<T>>`, `Option<()>`, `Option<PhantomData<T>>`) at
+/// compile time so `Some(...)` cannot collapse onto `None` on the wire. Model
+/// explicit presence with a tagged enum, or opt out with
+/// `#[verin::model(no_serde)]` or `#[verin::model(manual_serde)]`.
 ///
 /// Models always ask Serde for a struct. A human-readable format that supports
 /// only maps therefore rejects the map it serialized for a model. Requesting a

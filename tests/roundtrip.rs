@@ -2069,46 +2069,47 @@ mod buffered_models {
 
 #[cfg(feature = "serde")]
 mod model_wire {
-    #![allow(clippy::option_option)] // Nested Option states are the subject under test.
-    use serde::{Serialize, de::DeserializeOwned};
+    use core::marker::PhantomData;
+    use serde::{Deserialize, Serialize, de::DeserializeOwned};
     use std::fmt::Debug;
 
-    #[verin::model(no_proptest)]
-    #[verin::check(Present, "must be present", |m: &Self| m.item().is_some())]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, verin::Value)]
+    enum TriState<T> {
+        Unset,
+        Null,
+        Value(T),
+    }
+
+    impl<T> TriState<T> {
+        const fn is_present(&self) -> bool {
+            !matches!(self, Self::Unset)
+        }
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[verin::check(Present, "must be present", |m: &Self| m.item().is_present())]
     #[derive(Debug, PartialEq, Eq)]
     struct ByModel {
-        item: Option<Option<u8>>,
+        item: TriState<u8>,
     }
 
-    #[verin::model(no_proptest)]
-    #[verin::check(Present, "must be present", exec = Option::is_some)]
+    #[verin::model(no_proptest, no_schemars)]
+    #[verin::check(Present, "must be present", exec = TriState::is_present)]
     #[derive(Debug, PartialEq, Eq)]
     struct ByField {
-        item: Option<Option<u8>>,
-    }
-
-    #[verin::model(no_proptest)]
-    #[verin::check(Present, "must be present", exec = Option::is_some)]
-    #[derive(Debug)]
-    struct UnitByField {
-        item: Option<()>,
-    }
-
-    #[verin::model(no_proptest)]
-    #[verin::check(Present, "must be present", |m: &Self| m.item().is_some())]
-    #[derive(Debug)]
-    struct UnitByModel {
-        item: Option<()>,
+        item: TriState<u8>,
     }
 
     #[verin::domain(1..=255)]
     #[derive(Debug, PartialEq, Eq)]
     struct Port(u8);
 
-    #[verin::model(no_proptest)]
+    #[verin::model]
     #[derive(Debug, PartialEq, Eq)]
-    struct Composite {
-        item: Option<Option<Port>>,
+    struct UnitAndPhantom {
+        unit: (),
+        marker: PhantomData<u8>,
+        port: Option<Port>,
     }
 
     #[verin::model(no_proptest)]
@@ -2136,25 +2137,24 @@ mod model_wire {
         assert!(error.to_string().contains(reason), "{error}");
     }
 
-    fn loses_presence<T: Debug + Serialize + DeserializeOwned>(value: &T) {
+    fn roundtrips_state<T: Debug + PartialEq + Serialize + DeserializeOwned>(
+        value: &T,
+        expected_wire: &str,
+    ) {
         let wire = serde_json::to_string(value).unwrap();
-        assert_eq!(wire, r#"{"item":null}"#);
-        rejects::<T>(&wire, "must be present");
-        rejects::<T>("{}", "missing field `item`");
+        assert_eq!(wire, expected_wire);
+        assert_eq!(serde_json::from_str::<T>(&wire).unwrap(), *value);
     }
 
     fn present(n: u8) {
-        let raw = Some(Some(n));
-        let wire = format!(r#"{{"item":{n}}}"#);
+        let raw = TriState::Value(n);
+        let wire = format!(r#"{{"item":{{"Value":{n}}}}}"#);
         let by_model = ByModel::try_new(raw).unwrap();
         let by_field = ByField::try_new(raw).unwrap();
-        let composite = Composite::new(Some(Some(Port::try_new(n).unwrap())));
-        assert_eq!(serde_json::from_str::<ByModel>(&wire).unwrap(), by_model);
-        assert_eq!(serde_json::from_str::<ByField>(&wire).unwrap(), by_field);
-        assert_eq!(serde_json::from_str::<Composite>(&wire).unwrap(), composite);
-        assert_eq!(serde_json::to_string(&by_model).unwrap(), wire);
-        assert_eq!(serde_json::to_string(&by_field).unwrap(), wire);
-        assert_eq!(serde_json::to_string(&composite).unwrap(), wire);
+        roundtrips_state(&by_model, &wire);
+        roundtrips_state(&by_field, &wire);
+        let plain = UnitAndPhantom::new((), PhantomData, Some(Port::try_new(n).unwrap()));
+        roundtrips_state(&plain, &format!(r#"{{"unit":null,"marker":null,"port":{n}}}"#));
     }
 
     fn exact_capacity(items: &[u8]) {
@@ -2178,26 +2178,22 @@ mod model_wire {
 
             #[test]
             fn checks_run_on_decoded_fields() {
-                assert!(ByModel::try_new(None).is_err());
-                assert!(ByField::try_new(None).is_err());
-                loses_presence(&ByModel::try_new(Some(None)).unwrap());
-                loses_presence(&ByField::try_new(Some(None)).unwrap());
-                loses_presence(&UnitByField::try_new(Some(())).unwrap());
-                loses_presence(&UnitByModel::try_new(Some(())).unwrap());
+                assert!(ByModel::try_new(TriState::Unset).is_err());
+                assert!(ByField::try_new(TriState::Unset).is_err());
+                roundtrips_state(&ByModel::try_new(TriState::Null).unwrap(), r#"{"item":"Null"}"#);
+                roundtrips_state(&ByField::try_new(TriState::Null).unwrap(), r#"{"item":"Null"}"#);
+                rejects::<ByModel>(r#"{"item":"Unset"}"#, "must be present");
+                rejects::<ByField>(r#"{"item":"Unset"}"#, "must be present");
+                rejects::<ByModel>("{}", "missing field `item`");
+                rejects::<ByField>("{}", "missing field `item`");
                 present(7);
             }
 
             #[test]
-            fn composite_preserves_typed_presence_only_until_json() {
-                let nested = Composite::new(Some(None));
-                assert_eq!(*nested.item(), Some(None));
-                let wire = serde_json::to_string(&nested).unwrap();
-                assert_eq!(wire, r#"{"item":null}"#);
-                let decoded: Composite = serde_json::from_str(&wire).unwrap();
-                assert_ne!(decoded, nested);
-                assert_eq!(decoded, Composite::new(None));
-                assert_eq!(serde_json::to_string(&decoded).unwrap(), wire);
-                rejects::<Composite>("{}", "missing field `item`");
+            fn plain_unit_and_phantom_roundtrip_without_option() {
+                let none_port = UnitAndPhantom::new((), PhantomData, None);
+                roundtrips_state(&none_port, r#"{"unit":null,"marker":null,"port":null}"#);
+                rejects::<UnitAndPhantom>(r#"{"marker":null,"port":null}"#, "missing field `unit`");
             }
 
             #[test]

@@ -5964,8 +5964,9 @@ fn s15_11_to_14_shrinking_monotonicity_and_child_setup_reuse() {
     }
 }
 
-/// Nested `BTreeSet` values whose elements collide on the JSON wire can break
-/// their own `uniqueItems` schema or collapse on round trip.
+/// Lossless tagged-enum `BTreeSet` values in models and collection domains
+/// round-trip cleanly and satisfy their exported `uniqueItems` schemas, while
+/// in-memory `no_serde` wrappers still allow nested `Option` / `Option<()>` sets.
 #[cfg(feature = "serde")]
 mod nested_set_json {
     use std::collections::{BTreeMap, BTreeSet};
@@ -5975,129 +5976,125 @@ mod nested_set_json {
     use serde::de::DeserializeOwned;
     use serde_json::json;
 
-    type Cells = BTreeSet<Option<Option<u8>>>;
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Absence {
+        #[verin(wire = "unset")]
+        Unset,
+        #[verin(wire = "null")]
+        Null,
+    }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Tag {
+        #[verin(wire = "absent")]
+        Absent,
+        #[verin(wire = "present")]
+        Present,
+    }
+
+    type Cells = BTreeSet<Result<u8, Absence>>;
 
     #[verin::domain(len(1..=3), no_proptest)]
-    #[derive(Debug)]
-    struct Groups(Vec<BTreeSet<Option<()>>>);
+    #[derive(Debug, PartialEq, Eq)]
+    struct Groups(Vec<BTreeSet<Tag>>);
 
     #[verin::model(no_proptest)]
-    #[derive(Debug)]
+    #[derive(Debug, PartialEq, Eq)]
     struct Sample {
         #[verin(1..=2)]
         id: u8,
-        tags: BTreeSet<Option<()>>,
+        tags: BTreeSet<Tag>,
     }
 
     #[verin::domain(len_entries(1..=1), no_proptest)]
-    #[derive(Debug)]
+    #[derive(Debug, PartialEq, Eq)]
     struct Entries(BTreeMap<String, Cells>);
 
-    fn reread<T>(source: &T, first: &str, valid: bool, second: &str) -> T
+    type OptByte = Option<u8>;
+
+    #[verin::model(no_serde, no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct InMemoryOptSet {
+        tags: BTreeSet<Option<()>>,
+        nested: BTreeSet<Option<OptByte>>,
+    }
+
+    fn reread<T>(source: &T, expected: &str)
     where
-        T: Serialize + DeserializeOwned + JsonSchema,
+        T: Serialize + DeserializeOwned + JsonSchema + PartialEq + std::fmt::Debug,
     {
         let wire = serde_json::to_string(source).unwrap();
-        assert_eq!(wire, first);
+        assert_eq!(wire, expected);
         let schema = json!(schemars::schema_for!(T));
         let validator = jsonschema::validator_for(&schema).unwrap();
-        assert_eq!(validator.is_valid(&serde_json::from_str(&wire).unwrap()), valid);
+        assert!(validator.is_valid(&serde_json::from_str(&wire).unwrap()));
         let decoded: T = serde_json::from_str(&wire).unwrap();
-        assert_eq!(serde_json::to_string(&decoded).unwrap(), second);
-        decoded
-    }
-
-    fn check_maps(cells: Cells, first: &str, valid: bool, second: &str, expected: &Cells) {
-        let raw = BTreeMap::from([(String::from("k"), cells)]);
-        let decoded = reread(&raw, first, valid, second);
-        let bounded = reread(&Entries::try_new(raw).unwrap(), first, valid, second);
-
-        assert_eq!(&decoded["k"], expected);
-        assert_eq!(&bounded.as_inner()["k"], expected);
+        assert_eq!(&decoded, source);
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), expected);
     }
 
     #[test]
-    fn two_members_writing_null_break_schema_and_reject_on_model_decode() {
-        let expected = BTreeSet::from([None]);
-        for (tags, first) in
-            [(BTreeSet::from([None]), "[null]"), (BTreeSet::from([Some(())]), "[null]")]
-        {
-            let raw = reread(&tags, first, true, "[null]");
+    fn tagged_enum_set_members_survive_json_and_schema() {
+        for (tags, wire) in [
+            (BTreeSet::from([Tag::Absent]), r#"["absent"]"#),
+            (BTreeSet::from([Tag::Present]), r#"["present"]"#),
+            (BTreeSet::from([Tag::Absent, Tag::Present]), r#"["absent","present"]"#),
+        ] {
             let groups = Groups::try_new(vec![tags.clone()]).unwrap();
-            let groups = reread(&groups, &format!("[{first}]"), true, "[[null]]");
+            reread(&groups, &format!("[{wire}]"));
             let sample = Sample::try_new(1, tags).unwrap();
-            let wire = format!(r#"{{"id":1,"tags":{first}}}"#);
-            let sample = reread(&sample, &wire, true, r#"{"id":1,"tags":[null]}"#);
-
-            assert_eq!(raw, expected);
-            assert_eq!(groups.as_inner()[0], expected);
-            assert_eq!(sample.tags(), &expected);
+            reread(&sample, &format!(r#"{{"id":1,"tags":{wire}}}"#));
         }
+        let in_memory = InMemoryOptSet::new(
+            BTreeSet::from([None, Some(())]),
+            BTreeSet::from([None, Some(None), Some(Some(1))]),
+        );
+        assert_eq!(in_memory.tags().len(), 2);
+        assert_eq!(in_memory.nested().len(), 3);
+    }
 
-        // Duplicate wire nulls fail schema validation AND Verin's labeled set decoder.
-        let dup_tags = BTreeSet::from([None, Some(())]);
-        let raw = reread(&dup_tags, "[null,null]", false, "[null]");
-        assert_eq!(raw, expected);
+    #[test]
+    fn tagged_enum_cells_roundtrip_across_all_states() {
+        let cells = Cells::from([Ok(0), Ok(255), Err(Absence::Unset), Err(Absence::Null)]);
+        let raw = BTreeMap::from([(String::from("k"), cells)]);
+        let bounded = Entries::try_new(raw).unwrap();
+        reread(&bounded, r#"{"k":[{"Ok":0},{"Ok":255},{"Err":"unset"},{"Err":"null"}]}"#);
+    }
 
-        let groups_wire = "[[null,null]]";
-        let groups_schema = json!(schemars::schema_for!(Groups));
-        let groups_val = jsonschema::validator_for(&groups_schema).unwrap();
-        assert!(!groups_val.is_valid(&serde_json::from_str(groups_wire).unwrap()));
-        let g_err = serde_json::from_str::<Groups>(groups_wire).unwrap_err().to_string();
-        assert!(g_err.starts_with("index 0: duplicate set element at index 1"), "{g_err}");
+    #[test]
+    fn duplicate_set_elements_fail_both_schema_and_decode() {
+        use proptest::test_runner::{Config, TestRunner};
 
-        let sample_wire = r#"{"id":1,"tags":[null,null]}"#;
         let sample_schema = json!(schemars::schema_for!(Sample));
         let sample_val = jsonschema::validator_for(&sample_schema).unwrap();
-        assert!(!sample_val.is_valid(&serde_json::from_str(sample_wire).unwrap()));
-        let s_err = serde_json::from_str::<Sample>(sample_wire).unwrap_err().to_string();
-        assert!(s_err.starts_with("field `tags`: duplicate set element at index 1"), "{s_err}");
-    }
+        let dup_sample = r#"{"id":1,"tags":["absent","absent"]}"#;
+        assert!(!sample_val.is_valid(&serde_json::from_str(dup_sample).unwrap()));
+        let err = serde_json::from_str::<Sample>(dup_sample).unwrap_err().to_string();
+        assert!(err.starts_with("field `tags`: duplicate set element at index 1"), "{err}");
 
-    #[test]
-    fn only_some_none_changes_among_all_258_single_members() {
-        let null = r#"{"k":[null]}"#;
-        for cell in [None, Some(None)] {
-            check_maps(BTreeSet::from([cell]), null, true, null, &BTreeSet::from([None]));
-        }
-        for byte in 0..=u8::MAX {
-            let wire = format!(r#"{{"k":[{byte}]}}"#);
-            let cells = BTreeSet::from([Some(Some(byte))]);
-            check_maps(cells.clone(), &wire, true, &wire, &cells);
-        }
-    }
-
-    #[test]
-    fn duplicate_nulls_fail_both_schema_and_entries_decode() {
-        use proptest::test_runner::{Config, TestRunner};
+        let groups_schema = json!(schemars::schema_for!(Groups));
+        let groups_val = jsonschema::validator_for(&groups_schema).unwrap();
+        let dup_groups = r#"[["present","present"]]"#;
+        assert!(!groups_val.is_valid(&serde_json::from_str(dup_groups).unwrap()));
+        let g_err = serde_json::from_str::<Groups>(dup_groups).unwrap_err().to_string();
+        assert!(g_err.starts_with("index 0: duplicate set element at index 1"), "{g_err}");
 
         let entries_schema = json!(schemars::schema_for!(Entries));
         let entries_val = jsonschema::validator_for(&entries_schema).unwrap();
         let config = Config {
-            cases: 128,
+            cases: 64,
             max_local_rejects: 0,
             max_global_rejects: 0,
             failure_persistence: None,
             ..Config::default()
         };
-
         TestRunner::new(config)
-            .run(&proptest::array::uniform4(proptest::num::u8::ANY), |mut bytes| {
-                bytes.sort_unstable();
-                let mut numbers = bytes.to_vec();
-                numbers.dedup();
-                let list = numbers.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
-                let mut expected = Cells::from([None]);
-                expected.extend(numbers.into_iter().map(|number| Some(Some(number))));
-                let mut cells = expected.clone();
-                cells.insert(Some(None));
-
-                let first = format!(r#"{{"k":[null,null,{list}]}}"#);
-                let raw = BTreeMap::from([(String::from("k"), cells)]);
-                let decoded = reread(&raw, &first, false, &format!(r#"{{"k":[null,{list}]}}"#));
-                assert_eq!(&decoded["k"], &expected);
-                assert!(!entries_val.is_valid(&serde_json::from_str(&first).unwrap()));
-                let err = serde_json::from_str::<Entries>(&first).unwrap_err().to_string();
+            .run(&proptest::num::u8::ANY, |byte| {
+                let doc = format!(r#"{{"k":[{{"Ok":{byte}}},{{"Ok":{byte}}}]}}"#);
+                assert!(!entries_val.is_valid(&serde_json::from_str(&doc).unwrap()));
+                let err = serde_json::from_str::<Entries>(&doc).unwrap_err().to_string();
                 assert!(err.starts_with("key `k`: duplicate set element at index 1"), "{err}");
                 Ok(())
             })
