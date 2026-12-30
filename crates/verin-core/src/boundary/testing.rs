@@ -2496,6 +2496,31 @@ pub fn lazy_option_strategy<T: core::fmt::Debug + 'static>(
     WithLeaf(proptest::option::of(LazyStrategy::new(inner)).boxed(), 0, |_| None).boxed()
 }
 
+/// Defer building the element strategy for unconstrained `BTreeSet<T>` and
+/// collapse to an empty set at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_set_strategy<T>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<alloc::collections::BTreeSet<T>>
+where
+    T: Ord + core::fmt::Debug + 'static,
+{
+    let len_strat = unconstrained_map_len_strategy(is_bool::<T>());
+    WithLeaf(
+        DistinctMapStrategy {
+            len_strat,
+            key_strat: LazyStrategy::new(item).boxed(),
+            val_strat: proptest::strategy::Just(()).boxed(),
+            min_len: 0,
+        }
+        .prop_map(|map| map.into_keys().collect())
+        .boxed(),
+        0,
+        |_| alloc::collections::BTreeSet::new(),
+    )
+    .boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13772,6 +13797,31 @@ mod tests {
             let _g4 = Draw::enter(&rng, id, "u8").unwrap();
             let _g5 = Draw::enter(&rng, id, "u8").unwrap();
             assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), None);
+        }
+    }
+
+    mod lazy_set {
+        use alloc::collections::BTreeSet;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_set_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_empty_set_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_set_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), BTreeSet::<u8>::new());
         }
     }
 }
