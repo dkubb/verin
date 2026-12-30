@@ -2563,6 +2563,88 @@ pub fn lazy_box_slice_strategy<T: core::fmt::Debug + 'static>(
     lazy_vec_strategy(item).prop_map(Vec::into_boxed_slice).boxed()
 }
 
+/// Recursion-aware strategy builder implemented for Verin primitives, domains,
+/// models, and standard containers so `any::<Self>()` builds lazily and
+/// collapses to leaves at the recursion limit.
+#[doc(hidden)]
+pub trait RecursiveField: Arbitrary + 'static {
+    /// Construct a lazy, recursion-aware strategy for `Self`.
+    fn recursive_strategy() -> BoxedStrategy<Self>;
+
+    /// Return `true` when `Self`'s strategy is statically known to have an empty
+    /// domain (used by length-bounded collections to choose length 0).
+    #[must_use]
+    fn is_known_empty() -> bool {
+        false
+    }
+}
+
+macro_rules! impl_recursive_leaf {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl RecursiveField for $ty {
+                fn recursive_strategy() -> BoxedStrategy<Self> {
+                    lazy_any::<Self>()
+                }
+            }
+        )+
+    };
+}
+
+impl_recursive_leaf!(
+    (),
+    bool,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    core::num::NonZeroI8,
+    core::num::NonZeroI16,
+    core::num::NonZeroI32,
+    core::num::NonZeroI64,
+    core::num::NonZeroI128,
+    core::num::NonZeroIsize,
+    core::num::NonZeroU8,
+    core::num::NonZeroU16,
+    core::num::NonZeroU32,
+    core::num::NonZeroU64,
+    core::num::NonZeroU128,
+    core::num::NonZeroUsize,
+    char,
+    f32,
+    f64,
+    String,
+    core::time::Duration,
+    Box<str>,
+);
+
+impl<T: 'static> RecursiveField for core::marker::PhantomData<T> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_any::<Self>()
+    }
+}
+
+impl<T: Value, P> RecursiveField for Refined<T, P>
+where
+    Self: Arbitrary<Strategy = RefinedStrategy<Self>> + 'static,
+{
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_any::<Self>()
+    }
+
+    fn is_known_empty() -> bool {
+        proptest::arbitrary::any::<Self>().empty
+    }
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13938,6 +14020,70 @@ mod tests {
             let _g4 = Draw::enter(&rng, id, "u8").unwrap();
             let _g5 = Draw::enter(&rng, id, "u8").unwrap();
             assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), Box::<[u8]>::default());
+        }
+    }
+
+    mod recursive_field {
+        use alloc::boxed::Box;
+        use alloc::string::String;
+        use core::marker::PhantomData;
+        use core::num::{
+            NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+            NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
+        };
+        use core::time::Duration;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::RecursiveField;
+        use crate::kernel::Refined;
+        use crate::primitive::Within;
+
+        fn draw_once<T: RecursiveField>(rng: &mut TestRunner) {
+            drop(T::recursive_strategy().new_tree(rng).unwrap().current());
+        }
+
+        #[test]
+        fn builds_and_draws_primitive_recursive_field_impls() {
+            let mut rng = TestRunner::deterministic();
+            assert!(!u8::is_known_empty());
+            assert!(!Refined::<u8, Within<1, 5>>::is_known_empty());
+
+            draw_once::<()>(&mut rng);
+            draw_once::<bool>(&mut rng);
+            draw_once::<i8>(&mut rng);
+            draw_once::<i16>(&mut rng);
+            draw_once::<i32>(&mut rng);
+            draw_once::<i64>(&mut rng);
+            draw_once::<i128>(&mut rng);
+            draw_once::<isize>(&mut rng);
+            draw_once::<u8>(&mut rng);
+            draw_once::<u16>(&mut rng);
+            draw_once::<u32>(&mut rng);
+            draw_once::<u64>(&mut rng);
+            draw_once::<u128>(&mut rng);
+            draw_once::<usize>(&mut rng);
+            draw_once::<NonZeroI8>(&mut rng);
+            draw_once::<NonZeroI16>(&mut rng);
+            draw_once::<NonZeroI32>(&mut rng);
+            draw_once::<NonZeroI64>(&mut rng);
+            draw_once::<NonZeroI128>(&mut rng);
+            draw_once::<NonZeroIsize>(&mut rng);
+            draw_once::<NonZeroU8>(&mut rng);
+            draw_once::<NonZeroU16>(&mut rng);
+            draw_once::<NonZeroU32>(&mut rng);
+            draw_once::<NonZeroU64>(&mut rng);
+            draw_once::<NonZeroU128>(&mut rng);
+            draw_once::<NonZeroUsize>(&mut rng);
+            draw_once::<char>(&mut rng);
+            draw_once::<f32>(&mut rng);
+            draw_once::<f64>(&mut rng);
+            draw_once::<String>(&mut rng);
+            draw_once::<Duration>(&mut rng);
+            draw_once::<Box<str>>(&mut rng);
+            draw_once::<PhantomData<u8>>(&mut rng);
+            draw_once::<Refined<u8, Within<1, 5>>>(&mut rng);
         }
     }
 }
