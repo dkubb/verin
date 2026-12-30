@@ -3540,6 +3540,72 @@ where
     }
 }
 
+/// Composable [`LabeledSeed`] for `Box<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct BoxLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for BoxLabeledSeed<S> {
+    type Value = Box<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        self.0.deserialize_at(deserializer, label).map(Box::new)
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Box<[S::Value]>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct BoxSliceLabeledSeed<S>(S);
+
+impl<'de, S: LabeledSeed<'de>> LabeledSeed<'de> for BoxSliceLabeledSeed<S> {
+    type Value = Box<[S::Value]>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_vec_with_seed(deserializer, label, self.0).map(Vec::into_boxed_slice)
+    }
+}
+
+/// Composable [`LabeledSeed`] for `Cow<'a, B>`.
+#[doc(hidden)]
+pub struct CowLabeledSeed<'a, B: ?Sized + ToOwned, S>(S, PhantomData<fn() -> Cow<'a, B>>);
+
+impl<B: ?Sized + ToOwned, S: Copy> Clone for CowLabeledSeed<'_, B, S> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<B: ?Sized + ToOwned, S: Copy> Copy for CowLabeledSeed<'_, B, S> {}
+
+impl<'de, 'a, B, S> LabeledSeed<'de> for CowLabeledSeed<'a, B, S>
+where
+    B: ?Sized + ToOwned,
+    S: LabeledSeed<'de, Value = B::Owned>,
+{
+    type Value = Cow<'a, B>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        self.0.deserialize_at(deserializer, label).map(Cow::Owned)
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
@@ -9229,6 +9295,52 @@ mod tests {
             assert_eq!(
                 SeedAt(dup_seed(&SetLabeledSeed(set_plain)), root)
                     .deserialize(serde_json::json!([[1, 2], [2, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn smart_pointer_labeled_seeds_reject_nested_set_duplicates() {
+            use alloc::borrow::Cow;
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                BoxLabeledSeed, BoxSliceLabeledSeed, CowLabeledSeed, FieldLabel, LabeledItemSeed,
+                SeedAt, SetPlain,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&BoxLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([1, 1]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+            assert_eq!(
+                SeedAt(dup_seed(&BoxSliceLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
+            );
+            let cow_seed = dup_seed(&CowLabeledSeed::<'static, BTreeSet<ComposableOrd>, _>(
+                set_plain,
+                PhantomData,
+            ));
+            let ok_cow: Cow<'static, BTreeSet<ComposableOrd>> =
+                SeedAt(cow_seed, root).deserialize(serde_json::json!([1])).unwrap();
+            assert_eq!(ok_cow.len(), 1);
+            assert_eq!(
+                SeedAt(cow_seed, root)
+                    .deserialize(serde_json::json!([1, 1]))
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: duplicate set element at index 1"
