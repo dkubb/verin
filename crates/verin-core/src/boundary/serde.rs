@@ -29,9 +29,11 @@ use serde::de::{
 use serde::ser::{Serialize, Serializer};
 
 pub use crate::boundary::field_label::FieldLabel;
+use crate::boundary::field_label::strip_error_decoration;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::boundary::labeled_de::{
-    deserialize_seed_capturing_key, deserialize_with_label, is_structural_data_msg,
+    deserialize_seed_capturing_key, deserialize_seed_deferring_label,
+    deserialize_seed_prefixing_structural, deserialize_with_label, structural_body,
 };
 pub use crate::boundary::wire::{NonNullWire, WireInjective};
 use crate::composition::{And, Or};
@@ -442,7 +444,11 @@ pub fn prefix_structural_err<T, E: de::Error>(
                 return Err(err);
             }
             let msg = alloc::format!("{err}");
-            if is_structural_data_msg(&msg) { Err(label.format_err(msg)) } else { Err(err) }
+            if let Some(body) = structural_body(strip_error_decoration::<E>(&msg)) {
+                Err(label.format_err(body))
+            } else {
+                Err(err)
+            }
         }
     }
 }
@@ -501,8 +507,18 @@ where
         }
     }
 
-    prefix_structural_err(
-        deserializer.deserialize_string(CappedStringVisitor { policy, label }),
+    impl<'de> DeserializeSeed<'de> for CappedStringVisitor<'_> {
+        type Value = String;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<String, D::Error> {
+            deserializer.deserialize_string(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        CappedStringVisitor { policy, label },
         label,
     )
 }
@@ -617,8 +633,21 @@ where
         }
     }
 
-    prefix_structural_err(
-        deserializer.deserialize_seq(CappedVecVisitor { max, label, seed }),
+    impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for CappedVecVisitor<'_, S> {
+        type Value = Vec<S::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Vec<S::Value>, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        CappedVecVisitor { max, label, seed },
         label,
     )
 }
@@ -660,7 +689,19 @@ where
         }
     }
 
-    prefix_structural_err(deserializer.deserialize_seq(VecSeedVisitor(label, seed)), label)
+    impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for VecSeedVisitor<'_, S> {
+        type Value = Vec<S::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Vec<S::Value>, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(deserializer, VecSeedVisitor(label, seed), label)
 }
 
 /// Stream-deserialize a `Vec<S::Value>` according to `policy` (`SeqItems(max)`
@@ -812,8 +853,26 @@ where
         }
     }
 
-    prefix_structural_err(
-        deserializer.deserialize_map(CappedMapVisitor { max, label, key_seed, val_seed }),
+    impl<'de, KS, VS> DeserializeSeed<'de> for CappedMapVisitor<'_, KS, VS>
+    where
+        KS: Copy + DeserializeSeed<'de>,
+        KS::Value: Ord,
+        VS: LabeledSeed<'de>,
+    {
+        type Value = BTreeMap<KS::Value, VS::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_map(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        CappedMapVisitor { max, label, key_seed, val_seed },
         label,
     )
 }
@@ -872,8 +931,26 @@ where
             }
         }
 
-        prefix_structural_err(
-            deserializer.deserialize_map(MapSeedVisitor(label, key_seed, val_seed)),
+        impl<'de, KS, VS> DeserializeSeed<'de> for MapSeedVisitor<'_, KS, VS>
+        where
+            KS: Copy + DeserializeSeed<'de>,
+            KS::Value: Ord,
+            VS: LabeledSeed<'de>,
+        {
+            type Value = BTreeMap<KS::Value, VS::Value>;
+
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_map(self)
+            }
+        }
+
+        deserialize_seed_prefixing_structural(
+            deserializer,
+            MapSeedVisitor(label, key_seed, val_seed),
             label,
         )
     }
@@ -1737,7 +1814,19 @@ fn deserialize_canonical_naive_date<'de, D: Deserializer<'de>>(
         }
     }
 
-    prefix_structural_err(deserializer.deserialize_str(CanonicalNaiveDateVisitor(label)), label)
+    impl<'de> DeserializeSeed<'de> for CanonicalNaiveDateVisitor<'_> {
+        type Value = chrono::NaiveDate;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<chrono::NaiveDate, D::Error> {
+            deserializer.deserialize_str(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(deserializer, CanonicalNaiveDateVisitor(label), label)
 }
 
 #[cfg(feature = "chrono-serde")]
@@ -2313,8 +2402,22 @@ where
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        let raw =
-            prefix_structural_err(P::deserialize_raw_field_label(deserializer, label), label)?;
+        struct RawRuleSeed<'a, T, P>(FieldLabel<'a>, PhantomData<fn() -> (T, P)>);
+
+        impl<'de, T: Value, P: DeserializeRule<'de, T>> DeserializeSeed<'de> for RawRuleSeed<'_, T, P> {
+            type Value = T;
+
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+                P::deserialize_raw_field_label(deserializer, self.0)
+            }
+        }
+
+        let raw = deserialize_seed_prefixing_structural(
+            deserializer,
+            RawRuleSeed::<T, P>(label, PhantomData),
+            label,
+        )?;
         Self::try_new(raw).map_err(|err| label.format_err(err))
     }
 }
@@ -2382,7 +2485,7 @@ macro_rules! impl_deserialize_labeled_leaf {
                     deserializer: D,
                     label: FieldLabel<'_>,
                 ) -> Result<Self, D::Error> {
-                    prefix_structural_err(<Self as Deserialize<'de>>::deserialize(deserializer), label)
+                    deserialize_seed_prefixing_structural(deserializer, PhantomData::<Self>, label)
                 }
             }
         )*
@@ -2447,7 +2550,7 @@ impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        prefix_structural_err(Self::deserialize(deserializer), label)
+        deserialize_seed_prefixing_structural(deserializer, PhantomData::<Self>, label)
     }
 }
 
@@ -2482,14 +2585,24 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for OptionVisitor<S> {
     }
 }
 
+impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for OptionVisitor<S> {
+    type Value = Option<S::Value>;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_option(self)
+    }
+}
+
 impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Option<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        prefix_structural_err(
-            deserializer.deserialize_option(OptionVisitor(LabeledItemSeed::<T>::new(label))),
+        deserialize_seed_prefixing_structural(
+            deserializer,
+            OptionVisitor(LabeledItemSeed::<T>::new(label)),
             label,
         )
     }
@@ -2566,7 +2679,19 @@ impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet
             }
         }
 
-        prefix_structural_err(deserializer.deserialize_seq(SetVisitor(label, PhantomData)), label)
+        impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeSeed<'de> for SetVisitor<'_, T> {
+            type Value = BTreeSet<T>;
+
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<BTreeSet<T>, D::Error> {
+                deserializer.deserialize_seq(self)
+            }
+        }
+
+        deserialize_seed_prefixing_structural(deserializer, SetVisitor(label, PhantomData), label)
     }
 }
 
@@ -2661,9 +2786,23 @@ where
         }
     }
 
-    prefix_structural_err(
-        deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData }),
+    impl<'de, K: ClosedSet, VS: LabeledSeed<'de>> DeserializeSeed<'de> for TotalMapVisitor<'_, K, VS> {
+        type Value = TotalMap<K, VS::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_map(self)
+        }
+    }
+
+    deserialize_seed_deferring_label(
+        deserializer,
         label,
+        TotalMapVisitor { label: FieldLabel::None, val_seed, _key: PhantomData },
+        TotalMapVisitor { label, val_seed, _key: PhantomData },
     )
 }
 
@@ -2754,9 +2893,25 @@ where
         }
     }
 
-    prefix_structural_err(
-        deserializer.deserialize_map(TotalMapVisitor { label, val_seed, _key: PhantomData }),
+    impl<'de, K: ClosedSet + VerusClosedSet, VS: LabeledSeed<'de>> DeserializeSeed<'de>
+        for TotalMapVisitor<'_, K, VS>
+    {
+        type Value = TotalMap<K, VS::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_map(self)
+        }
+    }
+
+    deserialize_seed_deferring_label(
+        deserializer,
         label,
+        TotalMapVisitor { label: FieldLabel::None, val_seed, _key: PhantomData },
+        TotalMapVisitor { label, val_seed, _key: PhantomData },
     )
 }
 
@@ -2869,8 +3024,23 @@ impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> fo
             }
         }
 
-        prefix_structural_err(
-            deserializer.deserialize_tuple(N, ArrayVisitor::<T, N>(label, PhantomData)),
+        impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeSeed<'de>
+            for ArrayVisitor<'_, T, N>
+        {
+            type Value = [T; N];
+
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<[T; N], D::Error> {
+                deserializer.deserialize_tuple(N, self)
+            }
+        }
+
+        deserialize_seed_prefixing_structural(
+            deserializer,
+            ArrayVisitor::<T, N>(label, PhantomData),
             label,
         )
     }
@@ -2948,9 +3118,9 @@ macro_rules! impl_tuple_readers {
                 deserializer: De,
                 label: FieldLabel<'_>,
             ) -> Result<Self, De::Error> {
-                prefix_structural_err(
-                    TupleSeeds(($(LabeledItemSeed::<$ty>::new(label.index($idx)),)+))
-                        .deserialize(deserializer),
+                deserialize_seed_prefixing_structural(
+                    deserializer,
+                    TupleSeeds(($(LabeledItemSeed::<$ty>::new(label.index($idx)),)+)),
                     label,
                 )
             }
@@ -3052,9 +3222,9 @@ impl<'de, T: DeserializeLabeled<'de>, E: DeserializeLabeled<'de>> DeserializeLab
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        prefix_structural_err(
-            ResultSeeds(LabeledItemSeed::<T>::new(label), LabeledItemSeed::<E>::new(label))
-                .deserialize(deserializer),
+        deserialize_seed_prefixing_structural(
+            deserializer,
+            ResultSeeds(LabeledItemSeed::<T>::new(label), LabeledItemSeed::<E>::new(label)),
             label,
         )
     }
@@ -3344,7 +3514,22 @@ where
 
     #[inline]
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        let raw = prefix_structural_err(P::read_field(deserializer, self.label), self.label)?;
+        struct FieldRuleSeed<'a, T, P>(FieldLabel<'a>, PhantomData<fn() -> (T, P)>);
+
+        impl<'de, T: Value, P: FieldRule<'de, T>> DeserializeSeed<'de> for FieldRuleSeed<'_, T, P> {
+            type Value = T;
+
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+                P::read_field(deserializer, self.0)
+            }
+        }
+
+        let raw = deserialize_seed_prefixing_structural(
+            deserializer,
+            FieldRuleSeed::<T, P>(self.label, PhantomData),
+            self.label,
+        )?;
         check_field::<_, P, _>(raw, self.label).map(Refined::into_inner)
     }
 }
@@ -6918,6 +7103,164 @@ mod tests {
                 assert_eq!(error(rest), over_cap);
                 assert!(error(json!(1)).is_some());
             }
+        }
+    }
+
+    mod prefix_structural_err {
+        use alloc::format;
+        use alloc::string::String;
+        use core::fmt::{self, Formatter};
+
+        use serde::de;
+
+        use super::super::{FieldLabel, prefix_structural_err};
+
+        struct WrapErr(String);
+        impl fmt::Debug for WrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({})", self.0)
+            }
+        }
+        impl fmt::Display for WrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({})", self.0)
+            }
+        }
+        impl core::error::Error for WrapErr {}
+        impl de::Error for WrapErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
+        struct NewlineErr(String);
+        impl fmt::Debug for NewlineErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                writeln!(f, "{}", self.0)
+            }
+        }
+        impl fmt::Display for NewlineErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                writeln!(f, "{}", self.0)
+            }
+        }
+        impl core::error::Error for NewlineErr {}
+        impl de::Error for NewlineErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
+        struct DebugWrapErr(String);
+        impl fmt::Debug for DebugWrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({:?})", self.0)
+            }
+        }
+        impl fmt::Display for DebugWrapErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                write!(f, "Wrap({:?})", self.0)
+            }
+        }
+        impl core::error::Error for DebugWrapErr {}
+        impl de::Error for DebugWrapErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
+        #[test]
+        fn avoids_double_wrapping_decorated_format_errors() {
+            let label = FieldLabel::Single("x");
+            assert_eq!(format!("{:?}", WrapErr(String::from("dbg"))), "Wrap(dbg)");
+            assert_eq!(format!("{:?}", NewlineErr(String::from("dbg"))), "dbg\n");
+
+            assert_eq!(prefix_structural_err::<u8, WrapErr>(Ok(1), label).unwrap(), 1);
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, WrapErr>(
+                        Err(WrapErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        FieldLabel::None,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(invalid type: boolean `true`, expected u8)"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, WrapErr>(
+                        Err(WrapErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(field `x`: invalid type: boolean `true`, expected u8)"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, WrapErr>(
+                        Err(WrapErr(String::from("Syntax(5)"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(Syntax(5))"
+            );
+
+            assert_eq!(prefix_structural_err::<u8, NewlineErr>(Ok(1), label).unwrap(), 1);
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, NewlineErr>(
+                        Err(NewlineErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        FieldLabel::None,
+                    )
+                    .unwrap_err()
+                ),
+                "invalid type: boolean `true`, expected u8\n"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, NewlineErr>(
+                        Err(NewlineErr(String::from("invalid type: boolean `true`, expected u8"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "field `x`: invalid type: boolean `true`, expected u8\n"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, NewlineErr>(
+                        Err(NewlineErr(String::from("domain bad"))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "domain bad\n"
+            );
+
+            // `{:?}`-escaping formats (such as `ciborium`) fail closed on decoration
+            // stripping so quoted structural errors are never double-escaped.
+            assert_eq!(format!("{:?}", DebugWrapErr(String::from("dbg"))), "Wrap(\"dbg\")");
+            assert_eq!(
+                format!(
+                    "{}",
+                    prefix_structural_err::<u8, DebugWrapErr>(
+                        Err(DebugWrapErr(String::from(
+                            "invalid type: string \"a\\\"b\", expected u8"
+                        ))),
+                        label,
+                    )
+                    .unwrap_err()
+                ),
+                "Wrap(\"invalid type: string \\\"a\\\\\\\"b\\\", expected u8\")"
+            );
         }
     }
 

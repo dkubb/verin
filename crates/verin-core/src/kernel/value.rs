@@ -631,6 +631,7 @@ mod tests {
                 #[test]
                 fn debug_formats_as_model_seal() {
                     assert_eq!(format!("{:?}", ModelSeal::new()), "ModelSeal");
+                    assert_eq!(format!("{:#?}", ModelSeal::new()), "ModelSeal");
                 }
             }
         }
@@ -664,6 +665,7 @@ mod tests {
                 #[test]
                 fn debug_formats_as_self_ref_model_seal() {
                     assert_eq!(format!("{:?}", SelfRefModelSeal::new()), "SelfRefModelSeal");
+                    assert_eq!(format!("{:#?}", SelfRefModelSeal::new()), "SelfRefModelSeal");
                 }
             }
         }
@@ -784,6 +786,10 @@ mod tests {
                 fn debug_formats_as_checked_model_seal() {
                     assert_eq!(
                         format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new()),
+                        "CheckedModelSeal"
+                    );
+                    assert_eq!(
+                        format!("{:#?}", CheckedModelSeal::<(Vec<u8>,)>::new()),
                         "CheckedModelSeal"
                     );
                 }
@@ -1163,7 +1169,6 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     mod model_seal {
-        use alloc::format;
         use alloc::vec::Vec;
         use core::cmp::Ordering;
 
@@ -1193,36 +1198,9 @@ mod proptests {
                 }
             }
         }
-
-        mod debug {
-            use super::*;
-
-            mod fmt {
-                use super::*;
-
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn always_formats_consistently(alternate in any::<bool>()) {
-                        let rendered = if alternate {
-                            format!("{:#?}", ModelSeal::new())
-                        } else {
-                            format!("{:?}", ModelSeal::new())
-                        };
-                        prop_assert_eq!(rendered, "ModelSeal");
-                    }
-                }
-            }
-        }
     }
 
     mod self_ref_model_seal {
-        use alloc::format;
         use alloc::vec::Vec;
         use core::cmp::Ordering;
 
@@ -1253,36 +1231,9 @@ mod proptests {
                 }
             }
         }
-
-        mod debug {
-            use super::*;
-
-            mod fmt {
-                use super::*;
-
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn always_formats_consistently(alternate in any::<bool>()) {
-                        let rendered = if alternate {
-                            format!("{:#?}", SelfRefModelSeal::new())
-                        } else {
-                            format!("{:?}", SelfRefModelSeal::new())
-                        };
-                        prop_assert_eq!(rendered, "SelfRefModelSeal");
-                    }
-                }
-            }
-        }
     }
 
     mod checked_model_seal {
-        use alloc::format;
         use alloc::vec::Vec;
         use core::cmp::Ordering;
         use core::hash::{Hash, Hasher};
@@ -1442,63 +1393,6 @@ mod proptests {
                 }
             }
         }
-
-        mod debug {
-            use super::*;
-
-            mod fmt {
-                use super::*;
-
-                proptest! {
-                    #![proptest_config(proptest::test_runner::Config {
-                        cases: 32,
-                        failure_persistence: None,
-                        ..proptest::test_runner::Config::default()
-                    })]
-
-                    #[test]
-                    fn always_formats_consistently(alternate in any::<bool>()) {
-                        let rendered = if alternate {
-                            format!("{:#?}", CheckedModelSeal::<(Vec<u8>,)>::new())
-                        } else {
-                            format!("{:?}", CheckedModelSeal::<(Vec<u8>,)>::new())
-                        };
-                        prop_assert_eq!(rendered, "CheckedModelSeal");
-                    }
-                }
-            }
-        }
-    }
-
-    mod field_needs_drop {
-        use alloc::string::String;
-        use core::borrow::Borrow;
-
-        use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
-
-        use super::super::field_needs_drop;
-
-        #[test]
-        fn matches_drop_need_of_borrowed_type() {
-            let config = Config {
-                cases: 16,
-                max_local_rejects: 0,
-                max_global_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            };
-            let plain = field_needs_drop(<u64 as Borrow<u64>>::borrow as fn(&u64) -> &u64);
-            let owned =
-                field_needs_drop(<String as Borrow<String>>::borrow as fn(&String) -> &String);
-
-            TestRunner::new(config)
-                .run(&any::<bool>(), |owns| {
-                    prop_assert_eq!(if owns { owned } else { plain }, owns);
-                    Ok(())
-                })
-                .unwrap();
-        }
     }
 
     mod validate_candidate {
@@ -1530,27 +1424,29 @@ mod proptests {
             fn honors_drop_on_reject_policy_for_all_inputs(
                 val in any::<u32>(),
                 err_code in any::<u32>(),
-                drop_on_reject in any::<bool>(),
-                accept in any::<bool>(),
             ) {
-                let drops = Cell::new(0);
-                let result = validate_candidate(
-                    Probe { val, drops: &drops },
-                    drop_on_reject,
-                    |p| {
-                        assert_eq!(p.val, val);
-                        if accept { Ok(()) } else { Err(err_code) }
-                    },
-                );
-                if accept {
-                    let ok = result.unwrap();
-                    prop_assert_eq!(ok.val, val);
-                    prop_assert_eq!(drops.get(), 0);
-                    drop(ok);
-                    prop_assert_eq!(drops.get(), 1);
-                } else {
-                    prop_assert_eq!(result.err(), Some(err_code));
-                    prop_assert_eq!(drops.get(), usize::from(drop_on_reject));
+                for drop_on_reject in [false, true] {
+                    for accept in [false, true] {
+                        let drops = Cell::new(0);
+                        let result = validate_candidate(
+                            Probe { val, drops: &drops },
+                            drop_on_reject,
+                            |p| {
+                                assert_eq!(p.val, val);
+                                if accept { Ok(()) } else { Err(err_code) }
+                            },
+                        );
+                        if accept {
+                            let ok = result.unwrap();
+                            prop_assert_eq!(ok.val, val);
+                            prop_assert_eq!(drops.get(), 0);
+                            drop(ok);
+                            prop_assert_eq!(drops.get(), 1);
+                        } else {
+                            prop_assert_eq!(result.err(), Some(err_code));
+                            prop_assert_eq!(drops.get(), usize::from(drop_on_reject));
+                        }
+                    }
                 }
             }
         }

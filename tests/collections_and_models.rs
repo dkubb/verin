@@ -5368,6 +5368,33 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
         port: Port,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    struct AltWrapped(u8);
+    impl<'de> Deserialize<'de> for AltWrapped {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            u8::deserialize(d)
+                .map(AltWrapped)
+                .map_err(|err| D::Error::custom(format!("alt: {err:#}")))
+        }
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for AltWrapped {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("AltWrapped")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for AltWrapped {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct AltWrappedModel {
+        payload: AltWrapped,
+        port: Port,
+    }
+
     // Bug 1: third-party Deserialize wrapping an inner deserializer error keeps the real cause text.
     let wrapped_type_err =
         serde_json::from_str::<WrappedModel>(r#"{"payload":"bad","port":1}"#).unwrap_err();
@@ -5381,6 +5408,14 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
     assert_eq!(
         wrapped_range_err.to_string(),
         "field `payload`: reading byte: invalid value: integer `256`, expected u8 at line 1 column 14"
+    );
+
+    // Formatting `{err:#}` inside a third-party `Deserialize` must stay plain text.
+    let alt_err =
+        serde_json::from_str::<AltWrappedModel>(r#"{"payload":"bad","port":1}"#).unwrap_err();
+    assert_eq!(
+        alt_err.to_string(),
+        "field `payload`: alt: invalid type: string \"bad\", expected u8 at line 1 column 16"
     );
 }
 
@@ -5682,11 +5717,328 @@ fn labeled_adapter_allows_arbitrary_field_names() {
         port: Port,
     }
 
+    #[derive(Debug, Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct StrictLeaf {
+        ok: u8,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for StrictLeaf {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("StrictLeaf")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for StrictLeaf {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug)]
+    struct StrictLeafModel {
+        payload: StrictLeaf,
+        port: Port,
+    }
+
     let field_err =
         serde_json::from_str::<ProbeNamedFieldModel>(r#"{"payload":{},"port":1}"#).unwrap_err();
     assert_eq!(
         field_err.to_string(),
         "field `payload`: missing field `\0__verin_erased_probe__` at line 1 column 13"
+    );
+
+    // Wire keys resembling internal sentinels (including the live custom tag) must never be
+    // stripped or reinterpreted.
+    let spoof_err = serde_json::from_str::<StrictLeafModel>(
+        r#"{"payload":{"\u0000__verin_uf__3:abcxyz":1},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        spoof_err.to_string(),
+        "field `payload`: unknown field `\0__verin_uf__3:abcxyz`, expected `ok` at line 1 column 40"
+    );
+
+    let live_tag_err = serde_json::from_str::<StrictLeafModel>(
+        r#"{"payload":{"\u0000__verin_c0\u0000":1},"port":1}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        live_tag_err.to_string(),
+        "field `payload`: unknown field `\0__verin_c0\0`, expected `ok` at line 1 column 36"
+    );
+}
+
+#[cfg(feature = "serde")]
+mod nested_model_format_de {
+    use core::fmt;
+    use serde::de::{
+        self, DeserializeSeed, Deserializer, Expected, MapAccess, Unexpected, Visitor,
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct FormatErr(pub(super) String);
+
+    impl fmt::Display for FormatErr {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl core::error::Error for FormatErr {}
+
+    impl de::Error for FormatErr {
+        fn custom<T: fmt::Display>(msg: T) -> Self {
+            Self(format!("{msg}"))
+        }
+
+        fn invalid_type(unexp: Unexpected<'_>, exp: &dyn Expected) -> Self {
+            Self(format!("IT:{unexp}:{exp}"))
+        }
+
+        fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
+            Self(format!("UF:{field}:{}", expected.join(",")))
+        }
+
+        fn missing_field(field: &'static str) -> Self {
+            Self(format!("MF:{field}"))
+        }
+
+        fn duplicate_field(field: &'static str) -> Self {
+            Self(format!("DF:{field}"))
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Val {
+        U16(u16),
+        Str(&'static str),
+        Map(&'static [(&'static str, Val)]),
+    }
+
+    struct ValMap(&'static [(&'static str, Val)], Option<Val>);
+
+    impl<'de> MapAccess<'de> for ValMap {
+        type Error = FormatErr;
+
+        fn next_key_seed<K: DeserializeSeed<'de>>(
+            &mut self,
+            seed: K,
+        ) -> Result<Option<K::Value>, FormatErr> {
+            match self.0.split_first() {
+                Some(((k, v), rest)) => {
+                    self.0 = rest;
+                    self.1 = Some(*v);
+                    seed.deserialize(Val::Str(k)).map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+
+        fn next_value_seed<V: DeserializeSeed<'de>>(
+            &mut self,
+            seed: V,
+        ) -> Result<V::Value, FormatErr> {
+            seed.deserialize(self.1.take().unwrap())
+        }
+    }
+
+    impl<'de> Deserializer<'de> for Val {
+        type Error = FormatErr;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FormatErr> {
+            match self {
+                Self::U16(n) => visitor.visit_u16(n),
+                Self::Str(s) => visitor.visit_str(s),
+                Self::Map(entries) => visitor.visit_map(ValMap(entries, None)),
+            }
+        }
+
+        fn deserialize_newtype_struct<V: Visitor<'de>>(
+            self,
+            _name: &'static str,
+            visitor: V,
+        ) -> Result<V::Value, FormatErr> {
+            visitor.visit_newtype_struct(self)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct seq tuple tuple_struct map
+            struct enum identifier ignored_any
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn labeled_adapter_preserves_nested_generated_model_and_total_map_field_errors() {
+    use nested_model_format_de::Val;
+    use serde::{Deserialize, Serialize};
+    use verin::TotalMap;
+
+    #[verin::closed_set(no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ScoreKey {
+        #[verin(wire = "a")]
+        A,
+        #[verin(wire = "b")]
+        B,
+    }
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Child {
+        ok: Port,
+    }
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Mid {
+        child: Child,
+        scores: TotalMap<ScoreKey, Port>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+    struct PlainWrap<T>(T);
+
+    #[cfg(feature = "schemars")]
+    impl<T: schemars::JsonSchema> schemars::JsonSchema for PlainWrap<T> {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("PlainWrap")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            T::json_schema(generator)
+        }
+    }
+    impl<T: verin::Value> verin::Value for PlainWrap<T> {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Outer {
+        wrap: PlainWrap<Mid>,
+    }
+
+    const VALID_SCORES: Val = Val::Map(&[("a", Val::U16(1)), ("b", Val::U16(2))]);
+    const VALID_CHILD: Val = Val::Map(&[("ok", Val::U16(7))]);
+
+    let ok = Outer::deserialize(Val::Map(&[(
+        "wrap",
+        Val::Map(&[("child", VALID_CHILD), ("scores", VALID_SCORES)]),
+    )]))
+    .unwrap();
+    assert_eq!(ok.wrap.0.child.ok.into_inner(), 7);
+
+    let child_unknown = Outer::deserialize(Val::Map(&[(
+        "wrap",
+        Val::Map(&[("child", Val::Map(&[("extra", Val::U16(1))])), ("scores", VALID_SCORES)]),
+    )]))
+    .unwrap_err();
+    assert_eq!(child_unknown.0, "field `wrap`: field `child`: UF:extra:ok");
+
+    let child_missing = Outer::deserialize(Val::Map(&[(
+        "wrap",
+        Val::Map(&[("child", Val::Map(&[])), ("scores", VALID_SCORES)]),
+    )]))
+    .unwrap_err();
+    assert_eq!(child_missing.0, "field `wrap`: field `child`: MF:ok");
+
+    let child_dup = Outer::deserialize(Val::Map(&[(
+        "wrap",
+        Val::Map(&[
+            ("child", Val::Map(&[("ok", Val::U16(1)), ("ok", Val::U16(2))])),
+            ("scores", VALID_SCORES),
+        ]),
+    )]))
+    .unwrap_err();
+    assert_eq!(child_dup.0, "field `wrap`: field `child`: DF:ok");
+
+    let map_missing = Outer::deserialize(Val::Map(&[(
+        "wrap",
+        Val::Map(&[("child", VALID_CHILD), ("scores", Val::Map(&[("a", Val::U16(1))]))]),
+    )]))
+    .unwrap_err();
+    assert_eq!(map_missing.0, "field `wrap`: field `scores`: MF:b");
+
+    let child_type = Outer::deserialize(Val::Map(&[(
+        "wrap",
+        Val::Map(&[("child", Val::U16(99)), ("scores", VALID_SCORES)]),
+    )]))
+    .unwrap_err();
+    assert_eq!(child_type.0, "field `wrap`: field `child`: IT:integer `99`:struct `Child`");
+
+    let map_dup = Outer::deserialize(Val::Map(&[(
+        "wrap",
+        Val::Map(&[
+            ("child", VALID_CHILD),
+            ("scores", Val::Map(&[("a", Val::U16(1)), ("a", Val::U16(2))])),
+        ]),
+    )]))
+    .unwrap_err();
+    assert_eq!(map_dup.0, "field `wrap`: field `scores`: DF:a");
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn labeled_adapter_supports_flattened_structs_inside_models() {
+    use serde::{Deserialize, Serialize};
+
+    #[verin::domain(1..=100, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Port(u16);
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct FlatInner {
+        port: Port,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+    struct FlatOuter {
+        #[serde(flatten)]
+        inner: FlatInner,
+        tag: u8,
+    }
+    #[cfg(feature = "schemars")]
+    impl schemars::JsonSchema for FlatOuter {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            std::borrow::Cow::Borrowed("FlatOuter")
+        }
+        fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            u8::json_schema(generator)
+        }
+    }
+    impl verin::Value for FlatOuter {}
+
+    #[verin::model(no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct FlatModel {
+        payload: FlatOuter,
+        port: Port,
+    }
+
+    let ok =
+        serde_json::from_str::<FlatModel>(r#"{"payload":{"port":7,"tag":2},"port":3}"#).unwrap();
+    assert_eq!(ok.payload().inner.port().into_inner(), 7);
+    assert_eq!(ok.payload().tag, 2);
+
+    let domain_err =
+        serde_json::from_str::<FlatModel>(r#"{"payload":{"port":0,"tag":2},"port":3}"#)
+            .unwrap_err();
+    assert_eq!(
+        domain_err.to_string(),
+        "field `payload`: field `port`: value 0 is below the allowed minimum at line 1 column 29"
+    );
+
+    let structural_err =
+        serde_json::from_str::<FlatModel>(r#"{"payload":{"port":"bad","tag":2},"port":3}"#)
+            .unwrap_err();
+    assert_eq!(
+        structural_err.to_string(),
+        "field `payload`: field `port`: invalid type: string \"bad\", expected u16 at line 1 column 33"
     );
 }
 

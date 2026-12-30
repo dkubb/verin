@@ -5,6 +5,40 @@ use core::fmt::{self, Display, Formatter, Write as _};
 use serde::de::value::Error as Native;
 use serde::de::{self, Error as _};
 
+const DISPLAY_PROBE: &str = "__verin_display_probe__\"\\";
+
+/// Returns `true` when `E::custom` renders its message verbatim without
+/// escaping quotes/backslashes or wrapping it in outer syntax such as variant
+/// names or trailing newlines.
+#[inline]
+pub(crate) fn is_display_transparent<E: de::Error>() -> bool {
+    alloc::format!("{}", E::custom(DISPLAY_PROBE)) == DISPLAY_PROBE
+}
+
+pub(crate) fn render_labeled_err(
+    transparent: bool,
+    render_target: &dyn Fn() -> alloc::string::String,
+    render_native: &dyn Fn() -> alloc::string::String,
+) -> alloc::string::String {
+    if transparent { render_target() } else { render_native() }
+}
+
+fn strip_probe_envelope<'a>(probe: &str, msg: &'a str) -> Option<&'a str> {
+    let (before, after) = probe.split_once(DISPLAY_PROBE)?;
+    msg.strip_prefix(before)?.strip_suffix(after)
+}
+
+/// Strip any constant unescaped prefix/suffix that `E::custom` adds around its
+/// message (such as trailing newlines), returning `Some(body)` when `E::custom`
+/// preserves quotes and backslashes verbatim and `msg` matches that envelope,
+/// or `None` when `E::custom` escapes its message (such as `{:?}`-formatted
+/// wrappers) or `msg` does not match.
+#[inline]
+pub(crate) fn strip_error_decoration<E: de::Error>(msg: &str) -> Option<&str> {
+    let probe = alloc::format!("{}", E::custom(DISPLAY_PROBE));
+    strip_probe_envelope(&probe, msg)
+}
+
 /// Stack-allocated field-path label threaded through Verin's generated Serde
 /// readers so nominal domains, custom [`crate::DeserializeRule`]s, and nested
 /// `#[verin::model]` fields report their enclosing field identity without heap
@@ -82,40 +116,47 @@ impl<'a> FieldLabel<'a> {
         }
     }
 
+    #[inline]
+    fn format_delegated_err<E: de::Error>(
+        self,
+        make_target: impl Fn() -> E,
+        make_native: impl Fn() -> Native,
+    ) -> E {
+        match self {
+            Self::None => make_target(),
+            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
+                let text = render_labeled_err(
+                    is_display_transparent::<E>(),
+                    &|| alloc::format!("{}", make_target()),
+                    &|| alloc::format!("{}", make_native()),
+                );
+                self.format_err(text)
+            }
+        }
+    }
+
     /// Return Serde's `missing_field` error, prefixed with `self` when labeled.
     #[inline]
     #[must_use]
     pub fn missing_field<E: de::Error>(self, field: &'static str) -> E {
-        match self {
-            Self::None => E::missing_field(field),
-            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
-                self.format_err(Native::missing_field(field))
-            }
-        }
+        self.format_delegated_err(|| E::missing_field(field), || Native::missing_field(field))
     }
 
     /// Return Serde's `duplicate_field` error, prefixed with `self` when labeled.
     #[inline]
     #[must_use]
     pub fn duplicate_field<E: de::Error>(self, field: &'static str) -> E {
-        match self {
-            Self::None => E::duplicate_field(field),
-            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
-                self.format_err(Native::duplicate_field(field))
-            }
-        }
+        self.format_delegated_err(|| E::duplicate_field(field), || Native::duplicate_field(field))
     }
 
     /// Return Serde's `unknown_field` error, prefixed with `self` when labeled.
     #[inline]
     #[must_use]
     pub fn unknown_field<E: de::Error>(self, field: &str, expected: &'static [&'static str]) -> E {
-        match self {
-            Self::None => E::unknown_field(field, expected),
-            Self::Single(_) | Self::Nested(_, _) | Self::Index(_, _) | Self::Key(_, _) => {
-                self.format_err(Native::unknown_field(field, expected))
-            }
-        }
+        self.format_delegated_err(
+            || E::unknown_field(field, expected),
+            || Native::unknown_field(field, expected),
+        )
     }
 }
 
@@ -242,6 +283,224 @@ mod tests {
                         alloc::format!("{prefix}unknown field `y`, expected `x`")
                     );
                 }
+            }
+
+            #[test]
+            fn delegates_labeled_field_errors_when_format_is_display_transparent() {
+                use alloc::format;
+                use alloc::string::String;
+                use core::fmt::{self, Formatter};
+
+                use serde::de;
+
+                struct FormatErr(String);
+                impl fmt::Debug for FormatErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        f.write_str(&self.0)
+                    }
+                }
+                impl fmt::Display for FormatErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        f.write_str(&self.0)
+                    }
+                }
+                impl core::error::Error for FormatErr {}
+                impl de::Error for FormatErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                    fn missing_field(field: &'static str) -> Self {
+                        Self(format!("fmt-missing({field})"))
+                    }
+                    fn duplicate_field(field: &'static str) -> Self {
+                        Self(format!("fmt-dup({field})"))
+                    }
+                    fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
+                        Self(format!("fmt-unknown({field}, {expected:?})"))
+                    }
+                }
+
+                assert_eq!(format!("{:?}", FormatErr(String::from("dbg"))), "dbg");
+                let root_missing: FormatErr = FieldLabel::None.missing_field("x");
+                assert_eq!(root_missing.0, "fmt-missing(x)");
+
+                let label = FieldLabel::Single("a");
+                let missing: FormatErr = label.missing_field("x");
+                let duplicate: FormatErr = label.duplicate_field("x");
+                let unknown: FormatErr = label.unknown_field("y", &["x"]);
+                assert_eq!(missing.0, "field `a`: fmt-missing(x)");
+                assert_eq!(duplicate.0, "field `a`: fmt-dup(x)");
+                assert_eq!(unknown.0, "field `a`: fmt-unknown(y, [\"x\"])");
+            }
+
+            #[test]
+            fn avoids_double_wrapping_decorated_format_errors() {
+                use alloc::format;
+                use alloc::string::String;
+                use core::fmt::{self, Formatter};
+
+                use serde::de;
+
+                struct WrapErr(String);
+                impl fmt::Debug for WrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "Wrap({:?})", self.0)
+                    }
+                }
+                impl fmt::Display for WrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "Wrap({:?})", self.0)
+                    }
+                }
+                impl core::error::Error for WrapErr {}
+                impl de::Error for WrapErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                    fn missing_field(field: &'static str) -> Self {
+                        Self(format!("raw-missing({field})"))
+                    }
+                }
+
+                struct NewlineErr(String);
+                impl fmt::Debug for NewlineErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        writeln!(f, "{}", self.0)
+                    }
+                }
+                impl fmt::Display for NewlineErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        writeln!(f, "{}", self.0)
+                    }
+                }
+                impl core::error::Error for NewlineErr {}
+                impl de::Error for NewlineErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                }
+
+                assert_eq!(format!("{:?}", WrapErr(String::from("dbg"))), "Wrap(\"dbg\")");
+                assert_eq!(format!("{:?}", NewlineErr(String::from("dbg"))), "dbg\n");
+
+                let unlabeled_wrap: WrapErr = FieldLabel::None.missing_field("x");
+                assert_eq!(format!("{unlabeled_wrap}"), "Wrap(\"raw-missing(x)\")");
+
+                let label = FieldLabel::Single("a");
+                let plain_wrap: WrapErr = label.format_err("boom");
+                assert_eq!(format!("{plain_wrap}"), "Wrap(\"field `a`: boom\")");
+
+                let wrap_missing: WrapErr = label.missing_field("x");
+                let wrap_dup: WrapErr = label.duplicate_field("x");
+                let wrap_unknown: WrapErr = label.unknown_field("y", &["x"]);
+                assert_eq!(format!("{wrap_missing}"), "Wrap(\"field `a`: missing field `x`\")");
+                assert_eq!(format!("{wrap_dup}"), "Wrap(\"field `a`: duplicate field `x`\")");
+                assert_eq!(
+                    format!("{wrap_unknown}"),
+                    "Wrap(\"field `a`: unknown field `y`, expected `x`\")"
+                );
+
+                let nl_missing: NewlineErr = label.missing_field("x");
+                let nl_dup: NewlineErr = label.duplicate_field("x");
+                let nl_unknown: NewlineErr = label.unknown_field("y", &["x"]);
+                assert_eq!(format!("{nl_missing}"), "field `a`: missing field `x`\n");
+                assert_eq!(format!("{nl_dup}"), "field `a`: duplicate field `x`\n");
+                assert_eq!(format!("{nl_unknown}"), "field `a`: unknown field `y`, expected `x`\n");
+            }
+
+            #[test]
+            fn strips_only_unescaped_constant_envelopes() {
+                use alloc::format;
+                use alloc::string::String;
+                use core::fmt::{self, Formatter};
+
+                use serde::de;
+
+                struct DebugWrapErr(String);
+                impl fmt::Debug for DebugWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "Wrap({:?})", self.0)
+                    }
+                }
+                impl fmt::Display for DebugWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "Wrap({:?})", self.0)
+                    }
+                }
+                impl core::error::Error for DebugWrapErr {}
+                impl de::Error for DebugWrapErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                }
+
+                struct PlainWrapErr(String);
+                impl fmt::Debug for PlainWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "PlainWrap({})", self.0)
+                    }
+                }
+                impl fmt::Display for PlainWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "PlainWrap({})", self.0)
+                    }
+                }
+                impl core::error::Error for PlainWrapErr {}
+                impl de::Error for PlainWrapErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                }
+
+                struct NewlineErr(String);
+                impl fmt::Debug for NewlineErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        writeln!(f, "{}", self.0)
+                    }
+                }
+                impl fmt::Display for NewlineErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        writeln!(f, "{}", self.0)
+                    }
+                }
+                impl core::error::Error for NewlineErr {}
+                impl de::Error for NewlineErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                }
+
+                assert_eq!(format!("{:?}", DebugWrapErr(String::from("dbg"))), "Wrap(\"dbg\")");
+                assert_eq!(format!("{:?}", PlainWrapErr(String::from("dbg"))), "PlainWrap(dbg)");
+                assert_eq!(format!("{:?}", NewlineErr(String::from("dbg"))), "dbg\n");
+
+                assert_eq!(super::super::super::strip_probe_envelope("opaque", "msg"), None);
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<DebugWrapErr>(
+                        "Wrap(\"invalid type: string \\\"a\\\", expected x\")"
+                    ),
+                    None
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<PlainWrapErr>("Syntax(5)"),
+                    None
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<PlainWrapErr>(
+                        "PlainWrap(unclosed"
+                    ),
+                    None
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<PlainWrapErr>(
+                        "PlainWrap(invalid type: x)"
+                    ),
+                    Some("invalid type: x")
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<NewlineErr>("invalid type: x\n"),
+                    Some("invalid type: x")
+                );
             }
         }
 

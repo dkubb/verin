@@ -1503,15 +1503,39 @@ mod proptests {
                 let wire_a = wire_a.into_inner();
                 let wire_b = wire_b.into_inner();
                 let name = format_ident!("Set{suffix}");
-                let vis_cases: [(proc_macro2::TokenStream, &str, &str, bool); 6] = [
-                    (quote!(pub), "open", "pub open spec fn", true),
-                    (quote!(pub(crate)), "open (crate)", "pub open (crate) spec fn", false),
-                    (quote!(pub(super)), "open (super)", "pub open (super) spec fn", false),
-                    (quote!(pub(self)), "closed", "spec fn", false),
-                    (quote!(pub(in self)), "closed", "spec fn", false),
-                    (quote!(), "closed", "spec fn", false),
+                let vis_cases: [(proc_macro2::TokenStream, &str, &str, &str, bool); 6] = [
+                    (quote!(pub), "open", "pub open spec fn", "pub const fn refined_index", true),
+                    (
+                        quote!(pub(crate)),
+                        "open (crate)",
+                        "pub open (crate) spec fn",
+                        "pub (crate) const fn refined_index",
+                        false,
+                    ),
+                    (
+                        quote!(pub(super)),
+                        "open (super)",
+                        "pub open (super) spec fn",
+                        "pub (super) const fn refined_index",
+                        false,
+                    ),
+                    (
+                        quote!(pub(self)),
+                        "closed",
+                        "spec fn",
+                        "pub (self) const fn refined_index",
+                        false,
+                    ),
+                    (
+                        quote!(pub(in self)),
+                        "closed",
+                        "spec fn",
+                        "pub (in self) const fn refined_index",
+                        false,
+                    ),
+                    (quote!(), "closed", "spec fn", "const fn refined_index", false),
                 ];
-                let (ref vis, trait_vis, inherent_vis, is_pub) = vis_cases[vis_idx];
+                let (ref vis, trait_vis, inherent_vis, refined_sig, is_pub) = vis_cases[vis_idx];
                 let trait_hdr = format!(
                     "impl :: verin :: __private :: __verus_internal :: VerusClosedSet for {name} {{"
                 );
@@ -1536,13 +1560,9 @@ mod proptests {
                 let trait_view_sig = format!("{trait_vis} spec fn view");
                 let trait_wire_sig = format!("{trait_vis} spec fn spec_wire_bytes");
                 let inherent_wire_sig = format!("{inherent_vis} spec_wire_bytes");
-                if is_pub {
-                    prop_assert!(distinct_out.contains("open spec fn view"));
-                    prop_assert!(distinct_out.contains("pub const fn refined_index"));
-                } else {
-                    prop_assert!(distinct_out.contains(&trait_view_sig));
-                    prop_assert!(distinct_out.contains("const fn refined_index"));
-                }
+                prop_assert!(distinct_out.contains(&trait_view_sig));
+                prop_assert!(distinct_out.contains(refined_sig));
+                prop_assert_eq!(distinct_out.contains("pub const fn refined_index"), is_pub);
                 // Trait `spec_wire_bytes` is always emitted; inherent `spec_wire_bytes` is omitted
                 // unless opted in via `#[verin::closed_set(spec_wire_bytes)]` (L199).
                 let distinct_trait = extract_impl_bodies(&distinct_out, &trait_hdr);
@@ -1572,58 +1592,56 @@ mod proptests {
                 let gated_inherent = extract_impl_bodies(&gated_out, &inherent_hdr);
                 prop_assert!(gated_inherent.iter().any(|b| b.contains(&inherent_wire_sig)));
 
-                let pair_res = expand(
-                    &quote!(),
-                    quote!(
-                        #[derive(Default)]
-                        #vis enum #name {
-                            #[verin(wire = #wire_a)]
-                            First,
-                            #[verin(wire = #wire_b)]
-                            Second,
+                // Exercise duplicate, unequal-length, equal-length (including 1-byte), and
+                // independently drawn wire pairs through the same trait and proof-offset checks
+                // so every branch executes deterministically regardless of proptest RNG (L200).
+                let wire_longer = format!("{wire_a}z");
+                let mut wire_same_len_bytes = wire_a.as_bytes().to_vec();
+                wire_same_len_bytes[0] = b'a' + (wire_same_len_bytes[0] - b'a' + 1) % 26;
+                let wire_same_len = String::from_utf8(wire_same_len_bytes).unwrap();
+                for (left, right) in [
+                    ("a", "b"),
+                    (wire_a.as_str(), wire_a.as_str()),
+                    (wire_a.as_str(), wire_longer.as_str()),
+                    (wire_a.as_str(), wire_same_len.as_str()),
+                    (wire_a.as_str(), wire_b.as_str()),
+                ] {
+                    let pair_res = expand(
+                        &quote!(),
+                        quote!(
+                            #[derive(Default)]
+                            #vis enum #name {
+                                #[verin(wire = #left)]
+                                First,
+                                #[verin(wire = #right)]
+                                Second,
+                            }
+                        ),
+                    );
+                    prop_assert_eq!(pair_res.is_ok(), left != right);
+                    if let Ok(ts) = pair_res {
+                        let rendered = ts.to_string();
+                        let pair_trait = extract_impl_bodies(&rendered, &trait_hdr);
+                        prop_assert_eq!(pair_trait.len(), 1);
+                        prop_assert!(pair_trait[0].contains(&trait_wire_sig));
+                        if left.len() == right.len() {
+                            let first_diff = left
+                                .bytes()
+                                .zip(right.bytes())
+                                .position(|(a, b)| a != b)
+                                .unwrap();
+                            for idx in 0..left.len() {
+                                let needle = format!(
+                                    "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                                );
+                                prop_assert_eq!(rendered.contains(&needle), idx == first_diff);
+                            }
+                            prop_assert_eq!(rendered.matches("assert (__verin_sa [").count(), 1);
+                        } else {
+                            prop_assert!(!rendered.contains("assert (__verin_sa ["));
                         }
-                    ),
-                );
-                prop_assert_eq!(pair_res.is_ok(), wire_a != wire_b);
-                if let Ok(ts) = pair_res {
-                    let rendered = ts.to_string();
-                    let pair_trait = extract_impl_bodies(&rendered, &trait_hdr);
-                    prop_assert_eq!(pair_trait.len(), 1);
-                    prop_assert!(pair_trait[0].contains(&trait_wire_sig));
-                    if wire_a.len() == wire_b.len() {
-                        let first_diff = wire_a
-                            .bytes()
-                            .zip(wire_b.bytes())
-                            .position(|(a, b)| a != b)
-                            .unwrap();
-                        for idx in 0..wire_a.len() {
-                            let needle = format!(
-                                "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
-                            );
-                            prop_assert_eq!(rendered.contains(&needle), idx == first_diff);
-                        }
-                    } else {
-                        prop_assert!(!rendered.contains("assert (__verin_sa ["));
                     }
                 }
-
-                // Different-length wires skip the byte-index assertion; equal-length wires with
-                // varying prefix/suffix lengths emit ONLY the exact first differing byte index (L200).
-                let wire_longer = format!("{wire_a}z");
-                let diff_len_out = expand(
-                    &quote!(),
-                    quote!(
-                        #vis enum #name {
-                            #[verin(wire = #wire_a)]
-                            First,
-                            #[verin(wire = #wire_longer)]
-                            Second,
-                        }
-                    ),
-                )
-                .unwrap()
-                .to_string();
-                prop_assert!(!diff_len_out.contains("assert (__verin_sa ["));
 
                 let prefix: String = prefix_chars.into_iter().collect();
                 let suffix_tail: String = suffix_chars.into_iter().collect();
@@ -1643,14 +1661,19 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
+                let same_trait = extract_impl_bodies(&same_len_out, &trait_hdr);
+                prop_assert_eq!(same_trait.len(), 1);
+                prop_assert!(same_trait[0].contains(&trait_wire_sig));
                 let first_diff_byte = (0..wire_left.len())
                     .find(|&i| wire_left.as_bytes()[i] != wire_right.as_bytes()[i])
                     .unwrap();
-                let needle = format!(
-                    "assert (__verin_sa [{first_diff_byte}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{first_diff_byte}usize as :: verin :: __private :: vstd :: prelude :: int])"
-                );
+                for idx in 0..wire_left.len() {
+                    let needle = format!(
+                        "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                    );
+                    prop_assert_eq!(same_len_out.contains(&needle), idx == first_diff_byte);
+                }
                 prop_assert_eq!(same_len_out.matches("assert (__verin_sa [").count(), 1);
-                prop_assert!(same_len_out.contains(&needle));
                 prop_assert_eq!(same_len_out.matches("pub proof fn __verin_lemma_").count(), 2);
                 prop_assert!(!same_len_out.contains("mod __verin_verus_"));
 
