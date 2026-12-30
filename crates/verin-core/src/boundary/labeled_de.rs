@@ -108,6 +108,20 @@ fn is_labeled_deserializer_by_name(
         && is_erased_error_by_name(err_name, probe)
 }
 
+#[inline]
+fn is_labeled_deserializer<'de, D: Deserializer<'de>>() -> bool {
+    is_labeled_deserializer_by_name(
+        type_name::<D>(),
+        type_name::<D::Error>(),
+        probe_erased::<D::Error>,
+    )
+}
+
+#[inline]
+fn select_by_bool<T>(flag: bool, on_true: T, on_false: T) -> T {
+    if flag { on_true } else { on_false }
+}
+
 #[derive(Clone, Copy)]
 enum LabelDispatch {
     /// Directly nested over [`LabeledDeserializer`]: prepends prefixes in place
@@ -175,6 +189,89 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for NestedLabelVisitor<'_, S> {
     }
 }
 
+struct CapturedKeySeed;
+
+impl<'de> DeserializeSeed<'de> for CapturedKeySeed {
+    type Value = Option<String>;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl Visitor<'_> for CapturedKeySeed {
+    type Value = Option<String>;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a captured key")
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Option<String>, E> {
+        Ok(Some(String::from(v)))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Option<String>, E> {
+        Ok(None)
+    }
+}
+
+struct NestedKeyCaptureVisitor<'a, S> {
+    seed: S,
+    captured: &'a mut Option<String>,
+}
+
+impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for NestedKeyCaptureVisitor<'_, S> {
+    type Value = S::Value;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a map key")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        match map.next_entry_seed(self.seed, CapturedKeySeed)? {
+            Some((value, captured)) => {
+                *self.captured = captured;
+                Ok(value)
+            }
+            None => Err(de::Error::custom("key capture deserializer did not run")),
+        }
+    }
+}
+
+struct KeyCaptureMap<'a, 'de> {
+    inner: Option<&'a mut dyn ErasedDe<'de>>,
+    captured: Option<String>,
+}
+
+impl<'de> MapAccess<'de> for KeyCaptureMap<'_, 'de> {
+    type Error = ErasedError;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, ErasedError> {
+        match self.inner.take() {
+            Some(inner) => seed
+                .deserialize(LabeledDeserializer { inner, key_out: Some(&mut self.captured) })
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, ErasedError> {
+        match self.captured.take() {
+            Some(key) => seed.deserialize(serde::de::value::StringDeserializer::new(key)),
+            None => seed.deserialize(serde::de::value::UnitDeserializer::new()),
+        }
+    }
+}
+
 fn generic_type_prefix(sample: &'static str) -> &'static str {
     sample.strip_suffix("()>").unwrap_or(sample)
 }
@@ -182,6 +279,7 @@ fn generic_type_prefix(sample: &'static str) -> &'static str {
 #[derive(Clone, Copy)]
 enum NewtypeKind {
     NestedLabel,
+    NestedKeyCapture,
     Normal,
 }
 
@@ -189,15 +287,20 @@ fn classify_newtype_visitor(visitor_name: &'static str) -> NewtypeKind {
     if visitor_name.starts_with(generic_type_prefix(type_name::<NestedLabelVisitor<'static, ()>>()))
     {
         NewtypeKind::NestedLabel
+    } else if visitor_name
+        .starts_with(generic_type_prefix(type_name::<NestedKeyCaptureVisitor<'static, ()>>()))
+    {
+        NewtypeKind::NestedKeyCapture
     } else {
         NewtypeKind::Normal
     }
 }
 
 #[inline]
-fn select_newtype_kind<T>(kind: NewtypeKind, label: T, normal: T) -> T {
+fn select_newtype_kind<T>(kind: NewtypeKind, label: T, key_capture: T, normal: T) -> T {
     match kind {
         NewtypeKind::NestedLabel => label,
+        NewtypeKind::NestedKeyCapture => key_capture,
         NewtypeKind::Normal => normal,
     }
 }
@@ -209,6 +312,15 @@ fn run_newtype_nested_label<'de, V: Visitor<'de>>(
 ) -> Result<V::Value, ErasedError> {
     let prefix = format!("{}", VisitorExpecting(&visitor));
     visitor.visit_newtype_struct(de).map_err(|err| err.prepend_prefix(&prefix))
+}
+
+fn run_newtype_nested_key_capture<'de, V: Visitor<'de>>(
+    de: LabeledDeserializer<'_, 'de>,
+    _name: &'static str,
+    visitor: V,
+) -> Result<V::Value, ErasedError> {
+    let LabeledDeserializer { inner, key_out: _ } = de;
+    visitor.visit_map(KeyCaptureMap { inner: Some(inner), captured: None })
 }
 
 fn run_newtype_normal<'de, V: Visitor<'de>>(
@@ -239,8 +351,8 @@ fn run_wrapped<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
     label: FieldLabel<'_>,
 ) -> Result<T, D::Error> {
-    let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
-    let res = T::deserialize(LabeledDeserializer { inner: &mut slot });
+    let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+    let res = T::deserialize(LabeledDeserializer { inner: &mut slot, key_out: None });
     slot.finish_result(res, label)
 }
 
@@ -284,6 +396,31 @@ where
     }
 }
 
+fn run_key_capture_direct<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    seed: S,
+    captured: &mut Option<String>,
+) -> Result<S::Value, D::Error> {
+    deserializer.deserialize_newtype_struct("", NestedKeyCaptureVisitor { seed, captured })
+}
+
+fn run_key_capture_wrapped<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    seed: S,
+    captured: &mut Option<String>,
+) -> Result<S::Value, D::Error> {
+    let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+    let res = seed.deserialize(LabeledDeserializer { inner: &mut slot, key_out: Some(captured) });
+    slot.finish_result(res, FieldLabel::None)
+}
+
+type KeyCaptureFn<'de, S, D> =
+    fn(
+        D,
+        S,
+        &mut Option<String>,
+    ) -> Result<<S as DeserializeSeed<'de>>::Value, <D as Deserializer<'de>>::Error>;
+
 /// Deserialize a map key with `seed` while capturing any top-level scalar or
 /// newtype-wrapped scalar wire representation into `captured` without adding
 /// polymorphic recursion.
@@ -297,9 +434,12 @@ where
     S: DeserializeSeed<'de>,
     D: Deserializer<'de>,
 {
-    let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: Some(captured) };
-    let res = seed.deserialize(LabeledDeserializer { inner: &mut slot });
-    slot.finish_result(res, FieldLabel::None)
+    let run: KeyCaptureFn<'de, S, D> = select_by_bool(
+        is_labeled_deserializer::<D>(),
+        run_key_capture_direct::<S, D>,
+        run_key_capture_wrapped::<S, D>,
+    );
+    run(deserializer, seed, captured)
 }
 
 /// Maximum UTF-8 byte length of a captured map key in Serde error paths.
@@ -957,7 +1097,7 @@ enum VisitVal<'a, 'de> {
     None,
     Some(&'a mut dyn ErasedDe<'de>),
     Unit,
-    NewtypeStruct(&'a mut dyn ErasedDe<'de>),
+    NewtypeStruct(&'a mut dyn ErasedDe<'de>, Option<&'a mut Option<String>>),
     Seq(&'a mut dyn ErasedSeq<'de>),
     Map(&'a mut dyn ErasedMap<'de>),
     Enum(&'a mut dyn ErasedEnum<'de>),
@@ -971,7 +1111,12 @@ enum VariantReq<'a, 'de> {
 }
 
 trait ErasedDe<'de> {
-    fn run(&mut self, req: DeReq, visitor: &mut dyn ErasedVisitor<'de>) -> Result<(), ErasedError>;
+    fn run(
+        &mut self,
+        req: DeReq,
+        visitor: &mut dyn ErasedVisitor<'de>,
+        key_out: Option<&mut Option<String>>,
+    ) -> Result<(), ErasedError>;
     fn is_human_readable(&self) -> bool;
 }
 
@@ -1008,13 +1153,12 @@ trait ErasedEnum<'de>: ErasedVariant<'de> {
     fn variant_seed(&mut self, seed: &mut dyn ErasedSeed<'de>) -> Result<(), ErasedError>;
 }
 
-struct DeSlot<'k, 'de, D: Deserializer<'de>> {
+struct DeSlot<'de, D: Deserializer<'de>> {
     de: Option<D>,
     errs: Vec<Option<D::Error>>,
-    key_out: Option<&'k mut Option<String>>,
 }
 
-impl<'de, D: Deserializer<'de>> DeSlot<'_, 'de, D> {
+impl<'de, D: Deserializer<'de>> DeSlot<'de, D> {
     #[inline]
     fn finish_result<T>(
         &mut self,
@@ -1028,13 +1172,18 @@ impl<'de, D: Deserializer<'de>> DeSlot<'_, 'de, D> {
     }
 }
 
-impl<'de, D: Deserializer<'de>> ErasedDe<'de> for DeSlot<'_, 'de, D> {
-    fn run(&mut self, req: DeReq, visitor: &mut dyn ErasedVisitor<'de>) -> Result<(), ErasedError> {
+impl<'de, D: Deserializer<'de>> ErasedDe<'de> for DeSlot<'de, D> {
+    fn run(
+        &mut self,
+        req: DeReq,
+        visitor: &mut dyn ErasedVisitor<'de>,
+        key_out: Option<&mut Option<String>>,
+    ) -> Result<(), ErasedError> {
         let Some(de) = self.de.take() else {
             return Err(ErasedError::Internal("deserializer already consumed"));
         };
         let mut erased = None;
-        let adapter = VisitorAdapter { visitor, erased: &mut erased, key_out: self.key_out.take() };
+        let adapter = VisitorAdapter { visitor, erased: &mut erased, key_out };
         let res = match req {
             DeReq::Any => de.deserialize_any(adapter),
             DeReq::Bool => de.deserialize_bool(adapter),
@@ -1118,10 +1267,12 @@ impl<'de, V: Visitor<'de>> ErasedVisitor<'de> for VisitorSlot<'de, V> {
             VisitVal::BorrowedBytes(v) => visitor.visit_borrowed_bytes(v),
             VisitVal::ByteBuf(v) => visitor.visit_byte_buf(v),
             VisitVal::None => visitor.visit_none(),
-            VisitVal::Some(de) => visitor.visit_some(LabeledDeserializer { inner: de }),
+            VisitVal::Some(de) => {
+                visitor.visit_some(LabeledDeserializer { inner: de, key_out: None })
+            }
             VisitVal::Unit => visitor.visit_unit(),
-            VisitVal::NewtypeStruct(de) => {
-                visitor.visit_newtype_struct(LabeledDeserializer { inner: de })
+            VisitVal::NewtypeStruct(de, key_out) => {
+                visitor.visit_newtype_struct(LabeledDeserializer { inner: de, key_out })
             }
             VisitVal::Seq(seq) => visitor.visit_seq(LabeledSeqAccess { inner: seq }),
             VisitVal::Map(map) => visitor.visit_map(LabeledMapAccess { inner: map }),
@@ -1147,7 +1298,7 @@ impl<'de, S: DeserializeSeed<'de>> ErasedSeed<'de> for SeedSlot<'de, S> {
         let Some(seed) = self.seed.take() else {
             return Err(ErasedError::Internal("seed already consumed"));
         };
-        match seed.deserialize(LabeledDeserializer { inner: de }) {
+        match seed.deserialize(LabeledDeserializer { inner: de, key_out: None }) {
             Ok(value) => {
                 self.out = Some(value);
                 Ok(())
@@ -1167,7 +1318,7 @@ impl<'de> DeserializeSeed<'de> for SeedAdapter<'_, 'de> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
         let res = self.seed.run(&mut slot);
         finish_inner(res, &mut slot.errs, self.erased, self.tag)
     }
@@ -1242,7 +1393,7 @@ impl<'de> Visitor<'de> for VisitorAdapter<'_, 'de> {
 
     #[inline]
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: None };
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
         let res = self.visitor.visit(VisitVal::Some(&mut slot));
         finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
     }
@@ -1254,8 +1405,8 @@ impl<'de> Visitor<'de> for VisitorAdapter<'_, 'de> {
 
     #[inline]
     fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new(), key_out: self.key_out };
-        let res = self.visitor.visit(VisitVal::NewtypeStruct(&mut slot));
+        let mut slot = DeSlot { de: Some(deserializer), errs: Vec::new() };
+        let res = self.visitor.visit(VisitVal::NewtypeStruct(&mut slot, self.key_out));
         finish_inner(res, &mut slot.errs, self.erased, TAG_PRIMARY)
     }
 
@@ -1390,13 +1541,14 @@ impl<'de, A: EnumAccess<'de>> ErasedEnum<'de> for EnumSlot<'de, A> {
 /// plain containers or third-party `Deserialize` types.
 struct LabeledDeserializer<'a, 'de> {
     inner: &'a mut dyn ErasedDe<'de>,
+    key_out: Option<&'a mut Option<String>>,
 }
 
 impl<'de> LabeledDeserializer<'_, 'de> {
     #[inline]
     fn run<V: Visitor<'de>>(self, req: DeReq, visitor: V) -> Result<V::Value, ErasedError> {
         let mut slot = VisitorSlot { visitor: Some(visitor), out: None };
-        match self.inner.run(req, &mut slot) {
+        match self.inner.run(req, &mut slot, self.key_out) {
             Ok(()) => take_slot(&mut slot.out, "visitor output"),
             Err(err) => Err(err),
         }
@@ -1463,6 +1615,7 @@ impl<'de> Deserializer<'de> for LabeledDeserializer<'_, 'de> {
         let run: fn(Self, &'static str, V) -> Result<V::Value, ErasedError> = select_newtype_kind(
             classify_newtype_visitor(type_name::<V>()),
             run_newtype_nested_label::<V>,
+            run_newtype_nested_key_capture::<V>,
             run_newtype_normal::<V>,
         );
         run(self, name, visitor)
@@ -1675,13 +1828,14 @@ mod tests {
         };
 
         use super::super::{
-            CustomTag, DeReq, DeSlot, EnumSlot, ErasedDe as _, ErasedEnum as _, ErasedError,
-            ErasedMap as _, ErasedProbe, ErasedSeed, ErasedVariant as _, ErasedVisitor as _,
-            LabelDispatch, LabeledDeserializer, MAX_KEY_LABEL_BYTES, MAX_UNEXPECTED_BYTES, MapSlot,
+            CapturedKeySeed, CustomTag, DeReq, DeSlot, EnumSlot, ErasedDe as _, ErasedEnum as _,
+            ErasedError, ErasedMap as _, ErasedProbe, ErasedSeed, ErasedVariant as _,
+            ErasedVisitor as _, KeyCaptureMap, LabelDispatch, LabeledDeserializer,
+            MAX_KEY_LABEL_BYTES, MAX_UNEXPECTED_BYTES, MapSlot, NestedKeyCaptureVisitor,
             NewtypeKind, SeedSlot, TAG_PRIMARY, TAG_SECONDARY, VariantReq, VisitVal,
             VisitorAdapter, VisitorSlot, deserialize_seed_capturing_key, deserialize_with_label,
             find_custom_tag, finish_erased, finish_inner, has_erased_probe, is_custom_erased,
-            is_erased_error_by_name, is_labeled_deserializer_by_name, probe_erased,
+            is_erased_error_by_name, is_labeled_deserializer_by_name, probe_erased, select_by_bool,
             select_label_dispatch, select_newtype_kind, snapshot_scalar_key, store_and_erase,
             take_pair, take_slot,
         };
@@ -2269,8 +2423,8 @@ mod tests {
             f: impl FnOnce(LabeledDeserializer<'_, '_>) -> Result<&'static str, ErasedError>,
         ) -> Result<&'static str, TestErr> {
             let label = FieldLabel::Single("x");
-            let mut slot = DeSlot { de: Some(de), errs: Vec::new(), key_out: None };
-            let res = f(LabeledDeserializer { inner: &mut slot });
+            let mut slot = DeSlot { de: Some(de), errs: Vec::new() };
+            let res = f(LabeledDeserializer { inner: &mut slot, key_out: None });
             slot.finish_result(res, label)
         }
 
@@ -2286,7 +2440,8 @@ mod tests {
         fn forwards_scalar_deserializer_and_visitor_paths() {
             assert!(
                 LabeledDeserializer {
-                    inner: &mut DeSlot { de: Some(ProbeDe::OK), errs: Vec::new(), key_out: None }
+                    inner: &mut DeSlot { de: Some(ProbeDe::OK), errs: Vec::new() },
+                    key_out: None,
                 }
                 .is_human_readable()
             );
@@ -2295,15 +2450,12 @@ mod tests {
                     inner: &mut DeSlot {
                         de: Some(ProbeDe { human: false, ..ProbeDe::OK }),
                         errs: Vec::new(),
-                        key_out: None,
-                    }
+                    },
+                    key_out: None,
                 }
                 .is_human_readable()
             );
-            assert!(
-                DeSlot::<'_, '_, ProbeDe> { de: None, errs: Vec::new(), key_out: None }
-                    .is_human_readable()
-            );
+            assert!(DeSlot::<'_, ProbeDe> { de: None, errs: Vec::new() }.is_human_readable());
 
             assert_eq!(
                 drive_de(ProbeDe::OK, |d| d.deserialize_any(SinkVisitor::OK)).unwrap(),
@@ -2554,9 +2706,8 @@ mod tests {
             );
             assert!(empty_vslot.visit(VisitVal::Unit).is_err());
 
-            let mut empty_de: DeSlot<'_, '_, ProbeDe> =
-                DeSlot { de: None, errs: Vec::new(), key_out: None };
-            assert!(empty_de.run(DeReq::Unit, &mut vslot).is_err());
+            let mut empty_de: DeSlot<'_, ProbeDe> = DeSlot { de: None, errs: Vec::new() };
+            assert!(empty_de.run(DeReq::Unit, &mut vslot, None).is_err());
             let mut empty_seed = SeedSlot::<PhantomData<u8>> { seed: None, out: None };
             assert!(empty_seed.run(&mut empty_de).is_err());
             let mut fail_seed = SeedSlot { seed: Some(PhantomData::<u8>), out: None };
@@ -2651,11 +2802,14 @@ mod tests {
                 }
             }
 
+            assert_eq!(select_by_bool(true, 1u8, 2), 1);
+            assert_eq!(select_by_bool(false, 1u8, 2), 2);
             assert_eq!(select_label_dispatch(LabelDispatch::DirectLabeled, 1u8, 2, 3), 1);
             assert_eq!(select_label_dispatch(LabelDispatch::FlatErased, 1u8, 2, 3), 2);
             assert_eq!(select_label_dispatch(LabelDispatch::Wrapped, 1u8, 2, 3), 3);
-            assert_eq!(select_newtype_kind(NewtypeKind::NestedLabel, 1u8, 2), 1);
-            assert_eq!(select_newtype_kind(NewtypeKind::Normal, 1u8, 2), 2);
+            assert_eq!(select_newtype_kind(NewtypeKind::NestedLabel, 1u8, 2, 3), 1);
+            assert_eq!(select_newtype_kind(NewtypeKind::NestedKeyCapture, 1u8, 2, 3), 2);
+            assert_eq!(select_newtype_kind(NewtypeKind::Normal, 1u8, 2, 3), 3);
 
             let label = FieldLabel::Single("x");
             assert_eq!(deserialize_with_label::<u8, _>(FlatErasedDe(0), label).unwrap(), 9);
@@ -3643,6 +3797,101 @@ mod tests {
                     .unwrap();
             assert_eq!(vec_val, alloc::vec![1]);
             assert_eq!(cap, None);
+        }
+
+        #[test]
+        fn captures_keys_inside_outer_labeled_deserializer() {
+            struct CaptureInsideLabeled(Option<String>);
+            impl<'de> Deserialize<'de> for CaptureInsideLabeled {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    let mut cap = None;
+                    drop(deserialize_seed_capturing_key(
+                        d,
+                        PhantomData::<serde_json::Value>,
+                        &mut cap,
+                    )?);
+                    Ok(Self(cap))
+                }
+            }
+            struct CaptureLabeledU16;
+            impl<'de> Deserialize<'de> for CaptureLabeledU16 {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    struct InnerSeed;
+                    impl<'de> DeserializeSeed<'de> for InnerSeed {
+                        type Value = u16;
+                        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<u16, D::Error> {
+                            deserialize_with_label(d, FieldLabel::Single("key"))
+                        }
+                    }
+                    let mut cap = None;
+                    let _ = deserialize_seed_capturing_key(d, InnerSeed, &mut cap)?;
+                    Ok(Self)
+                }
+            }
+
+            let outer = FieldLabel::Single("outer");
+            let mut de_abc = serde_json::Deserializer::from_str("\"abc\"");
+            let got_abc =
+                deserialize_with_label::<CaptureInsideLabeled, _>(&mut de_abc, outer).unwrap();
+            assert_eq!(got_abc.0.as_deref(), Some("abc"));
+
+            let mut de_empty = serde_json::Deserializer::from_str("\"\"");
+            let got_empty =
+                deserialize_with_label::<CaptureInsideLabeled, _>(&mut de_empty, outer).unwrap();
+            assert_eq!(got_empty.0.as_deref(), Some(""));
+
+            let mut de_seq = serde_json::Deserializer::from_str("[1]");
+            let got_seq =
+                deserialize_with_label::<CaptureInsideLabeled, _>(&mut de_seq, outer).unwrap();
+            assert_eq!(got_seq.0, None);
+
+            let mut de_syntax = serde_json::Deserializer::from_str("!");
+            let syntax_err =
+                deserialize_with_label::<CaptureInsideLabeled, _>(&mut de_syntax, outer)
+                    .err()
+                    .unwrap();
+            assert!(syntax_err.is_syntax());
+
+            let mut de_ok = serde_json::Deserializer::from_str("7");
+            assert!(deserialize_with_label::<CaptureLabeledU16, _>(&mut de_ok, outer).is_ok());
+
+            let mut de_float =
+                serde_json::Deserializer::from_str("44444444444444444444444444444444");
+            let key_float_err =
+                deserialize_with_label::<CaptureLabeledU16, _>(&mut de_float, outer).err().unwrap();
+            assert_eq!(
+                format!("{key_float_err}"),
+                "field `outer`: field `key`: invalid type: floating point `4.444444444444445e+31`, expected u16"
+            );
+
+            // Empty `KeyCaptureMap` and unexpected-type `expecting` fallbacks.
+            let mut empty_cap = None;
+            let empty_map_err = NestedKeyCaptureVisitor {
+                seed: PhantomData::<serde_json::Value>,
+                captured: &mut empty_cap,
+            }
+            .visit_map(KeyCaptureMap { inner: None, captured: None })
+            .unwrap_err();
+            assert_eq!(format!("{empty_map_err}"), "key capture deserializer did not run");
+
+            let expecting_key_err = serde::de::value::U8Deserializer::<TestErr>::new(1)
+                .deserialize_newtype_struct(
+                    "",
+                    NestedKeyCaptureVisitor {
+                        seed: PhantomData::<serde_json::Value>,
+                        captured: &mut empty_cap,
+                    },
+                )
+                .unwrap_err();
+            assert!(expecting_key_err.0.contains("a map key"), "{expecting_key_err}");
+
+            let expecting_captured_err = CapturedKeySeed
+                .deserialize(serde::de::value::U8Deserializer::<TestErr>::new(1))
+                .unwrap_err();
+            assert!(
+                expecting_captured_err.0.contains("a captured key"),
+                "{expecting_captured_err}"
+            );
         }
 
         #[test]
