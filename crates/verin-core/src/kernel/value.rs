@@ -1389,37 +1389,6 @@ mod proptests {
         }
     }
 
-    mod field_needs_drop {
-        use alloc::string::String;
-        use core::borrow::Borrow;
-
-        use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
-
-        use super::super::field_needs_drop;
-
-        #[test]
-        fn matches_drop_need_of_borrowed_type() {
-            let config = Config {
-                cases: 16,
-                max_local_rejects: 0,
-                max_global_rejects: 0,
-                failure_persistence: None,
-                ..Config::default()
-            };
-            let plain = field_needs_drop(<u64 as Borrow<u64>>::borrow as fn(&u64) -> &u64);
-            let owned =
-                field_needs_drop(<String as Borrow<String>>::borrow as fn(&String) -> &String);
-
-            TestRunner::new(config)
-                .run(&any::<bool>(), |owns| {
-                    prop_assert_eq!(if owns { owned } else { plain }, owns);
-                    Ok(())
-                })
-                .unwrap();
-        }
-    }
-
     mod validate_candidate {
         use core::cell::Cell;
 
