@@ -23,7 +23,7 @@
 - [examples/09_order_line_items.rs](examples/09_order_line_items.rs): Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`).
 - [examples/10_booking_window.rs](examples/10_booking_window.rs): `#[verin::model]`, `chrono` dates, cross-field `#[verin::check]`, `try_new_all`.
 - [examples/11_rate_limit_widening.rs](examples/11_rate_limit_widening.rs): Zero-cost `widens_to` along sealed `Implies` edges.
-- [examples/12_api_payload_dos_caps.rs](examples/12_api_payload_dos_caps.rs): Streaming `MAX + 1` serde DoS caps and strict model deserialization.
+- [examples/12_api_payload_size_limits.rs](examples/12_api_payload_size_limits.rs): Streaming `MAX + 1` serde DoS caps and strict model deserialization.
 - [examples/13_schema_and_openapi.rs](examples/13_schema_and_openapi.rs): Self-hosted `Schema` algebra and `schemars` OpenAPI export.
 - [examples/14_proptest_boundaries.rs](examples/14_proptest_boundaries.rs): Constructive `proptest` generators and `verin::testing::assert_boundaries`.
 - [examples/15_custom_iban_check.rs](examples/15_custom_iban_check.rs): Custom pure `Predicate<str>` via `predicate(IbanChecksum)`.

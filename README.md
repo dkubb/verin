@@ -424,7 +424,7 @@ optional and unused here.
 | `09_order_line_items` | Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`) |
 | `10_booking_window` | `#[verin::model]` + `chrono` dates + `#[verin::check]` + `try_new_all` |
 | `11_rate_limit_widening` | Zero-cost `widens_to` along sealed `Implies` edges |
-| `12_api_payload_dos_caps` | Streaming `MAX + 1` serde DoS caps and strict model serde |
+| `12_api_payload_size_limits` | Streaming `MAX + 1` serde DoS caps and strict model serde |
 | `13_schema_and_openapi` | Self-hosted `Schema` algebra and `schemars` OpenAPI export |
 | `14_proptest_boundaries` | Constructive `proptest` generators and `try_assert_boundaries` |
 | `15_custom_iban_check` | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |
