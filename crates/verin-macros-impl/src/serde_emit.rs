@@ -729,6 +729,29 @@ pub fn emit_string_serde(
     } else {
         cap_expr.clone()
     };
+    let de_body = if has_normalizers {
+        quote! {
+            let #raw = ::verin::__private::deserialize_capped_string_with_label(
+                #deserializer,
+                #cap_const,
+                #label_var,
+            )?;
+            ::core::result::Result::map_err(
+                Self::try_new(#raw),
+                |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
+            )
+        }
+    } else {
+        quote! {
+            ::verin::__private::deserialize_str_domain_with_label(
+                #deserializer,
+                #cap_const,
+                #label_var,
+                <Self as ::core::str::FromStr>::from_str,
+                Self::try_new,
+            )
+        }
+    };
     quote! {
         const _: () = {
             const #cap_const: ::verin::__private::StrCap = #effective_cap;
@@ -755,15 +778,7 @@ pub fn emit_string_serde(
                         #deserializer: #de_ty,
                         #label_var: ::verin::__private::FieldLabel<'_>,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
-                        let #raw = ::verin::__private::deserialize_capped_string_with_label(
-                            #deserializer,
-                            #cap_const,
-                            #label_var,
-                        )?;
-                        ::core::result::Result::map_err(
-                            Self::try_new(#raw),
-                            |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
-                        )
+                        #de_body
                     }
                 }
 
@@ -1850,7 +1865,9 @@ mod tests {
             {
                 assert!(without_norm.contains("Serialize for FlightCode"));
                 assert!(!without_norm.contains("with_normalization_slack"));
+                assert!(without_norm.contains("deserialize_str_domain_with_label"));
                 assert!(with_norm.contains("with_normalization_slack"));
+                assert!(!with_norm.contains("deserialize_str_domain_with_label"));
             }
             #[cfg(not(feature = "serde"))]
             {

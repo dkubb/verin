@@ -563,7 +563,7 @@ pub mod standalone {
                     f.write_str("a 40- or 64-byte lowercase hex Git object ID")
                 }
                 fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                    if v.len() > 64 {
+                    if v.len() > 64 + 64 {
                         return Err(E::custom("Git object ID exceeds 64-byte ingress cap"));
                     }
                     GitTreeId::try_new(v).map_err(E::custom)

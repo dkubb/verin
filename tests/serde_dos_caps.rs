@@ -638,7 +638,7 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
     let emoji_ok: ThreeChars = serde_json::from_str(r#""😀😀😀""#).unwrap();
     assert_eq!(emoji_ok.as_ref(), "😀😀😀");
     let ascii_over = serde_json::from_str::<ThreeChars>(r#""abcd""#).unwrap_err();
-    assert!(ascii_over.to_string().contains("ingress cap"), "unexpected error: {ascii_over}");
+    assert!(ascii_over.to_string().starts_with("character count 4 is out of allowed range"));
 
     // And<L, R> selects the tighter cap regardless of whether L or R carries it:
     {
@@ -700,6 +700,102 @@ fn duration_model_field_preserves_labels_and_bounds_unknown_fields() {
             "x".repeat(253)
         )),
         "got `{dur_huge}`"
+    );
+}
+
+#[test]
+fn non_normalizing_string_domains_report_domain_length_errors_in_predicate_order() {
+    #[verin::domain(chars(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CharsOnly(String);
+
+    #[verin::domain(chars(1..=3), bytes(3..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CharsThenBytes(String);
+
+    #[verin::domain(bytes(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BytesOnly(String);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct StrModel {
+        #[verin(chars(1..=3))]
+        inline_chars: String,
+        #[verin(bytes(1..=3))]
+        inline_bytes: Box<str>,
+        #[verin(bytes(1..=3))]
+        inline_cow: std::borrow::Cow<'static, str>,
+    }
+
+    assert_eq!(
+        serde_json::from_str::<CharsOnly>(r#""abcd""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", CharsOnly::try_new("abcd".into()).unwrap_err())
+    );
+    assert_eq!(
+        serde_json::from_str::<CharsThenBytes>(r#""abcd""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", CharsThenBytes::try_new("abcd".into()).unwrap_err())
+    );
+    assert_eq!(
+        serde_json::from_str::<CharsThenBytes>(r#""éé""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", CharsThenBytes::try_new("éé".into()).unwrap_err())
+    );
+    assert_eq!(
+        serde_json::from_str::<BytesOnly>(r#""abcd""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", BytesOnly::try_new("abcd".into()).unwrap_err())
+    );
+    assert!(
+        serde_json::from_str::<CharsOnly>(&format!(r#""{}""#, "a".repeat(200)))
+            .unwrap_err()
+            .to_string()
+            .starts_with("string character count exceeds ingress cap")
+    );
+    assert!(
+        serde_json::from_str::<BytesOnly>(&format!(r#""{}""#, "a".repeat(200)))
+            .unwrap_err()
+            .to_string()
+            .starts_with("string byte length exceeds ingress cap")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(
+            r#"{"inline_chars":"abcd","inline_bytes":"ok","inline_cow":"ok"}"#
+        )
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_chars`: character count 4 is out of allowed range")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(
+            r#"{"inline_chars":"ok","inline_bytes":"abcd","inline_cow":"ok"}"#
+        )
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_bytes`: byte length 4 is out of allowed range")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(
+            r#"{"inline_chars":"ok","inline_bytes":"ok","inline_cow":"abcd"}"#
+        )
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_cow`: byte length 4 is out of allowed range")
+    );
+    let huge = "a".repeat(200);
+    assert!(
+        serde_json::from_str::<StrModel>(&format!(
+            r#"{{"inline_chars":"ok","inline_bytes":"{huge}","inline_cow":"ok"}}"#
+        ))
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_bytes`: string byte length exceeds ingress cap")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(&format!(
+            r#"{{"inline_chars":"ok","inline_bytes":"ok","inline_cow":"{huge}"}}"#
+        ))
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_cow`: string byte length exceeds ingress cap")
     );
 }
 

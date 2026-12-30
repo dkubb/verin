@@ -2542,13 +2542,18 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         ),
         (
             "field `text_a`: ",
-            "ingress cap",
+            "byte length 9 is out of allowed range",
             valid_outer.replace(r#""text_a":"hi""#, r#""text_a":"123456789""#),
         ),
         (
             "field `text_b`: ",
-            "ingress cap",
+            "byte length 9 is out of allowed range",
             valid_outer.replace(r#""text_b":"yo""#, r#""text_b":"123456789""#),
+        ),
+        (
+            "field `text_a`: ",
+            "ingress cap",
+            valid_outer.replace(r#""text_a":"hi""#, &format!(r#""text_a":"{}""#, "a".repeat(200))),
         ),
         (
             "field `tag_a`: ",

@@ -1230,8 +1230,9 @@ fn text_readers_refuse_the_same_byte_tokens() {
     ];
     let too_long = [
         errors::<verin_ref::CarrierCode, standalone::CarrierCode>(&[b'a'; 68]),
-        errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 65]),
+        errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 129]),
     ];
+    let near_over_oid = errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 65]);
     let over_wire_tier = errors::<verin_ref::FareTier, standalone::FareTier>(&[b'a'; 9]);
     let over_key_span = [
         read_span::<verin_ref::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
@@ -1243,6 +1244,9 @@ fn text_readers_refuse_the_same_byte_tokens() {
     }
     for error in too_long.as_flattened() {
         assert!(error.contains("ingress cap"), "{error}");
+    }
+    for error in &near_over_oid {
+        assert!(error.contains("65"), "{error}");
     }
     for error in &over_wire_tier {
         assert_eq!(error, r#"unrecognized closed-set wire value "aaaaaaaaa""#);
