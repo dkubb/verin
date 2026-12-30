@@ -1,6 +1,6 @@
 //! `verin` — Verus-verified, parse-don't-validate refinement types for Rust.
 //!
-//! Narrow untrusted inputs at a single audited construction boundary and carry
+//! Narrow external inputs at a single audited construction boundary and carry
 //! zero-cost domain invariants downstream.
 //!
 //! # Quick Start
@@ -70,7 +70,7 @@ pub use verin_core::{
     deserialize_normalized_str,
 };
 
-/// DoS-capped streaming `serde` deserialization helpers and wire-injectivity traits.
+/// Size-limited streaming `serde` deserialization helpers and wire-injectivity traits.
 #[cfg(feature = "serde")]
 pub mod serde_caps {
     pub use verin_core::{
