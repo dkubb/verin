@@ -2251,6 +2251,36 @@ impl<T: ValueTree> ValueTree for PrefixVecTree<T> {
     }
 }
 
+fn bounded_vec_with_items<S, F>(
+    min_len: usize,
+    max_len: usize,
+    items: impl FnOnce() -> (S, F),
+) -> BoxedStrategy<Vec<S::Value>>
+where
+    S: Strategy + 'static,
+    S::Value: core::fmt::Debug + 'static,
+    F: Fn() -> bool + 'static,
+{
+    if min_len <= max_len
+        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = S::Value>>>(min_len).is_err()
+    {
+        return rejecting_strategy("vec length too great to draw");
+    }
+    match collection_len_plan(min_len, max_len) {
+        CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
+        CollectionLenPlan::Zero => empty_vec_strategy::<S::Value>(),
+        CollectionLenPlan::Fixed(len) => {
+            let (items, _) = items();
+            proptest::collection::vec(items, len..=len).boxed()
+        }
+        CollectionLenPlan::Bounded(lens) => {
+            let (items, is_empty) = items();
+            let lens = lens.prop_map(move |len| feasible_length(len, min_len, &is_empty)).boxed();
+            PrefixVecStrategy { lens, items, min_len }.boxed()
+        }
+    }
+}
+
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` values with
 /// length in `min_len..=max_len`.
 ///
@@ -2259,21 +2289,11 @@ pub fn bounded_vec_strategy<T>(min_len: usize, max_len: usize) -> BoxedStrategy<
 where
     T: Arbitrary + core::fmt::Debug + 'static,
 {
-    if min_len <= max_len
-        && core::alloc::Layout::array::<Box<dyn ValueTree<Value = T>>>(min_len).is_err()
-    {
-        return rejecting_strategy("vec length too great to draw");
-    }
-    match collection_len_plan(min_len, max_len) {
-        CollectionLenPlan::Reject => rejecting_strategy("empty vec length interval"),
-        CollectionLenPlan::Zero => empty_vec_strategy::<T>(),
-        CollectionLenPlan::Fixed(len) => proptest::collection::vec(child::<T>(), len..=len).boxed(),
-        CollectionLenPlan::Bounded(lens) => {
-            let items = child::<T>();
-            let lens = feasible_lengths(lens, min_len, &items);
-            PrefixVecStrategy { lens, items, min_len }.boxed()
-        }
-    }
+    bounded_vec_with_items(min_len, max_len, || {
+        let items = child::<T>();
+        let probe = items.clone();
+        (items, move || known_empty::<T>(probe.strategy()))
+    })
 }
 
 /// Boundary-biased constructive `proptest` strategy for `Vec<T>` [`DomainType`]s
