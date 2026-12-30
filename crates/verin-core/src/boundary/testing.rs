@@ -2120,6 +2120,24 @@ impl<T> ModelField<T> {
     {
         ModelField::SELECT
     }
+
+    /// Dispatch carrier for the key type of a map carrier.
+    #[must_use]
+    pub const fn key(&self) -> ModelField<T::Key>
+    where
+        T: crate::primitive::MapCarrier,
+    {
+        ModelField::SELECT
+    }
+
+    /// Dispatch carrier for the value type of a map carrier.
+    #[must_use]
+    pub const fn val(&self) -> ModelField<T::Value>
+    where
+        T: crate::primitive::MapCarrier,
+    {
+        ModelField::SELECT
+    }
 }
 
 impl<T> core::ops::Deref for ModelField<T> {
@@ -14741,6 +14759,48 @@ mod tests {
                 LeafArb(0)
             );
             assert_eq!(leaf_vec.new_tree(&mut rng).unwrap().current(), [LeafArb(0)]);
+        }
+
+        #[test]
+        fn map_projections_build_key_and_value_parts() {
+            use alloc::collections::BTreeMap;
+
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                FieldLeaf, ModelField, field_item_part, field_item_part_on, field_leaf, field_on,
+            };
+
+            struct MapHolder {
+                map: BTreeMap<u8, PlainArb>,
+            }
+            fn holder_map(h: &MapHolder) -> &BTreeMap<u8, PlainArb> {
+                &h.map
+            }
+            fn draw_strat<T: core::fmt::Debug>(s: BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+                drop(s);
+            }
+
+            let holder = MapHolder { map: BTreeMap::new() };
+            assert_eq!(holder_map(&holder).len(), 0);
+
+            let mut rng = TestRunner::deterministic();
+            let mf = ModelField::of_field(holder_map);
+            let kf = ModelField::key(&mf);
+            let valf = ModelField::val(&mf);
+            let (ks, ke) = field_item_part(
+                &field_item_part_on(&kf)[()],
+                field_leaf(&field_on(&kf, FieldLeaf)[()]),
+            );
+            assert!(!ke());
+            draw_strat(ks, &mut rng);
+            let (vs, ve) = field_item_part(
+                &field_item_part_on(&valf)[()],
+                field_leaf(&field_on(&valf, FieldLeaf)[()]),
+            );
+            assert!(!ve());
+            draw_strat(vs, &mut rng);
         }
     }
 }
