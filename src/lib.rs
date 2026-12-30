@@ -285,8 +285,8 @@ pub mod __private {
     pub use verin_core::boundary::schemars::{SchemarsGenerator, schemars};
     #[cfg(feature = "serde")]
     pub use verin_core::boundary::serde::{
-        ComposedSeedDispatch, SeedAt, SeedLeaf, SeedTagArr, seed_leaf, seed_on, seed_run,
-        seed_run2, serde,
+        ComposedSeedDispatch, SeedAt, SeedLeaf, SeedTagArr, SeedTagMap, SeedTagTotalMap, seed_leaf,
+        seed_on, seed_run, seed_run2, serde,
     };
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};

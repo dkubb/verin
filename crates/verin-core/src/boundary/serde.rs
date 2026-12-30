@@ -4137,6 +4137,88 @@ where
     }
 }
 
+/// Tag matching `BTreeMap<K, V>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagMap;
+
+impl SeedTag2 for SeedTagMap {}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagMap, BTreeMap<K, V>>[()]`.
+#[doc(hidden)]
+pub struct MatchMapSeed<'de, K, V>(PhantomData<SeedWitnessMarker<'de, K, V>>);
+
+impl<K, V> MatchMapSeed<'_, K, V> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, K: Ord, V> core::ops::Index<()> for MatchSeed<'de, SeedTagMap, BTreeMap<K, V>> {
+    type Output = MatchMapSeed<'de, K, V>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchMapSeed::INSTANCE
+    }
+}
+
+impl<'de, K: Ord, V, KS, VS, FK, FV> SeedRun2<'de, FK, FV> for MatchMapSeed<'de, K, V>
+where
+    KS: LabeledSeed<'de, Value = K>,
+    VS: LabeledSeed<'de, Value = V>,
+    FK: FnOnce(ComposedSeedDispatch<'de, K>) -> KS,
+    FV: FnOnce(ComposedSeedDispatch<'de, V>) -> VS,
+{
+    type Out = MapLabeledSeed<KS, VS>;
+
+    #[inline]
+    fn run2(&self, fk: FK, fv: FV) -> Self::Out {
+        MapLabeledSeed(fk(ComposedSeedDispatch::SELECT), fv(ComposedSeedDispatch::SELECT))
+    }
+}
+
+/// Tag matching `TotalMap<K, V>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagTotalMap;
+
+impl SeedTag for SeedTagTotalMap {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagTotalMap, TotalMap<K, V>>[()]`.
+#[doc(hidden)]
+pub struct MatchTotalMapSeed<'de, K, V>(PhantomData<SeedWitnessMarker<'de, K, V>>);
+
+impl<K, V> MatchTotalMapSeed<'_, K, V> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, V> core::ops::Index<()>
+    for MatchSeed<'de, SeedTagTotalMap, TotalMap<K, V>>
+{
+    type Output = MatchTotalMapSeed<'de, K, V>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchTotalMapSeed::INSTANCE
+    }
+}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, V, VS, F> SeedRun1<'de, F> for MatchTotalMapSeed<'de, K, V>
+where
+    VS: LabeledSeed<'de, Value = V>,
+    F: FnOnce(ComposedSeedDispatch<'de, V>) -> VS,
+{
+    type Out = TotalMapLabeledSeed<K, VS>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        TotalMapLabeledSeed(f(ComposedSeedDispatch::SELECT), PhantomData)
+    }
+}
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
@@ -10088,6 +10170,54 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: index 1: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn map_seed_tags_dispatch_btree_map_and_total_map() {
+            use alloc::collections::{BTreeMap, BTreeSet};
+            use alloc::string::{String, ToString};
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagMap, SeedTagTotalMap,
+                TotalMap, seed_leaf, seed_on, seed_run, seed_run2,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let map_seed = seed_run2(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, BTreeMap<String, BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagMap,
+                )[()],
+                |k| seed_leaf(&seed_on(&k, SeedLeaf)[()]),
+                |v| seed_leaf(&seed_on(&v, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(map_seed, root)
+                    .deserialize(serde_json::json!({ "k": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `k`: duplicate set element at index 1"
+            );
+            let total_seed =
+                seed_run(
+                    &seed_on(
+                        &ComposedSeedDispatch::<
+                            '_,
+                            TotalMap<ComposableSlot, BTreeSet<ComposableOrd>>,
+                        >::SELECT,
+                        SeedTagTotalMap,
+                    )[()],
+                    |v| seed_leaf(&seed_on(&v, SeedLeaf)[()]),
+                );
+            assert_eq!(
+                SeedAt(total_seed, root)
+                    .deserialize(serde_json::json!({ "a": [1], "b": [2, 2] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `b`: duplicate set element at index 1"
             );
         }
     }
