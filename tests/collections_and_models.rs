@@ -2552,7 +2552,7 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         ),
         (
             "field `tag_a`: ",
-            "ingress cap",
+            r#"unrecognized closed-set wire value "toolong""#,
             valid_outer.replace(r#""tag_a":"ok""#, r#""tag_a":"toolong""#),
         ),
         (
@@ -3593,11 +3593,7 @@ mod deserialize {
         const CAP: &str = "string byte length exceeds ingress cap";
 
         fn keys(key: &str) {
-            let reason = if key.len() > 2 {
-                CAP.to_owned()
-            } else {
-                format!("unrecognized closed-set wire value {key:?}")
-            };
+            let reason = format!("unrecognized closed-set wire value {key:?}");
             let ok_reason = format!("key `ok`: {reason}");
             let indexed = format!("index 0: {reason}");
             let map = json!({"ok": {"socket": 1}});

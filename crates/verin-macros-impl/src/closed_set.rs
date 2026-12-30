@@ -1484,7 +1484,10 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                let cap = format!("StrCap :: Bytes ({}usize)", longest.len());
+                let cap = format!(
+                    "deserialize_closed_set_with_label (__verin_deserializer , {}usize ,",
+                    longest.len()
+                );
                 prop_assert!(output.contains(&cap));
                 Ok(())
             })

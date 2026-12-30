@@ -611,8 +611,23 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
     // Oversized unknown field key (> 64 bytes rejected pre-alloc):
     let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
     assert!(serde_json::from_str::<Payload>(&huge_key).is_err());
-    // ClosedSet cap rejection:
-    assert!(serde_json::from_str::<Mode>(r#""way-too-long-variant""#).is_err());
+    // ClosedSet unrecognized wire values (both short and over max_wire_bytes) report ClosedSetError:
+    let mode_long_err =
+        serde_json::from_str::<Mode>(r#""way-too-long-variant""#).unwrap_err().to_string();
+    assert!(
+        mode_long_err.starts_with(r#"unrecognized closed-set wire value "way-too-long-variant""#),
+        "unexpected error: {mode_long_err}"
+    );
+    let mode_huge_err = serde_json::from_str::<Mode>(&format!(r#""{}""#, "z".repeat(10_000)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        mode_huge_err.starts_with(&format!(
+            "unrecognized closed-set wire value {:?}... (truncated)",
+            "z".repeat(verin::CLOSED_SET_ERROR_MAX_CHARS)
+        )),
+        "unexpected error: {mode_huge_err}"
+    );
 
     // Exact StrChars UTF-8 byte-ceiling boundary (3 × 4-byte emoji == 12 bytes == max * 4):
     #[verin::domain(chars(1..=3))]
@@ -1205,7 +1220,13 @@ mod text_as_bytes {
 
         let long_key = "x".repeat(65);
         let long_err = read_row::<verin::TotalMap<Mode, u8>>(&[(&long_key, 1)]).unwrap_err();
-        assert_eq!(long_err, "string byte length exceeds ingress cap");
+        assert_eq!(
+            long_err,
+            format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(verin::CLOSED_SET_ERROR_MAX_CHARS)
+            )
+        );
 
         let late_dup_err =
             read_row::<verin::TotalMap<Mode, u8>>(&[("fast", 1), ("safe", 2), ("fast", 3)])
@@ -1258,7 +1279,13 @@ mod text_as_bytes {
         assert_eq!(capped_bytes_err, "string byte length exceeds ingress cap");
 
         let closed_bytes_err = read_row::<BTreeMap<ClosedKey, u8>>(&[(&huge, 1)]).unwrap_err();
-        assert_eq!(closed_bytes_err, "string byte length exceeds ingress cap");
+        assert_eq!(
+            closed_bytes_err,
+            format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(verin::CLOSED_SET_ERROR_MAX_CHARS)
+            )
+        );
 
         let model_capped_err = serde_json::from_str::<BoxedMaps>(&format!(
             r#"{{"capped":{{"{huge}":1}},"closed":{{}},"open":{{}}}}"#

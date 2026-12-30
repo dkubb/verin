@@ -32,7 +32,7 @@ pub use crate::boundary::field_label::FieldLabel;
 use crate::boundary::field_label::strip_error_decoration;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::boundary::labeled_de::{
-    deserialize_seed_capturing_key, deserialize_seed_deferring_label,
+    bounded_utf8_prefix_with_cap, deserialize_seed_capturing_key, deserialize_seed_deferring_label,
     deserialize_seed_prefixing_structural, deserialize_with_label, structural_body,
 };
 pub use crate::boundary::wire::{NonNullWire, WireInjective};
@@ -41,11 +41,11 @@ use crate::kernel::{Normalize, Predicate, Refined, Value};
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use crate::primitive::total_map::VerusClosedSet;
 use crate::primitive::{
-    AtLeast, AtMost, CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker,
-    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase,
-    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries,
-    LenItems, MapCarrier, NonEmpty, NormalRelativePath, Numeric, SeqCarrier, StrCarrier, StrRule,
-    TotalMap, Within,
+    AtLeast, AtMost, CLOSED_SET_ERROR_MAX_CHARS, CharPredicate, ClosedSet, ClosedSetError,
+    Distinct, DistinctBy, DistinctChecker, DurationAtLeast, DurationAtMost, DurationInRange,
+    EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes,
+    LenBytesEither, LenChars, LenEntries, LenItems, MapCarrier, NonEmpty, NormalRelativePath,
+    Numeric, SeqCarrier, StrCarrier, StrRule, TotalMap, Within,
 };
 
 #[cfg(feature = "chrono")]
@@ -538,6 +538,81 @@ where
     D: Deserializer<'de>,
 {
     deserialize_capped_string_with_label(deserializer, policy, FieldLabel::None)
+}
+
+/// Byte cap passed to `bounded_utf8_prefix_with_cap` when diagnosing oversized
+/// raw-byte closed-set inputs: `prefix_cap = 64 * 4 + 4 = 260` bytes, so any
+/// valid UTF-8 prefix has `>= 257` bytes (`>= 65` scalars > 64) and triggers
+/// `ClosedSetError`'s bounded truncation in `O(1)` time and memory.
+const CLOSED_SET_BYTES_CAP: usize = CLOSED_SET_ERROR_MAX_CHARS * 4 + 7;
+
+/// Deserialize a [`ClosedSet`] directly from a borrowed UTF-8 wire string or
+/// byte slice without allocating a `String`, reporting a bounded
+/// [`ClosedSetError`] (truncated at [`CLOSED_SET_ERROR_MAX_CHARS`] characters)
+/// for any unrecognized wire value.
+///
+/// # Errors
+///
+/// Returns a `serde` error if the wire value is neither a string nor valid
+/// UTF-8 bytes, or does not match any variant of `K`.
+#[doc(hidden)]
+pub fn deserialize_closed_set_with_label<'de, K, D>(
+    deserializer: D,
+    max_wire_bytes: usize,
+    label: FieldLabel<'_>,
+) -> Result<K, D::Error>
+where
+    K: ClosedSet,
+    D: Deserializer<'de>,
+{
+    struct ClosedSetVisitor<'a, K> {
+        max_wire_bytes: usize,
+        label: FieldLabel<'a>,
+        _key: PhantomData<fn() -> K>,
+    }
+
+    impl<K: ClosedSet> Visitor<'_> for ClosedSetVisitor<'_, K> {
+        type Value = K;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a bounded UTF-8 string")
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            if v.len() > self.max_wire_bytes {
+                return Err(self.label.format_err(ClosedSetError::<K>::new(v)));
+            }
+            K::parse(v).map_err(|err| self.label.format_err(err))
+        }
+
+        fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+            if v.len() <= self.max_wire_bytes {
+                return match core::str::from_utf8(v) {
+                    Ok(text) => self.visit_str(text),
+                    Err(_) => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+                };
+            }
+            match bounded_utf8_prefix_with_cap(v, CLOSED_SET_BYTES_CAP) {
+                Some((text, _)) => Err(self.label.format_err(ClosedSetError::<K>::new(text))),
+                None => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+            }
+        }
+    }
+
+    impl<'de, K: ClosedSet> DeserializeSeed<'de> for ClosedSetVisitor<'_, K> {
+        type Value = K;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<K, D::Error> {
+            deserializer.deserialize_string(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        ClosedSetVisitor { max_wire_bytes, label, _key: PhantomData },
+        label,
+    )
 }
 
 /// Seed for the item or key immediately past an ingress cap. Rejects immediately
@@ -2735,17 +2810,12 @@ impl<'de, K: ClosedSet> DeserializeSeed<'de> for ClosedSetKeySeed<'_, K> {
     type Value = K;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        let raw = deserialize_capped_string_with_label(
-            deserializer,
-            StrCap::Bytes(self.max_bytes),
-            self.label,
-        )?;
-        K::parse(&raw).map_err(|err| self.label.format_err(err))
+        deserialize_closed_set_with_label(deserializer, self.max_bytes, self.label)
     }
 }
 
 fn max_closed_set_key_bytes<K: ClosedSet>() -> usize {
-    K::members().iter().map(|m| m.as_str().len()).fold(64, usize::max)
+    K::members().iter().map(|m| m.as_str().len()).fold(0, usize::max)
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -6158,6 +6228,207 @@ mod tests {
                 read(b"a\xff", StrCap::Bytes(4)),
                 Err(String::from("invalid value: byte array, expected a bounded UTF-8 string"))
             );
+        }
+    }
+
+    mod deserialize_closed_set_with_label {
+        use alloc::format;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        use serde::de::IntoDeserializer;
+        use serde::de::value::{BytesDeserializer, StringDeserializer};
+
+        use super::super::test_support::TestErr;
+        use super::super::{FieldLabel, deserialize_closed_set_with_label};
+        use crate::kernel::Value;
+        use crate::primitive::{CLOSED_SET_ERROR_MAX_CHARS, ClosedSet};
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Tier {
+            A,
+            B,
+            C,
+        }
+
+        impl crate::kernel::ValueSeal for Tier {}
+        impl Value for Tier {}
+        impl ClosedSet for Tier {
+            const COUNT: usize = 3;
+
+            fn index(self) -> usize {
+                match self {
+                    Self::A => 0,
+                    Self::B => 1,
+                    Self::C => 2,
+                }
+            }
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    Self::A => "a",
+                    Self::B => "b",
+                    Self::C => "c",
+                }
+            }
+
+            fn members() -> &'static [Self] {
+                &[Self::A, Self::B, Self::C]
+            }
+        }
+
+        #[test]
+        fn parses_members_and_reports_bounded_unrecognized_wire_errors() {
+            let read_str = |s: &str, label| {
+                deserialize_closed_set_with_label::<Tier, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(s),
+                    1,
+                    label,
+                )
+                .map_err(|err| err.0)
+            };
+            let read_bytes = |b: &[u8], label| {
+                deserialize_closed_set_with_label::<Tier, _>(
+                    BytesDeserializer::<TestErr>::new(b),
+                    1,
+                    label,
+                )
+                .map_err(|err| err.0)
+            };
+
+            assert_eq!(read_str("a", FieldLabel::None), Ok(Tier::A));
+            assert_eq!(
+                deserialize_closed_set_with_label::<Tier, _>(
+                    StringDeserializer::<TestErr>::new(String::from("b")),
+                    1,
+                    FieldLabel::None,
+                ),
+                Ok(Tier::B)
+            );
+            assert_eq!(read_bytes(b"c", FieldLabel::None), Ok(Tier::C));
+            assert_eq!([Tier::A.index(), Tier::B.index(), Tier::C.index()], [0, 1, 2]);
+
+            // Short and slightly longer unrecognized wire values report ClosedSetError.
+            assert_eq!(
+                read_str("d", FieldLabel::None),
+                Err(String::from("unrecognized closed-set wire value \"d\""))
+            );
+            assert_eq!(
+                read_str("zz", FieldLabel::Single("tier")),
+                Err(String::from("field `tier`: unrecognized closed-set wire value \"zz\""))
+            );
+            assert_eq!(
+                read_bytes(b"zz", FieldLabel::None),
+                Err(String::from("unrecognized closed-set wire value \"zz\""))
+            );
+
+            // Huge text and byte inputs truncate cleanly at CLOSED_SET_ERROR_MAX_CHARS.
+            let huge = "x".repeat(10_000);
+            let want_trunc = format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(CLOSED_SET_ERROR_MAX_CHARS)
+            );
+            assert_eq!(read_str(&huge, FieldLabel::None), Err(want_trunc.clone()));
+            assert_eq!(read_bytes(huge.as_bytes(), FieldLabel::None), Err(want_trunc));
+
+            // Multibyte UTF-8 straddling the 260-byte prefix cap truncates cleanly.
+            let mut straddle = Vec::from([b'a'; 259]);
+            straddle.extend_from_slice("é".as_bytes());
+            straddle.extend_from_slice(&[b'a'; 16]);
+            let want_a = format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "a".repeat(CLOSED_SET_ERROR_MAX_CHARS)
+            );
+            assert_eq!(read_bytes(&straddle, FieldLabel::None), Err(want_a));
+
+            // Invalid UTF-8 within max_wire_bytes and past max_wire_bytes both reject as bytes.
+            for bad in [&[0xff_u8][..], &[0xff_u8; 2][..], &[0xff_u8; 300][..]] {
+                assert_eq!(
+                    read_bytes(bad, FieldLabel::None),
+                    Err(String::from("invalid value: byte array, expected a bounded UTF-8 string"))
+                );
+            }
+
+            // Wrong wire type reports expecting message with field label.
+            let wrong = deserialize_closed_set_with_label::<Tier, _>(
+                IntoDeserializer::<TestErr>::into_deserializer(123_u32),
+                1,
+                FieldLabel::Single("tier"),
+            )
+            .unwrap_err();
+            assert!(wrong.0.starts_with("field `tier`: invalid type:"), "{}", wrong.0);
+            assert!(wrong.0.contains("a bounded UTF-8 string"), "{}", wrong.0);
+        }
+
+        #[test]
+        fn skips_closed_set_parse_when_wire_exceeds_max_bytes() {
+            use core::sync::atomic::{AtomicUsize, Ordering};
+
+            static PARSE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum Guarded {
+                A,
+            }
+
+            impl crate::kernel::ValueSeal for Guarded {}
+            impl Value for Guarded {}
+            impl ClosedSet for Guarded {
+                const COUNT: usize = 1;
+
+                fn index(self) -> usize {
+                    0
+                }
+
+                fn as_str(self) -> &'static str {
+                    "a"
+                }
+
+                fn members() -> &'static [Self] {
+                    &[Self::A]
+                }
+
+                fn parse(raw: &str) -> Result<Self, crate::primitive::ClosedSetError<Self>> {
+                    PARSE_CALLS.fetch_add(1, Ordering::SeqCst);
+                    if raw == "a" {
+                        Ok(Self::A)
+                    } else {
+                        Err(crate::primitive::ClosedSetError::new(raw))
+                    }
+                }
+            }
+
+            assert_eq!(
+                (Guarded::A.index(), Guarded::A.as_str(), Guarded::members()),
+                (0, "a", &[Guarded::A][..])
+            );
+            let read = |s: &str| {
+                deserialize_closed_set_with_label::<Guarded, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(s),
+                    1,
+                    FieldLabel::None,
+                )
+                .map_err(|err| err.0)
+            };
+
+            let before = PARSE_CALLS.load(Ordering::SeqCst);
+            assert_eq!(read("a"), Ok(Guarded::A));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 1);
+
+            assert_eq!(read("b"), Err(String::from("unrecognized closed-set wire value \"b\"")));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 2);
+
+            // Over max_wire_bytes must short-circuit without invoking ClosedSet::parse.
+            assert_eq!(read("zz"), Err(String::from("unrecognized closed-set wire value \"zz\"")));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 2);
+
+            let huge = "x".repeat(10_000);
+            let want_trunc = format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(CLOSED_SET_ERROR_MAX_CHARS)
+            );
+            assert_eq!(read(&huge), Err(want_trunc));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 2);
         }
     }
 
@@ -14032,7 +14303,10 @@ mod proptests {
 
             let long_key = format!(r#"{{"{}":1}}"#, "k".repeat(80));
             let oversized = serde_json::from_str::<TotalMap<Tier, u32>>(&long_key).unwrap_err();
-            assert!(oversized.to_string().contains("string byte length exceeds ingress cap"));
+            assert!(oversized.to_string().starts_with(&format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "k".repeat(crate::primitive::CLOSED_SET_ERROR_MAX_CHARS)
+            )));
 
             let bad_val =
                 serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"economy":"bad","business":2}"#)

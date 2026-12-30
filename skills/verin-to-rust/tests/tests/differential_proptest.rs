@@ -1227,7 +1227,6 @@ fn text_readers_refuse_the_same_byte_tokens() {
         ],
     ];
     let too_long = [
-        errors::<verin_ref::FareTier, standalone::FareTier>(&[b'a'; 9]),
         errors::<verin_ref::CarrierCode, standalone::CarrierCode>(&[b'a'; 68]),
         errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 65]),
         [
@@ -1235,12 +1234,25 @@ fn text_readers_refuse_the_same_byte_tokens() {
             read_span::<standalone::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
         ],
     ];
+    let over_wire_tier = errors::<verin_ref::FareTier, standalone::FareTier>(&[b'a'; 9]);
 
     for error in not_text.as_flattened() {
         assert!(error.starts_with("invalid value: byte array"), "{error}");
     }
     for error in too_long.as_flattened() {
         assert!(error.contains("ingress cap"), "{error}");
+    }
+    for error in &over_wire_tier {
+        assert_eq!(error, r#"unrecognized closed-set wire value "aaaaaaaaa""#);
+    }
+
+    // Valid UTF-8 prefix of 263 ASCII bytes followed by invalid UTF-8 tail truncates cleanly.
+    let mut tier_tail_bad = vec![b'a'; 263];
+    tier_tail_bad.push(0xff);
+    let tier_trunc =
+        format!("unrecognized closed-set wire value {:?}... (truncated)", "a".repeat(64));
+    for error in errors::<verin_ref::FareTier, standalone::FareTier>(&tier_tail_bad) {
+        assert_eq!(error, tier_trunc);
     }
 }
 

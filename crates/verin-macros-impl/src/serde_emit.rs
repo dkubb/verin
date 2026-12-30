@@ -912,10 +912,8 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
     let de_ty = crate::hygienic_ident("__VerinDe");
     let serializer = crate::hygienic_ident("__verin_serializer");
     let deserializer = crate::hygienic_ident("__verin_deserializer");
-    let raw = crate::hygienic_ident("__verin_raw");
     let label_var = crate::hygienic_ident("__verin_label");
-    let err_var = crate::hygienic_ident("__verin_err");
-    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
+    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &label_var]);
     quote! {
         const _: () = {
             #masks
@@ -939,14 +937,10 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
                     #deserializer: #de_ty,
                     #label_var: ::verin::__private::FieldLabel<'_>,
                 ) -> ::core::result::Result<Self, #de_ty::Error> {
-                    let #raw = ::verin::__private::deserialize_capped_string_with_label(
+                    ::verin::__private::deserialize_closed_set_with_label(
                         #deserializer,
-                        ::verin::__private::StrCap::Bytes(#max_wire_bytes),
+                        #max_wire_bytes,
                         #label_var,
-                    )?;
-                    ::core::result::Result::map_err(
-                        <Self as ::verin::ClosedSet>::parse(&#raw),
-                        |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
                     )
                 }
             }
