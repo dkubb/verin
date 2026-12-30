@@ -5,7 +5,7 @@
 ## Core Documentation
 
 - [README.md](README.md): Overview, quickstart, least-power ladder, feature matrix, and verification commands.
-- [skills/verin/SKILL.md](skills/verin/SKILL.md): Concise AI coding-agent playbook for modeling domains, models, DoS-capped serde, OpenAPI schemas, proptest, and Verus proofs.
+- [skills/verin/SKILL.md](skills/verin/SKILL.md): Concise AI coding-agent playbook for modeling domains, models, size-limited serde, OpenAPI schemas, proptest, and Verus proofs.
 - [skills/verin-to-rust/SKILL.md](skills/verin-to-rust/SKILL.md): Playbook for porting verified `verin` types into standalone idiomatic Rust with zero `verin` dependency.
 - [docs/PLAN.md](docs/PLAN.md): Example-driven vertical slice architecture and verification gates.
 - [llms-full.txt](llms-full.txt): Single-file bundle combining README, `skills/verin/SKILL.md`, and all runnable examples.
@@ -17,13 +17,13 @@
 - [examples/03_retry_backoff.rs](examples/03_retry_backoff.rs): `Duration` literal bounds (`250ms..=30s`).
 - [examples/04_money_invoice.rs](examples/04_money_invoice.rs): `rust_decimal::Decimal` range and `max_scale = 2`.
 - [examples/05_confidence_score.rs](examples/05_confidence_score.rs): Finite floating-point range rejecting `NaN` and infinities.
-- [examples/06_upload_path.rs](examples/06_upload_path.rs): Traversal-free `normal_relative_path`.
-- [examples/07_webhook_url.rs](examples/07_webhook_url.rs): Pre- and post-parse DoS-capped `http_url`.
+- [examples/06_upload_path.rs](examples/06_upload_path.rs): `normal_relative_path` without roots or `..` segments.
+- [examples/07_webhook_url.rs](examples/07_webhook_url.rs): Pre- and post-parse size-limited `http_url`.
 - [examples/08_cabin_class_fares.rs](examples/08_cabin_class_fares.rs): `#[verin::closed_set]` and total `TotalMap<K, V>`.
 - [examples/09_order_line_items.rs](examples/09_order_line_items.rs): Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`).
 - [examples/10_booking_window.rs](examples/10_booking_window.rs): `#[verin::model]`, `chrono` dates, cross-field `#[verin::check]`, `try_new_all`.
 - [examples/11_rate_limit_widening.rs](examples/11_rate_limit_widening.rs): Zero-cost `widens_to` along sealed `Implies` edges.
-- [examples/12_api_payload_size_limits.rs](examples/12_api_payload_size_limits.rs): Streaming `MAX + 1` serde DoS caps and strict model deserialization.
+- [examples/12_api_payload_size_limits.rs](examples/12_api_payload_size_limits.rs): Streaming `MAX + 1` serde size limits and strict model deserialization.
 - [examples/13_schema_and_openapi.rs](examples/13_schema_and_openapi.rs): Self-hosted `Schema` algebra and `schemars` OpenAPI export.
 - [examples/14_proptest_boundaries.rs](examples/14_proptest_boundaries.rs): Constructive `proptest` generators and `verin::testing::assert_boundaries`.
 - [examples/15_custom_iban_check.rs](examples/15_custom_iban_check.rs): Custom pure `Predicate<str>` via `predicate(IbanChecksum)`.

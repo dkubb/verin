@@ -1,7 +1,7 @@
 # `verin` Architecture & Design Specification
 
 `verin` is a `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]` Rust library for
-parse-don't-validate refinement types. Untrusted inputs cross a single audited
+parse-don't-validate refinement types. External inputs cross a single audited
 construction boundary (`try_new` or gated wire/DB/CLI decoding) against domain
 invariants; downstream code receives a zero-cost `#[repr(transparent)]` type
 whose invariant is enforced in ordinary stable Rust. Under Verus, the eligible
@@ -197,7 +197,7 @@ verin (root facade crate: `#![no_std]`, curated root + `verin::prelude`, MSRV 1.
       against the exported schema; verify both wire round trips separately
       (decoding a serialized value recovers it, and re-encoding accepted ingress
       yields its canonical form).
-    - Adversarial counting-deserializer matrix asserting `<= MAX + 1` reads
+    - Counting-deserializer limit matrix asserting `<= MAX + 1` reads
       across every bounded rule and combinator, plus retaining at most
       `max_errors.max(1)` errors on `try_new_all_capped` (and up to 64 by
       default on `try_new_all`).

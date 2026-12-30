@@ -25,7 +25,7 @@ All notable changes to `verin` are documented in this file.
 - Quarantined foreign boundary carriers (`Finite`, `FloatInRange`,
     `DecimalInRange`, `DecimalMaxScale`, `HttpUrl`, RFC 9562 `UuidVersion<V>`
     for v1/v3/v4/v5/v6/v7/v8, `MatchesRegex`, `NormalizeNfc`/`IsNfc`).
-- DoS-capped streaming `serde` integration with mandatory `CapPolicy` and
+- Size-limited streaming `serde` integration with mandatory `CapPolicy` and
     strict `#[verin::model]` deserialization.
 - General `LabeledDeserializer` propagation inside `#[verin::model]` so field
     labels survive arbitrary nested maps, containers, and third-party
