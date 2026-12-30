@@ -725,9 +725,8 @@ fn schema_algebra_charset_and_schemars_full_matrix() {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Value)]
 struct OpaqueInt(Refined<u8, Within<1, 5>>);
-impl Value for OpaqueInt {}
 impl DomainType for OpaqueInt {
     type Raw = u8;
     type Predicate = Within<1, 5>;
@@ -763,9 +762,8 @@ impl Predicate<String> for NonEmptyCustom {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Value)]
 struct OpaqueStr(Refined<String, NonEmptyCustom>);
-impl Value for OpaqueStr {}
 impl DomainType for OpaqueStr {
     type Raw = String;
     type Predicate = NonEmptyCustom;
@@ -793,9 +791,8 @@ impl DomainType for OpaqueStr {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Value)]
 struct EmptyCharsetStr(Refined<String, StrRule<LenChars<0, 0>>>);
-impl Value for EmptyCharsetStr {}
 impl DomainType for EmptyCharsetStr {
     type Raw = String;
     type Predicate = StrRule<LenChars<0, 0>>;
@@ -4726,13 +4723,20 @@ fn recursive_vec_boxed_key_escaped_refs_and_mixed_f32_schema_regressions() {
 
     // 1. Recursive enum nested inside Vec<RecEnumKey> still admits its unit variant key.
     #[derive(
-        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        serde::Serialize,
+        serde::Deserialize,
+        verin::Value,
     )]
     enum VecRecKey {
         Leaf,
         Branch(VecRecChildren),
     }
-    impl verin::Value for VecRecKey {}
     impl schemars::JsonSchema for VecRecKey {
         fn schema_name() -> std::borrow::Cow<'static, str> {
             std::borrow::Cow::Borrowed("VecRecKey")
@@ -5907,9 +5911,8 @@ fn s15_11_to_14_shrinking_monotonicity_and_child_setup_reuse() {
     {
         static BUILDS: AtomicUsize = AtomicUsize::new(0);
 
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
         struct CountedChild(u8);
-        impl verin::Value for CountedChild {}
         impl Arbitrary for CountedChild {
             type Parameters = ();
             type Strategy = Just<Self>;
@@ -6334,8 +6337,8 @@ mod boundary_matrix {
     }
 
     struct Record;
+    #[derive(verin::Value)]
     struct Probe<T: Value, P>(Refined<T, P>);
-    impl<T: Value, P> Value for Probe<T, P> {}
     impl<T: Value, P> DomainType for Probe<T, P>
     where
         P: Predicate<T, Error = ()>,

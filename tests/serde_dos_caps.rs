@@ -921,9 +921,8 @@ fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
 fn capped_map_rejects_duplicate_keys_before_decoding_second_value() {
     static VALUE_DECODES: AtomicUsize = AtomicUsize::new(0);
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, verin::Value)]
     struct CountingVal(u8);
-    impl verin::Value for CountingVal {}
     impl<'de> Deserialize<'de> for CountingVal {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             VALUE_DECODES.fetch_add(1, Ordering::SeqCst);

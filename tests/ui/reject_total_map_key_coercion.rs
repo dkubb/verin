@@ -2,6 +2,7 @@ use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
 use verin::{ClosedSet, ClosedSetError, TotalMap, Value};
 
+#[derive(Value)]
 struct Key<F>(bool, PhantomData<fn() -> F>);
 
 impl<F> Copy for Key<F> {}
@@ -21,7 +22,6 @@ impl<F> Debug for Key<F> {
         f.write_str(if self.0 { "b" } else { "a" })
     }
 }
-impl<F: 'static> Value for Key<F> {}
 
 impl<F: 'static> ClosedSet for Key<F> {
     const COUNT: usize = 2;

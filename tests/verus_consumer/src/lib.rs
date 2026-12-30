@@ -5236,7 +5236,7 @@ pub mod clone_laws {
     pub mod own {
         verin::verus! {
             /// Caller-defined key type.
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, verin::Value)]
             pub struct Key(pub core::primitive::u8);
 
             #[cfg(verus_keep_ghost)]
@@ -5244,7 +5244,6 @@ pub mod clone_laws {
                 proof fn lemma_clone_eq() {}
             }
         }
-        impl verin::Value for Key {}
 
         #[allow(non_camel_case_types)]
         type u64 = Key;

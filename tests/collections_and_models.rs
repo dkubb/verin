@@ -208,12 +208,11 @@ fn refined_try_push_restores_capacity_before_panicking_item_drop() {
 
     // Ledger #26: if dropping the rejected item panics during rollback,
     // both elements and original capacity must already be restored.
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, verin::Value)]
     struct PanicDrop {
         id: u8,
         arm: bool,
     }
-    impl verin::Value for PanicDrop {}
     impl Drop for PanicDrop {
         fn drop(&mut self) {
             assert!(!self.arm, "simulated panic dropping rejected item");
@@ -866,7 +865,7 @@ fn rejected_field_only_and_owned_models_drop_safely() {
         }
     }
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, verin::Value)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct DropCounter(u8);
     #[cfg(feature = "schemars")]
@@ -878,7 +877,6 @@ fn rejected_field_only_and_owned_models_drop_safely() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for DropCounter {}
     impl Drop for DropCounter {
         fn drop(&mut self) {
             OWNED_FIELD_DROPS.fetch_add(1, Ordering::SeqCst);
@@ -950,7 +948,7 @@ fn panicking_model_check_drops_owned_fields_across_all_routes() {
 
     static UNWIND_DROPS: AtomicUsize = AtomicUsize::new(0);
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, verin::Value)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct UnwindProbe(u8);
     #[cfg(feature = "schemars")]
@@ -962,7 +960,6 @@ fn panicking_model_check_drops_owned_fields_across_all_routes() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for UnwindProbe {}
     impl Drop for UnwindProbe {
         fn drop(&mut self) {
             UNWIND_DROPS.fetch_add(1, Ordering::SeqCst);
@@ -2321,10 +2318,11 @@ fn s14_2_composite_collection_and_serde_caps_soundness_regressions() {
 #[cfg(feature = "serde")]
 #[test]
 fn aliased_map_values_keep_the_enclosing_model_path() {
-    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(
+        serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord, verin::Value,
+    )]
     #[serde(transparent)]
     struct CustomKey(String);
-    impl verin::Value for CustomKey {}
 
     #[verin::domain(1..=5)]
     #[derive(Debug, PartialEq, Eq)]
@@ -3107,10 +3105,9 @@ mod deserialize {
     }
 
     /// Plain string newtype implementing `Value` without `DeserializeLabeled`.
-    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq, verin::Value)]
     #[serde(transparent)]
     pub struct Name(String);
-    impl verin::Value for Name {}
 
     /// Layout `a` places `Port` on even indices and `b` on odd indices so both
     /// fields together exercise every position at widths 2..=8.
@@ -3338,10 +3335,18 @@ mod deserialize {
         struct Batch<T = Cell>(Vec<T>);
 
         /// Text with ordinary Serde only.
-        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+        #[derive(
+            Debug,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+            verin::Value,
+        )]
         #[serde(transparent)]
         struct Text(String);
-        impl verin::Value for Text {}
 
         /// Custom item rule that consumes the field label in `deserialize_raw_field_label`.
         struct Even;
@@ -4244,8 +4249,8 @@ mod collection_carriers {
         pub(super) struct Table<K, V: Kind>(BTreeMap<K, V>);
     }
 
+    #[derive(verin::Value)]
     struct Tagged<T, Owner>(T, PhantomData<fn() -> Owner>);
-    impl<T: verin::Value, Owner> verin::Value for Tagged<T, Owner> {}
 
     #[verin::domain(len(1..=2), no_proptest)]
     struct Batch<T: verin::Value>(std::vec::Vec<Tagged<T, Self>>);
@@ -5213,12 +5218,13 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
 
     use serde::{Deserialize, Serialize};
     use serde_json::error::Category;
+    use verin::Value;
 
     #[verin::domain(1..=100, no_proptest)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     struct Port(u16);
 
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, Value)]
     struct PlainWrap {
         port: Port,
     }
@@ -5231,7 +5237,6 @@ fn nested_mixed_maps_in_models_preserve_field_labels_and_native_serde_categories
             Port::json_schema(generator)
         }
     }
-    impl verin::Value for PlainWrap {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5341,7 +5346,7 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, verin::Value)]
     struct Wrapped(u8);
     impl<'de> Deserialize<'de> for Wrapped {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5359,7 +5364,6 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for Wrapped {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5368,7 +5372,7 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
         port: Port,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, verin::Value)]
     struct AltWrapped(u8);
     impl<'de> Deserialize<'de> for AltWrapped {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5386,7 +5390,6 @@ fn labeled_adapter_preserves_wrapped_error_cause() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for AltWrapped {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5429,7 +5432,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
     struct Port(u16);
 
     // Bug 2: structural Serde errors below two nested models keep no field label.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct PlainLeaf {
         n: u8,
     }
@@ -5442,7 +5445,6 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for PlainLeaf {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5451,7 +5453,7 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
         port: Port,
     }
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct PlainWrapper {
         inner: Inner,
     }
@@ -5464,7 +5466,6 @@ fn labeled_adapter_preserves_nested_model_structural_errors() {
             Inner::json_schema(generator)
         }
     }
-    impl verin::Value for PlainWrapper {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5511,11 +5512,11 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     enum Kind {
         A,
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct TupleAndEnumLeaf {
         pair: (u8, u8),
         kind: Kind,
@@ -5529,7 +5530,6 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for TupleAndEnumLeaf {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5538,7 +5538,7 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
         port: Port,
     }
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct DetailWrapper {
         inner: InnerDetail,
     }
@@ -5551,7 +5551,6 @@ fn labeled_adapter_preserves_nested_model_length_and_variant_errors() {
             InnerDetail::json_schema(generator)
         }
     }
-    impl verin::Value for DetailWrapper {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5590,7 +5589,7 @@ fn labeled_adapter_keeps_first_native_error() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, verin::Value)]
     struct KeepFirstSeq;
     impl<'de> Deserialize<'de> for KeepFirstSeq {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5623,9 +5622,8 @@ fn labeled_adapter_keeps_first_native_error() {
             Vec::<u8>::json_schema(generator)
         }
     }
-    impl verin::Value for KeepFirstSeq {}
 
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, verin::Value)]
     struct KeepFirstMap;
     impl<'de> Deserialize<'de> for KeepFirstMap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5658,7 +5656,6 @@ fn labeled_adapter_keeps_first_native_error() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for KeepFirstMap {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5694,7 +5691,7 @@ fn labeled_adapter_allows_arbitrary_field_names() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct ProbeNamedField {
         #[serde(rename = "\0__verin_erased_probe__")]
         value: u8,
@@ -5708,7 +5705,6 @@ fn labeled_adapter_allows_arbitrary_field_names() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for ProbeNamedField {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5717,7 +5713,7 @@ fn labeled_adapter_allows_arbitrary_field_names() {
         port: Port,
     }
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     #[serde(deny_unknown_fields)]
     struct StrictLeaf {
         ok: u8,
@@ -5731,7 +5727,6 @@ fn labeled_adapter_allows_arbitrary_field_names() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for StrictLeaf {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]
@@ -5902,7 +5897,7 @@ fn labeled_adapter_preserves_nested_generated_model_and_total_map_field_errors()
         scores: TotalMap<ScoreKey, Port>,
     }
 
-    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct PlainWrap<T>(T);
 
     #[cfg(feature = "schemars")]
@@ -5914,7 +5909,6 @@ fn labeled_adapter_preserves_nested_generated_model_and_total_map_field_errors()
             T::json_schema(generator)
         }
     }
-    impl<T: verin::Value> verin::Value for PlainWrap<T> {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug, PartialEq, Eq)]
@@ -5996,7 +5990,7 @@ fn labeled_adapter_supports_flattened_structs_inside_models() {
         port: Port,
     }
 
-    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+    #[derive(Debug, PartialEq, Eq, Deserialize, Serialize, verin::Value)]
     struct FlatOuter {
         #[serde(flatten)]
         inner: FlatInner,
@@ -6011,7 +6005,6 @@ fn labeled_adapter_supports_flattened_structs_inside_models() {
             u8::json_schema(generator)
         }
     }
-    impl verin::Value for FlatOuter {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug, PartialEq, Eq)]
@@ -6051,7 +6044,7 @@ fn recursive_model_deserialization_handles_deep_nesting() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Port(u16);
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize, verin::Value)]
     struct PlainLink {
         child: Box<RecPlain>,
     }
@@ -6064,7 +6057,6 @@ fn recursive_model_deserialization_handles_deep_nesting() {
             Port::json_schema(generator)
         }
     }
-    impl verin::Value for PlainLink {}
 
     #[verin::model(no_proptest)]
     #[derive(Debug)]

@@ -449,9 +449,8 @@ fn total_map_preserves_value_covariance_and_try_map_revalidates_carrier() {
         m
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Value)]
     struct Tag<F>(PhantomData<fn() -> F>);
-    impl<F: 'static> Value for Tag<F> {}
 
     struct OnlyForAll;
     impl<F: 'static> Predicate<Tag<F>> for OnlyForAll {
