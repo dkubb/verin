@@ -51,6 +51,25 @@ impl DateRangeConstraint {
         }
     }
 
+    /// Emit `Value::__VERIN_MAX_CARDINALITY` for genuinely two-sided date ranges.
+    ///
+    /// One-sided bounds (`AtLeast` / `AtMost`) stay at the default `None` because
+    /// `chrono::NaiveDate` can represent out-of-range sentinel dates outside
+    /// `NaiveDate::MIN..=NaiveDate::MAX` via timezone conversion.
+    pub(crate) fn max_cardinality_tokens(self) -> TokenStream {
+        match self {
+            Self::InRange(range) => {
+                let count =
+                    u128::from(range.max().as_inner().abs_diff(*range.min().as_inner())) + 1;
+                quote! {
+                    const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                        ::core::option::Option::Some(#count);
+                }
+            }
+            Self::AtLeast(_) | Self::AtMost(_) => TokenStream::new(),
+        }
+    }
+
     /// Emit the `schemars` helper expression for this date range constraint.
     pub(crate) fn schema_expr(self) -> TokenStream {
         match self {
@@ -2104,13 +2123,14 @@ fn expand_date_range(
         date_range_tokens(header, constraint, &val_var, &fmt_var, &err_var);
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
+    let max_cardinality = constraint.max_cardinality_tokens();
     let standard_impls = emit_domain_standard_impls(
         header,
         &pred_ty,
         &allow_dep,
         emit,
         crate::ValueJsonUnique::Key,
-        &TokenStream::new(),
+        &max_cardinality,
     );
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let date_serde = emit.apply_serde(emit_date_serde(name, inner_ty, &pred_ty));
@@ -3005,16 +3025,18 @@ mod tests {
 
         #[test]
         fn expands_in_range_at_least_at_most_and_singleton_date_domains() {
-            for (attr, expected) in [
+            for (attr, expected, forbidden) in [
                 (
                     quote!(2025 - 01 - 01..=2025 - 12 - 31),
                     &[
                         "DateInRange < 739252i32 , 739616i32 >",
                         "DateRangeGate < 739252i32 , 739616i32 >",
+                        "__VERIN_MAX_CARDINALITY : :: core :: option :: Option < :: core :: primitive :: u128 > = :: core :: option :: Option :: Some (365u128)",
                         "parse_canonical_naive_date",
                         "WireInjective",
                         "NonNullWire",
                     ][..],
+                    &[][..],
                 ),
                 (
                     quote!(2025 - 01 - 01..),
@@ -3023,6 +3045,7 @@ mod tests {
                         "DateBoundGate < 739252i32 >",
                         "parse_canonical_naive_date",
                     ][..],
+                    &["__VERIN_MAX_CARDINALITY"][..],
                 ),
                 (
                     quote!(..=2025 - 12 - 31),
@@ -3031,10 +3054,15 @@ mod tests {
                         "DateBoundGate < 739616i32 >",
                         "parse_canonical_naive_date",
                     ][..],
+                    &["__VERIN_MAX_CARDINALITY"][..],
                 ),
                 (
                     quote!(2025 - 06 - 15..=2025 - 06 - 15),
-                    &["DateInRange < 739417i32 , 739417i32 >"][..],
+                    &[
+                        "DateInRange < 739417i32 , 739417i32 >",
+                        "__VERIN_MAX_CARDINALITY : :: core :: option :: Option < :: core :: primitive :: u128 > = :: core :: option :: Option :: Some (1u128)",
+                    ][..],
+                    &[][..],
                 ),
             ] {
                 let item = quote!(
@@ -3048,6 +3076,9 @@ mod tests {
                 let text = out.to_string();
                 for needle in expected {
                     assert!(text.contains(needle), "missing {needle:?} in {text}");
+                }
+                for needle in forbidden {
+                    assert!(!text.contains(needle), "unexpected {needle:?} in {text}");
                 }
             }
         }
