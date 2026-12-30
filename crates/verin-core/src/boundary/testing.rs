@@ -3457,6 +3457,110 @@ where
     }
 }
 
+macro_rules! impl_match_field_tuple {
+    ($tag:ident, $witness:ident, $doc:literal, $($ty:ident),+ $(,)?) => {
+        #[doc = $doc]
+        #[doc(hidden)]
+        pub struct $tag;
+
+        impl FieldTag for $tag {
+            type Fallback = ($(impl_match_field_tuple!(@nomatch $ty),)+);
+        }
+
+        #[doc(hidden)]
+        pub struct $witness<$($ty),+>(core::marker::PhantomData<fn() -> ($($ty,)+)>);
+
+        impl<$($ty),+> $witness<$($ty),+> {
+            const INSTANCE: Self = Self(core::marker::PhantomData);
+        }
+
+        impl<$($ty: core::fmt::Debug + 'static),+> core::ops::Index<()>
+            for MatchField<$tag, ($($ty,)+)>
+        {
+            type Output = $witness<$($ty),+>;
+
+            fn index(&self, (): ()) -> &Self::Output {
+                &$witness::INSTANCE
+            }
+        }
+
+        impl<$($ty: core::fmt::Debug + 'static),+> FieldRun1<($(BoxedStrategy<$ty>,)+)>
+            for $witness<$($ty),+>
+        {
+            type Arg = ($(ModelField<$ty>,)+);
+            type Out = BoxedStrategy<($($ty,)+)>;
+
+            fn run(
+                &self,
+                f: impl Fn(Self::Arg) -> ($(BoxedStrategy<$ty>,)+) + 'static,
+            ) -> Self::Out {
+                LazyStrategy::new(move || f(($(ModelField::<$ty>::SELECT,)+))).boxed()
+            }
+        }
+    };
+    (@nomatch $ty:ident) => {
+        NoMatchField
+    };
+}
+
+impl_match_field_tuple!(FieldTagTup2, MatchTup2Field, "Container tag for 2-tuples.", T0, T1);
+impl_match_field_tuple!(FieldTagTup3, MatchTup3Field, "Container tag for 3-tuples.", T0, T1, T2);
+impl_match_field_tuple!(
+    FieldTagTup4,
+    MatchTup4Field,
+    "Container tag for 4-tuples.",
+    T0,
+    T1,
+    T2,
+    T3
+);
+impl_match_field_tuple!(
+    FieldTagTup5,
+    MatchTup5Field,
+    "Container tag for 5-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4
+);
+impl_match_field_tuple!(
+    FieldTagTup6,
+    MatchTup6Field,
+    "Container tag for 6-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5
+);
+impl_match_field_tuple!(
+    FieldTagTup7,
+    MatchTup7Field,
+    "Container tag for 7-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6
+);
+impl_match_field_tuple!(
+    FieldTagTup8,
+    MatchTup8Field,
+    "Container tag for 8-tuples.",
+    T0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7
+);
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15520,6 +15624,70 @@ mod tests {
                     .new_tree(&mut rng)
                     .unwrap()
                     .current(),
+            );
+        }
+
+        #[test]
+        fn tuple_field_tags_dispatch_all_supported_widths() {
+            use proptest::strategy::BoxedStrategy;
+
+            use super::super::{
+                FieldLeaf, FieldTagTup2, FieldTagTup3, FieldTagTup4, FieldTagTup5, FieldTagTup6,
+                FieldTagTup7, FieldTagTup8, ModelField, field_leaf, field_on, field_run,
+            };
+
+            fn u(d: &ModelField<u8>) -> BoxedStrategy<u8> {
+                field_leaf(&field_on(d, FieldLeaf)[()])
+            }
+            fn p(d: &ModelField<PlainArb>) -> BoxedStrategy<PlainArb> {
+                field_leaf(&field_on(d, FieldLeaf)[()])
+            }
+            fn draw<T: core::fmt::Debug>(s: &BoxedStrategy<T>, rng: &mut TestRunner) {
+                drop(s.new_tree(rng).unwrap().current());
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let t2 = ModelField::<(u8, PlainArb)>::SELECT;
+            draw(&field_run(&field_on(&t2, FieldTagTup2)[()], |(a, b)| (u(&a), p(&b))), &mut rng);
+            let t3 = ModelField::<(u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t3, FieldTagTup3)[()], |(a, b, c)| (u(&a), u(&b), p(&c))),
+                &mut rng,
+            );
+            let t4 = ModelField::<(u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t4, FieldTagTup4)[()], |(a, b, c, d)| {
+                    (u(&a), u(&b), u(&c), p(&d))
+                }),
+                &mut rng,
+            );
+            let t5 = ModelField::<(u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t5, FieldTagTup5)[()], |(a, b, c, d, e)| {
+                    (u(&a), u(&b), u(&c), u(&d), p(&e))
+                }),
+                &mut rng,
+            );
+            let t6 = ModelField::<(u8, u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t6, FieldTagTup6)[()], |(a, b, c, d, e, f)| {
+                    (u(&a), u(&b), u(&c), u(&d), u(&e), p(&f))
+                }),
+                &mut rng,
+            );
+            let t7 = ModelField::<(u8, u8, u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t7, FieldTagTup7)[()], |(a, b, c, d, e, f, g)| {
+                    (u(&a), u(&b), u(&c), u(&d), u(&e), u(&f), p(&g))
+                }),
+                &mut rng,
+            );
+            let t8 = ModelField::<(u8, u8, u8, u8, u8, u8, u8, PlainArb)>::SELECT;
+            draw(
+                &field_run(&field_on(&t8, FieldTagTup8)[()], |(a, b, c, d, e, f, g, h)| {
+                    (u(&a), u(&b), u(&c), u(&d), u(&e), u(&f), u(&g), p(&h))
+                }),
+                &mut rng,
             );
         }
     }
