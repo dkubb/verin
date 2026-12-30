@@ -429,10 +429,26 @@ fn constraint_tokens(
         }
         FieldConstraint::LenEntries(range) => {
             let (min, max) = (range.min(), range.max());
+            let cardinality_guard = if min > 0 {
+                let key_ty = quote!(<#field_ty as ::verin::__private::MapCarrier>::Key);
+                quote! {
+                    let () = <() as ::verin::__private::DistinctMinWithinCardinality<
+                        #key_ty,
+                        #min,
+                        { ::verin::__private::cardinality_limit(<#key_ty as ::verin::Value>::__VERIN_MAX_CARDINALITY) },
+                        { ::verin::__private::distinct_min_within_cardinality(<#key_ty as ::verin::Value>::__VERIN_MAX_CARDINALITY, #min) },
+                    >>::CHECK;
+                }
+            } else {
+                TokenStream::new()
+            };
             (
                 quote! { ::verin::LenEntries<#min, #max> },
                 quote! { ::verin::LenError },
-                quote! { ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>(); },
+                quote! {
+                    ::verin::__private::force_gate::<::verin::__private::LenGate<#min, #max>>();
+                    #cardinality_guard
+                },
             )
         }
         FieldConstraint::Bytes(range) => {
@@ -2816,6 +2832,35 @@ mod tests {
             );
             assert!(out.contains(&steps));
             assert_eq!(out.matches(LAW).count(), 4);
+        }
+
+        #[test]
+        fn emits_cardinality_guard_for_positive_min_len_entries_only() {
+            let positive = expand(
+                &quote!(),
+                quote! {
+                    pub struct Positive {
+                        #[verin(len_entries(1..=4))]
+                        entries: BTreeMap<bool, u8>,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(positive.contains("DistinctMinWithinCardinality"));
+
+            let zero = expand(
+                &quote!(),
+                quote! {
+                    pub struct ZeroMin {
+                        #[verin(len_entries(0..=4))]
+                        entries: BTreeMap<bool, u8>,
+                    }
+                },
+            )
+            .unwrap()
+            .to_string();
+            assert!(!zero.contains("DistinctMinWithinCardinality"));
         }
 
         #[test]

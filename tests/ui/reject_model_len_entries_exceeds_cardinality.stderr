@@ -1,0 +1,95 @@
+error[E0277]: minimum distinct length `3` exceeds maximum cardinality `2` of `bool`
+  --> tests/ui/reject_model_len_entries_exceeds_cardinality.rs:20:1
+   |
+20 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ `bool` has at most `2` distinct values, so a minimum of `3` is uninhabited
+   |
+   = note: reduce the minimum length to at most `2` or widen `bool` so at least `3` distinct values exist
+help: the trait `DistinctMinWithinCardinality<bool, 3, 2, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<bool, 3, 2, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: minimum distinct length `257` exceeds maximum cardinality `256` of `u8`
+  --> tests/ui/reject_model_len_entries_exceeds_cardinality.rs:20:1
+   |
+20 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ `u8` has at most `256` distinct values, so a minimum of `257` is uninhabited
+   |
+   = note: reduce the minimum length to at most `256` or widen `u8` so at least `257` distinct values exist
+help: the trait `DistinctMinWithinCardinality<u8, 257, 256, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<u8, 257, 256, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: minimum distinct length `4` exceeds maximum cardinality `3` of `Tri`
+  --> tests/ui/reject_model_len_entries_exceeds_cardinality.rs:20:1
+   |
+20 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ `Tri` has at most `3` distinct values, so a minimum of `4` is uninhabited
+   |
+   = note: reduce the minimum length to at most `3` or widen `Tri` so at least `4` distinct values exist
+help: the trait `DistinctMinWithinCardinality<Tri, 4, 3, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<Tri, 4, 3, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: minimum distinct length `12` exceeds maximum cardinality `11` of `Small`
+  --> tests/ui/reject_model_len_entries_exceeds_cardinality.rs:20:1
+   |
+20 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ `Small` has at most `11` distinct values, so a minimum of `12` is uninhabited
+   |
+   = note: reduce the minimum length to at most `11` or widen `Small` so at least `12` distinct values exist
+help: the trait `DistinctMinWithinCardinality<Small, 12, 11, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<Small, 12, 11, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: minimum distinct length `3` exceeds maximum cardinality `2` of `TwoNanos`
+  --> tests/ui/reject_model_len_entries_exceeds_cardinality.rs:33:1
+   |
+33 | #[verin::model(no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `TwoNanos` has at most `2` distinct values, so a minimum of `3` is uninhabited
+   |
+   = note: reduce the minimum length to at most `2` or widen `TwoNanos` so at least `3` distinct values exist
+help: the trait `DistinctMinWithinCardinality<TwoNanos, 3, 2, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<TwoNanos, 3, 2, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: minimum distinct length `3` exceeds maximum cardinality `2` of `bool`
+  --> tests/ui/reject_model_len_entries_exceeds_cardinality.rs:43:5
+   |
+43 |     #[verin::model]
+   |     ^^^^^^^^^^^^^^^ `bool` has at most `2` distinct values, so a minimum of `3` is uninhabited
+   |
+   = note: reduce the minimum length to at most `2` or widen `bool` so at least `3` distinct values exist
+help: the trait `DistinctMinWithinCardinality<bool, 3, 2, false>` is not implemented for `()`
+      but trait `DistinctMinWithinCardinality<bool, 3, 2, true>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | / impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+   | |     for ()
+   | |__________^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
