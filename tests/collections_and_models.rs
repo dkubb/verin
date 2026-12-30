@@ -2882,9 +2882,12 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         obj.insert(long_key, serde_json::json!(1));
         over["right_nested"] = serde_json::Value::Object(obj);
         let over_err = serde_json::from_value::<ContainerHost>(over).unwrap_err().to_string();
-        assert!(
-            over_err.contains("field `right_nested`: ") && over_err.contains("ingress cap"),
-            "{over_err}"
+        assert_eq!(
+            over_err,
+            format!(
+                "field `right_nested`: unknown field `{}...`, expected `port` or `priority`",
+                "a".repeat(61)
+            )
         );
 
         // Custom `DeserializeRule` delegating to public `deserialize_raw_field_label`.
@@ -3590,8 +3593,6 @@ mod deserialize {
             check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
         }
 
-        const CAP: &str = "string byte length exceeds ingress cap";
-
         fn keys(key: &str) {
             let reason = format!("unrecognized closed-set wire value {key:?}");
             let ok_reason = format!("key `ok`: {reason}");
@@ -3635,18 +3636,22 @@ mod deserialize {
                 #[test]
                 fn nested_item_keeps_both_fields() {
                     items(1, 0, "ok");
-                    for key in ["x".repeat(65), "é".repeat(33)] {
+                    for (key, preview) in [
+                        ("x".repeat(65), format!("{}...", "x".repeat(61))),
+                        ("é".repeat(33), format!("{}...", "é".repeat(30))),
+                    ] {
                         let bad = json!({key: 1});
                         let row = json!({"socket": 1});
+                        let reason = format!("unknown field `{preview}`, expected `socket`");
                         check::<CheckedVec>(
                             &json!([row]),
                             &json!([bad]),
-                            &format!("index 0: {CAP}"),
+                            &format!("index 0: {reason}"),
                         );
                         check::<CheckedMap>(
                             &json!({"ok": row}),
                             &json!({"ok": bad}),
-                            &format!("key `ok`: {CAP}"),
+                            &format!("key `ok`: {reason}"),
                         );
                     }
                 }

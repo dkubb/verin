@@ -1000,7 +1000,9 @@ pub mod standalone {
 
                 fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
                     if v.len() > MAX_KEY_BYTES {
-                        return Err(E::custom("field name exceeds 64-byte ingress cap"));
+                        let prefix = &v[..v.floor_char_boundary(MAX_KEY_BYTES.saturating_sub(3))];
+                        let preview = format!("{prefix}...");
+                        return Err(E::unknown_field(&preview, &["start", "end"]));
                     }
                     match v {
                         "start" => Ok(Field::Start),
@@ -1010,7 +1012,18 @@ pub mod standalone {
                 }
 
                 fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                    visit_utf8(self, v)
+                    match v {
+                        b"start" => Ok(Field::Start),
+                        b"end" => Ok(Field::End),
+                        _ => match bounded_utf8_prefix_with_cap(v, MAX_KEY_BYTES) {
+                            Some((text, true)) => {
+                                let preview = format!("{text}...");
+                                Err(E::unknown_field(&preview, &["start", "end"]))
+                            }
+                            Some((text, false)) => Err(E::unknown_field(text, &["start", "end"])),
+                            None => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+                        },
+                    }
                 }
             }
 
@@ -1535,9 +1548,7 @@ fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
     }
     if matches!(
         core,
-        "string byte length exceeds ingress cap"
-            | "Git object ID exceeds 64-byte ingress cap"
-            | "field name exceeds 64-byte ingress cap"
+        "string byte length exceeds ingress cap" | "Git object ID exceeds 64-byte ingress cap"
     ) {
         return Some(SerdeErrorCause::StringByteCap);
     }

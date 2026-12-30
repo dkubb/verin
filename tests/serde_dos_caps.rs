@@ -608,9 +608,10 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
     );
     // Missing field:
     assert!(serde_json::from_str::<Payload>(r#"{"tag":"abc","mode":"fast"}"#).is_err());
-    // Oversized unknown field key (> 64 bytes rejected pre-alloc):
+    // Oversized unknown field key (> 64 bytes) reports bounded unknown_field:
     let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
-    assert!(serde_json::from_str::<Payload>(&huge_key).is_err());
+    let huge_err = serde_json::from_str::<Payload>(&huge_key).unwrap_err().to_string();
+    assert!(huge_err.starts_with(&format!("unknown field `{}...`, expected", "k".repeat(61))));
     // ClosedSet unrecognized wire values (both short and over max_wire_bytes) report ClosedSetError:
     let mode_long_err =
         serde_json::from_str::<Mode>(r#""way-too-long-variant""#).unwrap_err().to_string();
@@ -700,6 +701,45 @@ fn duration_model_field_preserves_labels_and_bounds_unknown_fields() {
         )),
         "got `{dur_huge}`"
     );
+}
+
+#[test]
+fn model_unknown_key_past_field_name_cap_reports_bounded_unknown_field() {
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LongFieldModel {
+        a: u8,
+        fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:
+            u8,
+    }
+
+    let long_field = "fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    let ok_long = format!(r#"{{"a":1,"{long_field}":2}}"#);
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<LongFieldModel>(&ok_long).unwrap()).unwrap(),
+        ok_long
+    );
+
+    let near_err =
+        serde_json::from_str::<LongFieldModel>(&format!(r#"{{"a":1,"{long_field}y":2}}"#))
+            .unwrap_err()
+            .to_string();
+    assert!(
+        near_err.starts_with(&format!("unknown field `{}...`, expected", &long_field[..97])),
+        "unexpected near-key error: {near_err}"
+    );
+
+    let huge_long_err = serde_json::from_str::<LongFieldModel>(&format!(
+        r#"{{"a":1,"{long_field}":2,"{}":3}}"#,
+        "z".repeat(5000)
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        huge_long_err.starts_with(&format!("unknown field `{}...`, expected", "z".repeat(97))),
+        "unexpected huge-key error: {huge_long_err}"
+    );
+    assert!(huge_long_err.len() < 300, "error must stay bounded: len={}", huge_long_err.len());
 }
 
 /// Non-human-readable binary deserializer emitting raw `&[u8]`.
@@ -1220,7 +1260,10 @@ mod text_as_bytes {
         let unknown = read_row::<Row>(&[("seats", 7), ("aisles", 2)]).unwrap_err();
         assert!(unknown.starts_with("unknown field `aisles`"), "{unknown}");
         let long = read_row::<Row>(&[(&"x".repeat(65), 7)]).unwrap_err();
-        assert_eq!(long, "string byte length exceeds ingress cap");
+        assert_eq!(
+            long,
+            format!("unknown field `{}...`, expected `seats` or `rows`", "x".repeat(61))
+        );
     }
 
     #[test]

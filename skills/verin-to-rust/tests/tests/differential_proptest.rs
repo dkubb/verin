@@ -425,8 +425,9 @@ proptest! {
         let at = key.char_indices().nth(index).map_or(key.len(), |(i, _)| i);
         key.insert(at, wide);
         let over = format!("{key}{extra}");
+        let truncated = format!("{}...", &over[..over.floor_char_boundary(61)]);
         prop_assert_eq!(edit_span_key_error(&key), SerdeErrorCause::UnknownField(key));
-        prop_assert_eq!(edit_span_key_error(&over), SerdeErrorCause::StringByteCap);
+        prop_assert_eq!(edit_span_key_error(&over), SerdeErrorCause::UnknownField(truncated));
     }
 
     #[test]
@@ -557,8 +558,9 @@ fn edit_span_json_field_error_priority() {
 fn edit_span_json_key_distinguishes_byte_and_character_counts() {
     let key = "é".repeat(32);
     let over = format!("{key}x");
+    let truncated = format!("{}...", "é".repeat(30));
     assert_eq!(edit_span_key_error(&key), SerdeErrorCause::UnknownField(key));
-    assert_eq!(edit_span_key_error(&over), SerdeErrorCause::StringByteCap);
+    assert_eq!(edit_span_key_error(&over), SerdeErrorCause::UnknownField(truncated));
 
     let escaped = "界".repeat(20) + "\"\\n`";
     assert_eq!(edit_span_key_error(&escaped), SerdeErrorCause::UnknownField(escaped));
@@ -618,12 +620,12 @@ fn diff_strict_raw_json_wire_parity_regressions() {
             .expect_err("9th element must trigger ingress cap before LineItem decode");
     assert_eq!(classify_serde_error(&seq_err), SerdeErrorCause::SeqIngressCap);
 
-    // Oversized EditSpan key must abort at StringByteCap (strictly distinct from SeqIngressCap and StringCharCap):
+    // Oversized EditSpan key reports bounded unknown_field (distinct from SeqIngressCap/StringCharCap):
     let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
     assert_raw_json_equiv(&huge_key);
-    let key_err = serde_json::from_str::<verin_to_rust_tests::standalone::EditSpan>(&huge_key)
-        .expect_err("200-byte key must trigger 64-byte ingress cap");
-    assert_eq!(classify_serde_error(&key_err), SerdeErrorCause::StringByteCap);
+    let key_err = serde_json::from_str::<standalone::EditSpan>(&huge_key).unwrap_err();
+    let expected_key = SerdeErrorCause::UnknownField(format!("{}...", "k".repeat(61)));
+    assert_eq!(classify_serde_error(&key_err), expected_key);
     assert_ne!(classify_serde_error(&key_err), classify_serde_error(&seq_err));
 
     let huge_carrier = format!("\"{}\"", "A".repeat(200));
@@ -1229,12 +1231,12 @@ fn text_readers_refuse_the_same_byte_tokens() {
     let too_long = [
         errors::<verin_ref::CarrierCode, standalone::CarrierCode>(&[b'a'; 68]),
         errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 65]),
-        [
-            read_span::<verin_ref::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
-            read_span::<standalone::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
-        ],
     ];
     let over_wire_tier = errors::<verin_ref::FareTier, standalone::FareTier>(&[b'a'; 9]);
+    let over_key_span = [
+        read_span::<verin_ref::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
+        read_span::<standalone::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
+    ];
 
     for error in not_text.as_flattened() {
         assert!(error.starts_with("invalid value: byte array"), "{error}");
@@ -1245,14 +1247,29 @@ fn text_readers_refuse_the_same_byte_tokens() {
     for error in &over_wire_tier {
         assert_eq!(error, r#"unrecognized closed-set wire value "aaaaaaaaa""#);
     }
+    for error in &over_key_span {
+        assert_eq!(
+            error,
+            &format!("unknown field `{}...`, expected `start` or `end`", "a".repeat(61))
+        );
+    }
 
-    // Valid UTF-8 prefix of 263 ASCII bytes followed by invalid UTF-8 tail truncates cleanly.
+    // Valid UTF-8 prefixes past the cap followed by an invalid UTF-8 tail truncate cleanly.
     let mut tier_tail_bad = vec![b'a'; 263];
     tier_tail_bad.push(0xff);
     let tier_trunc =
         format!("unrecognized closed-set wire value {:?}... (truncated)", "a".repeat(64));
     for error in errors::<verin_ref::FareTier, standalone::FareTier>(&tier_tail_bad) {
         assert_eq!(error, tier_trunc);
+    }
+    let mut span_tail_bad = vec![b'a'; 64];
+    span_tail_bad.push(0xff);
+    let span_trunc = format!("unknown field `{}...`, expected `start` or `end`", "a".repeat(61));
+    for error in [
+        read_span::<verin_ref::EditSpan>([b"start", &span_tail_bad]).unwrap_err(),
+        read_span::<standalone::EditSpan>([b"start", &span_tail_bad]).unwrap_err(),
+    ] {
+        assert_eq!(error, span_trunc);
     }
 }
 

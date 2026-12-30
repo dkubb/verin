@@ -32,8 +32,9 @@ pub use crate::boundary::field_label::FieldLabel;
 use crate::boundary::field_label::strip_error_decoration;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::boundary::labeled_de::{
-    bounded_utf8_prefix_with_cap, deserialize_seed_capturing_key, deserialize_seed_deferring_label,
-    deserialize_seed_prefixing_structural, deserialize_with_label, structural_body,
+    bounded_str_prefix_with_cap, bounded_utf8_prefix_with_cap, deserialize_seed_capturing_key,
+    deserialize_seed_deferring_label, deserialize_seed_prefixing_structural,
+    deserialize_with_label, structural_body,
 };
 pub use crate::boundary::wire::{NonNullWire, WireInjective};
 use crate::composition::{And, Or};
@@ -613,6 +614,95 @@ where
         ClosedSetVisitor { max_wire_bytes, label, _key: PhantomData },
         label,
     )
+}
+
+fn unknown_field_preview<E: de::Error>(
+    label: FieldLabel<'_>,
+    text: &str,
+    truncated: bool,
+    fields: &'static [&'static str],
+) -> E {
+    if truncated {
+        let mut preview = String::with_capacity(text.len() + 3);
+        preview.push_str(text);
+        preview.push_str("...");
+        label.unknown_field(&preview, fields)
+    } else {
+        label.unknown_field(text, fields)
+    }
+}
+
+/// [`DeserializeSeed`] for `#[verin::model]` map keys that resolves known field
+/// names directly without allocating a `String` and reports bounded
+/// `unknown_field` errors (truncating keys longer than `max_key_bytes` so
+/// unbounded inputs are never copied or echoed).
+#[doc(hidden)]
+pub struct ModelFieldKeySeed<'a> {
+    label: FieldLabel<'a>,
+    fields: &'static [&'static str],
+    max_key_bytes: usize,
+}
+
+impl<'a> ModelFieldKeySeed<'a> {
+    /// Construct a field-key seed for a generated `#[verin::model]`.
+    #[must_use]
+    #[inline]
+    pub const fn new(
+        label: FieldLabel<'a>,
+        fields: &'static [&'static str],
+        max_key_bytes: usize,
+    ) -> Self {
+        Self { label, fields, max_key_bytes }
+    }
+}
+
+impl Visitor<'_> for ModelFieldKeySeed<'_> {
+    type Value = usize;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a bounded UTF-8 string")
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        if let Some(idx) = self.fields.iter().position(|&field| field == v) {
+            return Ok(idx);
+        }
+        let (text, truncated) = bounded_str_prefix_with_cap(v, self.max_key_bytes);
+        Err(unknown_field_preview(self.label, text, truncated, self.fields))
+    }
+
+    fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+        if let Some(idx) = self.fields.iter().position(|&field| field.as_bytes() == v) {
+            return Ok(idx);
+        }
+        match bounded_utf8_prefix_with_cap(v, self.max_key_bytes) {
+            Some((text, truncated)) => {
+                Err(unknown_field_preview(self.label, text, truncated, self.fields))
+            }
+            None => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ModelFieldKeySeed<'_> {
+    type Value = usize;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<usize, D::Error> {
+        struct Inner<'a>(ModelFieldKeySeed<'a>);
+
+        impl<'de> DeserializeSeed<'de> for Inner<'_> {
+            type Value = usize;
+
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<usize, D::Error> {
+                deserializer.deserialize_string(self.0)
+            }
+        }
+
+        let label = self.label;
+        deserialize_seed_prefixing_structural(deserializer, Inner(self), label)
+    }
 }
 
 /// Seed for the item or key immediately past an ingress cap. Rejects immediately
@@ -6477,6 +6567,84 @@ mod tests {
             );
             assert_eq!(read(&huge), Err(want_trunc));
             assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 2);
+        }
+    }
+
+    mod model_field_key_seed {
+        use alloc::format;
+        use alloc::string::String;
+
+        use serde::de::value::{BytesDeserializer, StringDeserializer};
+        use serde::de::{DeserializeSeed, IntoDeserializer};
+
+        use super::super::test_support::TestErr;
+        use super::super::{FieldLabel, ModelFieldKeySeed};
+
+        #[test]
+        fn resolves_known_fields_and_reports_bounded_unknown_field_errors() {
+            const FIELDS: &[&str] = &["alpha", "beta"];
+
+            let read_str = |s: &str, max_bytes: usize, label| {
+                ModelFieldKeySeed::new(label, FIELDS, max_bytes)
+                    .deserialize(IntoDeserializer::<TestErr>::into_deserializer(s))
+                    .map_err(|err| err.0)
+            };
+            let read_bytes = |b: &[u8], max_bytes: usize, label| {
+                ModelFieldKeySeed::new(label, FIELDS, max_bytes)
+                    .deserialize(BytesDeserializer::<TestErr>::new(b))
+                    .map_err(|err| err.0)
+            };
+
+            assert_eq!(read_str("alpha", 64, FieldLabel::None), Ok(0));
+            assert_eq!(
+                ModelFieldKeySeed::new(FieldLabel::None, FIELDS, 64)
+                    .deserialize(StringDeserializer::<TestErr>::new(String::from("beta"))),
+                Ok(1)
+            );
+            assert_eq!(read_bytes(b"beta", 64, FieldLabel::None), Ok(1));
+
+            assert_eq!(
+                read_str("gamma", 64, FieldLabel::None),
+                Err(String::from("unknown field `gamma`, expected `alpha` or `beta`"))
+            );
+            assert_eq!(
+                read_bytes(b"gamma", 64, FieldLabel::Single("inner")),
+                Err(String::from(
+                    "field `inner`: unknown field `gamma`, expected `alpha` or `beta`"
+                ))
+            );
+
+            // Oversized unknown keys truncate to <= max_bytes with "..." on a UTF-8 boundary.
+            let over = "z".repeat(5000);
+            let want_trunc =
+                format!("unknown field `{}...`, expected `alpha` or `beta`", "z".repeat(61));
+            assert_eq!(read_str(&over, 64, FieldLabel::None), Err(want_trunc.clone()));
+            assert_eq!(read_bytes(over.as_bytes(), 64, FieldLabel::None), Err(want_trunc));
+
+            let utf8_over = "é".repeat(40);
+            let want_utf8 = format!(
+                "field `inner`: unknown field `{}...`, expected `alpha` or `beta`",
+                "é".repeat(30)
+            );
+            assert_eq!(
+                read_bytes(utf8_over.as_bytes(), 64, FieldLabel::Single("inner")),
+                Err(want_utf8)
+            );
+
+            // Invalid UTF-8 bytes reject as invalid byte array.
+            for bad in [&[0xff_u8][..], &[0xff_u8; 80][..]] {
+                assert_eq!(
+                    read_bytes(bad, 64, FieldLabel::None),
+                    Err(String::from("invalid value: byte array, expected a bounded UTF-8 string"))
+                );
+            }
+
+            // Wrong wire type keeps expecting text and field label.
+            let wrong = ModelFieldKeySeed::new(FieldLabel::Single("inner"), FIELDS, 64)
+                .deserialize(IntoDeserializer::<TestErr>::into_deserializer(42_u8))
+                .unwrap_err();
+            assert!(wrong.0.starts_with("field `inner`: invalid type:"), "{}", wrong.0);
+            assert!(wrong.0.contains("a bounded UTF-8 string"), "{}", wrong.0);
         }
     }
 
