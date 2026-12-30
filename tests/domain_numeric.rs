@@ -956,6 +956,39 @@ mod carrier_limits {
         assert_eq!(value, Duration::MAX);
     }
 
+    #[test]
+    fn duration_domains_report_exact_max_cardinality() {
+        use verin::Value;
+
+        #[verin::domain(1ns..=2ns)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct TwoNanos(Duration);
+
+        #[verin::domain(0ns..=0ns)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct ZeroOnly(Duration);
+
+        #[verin::domain(..=2ns)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct AtMostTwoNanos(Duration);
+
+        #[verin::domain(18446744073709551615999999998ns..)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct TopTwoNanos(Duration);
+
+        let full = Duration::MAX.as_nanos() + 1;
+        assert_eq!(<Duration as Value>::__VERIN_MAX_CARDINALITY, Some(full));
+        assert_eq!(<Wait as Value>::__VERIN_MAX_CARDINALITY, Some(full));
+        assert_eq!(<Ceiling as Value>::__VERIN_MAX_CARDINALITY, Some(full));
+        assert_eq!(<Whole as Value>::__VERIN_MAX_CARDINALITY, Some(full));
+        assert_eq!(<Positive as Value>::__VERIN_MAX_CARDINALITY, Some(Duration::MAX.as_nanos()));
+        assert_eq!(<Short as Value>::__VERIN_MAX_CARDINALITY, Some(Duration::MAX.as_nanos()));
+        assert_eq!(<TwoNanos as Value>::__VERIN_MAX_CARDINALITY, Some(2));
+        assert_eq!(<ZeroOnly as Value>::__VERIN_MAX_CARDINALITY, Some(1));
+        assert_eq!(<AtMostTwoNanos as Value>::__VERIN_MAX_CARDINALITY, Some(3));
+        assert_eq!(<TopTwoNanos as Value>::__VERIN_MAX_CARDINALITY, Some(2));
+    }
+
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn pointer_sized_ranges_only_drop_unsigned_literal_floor() {
