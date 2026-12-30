@@ -2960,91 +2960,93 @@ impl<'de, K: DeserializeLabeled<'de> + Ord, V: DeserializeLabeled<'de>> Deserial
     }
 }
 
+fn deserialize_array_with_seed<'de, S, D, const N: usize>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    seed: S,
+) -> Result<[S::Value; N], D::Error>
+where
+    S: LabeledSeed<'de>,
+    D: Deserializer<'de>,
+{
+    struct ArrayVisitor<'a, S, const N: usize>(FieldLabel<'a>, S);
+
+    impl<'de, S: LabeledSeed<'de>, const N: usize> Visitor<'de> for ArrayVisitor<'_, S, N> {
+        type Value = [S::Value; N];
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "an array of length {N}")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            // Select the reader at compile time so large arrays never need
+            // a stack frame for the temporary slots.
+            let read: fn(Self, A) -> _ = const {
+                if core::mem::size_of::<Option<S::Value>>().saturating_mul(N) <= 256 {
+                    Self::read_inline::<A>
+                } else {
+                    Self::read_vec::<A>
+                }
+            };
+            read(self, seq)
+        }
+    }
+
+    impl<S, const N: usize> ArrayVisitor<'_, S, N> {
+        fn read_inline<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[S::Value; N], A::Error>
+        where
+            S: LabeledSeed<'de>,
+        {
+            let mut items = [const { None }; N];
+            for (i, slot) in items.iter_mut().enumerate() {
+                let Some(item) = seq.next_element_seed(SeedAt(self.1, self.0.index(i)))? else {
+                    return Err(de::Error::invalid_length(i, &self));
+                };
+                *slot = Some(item);
+            }
+            // Every slot was filled, or we returned the first error.
+            Ok(items.map(Option::unwrap))
+        }
+
+        fn read_vec<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[S::Value; N], A::Error>
+        where
+            S: LabeledSeed<'de>,
+        {
+            #[cfg(test)]
+            ARRAY_BUFFERS.with(|n| n.set(n.get() + 1));
+            let mut out = Vec::with_capacity(N.min(64));
+            while out.len() < N {
+                match seq.next_element_seed(SeedAt(self.1, self.0.index(out.len())))? {
+                    Some(item) => out.push(item),
+                    None => break,
+                }
+            }
+            out.try_into().map_err(|v: Vec<S::Value>| de::Error::invalid_length(v.len(), &self))
+        }
+    }
+
+    impl<'de, S: LabeledSeed<'de>, const N: usize> DeserializeSeed<'de> for ArrayVisitor<'_, S, N> {
+        type Value = [S::Value; N];
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<[S::Value; N], D::Error> {
+            deserializer.deserialize_tuple(N, self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(deserializer, ArrayVisitor::<S, N>(label, seed), label)
+}
+
 impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeLabeled<'de> for [T; N] {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        struct ArrayVisitor<'a, T, const N: usize>(FieldLabel<'a>, PhantomData<T>);
-
-        impl<'de, T: DeserializeLabeled<'de>, const N: usize> Visitor<'de> for ArrayVisitor<'_, T, N> {
-            type Value = [T; N];
-
-            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                write!(f, "an array of length {N}")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                // Select the reader at compile time so large arrays never need
-                // a stack frame for the temporary slots.
-                let read: fn(Self, A) -> _ = const {
-                    if core::mem::size_of::<Option<T>>().saturating_mul(N) <= 256 {
-                        Self::read_inline::<A>
-                    } else {
-                        Self::read_vec::<A>
-                    }
-                };
-                read(self, seq)
-            }
-        }
-
-        impl<T, const N: usize> ArrayVisitor<'_, T, N> {
-            fn read_inline<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[T; N], A::Error>
-            where
-                T: DeserializeLabeled<'de>,
-            {
-                let mut items = [const { None }; N];
-                for (i, slot) in items.iter_mut().enumerate() {
-                    let Some(item) =
-                        seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(i)))?
-                    else {
-                        return Err(de::Error::invalid_length(i, &self));
-                    };
-                    *slot = Some(item);
-                }
-                // Every slot was filled, or we returned the first error.
-                Ok(items.map(Option::unwrap))
-            }
-
-            fn read_vec<'de, A: SeqAccess<'de>>(self, mut seq: A) -> Result<[T; N], A::Error>
-            where
-                T: DeserializeLabeled<'de>,
-            {
-                #[cfg(test)]
-                ARRAY_BUFFERS.with(|n| n.set(n.get() + 1));
-                let mut out = Vec::with_capacity(N.min(64));
-                while out.len() < N {
-                    match seq
-                        .next_element_seed(LabeledItemSeed::<T>::new(self.0.index(out.len())))?
-                    {
-                        Some(item) => out.push(item),
-                        None => break,
-                    }
-                }
-                out.try_into().map_err(|v: Vec<T>| de::Error::invalid_length(v.len(), &self))
-            }
-        }
-
-        impl<'de, T: DeserializeLabeled<'de>, const N: usize> DeserializeSeed<'de>
-            for ArrayVisitor<'_, T, N>
-        {
-            type Value = [T; N];
-
-            #[inline]
-            fn deserialize<D: Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<[T; N], D::Error> {
-                deserializer.deserialize_tuple(N, self)
-            }
-        }
-
-        deserialize_seed_prefixing_structural(
-            deserializer,
-            ArrayVisitor::<T, N>(label, PhantomData),
-            label,
-        )
+        deserialize_array_with_seed(deserializer, label, LabeledItemSeed::<T>::new(label))
     }
 }
 
