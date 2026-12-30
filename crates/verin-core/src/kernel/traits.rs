@@ -2,7 +2,7 @@
 //! and `DomainType`.
 
 use super::carrier::Refined;
-use super::sealed::{Sealed, SealedClonePreserving, SealedImplies};
+use super::sealed::{Sealed, SealedClonePreserving, SealedImplies, SealedSameWidenCarrier};
 use super::value::Value;
 
 /// Compile-time well-formedness gate sealed to `verin-core`.
@@ -194,6 +194,51 @@ pub trait Implies<T: Value, W>: SealedImplies<T, W> {
     type EdgeGate: Gate;
 }
 
+/// Sealed helper certifying that a `widens_to` source and target domain share
+/// the same integer carrier type so cross-carrier widenings emit a clear
+/// diagnostic naming both domain and carrier types instead of an internal
+/// `E0308` mismatch on `Refined::weaken`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`widens_to` requires source and target domains to share the same integer carrier (`{Self}` uses `{SrcRaw}`, `{Target}` uses `{TargetRaw}`)",
+    label = "cannot widen `{Self}` (`{SrcRaw}`) to `{Target}` (`{TargetRaw}`) across different integer carriers",
+    note = "`widens_to(...)` only supports zero-cost widening within a single integer carrier type; convert across integer widths explicitly via `try_new`"
+)]
+pub trait SameWidenCarrier<Target: DomainType<Raw = TargetRaw>, SrcRaw: Value, TargetRaw: Value>:
+    DomainType<Raw = SrcRaw> + SealedSameWidenCarrier<Target, SrcRaw, TargetRaw>
+{
+    /// Zero-cost proof-preserving widening when source and target share a carrier.
+    #[doc(hidden)]
+    fn widen_refined(
+        refined: Refined<SrcRaw, Self::Predicate>,
+    ) -> Refined<TargetRaw, Target::Predicate>
+    where
+        Self::Predicate: Implies<SrcRaw, Target::Predicate>;
+}
+
+impl<Src, Target, Raw> SealedSameWidenCarrier<Target, Raw, Raw> for Src
+where
+    Src: DomainType<Raw = Raw>,
+    Target: DomainType<Raw = Raw>,
+    Raw: Value,
+{
+}
+
+impl<Src, Target, Raw> SameWidenCarrier<Target, Raw, Raw> for Src
+where
+    Src: DomainType<Raw = Raw>,
+    Target: DomainType<Raw = Raw>,
+    Raw: Value,
+{
+    #[inline]
+    fn widen_refined(refined: Refined<Raw, Src::Predicate>) -> Refined<Raw, Target::Predicate>
+    where
+        Src::Predicate: Implies<Raw, Target::Predicate>,
+    {
+        refined.weaken()
+    }
+}
+
 /// Sealed marker certifying that cloning carrier `Self` preserves predicate `P`.
 ///
 /// Prevents infallible [`Clone`] on [`Refined<Self, P>`] when `Self::clone` may
@@ -347,6 +392,113 @@ mod tests {
             }
         }
     }
+
+    mod same_widen_carrier {
+        mod widen_refined {
+            use crate::algebra::{PredicateSchema, Schema};
+            use crate::kernel::{DomainType, Refined, SameWidenCarrier, Value};
+            use crate::primitive::{RangeError, Within};
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct Narrow(Refined<u8, Within<2, 4>>);
+
+            impl crate::kernel::ValueSeal for Narrow {}
+            impl Value for Narrow {}
+
+            impl DomainType for Narrow {
+                type Raw = u8;
+                type Predicate = Within<2, 4>;
+                type Error = RangeError<u8>;
+
+                fn try_new(raw: u8) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+
+                fn as_inner(&self) -> &u8 {
+                    self.0.as_inner()
+                }
+
+                fn into_inner(self) -> u8 {
+                    self.0.into_inner()
+                }
+
+                fn as_refined(&self) -> &Refined<u8, Within<2, 4>> {
+                    &self.0
+                }
+
+                fn into_refined(self) -> Refined<u8, Within<2, 4>> {
+                    self.0
+                }
+
+                fn from_refined(refined: Refined<u8, Within<2, 4>>) -> Self {
+                    Self(refined)
+                }
+
+                fn schema() -> Schema {
+                    <Within<2, 4> as PredicateSchema<u8>>::schema()
+                }
+            }
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct Wide(Refined<u8, Within<1, 8>>);
+
+            impl crate::kernel::ValueSeal for Wide {}
+            impl Value for Wide {}
+
+            impl DomainType for Wide {
+                type Raw = u8;
+                type Predicate = Within<1, 8>;
+                type Error = RangeError<u8>;
+
+                fn try_new(raw: u8) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+
+                fn as_inner(&self) -> &u8 {
+                    self.0.as_inner()
+                }
+
+                fn into_inner(self) -> u8 {
+                    self.0.into_inner()
+                }
+
+                fn as_refined(&self) -> &Refined<u8, Within<1, 8>> {
+                    &self.0
+                }
+
+                fn into_refined(self) -> Refined<u8, Within<1, 8>> {
+                    self.0
+                }
+
+                fn from_refined(refined: Refined<u8, Within<1, 8>>) -> Self {
+                    Self(refined)
+                }
+
+                fn schema() -> Schema {
+                    <Within<1, 8> as PredicateSchema<u8>>::schema()
+                }
+            }
+
+            #[test]
+            fn widens_refined_value_across_domains_sharing_carrier() {
+                let narrow = Narrow::try_new(3).unwrap();
+                assert_eq!(*narrow.as_inner(), 3);
+                assert_eq!(*narrow.as_refined().as_inner(), 3);
+                drop(Narrow::schema());
+                let narrow = Narrow::from_refined(narrow.into_refined());
+                let widened =
+                    Wide::from_refined(<Narrow as SameWidenCarrier<Wide, u8, u8>>::widen_refined(
+                        narrow.into_refined(),
+                    ));
+                assert_eq!(*widened.as_inner(), 3);
+                assert_eq!(*widened.as_refined().as_inner(), 3);
+                drop(Wide::schema());
+                assert_eq!(widened.into_inner(), 3);
+                assert_eq!(Wide::try_new(3).unwrap().into_refined().into_inner(), 3);
+                assert_eq!(Narrow::try_new(3).unwrap().into_inner(), 3);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -440,6 +592,124 @@ mod proptests {
                     let r = Small::from_refined(s.into_refined());
                     prop_assert_eq!(*r.as_refined().as_inner(), v);
                     prop_assert_eq!(r.into_inner(), v);
+                }
+            }
+        }
+    }
+
+    mod same_widen_carrier {
+        mod widen_refined {
+            use proptest::prelude::*;
+
+            use crate::algebra::{PredicateSchema, Schema};
+            use crate::kernel::{DomainType, Refined, SameWidenCarrier, Value};
+            use crate::primitive::{RangeError, Within};
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct Narrow(Refined<u8, Within<2, 4>>);
+
+            impl crate::kernel::ValueSeal for Narrow {}
+            impl Value for Narrow {}
+
+            impl DomainType for Narrow {
+                type Raw = u8;
+                type Predicate = Within<2, 4>;
+                type Error = RangeError<u8>;
+
+                fn try_new(raw: u8) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+
+                fn as_inner(&self) -> &u8 {
+                    self.0.as_inner()
+                }
+
+                fn into_inner(self) -> u8 {
+                    self.0.into_inner()
+                }
+
+                fn as_refined(&self) -> &Refined<u8, Within<2, 4>> {
+                    &self.0
+                }
+
+                fn into_refined(self) -> Refined<u8, Within<2, 4>> {
+                    self.0
+                }
+
+                fn from_refined(refined: Refined<u8, Within<2, 4>>) -> Self {
+                    Self(refined)
+                }
+
+                fn schema() -> Schema {
+                    <Within<2, 4> as PredicateSchema<u8>>::schema()
+                }
+            }
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct Wide(Refined<u8, Within<1, 8>>);
+
+            impl crate::kernel::ValueSeal for Wide {}
+            impl Value for Wide {}
+
+            impl DomainType for Wide {
+                type Raw = u8;
+                type Predicate = Within<1, 8>;
+                type Error = RangeError<u8>;
+
+                fn try_new(raw: u8) -> Result<Self, Self::Error> {
+                    Refined::try_new(raw).map(Self)
+                }
+
+                fn as_inner(&self) -> &u8 {
+                    self.0.as_inner()
+                }
+
+                fn into_inner(self) -> u8 {
+                    self.0.into_inner()
+                }
+
+                fn as_refined(&self) -> &Refined<u8, Within<1, 8>> {
+                    &self.0
+                }
+
+                fn into_refined(self) -> Refined<u8, Within<1, 8>> {
+                    self.0
+                }
+
+                fn from_refined(refined: Refined<u8, Within<1, 8>>) -> Self {
+                    Self(refined)
+                }
+
+                fn schema() -> Schema {
+                    <Within<1, 8> as PredicateSchema<u8>>::schema()
+                }
+            }
+
+            proptest! {
+                #![proptest_config(proptest::test_runner::Config {
+                    cases: 32,
+                    failure_persistence: None,
+                    ..proptest::test_runner::Config::default()
+                })]
+
+                #[test]
+                fn preserves_value_when_widening_same_carrier(v in 2_u8..=4_u8) {
+                    let narrow = Narrow::try_new(v).unwrap();
+                    prop_assert_eq!(*narrow.as_inner(), v);
+                    prop_assert_eq!(*narrow.as_refined().as_inner(), v);
+                    drop(Narrow::schema());
+                    let narrow = Narrow::from_refined(narrow.into_refined());
+                    let widened = Wide::from_refined(
+                        <Narrow as SameWidenCarrier<Wide, u8, u8>>::widen_refined(
+                            narrow.into_refined(),
+                        ),
+                    );
+                    prop_assert_eq!(*widened.as_inner(), v);
+                    prop_assert_eq!(*widened.as_refined().as_inner(), v);
+                    drop(Wide::schema());
+                    prop_assert_eq!(widened.into_inner(), v);
+                    prop_assert_eq!(Wide::try_new(v).unwrap().into_refined().into_inner(), v);
+                    prop_assert_eq!(Narrow::try_new(v).unwrap().into_inner(), v);
                 }
             }
         }

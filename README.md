@@ -24,7 +24,8 @@ error enums, size-limited `serde`, OpenAPI `schemars` export, constructive
     `#[derive(verin::Value)]` on immutable types; never implement the hidden
     seal manually); `Cell`, `RefCell`, and `Mutex` fail to compile.
 - **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
-    with compile-time gate checks and zero runtime re-validation.
+    between domains sharing the same integer carrier type with compile-time gate
+    checks and zero runtime re-validation.
 - **Size-limited `serde`:** `verin` checks borrowed string lengths before
     copying and aborts collections at the first excess item or key, while
     `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
@@ -72,8 +73,10 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(1024..=65535)]`, `#[verin::domain(..=100)]`,
     `#[verin::domain(1..=MAX_PLACES)]`, and `widens_to(Target)` support
     primitive integers and their `NonZero<T>` forms except `u128` and
-    `NonZeroU128`. The nonzero forms preserve `Option<Self>` niches and exclude
-    zero from signed schemas and generated values. Use
+    `NonZeroU128`; `widens_to(Target)` requires source and target domains to
+    share the same integer carrier type (convert across integer widths
+    explicitly via `try_new`). The nonzero forms preserve `Option<Self>` niches
+    and exclude zero from signed schemas and generated values. Use
     `#[verin::domain(index_below(4))]` only on `usize`. When exactly one
     endpoint of a two-sided range is a literal equal to a known carrier limit,
     the macro drops that endpoint

@@ -1250,7 +1250,13 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 impl ::core::convert::From<#name> for #target {
                     #[inline]
                     fn from(#val_var: #name) -> Self {
-                        <#target as ::verin::DomainType>::from_refined(::verin::Refined::weaken(#val_var.0))
+                        <#target as ::verin::DomainType>::from_refined(
+                            <#name as ::verin::__private::SameWidenCarrier<
+                                #target,
+                                #inner_ty,
+                                <#target as ::verin::DomainType>::Raw,
+                            >>::widen_refined(#val_var.0),
+                        )
                     }
                 }
             }

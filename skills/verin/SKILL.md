@@ -71,7 +71,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         beside a literal; use one-sided syntax to omit a target-dependent
         limit or the floor beside a named bound (`..=CAP`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
-        numeric and index `Implies` edges; invalid widenings fail `cargo check`
+        numeric and index `Implies` edges between domains sharing the same
+        integer carrier type (convert across integer widths explicitly via
+        `try_new`); invalid or cross-carrier widenings fail `cargo check`
         and `cargo build`. Out-of-range `const_new::<N>()` (and duration
         `const_from_*::<N>()`) checks are post-monomorphization errors reported
         by `cargo build` and `cargo test` when instantiated, whereas
