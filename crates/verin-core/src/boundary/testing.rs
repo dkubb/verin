@@ -2707,6 +2707,24 @@ where
     }
 }
 
+macro_rules! impl_recursive_tuple {
+    ($($ty:ident),+ $(,)?) => {
+        impl<$($ty: RecursiveField),+> RecursiveField for ($($ty,)+) {
+            fn recursive_strategy() -> BoxedStrategy<Self> {
+                LazyStrategy::new(|| ($($ty::recursive_strategy(),)+)).boxed()
+            }
+        }
+    };
+}
+
+impl_recursive_tuple!(T0, T1);
+impl_recursive_tuple!(T0, T1, T2);
+impl_recursive_tuple!(T0, T1, T2, T3);
+impl_recursive_tuple!(T0, T1, T2, T3, T4);
+impl_recursive_tuple!(T0, T1, T2, T3, T4, T5);
+impl_recursive_tuple!(T0, T1, T2, T3, T4, T5, T6);
+impl_recursive_tuple!(T0, T1, T2, T3, T4, T5, T6, T7);
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -14198,6 +14216,18 @@ mod tests {
             draw_once::<Cow<'static, str>>(&mut rng);
             draw_once::<Cow<'static, u8>>(&mut rng);
             draw_once::<Result<Cow<'static, u8>, Box<u8>>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_tuple_recursive_field_impls() {
+            let mut rng = TestRunner::deterministic();
+            draw_once::<(u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8, u8, u8)>(&mut rng);
+            draw_once::<(u8, u8, u8, u8, u8, u8, u8, u8)>(&mut rng);
         }
     }
 }
