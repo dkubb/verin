@@ -1,4 +1,4 @@
-//! `DoS`-capped `serde` integration for [`Refined`] and `#[verin::model]`.
+//! Size-limited `serde` integration for [`Refined`] and `#[verin::model]`.
 //!
 //! Every [`DeserializeRule`] implementation **must** declare an explicit
 //! `const CAP_POLICY: CapPolicy` with no default value. String rules check
@@ -70,7 +70,7 @@ use uuid::Uuid;
 #[cfg(feature = "uuid")]
 use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, parse_uuid_version};
 
-/// String-only wire-ingress `DoS` cap policy declared by every [`StrCapPolicy`].
+/// String-only wire-input size-limit policy declared by every [`StrCapPolicy`].
 ///
 /// Keeping string caps distinct from sequence/map caps makes it impossible at
 /// compile time to pass `SeqItems` or `MapEntries` to string deserialization or
@@ -118,9 +118,9 @@ impl StrCap {
         }
     }
 
-    /// Expand a string cap with bounded headroom for ingress normalizers
-    /// (such as `trim`), preventing whitespace bombs while allowing reasonable
-    /// leading/trailing padding.
+    /// Expand a string limit with bounded headroom for input normalizers
+    /// (such as `trim`), rejecting excessively padded strings while allowing
+    /// reasonable leading/trailing padding.
     ///
     /// The headroom is 64 bytes or characters. The raw input before the
     /// normalizer runs must fit within the cap plus this headroom, even if the
@@ -145,7 +145,7 @@ impl StrCap {
     }
 }
 
-/// Wire-ingress `DoS` cap policy declared by every [`DeserializeRule`].
+/// Wire-input size-limit policy declared by every [`DeserializeRule`].
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapPolicy {
@@ -193,7 +193,7 @@ mod verus_cap_policy {
     use vstd::prelude::*;
 
     vstd::prelude::verus! {
-        /// String-only wire-ingress `DoS` cap policy declared by every [`super::StrCapPolicy`].
+        /// String-only wire-input size-limit policy declared by every [`super::StrCapPolicy`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum StrCap {
             /// Explicitly unbounded string predicate.
@@ -204,7 +204,7 @@ mod verus_cap_policy {
             Chars(usize),
         }
 
-        /// Wire-ingress `DoS` cap policy declared by every [`super::DeserializeRule`].
+        /// Wire-input size-limit policy declared by every [`super::DeserializeRule`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum CapPolicy {
             /// Fixed-size scalar or explicitly unbounded predicate.
@@ -456,7 +456,7 @@ pub fn prefix_structural_err<T, E: de::Error>(
 
 /// Deserialize a raw string enforcing `policy` ([`StrCap::Bytes`] or
 /// [`StrCap::Chars`]) before heap-allocating borrowed slices, attaching `label`
-/// to ingress cap errors while preserving native underlying Serde errors.
+/// to decode-limit errors while preserving native underlying Serde errors.
 ///
 /// # Errors
 ///
@@ -548,12 +548,12 @@ where
 /// Borrowed strings are validated via `parse_str` before allocating a `String`,
 /// so inputs just past the domain maximum report the domain's own error in
 /// `try_new` predicate order while gigantic inputs reject in `O(1)` at the
-/// ingress cap.
+/// decode limit.
 ///
 /// # Errors
 ///
 /// Returns a `serde` error if the wire value is not valid UTF-8 text, exceeds
-/// the bounded ingress cap, or violates the domain invariant.
+/// the bounded decode limit, or violates the domain invariant.
 #[doc(hidden)]
 pub fn deserialize_str_domain_with_label<'de, T, E, D>(
     deserializer: D,
@@ -790,7 +790,7 @@ impl<'de> DeserializeSeed<'de> for ModelFieldKeySeed<'_> {
     }
 }
 
-/// Seed for the item or key immediately past an ingress cap. Rejects immediately
+/// Seed for the item or key immediately past a decode limit. Rejects immediately
 /// with the cap error without calling any `Deserializer` method, so non-self-describing
 /// formats like bincode never hit `deserialize_ignored_any`.
 struct PastCap<'a, E> {
@@ -985,7 +985,7 @@ where
 ///
 /// # Errors
 ///
-/// Returns a `serde` error if decoding fails or exceeds the ingress cap.
+/// Returns a `serde` error if decoding fails or exceeds the decode limit.
 #[doc(hidden)]
 pub fn deserialize_vec_with_policy_and_seed<'de, S, D>(
     deserializer: D,
@@ -1163,7 +1163,7 @@ where
 ///
 /// # Errors
 ///
-/// Returns a `serde` error if decoding fails or exceeds the ingress cap.
+/// Returns a `serde` error if decoding fails or exceeds the decode limit.
 #[doc(hidden)]
 pub fn deserialize_map_with_policy_and_seeds<'de, KS, VS, D>(
     deserializer: D,
@@ -1274,7 +1274,7 @@ where
     deserialize_capped_map_with_label(deserializer, max, FieldLabel::None)
 }
 
-/// Explicit `DoS`-capped deserialization rule for a carried predicate.
+/// Explicit size-limited deserialization rule for a carried predicate.
 ///
 /// `CAP_POLICY` has **no default**: every rule author must make an explicit
 /// boundedness decision.
@@ -1310,7 +1310,7 @@ where
 /// Beside a rule without `STR_READER`, `And` falls back to comparing and
 /// enforcing each side's declared cap.
 pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
-    /// Wire-ingress `DoS` cap enforced prior to/during deserialization.
+    /// Wire-input size limit enforced prior to or during deserialization.
     const CAP_POLICY: CapPolicy;
 
     /// Optional plain capped string reader that [`And`] may join with another
@@ -1325,7 +1325,7 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
     /// Returns a `serde` error if wire decoding fails or violates the cap.
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error>;
 
-    /// Deserialize `T` attaching an optional field label to ingress cap errors
+    /// Deserialize `T` attaching an optional field label to decode-limit errors
     /// while preserving native underlying `serde` syntax and EOF error categories.
     ///
     /// # Errors
@@ -1845,10 +1845,10 @@ impl StrLenCap {
     }
 }
 
-/// Explicit `DoS`-capped policy declaration for borrowed string predicates
+/// Explicit size-limit policy declaration for borrowed string predicates
 /// (`Predicate<str>`).
 pub trait StrCapPolicy: Predicate<str> {
-    /// Wire-ingress cap enforced when deserializing owned `String` values.
+    /// Wire-input decode limit enforced when deserializing owned `String` values.
     const CAP_POLICY: StrCap;
 
     /// Sound compile-time length-set summary used to tighten conjunctions
@@ -5175,12 +5175,12 @@ where
 /// `StrRule<P>` on `Box<str>` and `Cow<'a, str>` so `StrRule::<P>::CAP_POLICY`
 /// remains unambiguous for `String`.
 pub trait FieldRule<'de, T: Value>: Predicate<T> {
-    /// Deserialize the raw field within the rule's ingress cap without checking
+    /// Deserialize the raw field within the rule's decode limit without checking
     /// the predicate yet.
     ///
     /// # Errors
     ///
-    /// Returns a `serde` error if decoding fails or exceeds the ingress cap.
+    /// Returns a `serde` error if decoding fails or exceeds the decode limit.
     fn read_field<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
@@ -6656,7 +6656,7 @@ mod tests {
                 Err(String::from("field `name`: character count 4 is out of allowed range"))
             );
 
-            // Far past max (exceeding max + STR_NORM_SLACK) rejects at the O(1) ingress cap.
+            // Far past max (exceeding max + STR_NORM_SLACK) rejects at the O(1) decode limit.
             let huge = "a".repeat(200);
             let cap_err = String::from("string character count exceeds ingress cap");
             assert_eq!(read_str(&huge, FieldLabel::None), Err(cap_err.clone()));
@@ -7331,7 +7331,7 @@ mod tests {
             .unwrap();
             assert_eq!(small, vec![0]);
 
-            // Exact cap with adversarial Some(usize::MAX) size_hint:
+            // Exact limit with a Some(usize::MAX) size_hint that overstates the input:
             let pulled_exact = AtomicUsize::new(0);
             let exact: alloc::vec::Vec<usize> = deserialize_capped_vec(
                 CountingSeqDe {
