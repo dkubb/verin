@@ -5260,6 +5260,91 @@ mod model_field_types_behind_macros {
                 0_u8.__verin_run2((), ()),
             );
         }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn composed_model_arb_bindings_survive_caller_constants() {
+            use std::borrow::Cow;
+            use std::collections::BTreeMap;
+
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            const __verin_m: () = ();
+            const __verin_ad_0: () = ();
+            const __verin_ak_0: () = ();
+            const __verin_av_0: () = ();
+            const __verin_at_0_0: () = ();
+            const __verin_at_0_1: () = ();
+            let _ = (
+                __verin_m,
+                __verin_ad_0,
+                __verin_ak_0,
+                __verin_av_0,
+                __verin_at_0_0,
+                __verin_at_0_1,
+            );
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            struct MaskedArbModel {
+                opt: Option<Box<Self>>,
+                cow: Cow<'static, [Self]>,
+                map: BTreeMap<u8, Self>,
+                pair: (u8, Option<Box<Self>>),
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<MaskedArbModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+        }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn composed_model_arb_survives_blanket_extension_trait() {
+            use std::borrow::Cow;
+            use std::collections::BTreeMap;
+
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            trait EvilArbField: Sized {
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_run2(self, _f0: (), _f1: ()) {}
+                fn elem(self) {}
+                fn key(self) {}
+                fn val(self) {}
+            }
+            impl<T> EvilArbField for T {}
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            struct BlanketSafeArbModel {
+                opt: Option<Box<Self>>,
+                cow: Cow<'static, [Self]>,
+                map: BTreeMap<u8, Self>,
+                pair: (u8, Option<Box<Self>>),
+            }
+
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<BlanketSafeArbModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            let _ = (
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_run2((), ()),
+                0_u8.elem(),
+                0_u8.key(),
+                0_u8.val(),
+            );
+        }
     }
 
     #[cfg(feature = "serde")]

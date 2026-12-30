@@ -10,7 +10,6 @@
 mod bounds;
 /// Expansion engine for `#[verin::closed_set]`.
 pub mod closed_set;
-#[cfg(feature = "serde")]
 mod container_path;
 /// Expansion engine for `#[verin::domain]`.
 pub mod domain;

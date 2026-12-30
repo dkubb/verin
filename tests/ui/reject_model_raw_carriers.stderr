@@ -36,59 +36,23 @@ note: required by a bound in `verin::__private::field_schemars`
   |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<NaiveDate>`, but its trait bounds were not satisfied
+error[E0277]: the trait bound `NaiveDate: verin::__private::RecursiveField` is not satisfied
  --> tests/ui/reject_model_raw_carriers.rs:1:1
   |
 1 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ method cannot be called on `verin::__private::ModelField<NaiveDate>` due to unsatisfied trait bounds
+  | ^^^^^^^^^^^^^^^ the trait `verin::__private::RecursiveField` is not implemented for `NaiveDate`
   |
- ::: $CARGO/chrono-$VERSION/src/naive/date/mod.rs
-  |
-  | pub struct NaiveDate {
-  | -------------------- doesn't satisfy `_: Arbitrary`
-  |
-  = note: the following trait bounds were not satisfied:
-          `NaiveDate: verin::__private::proptest::arbitrary::Arbitrary`
-  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: the trait bound `NaiveDate: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
- --> tests/ui/reject_model_raw_carriers.rs:4:10
-  |
-4 |     day: chrono::NaiveDate,
-  |          ^^^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `NaiveDate`
-  |
-  = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+  = help: the following other types implement trait `verin::__private::RecursiveField`:
             ()
-            (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-            (SyncSender<A>, std::sync::mpsc::Receiver<A>)
             (T0, T1)
             (T0, T1, T2)
             (T0, T1, T2, T3)
             (T0, T1, T2, T3, T4)
             (T0, T1, T2, T3, T4, T5)
+            (T0, T1, T2, T3, T4, T5, T6)
+            (T0, T1, T2, T3, T4, T5, T6, T7)
           and $N others
-note: required by a bound in `verin::__private::proptest::arbitrary::any`
- --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
-  |
-  | pub fn any<A: Arbitrary>() -> StrategyFor<A> {
-  |               ^^^^^^^^^ required by this bound in `any`
-
-error[E0277]: the trait bound `NaiveDate: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
- --> tests/ui/reject_model_raw_carriers.rs:1:1
-  |
-1 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `NaiveDate`
-  |
-  = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
-            ()
-            (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-            (SyncSender<A>, std::sync::mpsc::Receiver<A>)
-            (T0, T1)
-            (T0, T1, T2)
-            (T0, T1, T2, T3)
-            (T0, T1, T2, T3, T4)
-            (T0, T1, T2, T3, T4, T5)
-          and $N others
+  = note: required for `verin_core::boundary::testing::ArbRecursive<verin::__private::FieldLeaf, NaiveDate>` to implement `std::ops::Index<()>`
   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Decimal` contains a raw foreign boundary carrier (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) that is not allowed unconstrained across all Cargo feature sets
@@ -129,59 +93,23 @@ note: required by a bound in `verin::__private::field_schemars`
   |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<Decimal>`, but its trait bounds were not satisfied
+error[E0277]: the trait bound `Decimal: verin::__private::RecursiveField` is not satisfied
  --> tests/ui/reject_model_raw_carriers.rs:7:1
   |
 7 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ method cannot be called on `verin::__private::ModelField<Decimal>` due to unsatisfied trait bounds
+  | ^^^^^^^^^^^^^^^ the trait `verin::__private::RecursiveField` is not implemented for `Decimal`
   |
- ::: $CARGO/rust_decimal-$VERSION/src/decimal.rs
-  |
-  | pub struct Decimal {
-  | ------------------ doesn't satisfy `_: Arbitrary`
-  |
-  = note: the following trait bounds were not satisfied:
-          `Decimal: verin::__private::proptest::arbitrary::Arbitrary`
-  = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: the trait bound `Decimal: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
-  --> tests/ui/reject_model_raw_carriers.rs:10:13
-   |
-10 |     amount: rust_decimal::Decimal,
-   |             ^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `Decimal`
-   |
-   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
-             ()
-             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
-             (T0, T1)
-             (T0, T1, T2)
-             (T0, T1, T2, T3)
-             (T0, T1, T2, T3, T4)
-             (T0, T1, T2, T3, T4, T5)
-           and $N others
-note: required by a bound in `verin::__private::proptest::arbitrary::any`
-  --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
-   |
-   | pub fn any<A: Arbitrary>() -> StrategyFor<A> {
-   |               ^^^^^^^^^ required by this bound in `any`
-
-error[E0277]: the trait bound `Decimal: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
- --> tests/ui/reject_model_raw_carriers.rs:7:1
-  |
-7 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `Decimal`
-  |
-  = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+  = help: the following other types implement trait `verin::__private::RecursiveField`:
             ()
-            (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-            (SyncSender<A>, std::sync::mpsc::Receiver<A>)
             (T0, T1)
             (T0, T1, T2)
             (T0, T1, T2, T3)
             (T0, T1, T2, T3, T4)
             (T0, T1, T2, T3, T4, T5)
+            (T0, T1, T2, T3, T4, T5, T6)
+            (T0, T1, T2, T3, T4, T5, T6, T7)
           and $N others
+  = note: required for `verin_core::boundary::testing::ArbRecursive<verin::__private::FieldLeaf, Decimal>` to implement `std::ops::Index<()>`
   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Uuid` contains a raw foreign boundary carrier (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) that is not allowed unconstrained across all Cargo feature sets
@@ -222,59 +150,23 @@ note: required by a bound in `verin::__private::field_schemars`
    |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
    = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<Uuid>`, but its trait bounds were not satisfied
+error[E0277]: the trait bound `Uuid: verin::__private::RecursiveField` is not satisfied
   --> tests/ui/reject_model_raw_carriers.rs:13:1
    |
 13 | #[verin::model]
-   | ^^^^^^^^^^^^^^^ method cannot be called on `verin::__private::ModelField<Uuid>` due to unsatisfied trait bounds
+   | ^^^^^^^^^^^^^^^ the trait `verin::__private::RecursiveField` is not implemented for `Uuid`
    |
-  ::: $CARGO/uuid-$VERSION/src/lib.rs
-   |
-   | pub struct Uuid(Bytes);
-   | --------------- doesn't satisfy `_: Arbitrary`
-   |
-   = note: the following trait bounds were not satisfied:
-           `Uuid: verin::__private::proptest::arbitrary::Arbitrary`
-   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: the trait bound `Uuid: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
-  --> tests/ui/reject_model_raw_carriers.rs:16:9
-   |
-16 |     id: uuid::Uuid,
-   |         ^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `Uuid`
-   |
-   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+   = help: the following other types implement trait `verin::__private::RecursiveField`:
              ()
-             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
              (T0, T1)
              (T0, T1, T2)
              (T0, T1, T2, T3)
              (T0, T1, T2, T3, T4)
              (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+             (T0, T1, T2, T3, T4, T5, T6, T7)
            and $N others
-note: required by a bound in `verin::__private::proptest::arbitrary::any`
-  --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
-   |
-   | pub fn any<A: Arbitrary>() -> StrategyFor<A> {
-   |               ^^^^^^^^^ required by this bound in `any`
-
-error[E0277]: the trait bound `Uuid: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
-  --> tests/ui/reject_model_raw_carriers.rs:13:1
-   |
-13 | #[verin::model]
-   | ^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `Uuid`
-   |
-   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
-             ()
-             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
-             (T0, T1)
-             (T0, T1, T2)
-             (T0, T1, T2, T3)
-             (T0, T1, T2, T3, T4)
-             (T0, T1, T2, T3, T4, T5)
-           and $N others
+   = note: required for `verin_core::boundary::testing::ArbRecursive<verin::__private::FieldLeaf, Uuid>` to implement `std::ops::Index<()>`
    = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Url` contains a raw foreign boundary carrier (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) that is not allowed unconstrained across all Cargo feature sets
@@ -315,57 +207,21 @@ note: required by a bound in `verin::__private::field_schemars`
    |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
    = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0599]: the method `__verin_with_model_leaf` exists for struct `verin::__private::ModelField<Url>`, but its trait bounds were not satisfied
+error[E0277]: the trait bound `Url: verin::__private::RecursiveField` is not satisfied
   --> tests/ui/reject_model_raw_carriers.rs:19:1
    |
 19 | #[verin::model]
-   | ^^^^^^^^^^^^^^^ method cannot be called on `verin::__private::ModelField<Url>` due to unsatisfied trait bounds
+   | ^^^^^^^^^^^^^^^ the trait `verin::__private::RecursiveField` is not implemented for `Url`
    |
-  ::: $CARGO/url-$VERSION/src/lib.rs
-   |
-   | pub struct Url {
-   | -------------- doesn't satisfy `_: Arbitrary`
-   |
-   = note: the following trait bounds were not satisfied:
-           `Url: verin::__private::proptest::arbitrary::Arbitrary`
-   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: the trait bound `Url: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
-  --> tests/ui/reject_model_raw_carriers.rs:22:11
-   |
-22 |     link: url::Url,
-   |           ^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `Url`
-   |
-   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
+   = help: the following other types implement trait `verin::__private::RecursiveField`:
              ()
-             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
              (T0, T1)
              (T0, T1, T2)
              (T0, T1, T2, T3)
              (T0, T1, T2, T3, T4)
              (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+             (T0, T1, T2, T3, T4, T5, T6, T7)
            and $N others
-note: required by a bound in `verin::__private::proptest::arbitrary::any`
-  --> $CARGO/proptest-$VERSION/src/arbitrary/traits.rs
-   |
-   | pub fn any<A: Arbitrary>() -> StrategyFor<A> {
-   |               ^^^^^^^^^ required by this bound in `any`
-
-error[E0277]: the trait bound `Url: verin::__private::proptest::arbitrary::Arbitrary` is not satisfied
-  --> tests/ui/reject_model_raw_carriers.rs:19:1
-   |
-19 | #[verin::model]
-   | ^^^^^^^^^^^^^^^ the trait `verin::__private::proptest::arbitrary::Arbitrary` is not implemented for `Url`
-   |
-   = help: the following other types implement trait `verin::__private::proptest::arbitrary::Arbitrary`:
-             ()
-             (SyncSender<A>, std::sync::mpsc::IntoIter<A>)
-             (SyncSender<A>, std::sync::mpsc::Receiver<A>)
-             (T0, T1)
-             (T0, T1, T2)
-             (T0, T1, T2, T3)
-             (T0, T1, T2, T3, T4)
-             (T0, T1, T2, T3, T4, T5)
-           and $N others
+   = note: required for `verin_core::boundary::testing::ArbRecursive<verin::__private::FieldLeaf, Url>` to implement `std::ops::Index<()>`
    = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)

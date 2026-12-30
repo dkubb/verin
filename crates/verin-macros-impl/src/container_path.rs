@@ -25,6 +25,7 @@ const BTREE_MAP_PREFIXES: &[&[&str]] = &[
 ];
 const TOTAL_MAP_PREFIXES: &[&[&str]] = &[&["verin"], &["verin_core"], &["verin", "prelude"]];
 const RESULT_PREFIXES: &[&[&str]] = &[&["core", "result"], &["std", "result"]];
+#[cfg(feature = "serde")]
 const REFINED_PREFIXES: &[&[&str]] = &[&["verin"], &["verin_core"], &["verin", "prelude"]];
 
 /// Maximum tuple arity supported by `verin::Value`.
@@ -43,7 +44,9 @@ pub(crate) enum ContainerKind<'a> {
     BTreeMap(&'a Type, &'a Type),
     TotalMap(&'a Type),
     Result(&'a Type, &'a Type),
+    #[cfg(feature = "serde")]
     RefinedVec(&'a Type),
+    #[cfg(feature = "serde")]
     RefinedMap(&'a Type, &'a Type),
     Tuple(&'a syn::punctuated::Punctuated<Type, syn::Token![,]>),
 }
@@ -151,6 +154,7 @@ pub(crate) fn classify_container(ty: &Type) -> Option<ContainerKind<'_>> {
     if let Some((ok, err)) = two_type_args(peeled, "Result", RESULT_PREFIXES) {
         return Some(ContainerKind::Result(ok, err));
     }
+    #[cfg(feature = "serde")]
     if let Some((inner, _pred)) = two_type_args(peeled, "Refined", REFINED_PREFIXES) {
         if let Some(elem) = one_type_arg(inner, "Vec", VEC_PREFIXES) {
             return Some(ContainerKind::RefinedVec(elem));
@@ -212,10 +216,12 @@ mod tests {
             classify_container(&parse_quote!(core::result::Result<u8, u8>)),
             Some(ContainerKind::Result(_, _))
         ));
+        #[cfg(feature = "serde")]
         assert!(matches!(
             classify_container(&parse_quote!(verin::prelude::Refined<Vec<u8>, LenItems<0, 3>>)),
             Some(ContainerKind::RefinedVec(_))
         ));
+        #[cfg(feature = "serde")]
         assert!(matches!(
             classify_container(&parse_quote!(
                 verin_core::Refined<BTreeMap<u8, u8>, LenEntries<0, 3>>

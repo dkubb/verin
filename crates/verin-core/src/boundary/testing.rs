@@ -2149,11 +2149,6 @@ impl<T> core::ops::Deref for ModelField<T> {
 }
 
 impl<T: Arbitrary> DefaultField<T> {
-    /// Preserve the field's own strategy and shrink tree.
-    pub fn __verin_with_model_leaf(&self, strategy: T::Strategy) -> T::Strategy {
-        strategy
-    }
-
     /// Generate a length-constrained vector of ordinary elements.
     pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>>
     where
@@ -2235,21 +2230,6 @@ impl<T: Arbitrary + ModelLeaf + 'static> ModelField<T> {
     pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>> {
         WithLeaf(bounded_vec_strategy(min, max), min, |len| (0..len).map(|_| T::leaf()).collect())
             .boxed()
-    }
-}
-
-#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
-impl<K, V> ModelField<TotalMap<K, V>>
-where
-    K: ClosedSet + core::fmt::Debug + 'static,
-    V: Arbitrary + ModelLeaf + 'static,
-{
-    /// At the limit, construct a leaf for every key.
-    pub fn __verin_with_model_leaf(
-        &self,
-        strategy: BoxedStrategy<TotalMap<K, V>>,
-    ) -> BoxedStrategy<TotalMap<K, V>> {
-        WithLeaf(strategy, 0, |_| TotalMap::leaf()).boxed()
     }
 }
 

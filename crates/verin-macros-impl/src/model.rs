@@ -477,16 +477,178 @@ fn constraint_tokens(
     }
 }
 
-fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) -> ModelArbField {
-    let fallback_any = || ModelArbField {
-        strat_expr: quote! {
-            ::verin::__private::ModelField::<#field_ty>::SELECT.__verin_with_model_leaf(
-                ::verin::__private::proptest::arbitrary::any::<#field_ty>()
+fn alloc_arb_var(
+    base: &str,
+    reserved: &std::collections::BTreeSet<String>,
+    masks: &mut std::collections::BTreeMap<String, Ident>,
+) -> Ident {
+    let ident = crate::fresh_hygienic_ident(base, reserved);
+    masks.entry(ident.to_string()).or_insert_with(|| ident.clone()).clone()
+}
+
+fn field_tuple_tag(len: usize) -> TokenStream {
+    match len {
+        2 => quote!(::verin::__private::FieldTagTup2),
+        3 => quote!(::verin::__private::FieldTagTup3),
+        4 => quote!(::verin::__private::FieldTagTup4),
+        5 => quote!(::verin::__private::FieldTagTup5),
+        6 => quote!(::verin::__private::FieldTagTup6),
+        7 => quote!(::verin::__private::FieldTagTup7),
+        _ => quote!(::verin::__private::FieldTagTup8),
+    }
+}
+
+enum FieldShape<'a> {
+    Unary(TokenStream, &'a Type),
+    Binary(TokenStream, &'a Type, &'a Type),
+    CowSlice(&'a Type),
+    Tuple(&'a syn::punctuated::Punctuated<Type, syn::Token![,]>),
+}
+
+fn classify_field_shape(ty: &Type) -> Option<FieldShape<'_>> {
+    use crate::container_path::{ContainerKind, classify_container};
+    match classify_container(ty)? {
+        #[cfg(feature = "serde")]
+        ContainerKind::RefinedVec(_) | ContainerKind::RefinedMap(_, _) => None,
+        ContainerKind::Option(inner) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagOpt), inner))
+        }
+        ContainerKind::Box(inner) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagBox), inner))
+        }
+        ContainerKind::BoxSlice(elem) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagBoxSlice), elem))
+        }
+        ContainerKind::CowSlice(elem) => Some(FieldShape::CowSlice(elem)),
+        ContainerKind::CowOther(inner) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagCow), inner))
+        }
+        ContainerKind::Vec(elem) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagVec), elem))
+        }
+        ContainerKind::Array(elem) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagArr), elem))
+        }
+        ContainerKind::BTreeSet(elem) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagSet), elem))
+        }
+        ContainerKind::TotalMap(val) => {
+            Some(FieldShape::Unary(quote!(::verin::__private::FieldTagTotalMap), val))
+        }
+        ContainerKind::BTreeMap(k, v) => {
+            Some(FieldShape::Binary(quote!(::verin::__private::FieldTagMap), k, v))
+        }
+        ContainerKind::Result(ok, err) => {
+            Some(FieldShape::Binary(quote!(::verin::__private::FieldTagRes), ok, err))
+        }
+        ContainerKind::Tuple(elems) => Some(FieldShape::Tuple(elems)),
+    }
+}
+
+fn emit_composed_arb(
+    ty: &Type,
+    carrier: &TokenStream,
+    depth: usize,
+    reserved: &std::collections::BTreeSet<String>,
+    masks: &mut std::collections::BTreeMap<String, Ident>,
+) -> TokenStream {
+    let Some(shape) = classify_field_shape(ty) else {
+        return quote! {
+            ::verin::__private::field_leaf(
+                &::verin::__private::field_on(&(#carrier), ::verin::__private::FieldLeaf)[()],
             )
-        },
+        };
     };
+    match shape {
+        FieldShape::Unary(tag, inner) => {
+            let d = alloc_arb_var(&format!("__verin_ad_{depth}"), reserved, masks);
+            let body = emit_composed_arb(inner, &quote!(#d), depth + 1, reserved, masks);
+            quote! {
+                ::verin::__private::field_run(
+                    &::verin::__private::field_on(&(#carrier), #tag)[()],
+                    |#d| #body,
+                )
+            }
+        }
+        FieldShape::Binary(tag, first, second) => {
+            let dk = alloc_arb_var(&format!("__verin_ak_{depth}"), reserved, masks);
+            let dv = alloc_arb_var(&format!("__verin_av_{depth}"), reserved, masks);
+            let bk = emit_composed_arb(first, &quote!(#dk), depth + 1, reserved, masks);
+            let bv = emit_composed_arb(second, &quote!(#dv), depth + 1, reserved, masks);
+            quote! {
+                ::verin::__private::field_run2(
+                    &::verin::__private::field_on(&(#carrier), #tag)[()],
+                    |#dk| #bk,
+                    |#dv| #bv,
+                )
+            }
+        }
+        FieldShape::CowSlice(elem) => {
+            let d = alloc_arb_var(&format!("__verin_ad_{depth}"), reserved, masks);
+            let inner_d = alloc_arb_var(&format!("__verin_av_{depth}"), reserved, masks);
+            let body = emit_composed_arb(elem, &quote!(#inner_d), depth + 1, reserved, masks);
+            quote! {
+                ::verin::__private::field_run(
+                    &::verin::__private::field_on(&(#carrier), ::verin::__private::FieldTagCow)[()],
+                    |#d| {
+                        ::verin::__private::field_run(
+                            &::verin::__private::field_on(&#d, ::verin::__private::FieldTagVec)[()],
+                            |#inner_d| #body,
+                        )
+                    },
+                )
+            }
+        }
+        FieldShape::Tuple(elems) => {
+            let tag = field_tuple_tag(elems.len());
+            let vars: Vec<Ident> = (0..elems.len())
+                .map(|i| alloc_arb_var(&format!("__verin_at_{depth}_{i}"), reserved, masks))
+                .collect();
+            let bodies: Vec<TokenStream> = elems
+                .iter()
+                .zip(&vars)
+                .map(|(elem, var)| {
+                    emit_composed_arb(elem, &quote!(#var), depth + 1, reserved, masks)
+                })
+                .collect();
+            quote! {
+                ::verin::__private::field_run(
+                    &::verin::__private::field_on(&(#carrier), #tag)[()],
+                    |(#(#vars,)*)| (#(#bodies,)*),
+                )
+            }
+        }
+    }
+}
+
+fn emit_masked_field_arb(
+    field_ident: &Ident,
+    reserved: &std::collections::BTreeSet<String>,
+    build: impl FnOnce(&TokenStream, &mut std::collections::BTreeMap<String, Ident>) -> TokenStream,
+) -> TokenStream {
+    let mut masks = std::collections::BTreeMap::new();
+    let model_var = alloc_arb_var("__verin_m", reserved, &mut masks);
+    let field_carrier = quote! {
+        ::verin::__private::ModelField::of_field(|#model_var: &Self| &#model_var.#field_ident)
+    };
+    let expr = build(&field_carrier, &mut masks);
+    let mask_refs: Vec<&Ident> = masks.values().collect();
+    let local_masks = crate::emit_local_masks(&mask_refs);
+    quote! { { #local_masks #expr } }
+}
+
+fn field_arb_spec(
+    field_ident: &Ident,
+    field_ty: &Type,
+    resolved_ty: &TokenStream,
+    constraint: Option<&FieldConstraint>,
+    reserved: &std::collections::BTreeSet<String>,
+) -> ModelArbField {
     let Some(c) = constraint else {
-        return fallback_any();
+        let strat_expr = emit_masked_field_arb(field_ident, reserved, |carrier, masks| {
+            emit_composed_arb(field_ty, carrier, 0, reserved, masks)
+        });
+        return ModelArbField { strat_expr };
     };
     let strat_expr = match c {
         FieldConstraint::DateRange(range) => {
@@ -505,7 +667,7 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
             let (min, max) = (range.min(), range.max());
             quote! {
                 ::verin::__private::ModelField::<
-                    <#field_ty as ::verin::__private::SeqCarrier>::Elem,
+                    <#resolved_ty as ::verin::__private::SeqCarrier>::Elem,
                 >::SELECT.__verin_bounded_vec_strategy(#min, #max)
             }
         }
@@ -513,8 +675,8 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
             let (min, max) = (range.min(), range.max());
             quote! {
                 ::verin::__private::bounded_map_strategy::<
-                    <#field_ty as ::verin::__private::MapCarrier>::Key,
-                    <#field_ty as ::verin::__private::MapCarrier>::Value,
+                    <#resolved_ty as ::verin::__private::MapCarrier>::Key,
+                    <#resolved_ty as ::verin::__private::MapCarrier>::Value,
                 >(#min, #max)
             }
         }
@@ -550,17 +712,17 @@ fn field_arb_spec(field_ty: &TokenStream, constraint: Option<&FieldConstraint>) 
         },
         FieldConstraint::NumWithin(range) => {
             let (min, max) = (range.min(), range.max());
-            quote! { ::verin::__private::bounded_int_strategy::<#field_ty>(#min, #max) }
+            quote! { ::verin::__private::bounded_int_strategy::<#resolved_ty>(#min, #max) }
         }
         FieldConstraint::NumAtLeast(min) => quote! {
-            ::verin::__private::bounded_int_strategy::<#field_ty>(
+            ::verin::__private::bounded_int_strategy::<#resolved_ty>(
                 #min,
-                <#field_ty as ::verin::Numeric>::MAX_I128,
+                <#resolved_ty as ::verin::Numeric>::MAX_I128,
             )
         },
         FieldConstraint::NumAtMost(max) => quote! {
-            ::verin::__private::bounded_int_strategy::<#field_ty>(
-                <#field_ty as ::verin::Numeric>::MIN_I128,
+            ::verin::__private::bounded_int_strategy::<#resolved_ty>(
+                <#resolved_ty as ::verin::Numeric>::MIN_I128,
                 #max,
             )
         },
@@ -1407,13 +1569,30 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let schema_impls = quote! { #schema_impls #manual_schemars };
     let arb_impls = match emit.proptest {
         crate::ProptestControl::Default => {
-            let first_arb =
-                field_arb_spec(&first_field.resolved_ty, first_field.constraint.as_ref());
+            let first_arb = field_arb_spec(
+                &first_field.ident,
+                &first_field.ty,
+                &first_field.resolved_ty,
+                first_field.constraint.as_ref(),
+                &plain_reserved,
+            );
             let rest_arb: Vec<ModelArbField> = rest_fields
                 .iter()
-                .map(|f| field_arb_spec(&f.resolved_ty, f.constraint.as_ref()))
+                .map(|f| {
+                    field_arb_spec(
+                        &f.ident,
+                        &f.ty,
+                        &f.resolved_ty,
+                        f.constraint.as_ref(),
+                        &plain_reserved,
+                    )
+                })
                 .collect();
-            wrap_impls(emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite))
+            let arb_allow = quote!(#allow_dep #field_allow);
+            crate::parse_util::wrap_with_attrs(
+                &arb_allow,
+                emit_model_arbitrary(name, &first_arb, &rest_arb, is_composite),
+            )
         }
         crate::ProptestControl::Never => TokenStream::new(),
         crate::ProptestControl::Manual => wrap_impls(emit.proptest.apply_manual_check(name)),
@@ -2964,7 +3143,7 @@ mod tests {
                 assert!(multi.contains("bounded_map_strategy"));
                 assert!(multi.contains("text_field_strategy"));
                 assert!(multi.contains("bounded_int_strategy"));
-                assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
+                assert!(multi.contains("field_leaf"));
             }
             #[cfg(feature = "serde")]
             {
@@ -3762,6 +3941,85 @@ mod tests {
             }
         }
     }
+
+    mod emit_composed_arb {
+        use proc_macro2::{TokenStream, TokenTree};
+        use quote::quote;
+
+        use super::super::emit_composed_arb;
+
+        fn method_calls(tokens: TokenStream) -> Vec<String> {
+            let mut found = Vec::new();
+            let mut list: Vec<TokenTree> = tokens.into_iter().collect();
+            let mut i = 0;
+            while i < list.len() {
+                if let TokenTree::Group(group) = &list[i] {
+                    found.extend(method_calls(group.stream()));
+                }
+                let is_dot = matches!(&list[i], TokenTree::Punct(p) if p.as_char() == '.');
+                if is_dot && let Some(TokenTree::Ident(name)) = list.get(i + 1) {
+                    let next = list.get(i + 2);
+                    let is_call = matches!(
+                        next,
+                        Some(TokenTree::Group(g)) if g.delimiter() == proc_macro2::Delimiter::Parenthesis
+                    ) || matches!(next, Some(TokenTree::Punct(p)) if p.as_char() == ':');
+                    if is_call {
+                        found.push(name.to_string());
+                    }
+                }
+                i += 1;
+            }
+            list.clear();
+            found
+        }
+
+        #[test]
+        fn emits_match_field_tags_for_all_container_kinds_and_tuple_widths() {
+            let carrier = quote!(field);
+            let cases: &[(syn::Type, &str)] = &[
+                (syn::parse_quote!(u8), "field_leaf"),
+                (syn::parse_quote!(verin::Refined<Vec<u8>, LenItems<0, 3>>), "field_leaf"),
+                (
+                    syn::parse_quote!(verin::Refined<BTreeMap<u8, u8>, LenEntries<0, 3>>),
+                    "field_leaf",
+                ),
+                (syn::parse_quote!(Option<u8>), "FieldTagOpt"),
+                (syn::parse_quote!(Box<u8>), "FieldTagBox"),
+                (syn::parse_quote!(Box<[u8]>), "FieldTagBoxSlice"),
+                (syn::parse_quote!(Cow<'static, [u8]>), "FieldTagCow"),
+                (syn::parse_quote!(Cow<'static, (u8, u8)>), "FieldTagTup2"),
+                (syn::parse_quote!(Vec<u8>), "FieldTagVec"),
+                (syn::parse_quote!([u8; 2]), "FieldTagArr"),
+                (syn::parse_quote!(BTreeSet<u8>), "FieldTagSet"),
+                (syn::parse_quote!(TotalMap<Slot, u8>), "FieldTagTotalMap"),
+                (syn::parse_quote!(BTreeMap<u8, u8>), "FieldTagMap"),
+                (syn::parse_quote!(Result<u8, u8>), "FieldTagRes"),
+                (syn::parse_quote!((u8, u8)), "FieldTagTup2"),
+                (syn::parse_quote!((u8, u8, u8)), "FieldTagTup3"),
+                (syn::parse_quote!((u8, u8, u8, u8)), "FieldTagTup4"),
+                (syn::parse_quote!((u8, u8, u8, u8, u8)), "FieldTagTup5"),
+                (syn::parse_quote!((u8, u8, u8, u8, u8, u8)), "FieldTagTup6"),
+                (syn::parse_quote!((u8, u8, u8, u8, u8, u8, u8)), "FieldTagTup7"),
+                (syn::parse_quote!((u8, u8, u8, u8, u8, u8, u8, u8)), "FieldTagTup8"),
+            ];
+            let reserved = std::collections::BTreeSet::new();
+            let mut masks = std::collections::BTreeMap::new();
+            for (ty, expected) in cases {
+                let tokens = emit_composed_arb(ty, &carrier, 0, &reserved, &mut masks);
+                let rendered = tokens.to_string();
+                assert!(rendered.contains(expected), "{rendered}");
+                assert_eq!(method_calls(tokens), Vec::<String>::new(), "{rendered}");
+            }
+            assert_eq!(
+                method_calls(quote!(a.0; a.field; a.arr[0]; a.b(); a.c::<u8>())),
+                ["b", "c"]
+            );
+            assert!(masks.contains_key("__verin_ad_0"));
+            assert!(masks.contains_key("__verin_ak_0"));
+            assert!(masks.contains_key("__verin_av_0"));
+            assert!(masks.contains_key("__verin_at_0_0"));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4551,7 +4809,7 @@ mod proptests {
                     prop_assert!(multi.contains("bounded_map_strategy"));
                     prop_assert!(multi.contains("text_field_strategy"));
                     prop_assert!(multi.contains("bounded_int_strategy"));
-                    prop_assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
+                    prop_assert!(multi.contains("field_leaf"));
                 }
                 #[cfg(feature = "serde")]
                 {

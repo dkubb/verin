@@ -4677,7 +4677,7 @@ mod recursive_models {
     fn chains(rng: &mut TestRunner) {
         BUILDS.set(0);
         let chain = any::<Chain>();
-        assert_eq!(BUILDS.get(), 1);
+        assert_eq!(BUILDS.get(), 0);
         let mut depths = [false; 5];
         for _ in 0..512 {
             DRAWS.set(0);
@@ -4758,7 +4758,7 @@ mod recursive_models {
     fn sample(rng: &mut TestRunner) {
         BUILDS.set(0);
         let model = any::<Node>();
-        assert_eq!(BUILDS.get(), 1);
+        assert_eq!(BUILDS.get(), 0);
         let mut roots = [false; 5];
         let mut deepest = 0;
         for _ in 0..64 {
@@ -4815,7 +4815,7 @@ mod recursive_models {
     fn triples(rng: &mut TestRunner) {
         BUILDS.set(0);
         let strategy = any::<Three>();
-        assert_eq!(BUILDS.get(), 1);
+        assert_eq!(BUILDS.get(), 0);
         let mut largest = 0;
         for _ in 0..64 {
             DRAWS.set(0);
@@ -4970,7 +4970,7 @@ mod recursive_models {
         let error = any::<Endless>().new_tree(rng).err().unwrap();
         assert!(error.to_string().contains("recursive_models::Endless`"));
         assert!(error.to_string().contains("custom strategy"));
-        assert_eq!(BUILDS.get(), 34);
+        assert_eq!(BUILDS.get(), 33);
     }
 
     #[verin::model(no_serde, no_schemars)]
@@ -5275,6 +5275,669 @@ mod recursive_models {
                     }
                 }
                 assert!(reached_limit);
+            }
+        }
+
+        mod unconstrained_recursive {
+            use std::borrow::Cow;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            use proptest::arbitrary::{Arbitrary, any};
+            use proptest::strategy::{Strategy, ValueTree};
+            use proptest::test_runner::TestRunner;
+
+            use super::super::Slot;
+
+            #[cfg(feature = "serde")]
+            fn assert_json_roundtrip<T>(value: &T)
+            where
+                T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+            {
+                let json = serde_json::to_string(value).unwrap();
+                let decoded: T = serde_json::from_str(&json).unwrap();
+                assert_eq!(&decoded, value);
+            }
+
+            #[cfg(not(feature = "serde"))]
+            fn assert_json_roundtrip<T: PartialEq + std::fmt::Debug>(value: &T) {
+                let _ = value;
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct OptBoxNode {
+                next: Option<Box<Self>>,
+            }
+
+            impl OptBoxNode {
+                fn depth(&self) -> usize {
+                    1 + self.next().as_deref().map_or(0, Self::depth)
+                }
+            }
+
+            type AliasNext = Option<Box<AliasOptBoxNode>>;
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct AliasOptBoxNode {
+                next: AliasNext,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct VecNode {
+                kids: Vec<Self>,
+            }
+
+            impl VecNode {
+                fn depth(&self) -> usize {
+                    1 + self.kids().iter().map(Self::depth).max().unwrap_or(0)
+                }
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MapBoxNode {
+                kids: BTreeMap<u8, Box<Self>>,
+            }
+
+            impl MapBoxNode {
+                fn depth(&self) -> usize {
+                    1 + self.kids().values().map(|c| c.depth()).max().unwrap_or(0)
+                }
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct OptVecNode {
+                kids: Option<Vec<Self>>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct VecOptBoxNode {
+                kids: Vec<Option<Box<Self>>>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+            struct SetNode {
+                kids: BTreeSet<Self>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MutualA {
+                b: Option<Box<MutualB>>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MutualB {
+                a: Option<Box<MutualA>>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct BoxStrModel {
+                text: Box<str>,
+                next: Option<Box<Self>>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct TupleNode {
+                pair: (u8, Option<Box<Self>>),
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct ArrayOptNode {
+                slots: [Option<Box<Self>>; 2],
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct ArrayVecNode {
+                slots: [Vec<Self>; 1],
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq, Clone)]
+            struct CowSliceNode {
+                kids: Cow<'static, [Self]>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct TotalMapNode {
+                slots: verin::TotalMap<Slot, Option<Box<Self>>>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct ResOkBranch {
+                branch: Result<Box<Self>, u8>,
+                tag: u8,
+            }
+
+            impl ResOkBranch {
+                fn depth(&self) -> usize {
+                    match self.branch() {
+                        Ok(child) => 1 + child.depth(),
+                        Err(_) => 1,
+                    }
+                }
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct ResErrBranch {
+                branch: Result<u8, Box<Self>>,
+                tag: u8,
+            }
+
+            impl ResErrBranch {
+                fn depth(&self) -> usize {
+                    match self.branch() {
+                        Ok(_) => 1,
+                        Err(child) => 1 + child.depth(),
+                    }
+                }
+            }
+
+            type AliasedCowChild = Result<Cow<'static, u8>, Box<CowResNode>>;
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            struct CowResNode {
+                branch: AliasedCowChild,
+                tag: u8,
+            }
+
+            impl CowResNode {
+                fn depth(&self) -> usize {
+                    match self.branch() {
+                        Ok(_) => 1,
+                        Err(child) => 1 + child.depth(),
+                    }
+                }
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct TwoResFields {
+                left: Result<u8, Box<Self>>,
+                right: Result<u8, Box<Self>>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct ResVecNode {
+                branch: Result<Vec<Self>, u8>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct BoxResultVecNode {
+                tag: u8,
+                branch: Box<Result<Vec<Self>, u8>>,
+            }
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct RequiredBoxCycle {
+                tag: u8,
+                inner: Box<Self>,
+            }
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct BothResultCycle {
+                branch: Result<Box<Self>, Box<Self>>,
+            }
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+            struct Hand(u8);
+
+            impl Arbitrary for Hand {
+                type Parameters = ();
+                type Strategy = proptest::strategy::Map<proptest::num::u8::Any, fn(u8) -> Self>;
+
+                fn arbitrary_with((): ()) -> Self::Strategy {
+                    any::<u8>().prop_map(Self)
+                }
+            }
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MixedHandVecTupleNode {
+                pair: (Hand, Vec<Self>),
+            }
+
+            impl MixedHandVecTupleNode {
+                fn depth(&self) -> usize {
+                    1 + self.pair().1.iter().map(Self::depth).max().unwrap_or(0)
+                }
+            }
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MixedHandTupleNode {
+                pair: (Hand, Option<Box<Self>>),
+            }
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MixedHandMapTupleNode {
+                kids: BTreeMap<u8, (Hand, Vec<Self>)>,
+            }
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq, Clone)]
+            struct CowHandTupleNode {
+                pair: Cow<'static, (Hand, Option<Box<Self>>)>,
+            }
+
+            impl CowHandTupleNode {
+                fn depth(&self) -> usize {
+                    1 + self.pair().1.as_deref().map_or(0, Self::depth)
+                }
+            }
+
+            type AliasedMixedPair = (Hand, Vec<AliasedPairNode>);
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct AliasedPairNode {
+                pair: AliasedMixedPair,
+            }
+
+            type AliasedMixedResult = Result<Box<AliasedResultNode>, Hand>;
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct AliasedResultNode {
+                branch: AliasedMixedResult,
+            }
+
+            fn assert_result_shrinks_exhaustively<T, S, FArm, FDepth>(
+                strategy: &S,
+                arm: FArm,
+                depth: FDepth,
+                max_draws: usize,
+                max_steps: usize,
+            ) where
+                S: proptest::strategy::Strategy<Value = T>,
+                FArm: Fn(&T) -> bool,
+                FDepth: Fn(&T) -> usize,
+            {
+                let mut rng = TestRunner::deterministic();
+                let mut exhausted_ok = false;
+                let mut exhausted_err = false;
+                for _ in 0..max_draws {
+                    let mut tree = strategy.new_tree(&mut rng).unwrap();
+                    let start = tree.current();
+                    let start_arm = arm(&start);
+                    let start_depth = depth(&start);
+                    let mut steps = 0_usize;
+                    while tree.simplify() {
+                        steps += 1;
+                        assert!(steps <= max_steps);
+                        let cur = tree.current();
+                        assert_eq!(arm(&cur), start_arm);
+                        assert!(depth(&cur) <= start_depth);
+                    }
+                    let final_val = tree.current();
+                    assert_eq!(arm(&final_val), start_arm);
+                    assert!(depth(&final_val) <= start_depth);
+                    if start_arm {
+                        exhausted_ok = true;
+                    } else {
+                        exhausted_err = true;
+                    }
+                }
+                assert!(exhausted_ok);
+                assert!(exhausted_err);
+            }
+
+            #[verin::model(no_schemars)]
+            #[verin::check(TooShort, "need at least 17 items", |m: &Self| m.items().len() >= 17)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct AtLeastSeventeen {
+                items: Vec<u8>,
+            }
+
+            #[verin::model(no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct PlainVecModel {
+                items: Vec<u8>,
+            }
+
+            #[test]
+            fn unconstrained_recursive_shapes_build_draw_bounded_trees_and_round_trip() {
+                let mut rng = TestRunner::deterministic();
+                let opt_s = any::<OptBoxNode>();
+                let alias_s = any::<AliasOptBoxNode>();
+                let vec_s = any::<VecNode>();
+                let map_s = any::<MapBoxNode>();
+                let opt_vec_s = any::<OptVecNode>();
+                let vec_opt_s = any::<VecOptBoxNode>();
+                let set_s = any::<SetNode>();
+                let mut_s = any::<MutualA>();
+                let bstr_s = any::<BoxStrModel>();
+
+                let mut saw_opt_child = false;
+                let mut saw_vec_child = false;
+                let mut saw_map_child = false;
+                for _ in 0..32 {
+                    let v = opt_s.new_tree(&mut rng).unwrap().current();
+                    assert!(v.depth() <= 5);
+                    saw_opt_child |= v.next().is_some();
+                    assert_json_roundtrip(&v);
+
+                    let a = alias_s.new_tree(&mut rng).unwrap().current();
+                    assert_json_roundtrip(&a);
+
+                    let vn = vec_s.new_tree(&mut rng).unwrap().current();
+                    assert!(vn.depth() <= 5);
+                    saw_vec_child |= !vn.kids().is_empty();
+                    assert_json_roundtrip(&vn);
+
+                    let mn = map_s.new_tree(&mut rng).unwrap().current();
+                    assert!(mn.depth() <= 5);
+                    saw_map_child |= !mn.kids().is_empty();
+                    assert_json_roundtrip(&mn);
+
+                    assert_json_roundtrip(&opt_vec_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&vec_opt_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&set_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&mut_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&bstr_s.new_tree(&mut rng).unwrap().current());
+                }
+                assert!(saw_opt_child);
+                assert!(saw_vec_child);
+                assert!(saw_map_child);
+            }
+
+            #[test]
+            fn composite_mixed_sibling_and_aliased_recursive_carriers_build_and_draw() {
+                let mut rng = TestRunner::deterministic();
+                let tup_s = any::<TupleNode>();
+                let arr_opt_s = any::<ArrayOptNode>();
+                let arr_vec_s = any::<ArrayVecNode>();
+                let cow_s = any::<CowSliceNode>();
+                let total_s = any::<TotalMapNode>();
+                let two_res_s = any::<TwoResFields>();
+                let res_vec_s = any::<ResVecNode>();
+                let box_res_s = any::<BoxResultVecNode>();
+                let hand_vec_s = any::<MixedHandVecTupleNode>();
+                let hand_opt_s = any::<MixedHandTupleNode>();
+                let mix_map_s = any::<MixedHandMapTupleNode>();
+                let cow_hand_s = any::<CowHandTupleNode>();
+                let aliased_pair_s = any::<AliasedPairNode>();
+                let aliased_res_s = any::<AliasedResultNode>();
+
+                let mut saw_cow_hand_child = false;
+                for _ in 0..24 {
+                    assert_json_roundtrip(&tup_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&arr_opt_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&arr_vec_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&cow_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&total_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&two_res_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&res_vec_s.new_tree(&mut rng).unwrap().current());
+                    assert_json_roundtrip(&box_res_s.new_tree(&mut rng).unwrap().current());
+
+                    let hv = hand_vec_s.new_tree(&mut rng).unwrap().current();
+                    assert!(hv.depth() <= 5);
+                    drop(hand_opt_s.new_tree(&mut rng).unwrap().current());
+                    drop(mix_map_s.new_tree(&mut rng).unwrap().current());
+                    let ch = cow_hand_s.new_tree(&mut rng).unwrap().current();
+                    assert!(ch.depth() <= 5);
+                    saw_cow_hand_child |= ch.pair().1.is_some();
+                }
+                assert!(saw_cow_hand_child);
+                // Opaque aliases combining a handwritten sibling with a recursive collection or
+                // mixing `Result` with a recursive branch still build `any::<Self>()` lazily
+                // without overflowing the stack, while falling back to ordinary `Arbitrary`
+                // (most collection draws hit the recursion limit and mixed `Result` aliases do
+                // not get bounded-depth draws or arm-preserving shrinking; write the container
+                // or `Result` directly to get those guarantees).
+                drop(aliased_pair_s);
+                drop(aliased_res_s);
+
+                // Uninhabited cycles return a recursion-limit error instead of overflowing stack.
+                assert!(any::<RequiredBoxCycle>().new_tree(&mut rng).is_err());
+                assert!(any::<BothResultCycle>().new_tree(&mut rng).is_err());
+            }
+
+            #[test]
+            fn result_ok_recursive_orientation_shrinks_and_complicates_within_arm() {
+                let mut rng = TestRunner::deterministic();
+                let s = any::<ResOkBranch>();
+                let mut proved_ok = false;
+                let mut proved_err = false;
+                for _ in 0..128 {
+                    let mut tree = s.new_tree(&mut rng).unwrap();
+                    let orig = tree.current();
+                    assert!(orig.depth() <= 5);
+                    match orig.branch() {
+                        Ok(child) if !proved_ok && *child.tag() > 0 => {
+                            let start_depth = orig.depth();
+                            assert!(tree.simplify());
+                            let simplified = tree.current();
+                            assert!(simplified.branch().is_ok());
+                            assert!(simplified.depth() <= start_depth);
+                            assert_ne!(simplified.branch(), orig.branch());
+                            assert!(tree.complicate());
+                            let back = tree.current();
+                            assert!(back.branch().is_ok());
+                            assert!(back.depth() <= start_depth);
+                            assert_ne!(back.branch(), simplified.branch());
+                            proved_ok = true;
+                        }
+                        Err(leaf) if !proved_err && *leaf > 0 => {
+                            assert!(tree.simplify());
+                            let simplified = tree.current();
+                            assert!(simplified.branch().is_err());
+                            assert_ne!(simplified.branch(), orig.branch());
+                            assert!(tree.complicate());
+                            let back = tree.current();
+                            assert!(back.branch().is_err());
+                            assert_ne!(back.branch(), simplified.branch());
+                            proved_err = true;
+                        }
+                        _ => {}
+                    }
+                    if proved_ok && proved_err {
+                        break;
+                    }
+                }
+                assert!(proved_ok);
+                assert!(proved_err);
+                assert_result_shrinks_exhaustively(
+                    &s,
+                    |node| node.branch().is_ok(),
+                    ResOkBranch::depth,
+                    32,
+                    256,
+                );
+            }
+
+            #[test]
+            fn result_err_recursive_orientation_shrinks_and_complicates_within_arm() {
+                let mut rng = TestRunner::deterministic();
+                let s = any::<ResErrBranch>();
+                let mut proved_ok = false;
+                let mut proved_err = false;
+                for _ in 0..128 {
+                    let mut tree = s.new_tree(&mut rng).unwrap();
+                    let orig = tree.current();
+                    assert!(orig.depth() <= 5);
+                    match orig.branch() {
+                        Ok(leaf) if !proved_ok && *leaf > 0 => {
+                            assert!(tree.simplify());
+                            let simplified = tree.current();
+                            assert!(simplified.branch().is_ok());
+                            assert_ne!(simplified.branch(), orig.branch());
+                            assert!(tree.complicate());
+                            let back = tree.current();
+                            assert!(back.branch().is_ok());
+                            assert_ne!(back.branch(), simplified.branch());
+                            proved_ok = true;
+                        }
+                        Err(child) if !proved_err && *child.tag() > 0 => {
+                            let start_depth = orig.depth();
+                            assert!(tree.simplify());
+                            let simplified = tree.current();
+                            assert!(simplified.branch().is_err());
+                            assert!(simplified.depth() <= start_depth);
+                            assert_ne!(simplified.branch(), orig.branch());
+                            assert!(tree.complicate());
+                            let back = tree.current();
+                            assert!(back.branch().is_err());
+                            assert!(back.depth() <= start_depth);
+                            assert_ne!(back.branch(), simplified.branch());
+                            proved_err = true;
+                        }
+                        _ => {}
+                    }
+                    if proved_ok && proved_err {
+                        break;
+                    }
+                }
+                assert!(proved_ok);
+                assert!(proved_err);
+                assert_result_shrinks_exhaustively(
+                    &s,
+                    |node| node.branch().is_ok(),
+                    ResErrBranch::depth,
+                    32,
+                    256,
+                );
+            }
+
+            #[test]
+            fn aliased_cow_result_shrinks_and_complicates_within_arm() {
+                // Aliased `Result<Cow<'static, u8>, Box<Self>>` uses generalized `Cow`
+                // `RecursiveField` and preserves arms during shrinking.
+                let mut rng = TestRunner::deterministic();
+                let cow_s = any::<CowResNode>();
+                let mut cow_ok = false;
+                let mut cow_err = false;
+                for _ in 0..128 {
+                    let mut tree = cow_s.new_tree(&mut rng).unwrap();
+                    let orig = tree.current();
+                    assert!(orig.depth() <= 5);
+                    match orig.branch() {
+                        Ok(leaf) if !cow_ok && **leaf > 0 => {
+                            assert!(tree.simplify());
+                            let simplified = tree.current();
+                            assert!(simplified.branch().is_ok());
+                            assert_ne!(simplified.branch(), orig.branch());
+                            assert!(tree.complicate());
+                            let back = tree.current();
+                            assert!(back.branch().is_ok());
+                            assert_ne!(back.branch(), simplified.branch());
+                            cow_ok = true;
+                        }
+                        Err(child) if !cow_err && *child.tag() > 0 => {
+                            let start_depth = orig.depth();
+                            assert!(tree.simplify());
+                            let simplified = tree.current();
+                            assert!(simplified.branch().is_err());
+                            assert!(simplified.depth() <= start_depth);
+                            assert_ne!(simplified.branch(), orig.branch());
+                            assert!(tree.complicate());
+                            let back = tree.current();
+                            assert!(back.branch().is_err());
+                            assert!(back.depth() <= start_depth);
+                            assert_ne!(back.branch(), simplified.branch());
+                            cow_err = true;
+                        }
+                        _ => {}
+                    }
+                    if cow_ok && cow_err {
+                        break;
+                    }
+                }
+                assert!(cow_ok);
+                assert!(cow_err);
+                assert_result_shrinks_exhaustively(
+                    &cow_s,
+                    |node| node.branch().is_ok(),
+                    CowResNode::depth,
+                    32,
+                    256,
+                );
+            }
+
+            #[test]
+            fn unconstrained_vec_honors_default_size_range_including_len_17_checks() {
+                let mut rng = TestRunner::deterministic();
+                let max_default = proptest::collection::SizeRange::default().end_incl();
+                let plain = any::<PlainVecModel>();
+                for _ in 0..32 {
+                    assert!(
+                        plain.new_tree(&mut rng).unwrap().current().items().len() <= max_default
+                    );
+                }
+                if max_default >= 17 {
+                    let checked = any::<AtLeastSeventeen>();
+                    let value = checked.new_tree(&mut rng).unwrap().current();
+                    assert!(value.items().len() >= 17);
+                    assert!(value.items().len() <= max_default);
+                    assert_json_roundtrip(&value);
+                }
+            }
+
+            mod shadowed_proptest_containers {
+                use proptest::arbitrary::{Arbitrary, any};
+                use proptest::strategy::Strategy;
+                use proptest::test_runner::TestRunner;
+
+                type Vec<T> = std::vec::Vec<Option<T>>;
+                type BTreeMap<K, V> = std::collections::BTreeMap<V, K>;
+                type Result<E, T> = std::result::Result<T, E>;
+
+                #[derive(Debug, Clone, Copy, PartialEq, Eq, verin::Value)]
+                struct Box<T>(T);
+
+                impl<T: Arbitrary + 'static> Arbitrary for Box<T> {
+                    type Parameters = ();
+                    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+                    fn arbitrary_with((): ()) -> Self::Strategy {
+                        any::<T>().prop_map(Self).boxed()
+                    }
+                }
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct ShadowedArbModel {
+                    vec_opt: Vec<u8>,
+                    swapped_map: BTreeMap<u8, u16>,
+                    swapped_res: Result<u16, u8>,
+                    custom_box: Box<u8>,
+                }
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct ShadowedRecursiveVec {
+                    kids: Vec<Self>,
+                }
+
+                #[test]
+                fn shadowed_container_names_compile_and_draw_cleanly() {
+                    let mut rng = TestRunner::deterministic();
+                    let s = any::<ShadowedArbModel>();
+                    let rs = any::<ShadowedRecursiveVec>();
+                    for _ in 0..16 {
+                        drop(s.new_tree(&mut rng).unwrap());
+                        drop(rs.new_tree(&mut rng).unwrap());
+                    }
+                }
             }
         }
     }
