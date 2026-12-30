@@ -32,8 +32,9 @@ pub use crate::boundary::field_label::FieldLabel;
 use crate::boundary::field_label::strip_error_decoration;
 use crate::boundary::float::{Finite, FloatCarrier, FloatInRange};
 use crate::boundary::labeled_de::{
-    deserialize_seed_capturing_key, deserialize_seed_deferring_label,
-    deserialize_seed_prefixing_structural, deserialize_with_label, structural_body,
+    bounded_str_prefix_with_cap, bounded_utf8_prefix_with_cap, deserialize_seed_capturing_key,
+    deserialize_seed_deferring_label, deserialize_seed_prefixing_structural,
+    deserialize_with_label, structural_body,
 };
 pub use crate::boundary::wire::{NonNullWire, WireInjective};
 use crate::composition::{And, Or};
@@ -41,11 +42,11 @@ use crate::kernel::{Normalize, Predicate, Refined, Value};
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use crate::primitive::total_map::VerusClosedSet;
 use crate::primitive::{
-    AtLeast, AtMost, CharPredicate, ClosedSet, Distinct, DistinctBy, DistinctChecker,
-    DurationAtLeast, DurationAtMost, DurationInRange, EachChar, IndexBelow, IsAsciiLowercase,
-    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEntries,
-    LenItems, MapCarrier, NonEmpty, NormalRelativePath, Numeric, SeqCarrier, StrCarrier, StrRule,
-    TotalMap, Within,
+    AtLeast, AtMost, CLOSED_SET_ERROR_MAX_CHARS, CharPredicate, ClosedSet, ClosedSetError,
+    Distinct, DistinctBy, DistinctChecker, DurationAtLeast, DurationAtMost, DurationInRange,
+    EachChar, IndexBelow, IsAsciiLowercase, IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes,
+    LenBytesEither, LenChars, LenEntries, LenError, LenItems, MapCarrier, NonEmpty,
+    NormalRelativePath, Numeric, SeqCarrier, StrCarrier, StrRule, TotalMap, Within,
 };
 
 #[cfg(feature = "chrono")]
@@ -540,15 +541,264 @@ where
     deserialize_capped_string_with_label(deserializer, policy, FieldLabel::None)
 }
 
+/// Deserialize a non-normalizing string domain enforcing `cap` plus bounded
+/// diagnostic headroom ([`StrCap::with_normalization_slack`]) before calling
+/// `parse_str` / `parse_string`.
+///
+/// Borrowed strings are validated via `parse_str` before allocating a `String`,
+/// so inputs just past the domain maximum report the domain's own error in
+/// `try_new` predicate order while gigantic inputs reject in `O(1)` at the
+/// ingress cap.
+///
+/// # Errors
+///
+/// Returns a `serde` error if the wire value is not valid UTF-8 text, exceeds
+/// the bounded ingress cap, or violates the domain invariant.
+#[doc(hidden)]
+pub fn deserialize_str_domain_with_label<'de, T, E, D>(
+    deserializer: D,
+    cap: StrCap,
+    label: FieldLabel<'_>,
+    parse_str: fn(&str) -> Result<T, E>,
+    parse_string: fn(String) -> Result<T, E>,
+) -> Result<T, D::Error>
+where
+    E: fmt::Display,
+    D: Deserializer<'de>,
+{
+    struct StrDomainVisitor<'a, T, E> {
+        cap: StrCap,
+        label: FieldLabel<'a>,
+        parse_str: fn(&str) -> Result<T, E>,
+        parse_string: fn(String) -> Result<T, E>,
+    }
+
+    impl<T, E: fmt::Display> Visitor<'_> for StrDomainVisitor<'_, T, E> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a bounded UTF-8 string")
+        }
+
+        fn visit_str<De: de::Error>(self, v: &str) -> Result<Self::Value, De> {
+            check_str_cap(self.cap.with_normalization_slack(), v)
+                .map_err(|msg| self.label.format_err(msg))?;
+            let cap_err = check_str_cap(self.cap, v).err();
+            let parsed = (self.parse_str)(v).map_err(|err| self.label.format_err(err))?;
+            if let Some(msg) = cap_err {
+                return Err(self.label.format_err(msg));
+            }
+            Ok(parsed)
+        }
+
+        fn visit_string<De: de::Error>(self, v: String) -> Result<Self::Value, De> {
+            check_str_cap(self.cap.with_normalization_slack(), &v)
+                .map_err(|msg| self.label.format_err(msg))?;
+            let cap_err = check_str_cap(self.cap, &v).err();
+            let parsed = (self.parse_string)(v).map_err(|err| self.label.format_err(err))?;
+            if let Some(msg) = cap_err {
+                return Err(self.label.format_err(msg));
+            }
+            Ok(parsed)
+        }
+
+        fn visit_bytes<De: de::Error>(self, v: &[u8]) -> Result<Self::Value, De> {
+            match core::str::from_utf8(v) {
+                Ok(text) => self.visit_str(text),
+                Err(_) => Err(De::invalid_value(de::Unexpected::Bytes(v), &self)),
+            }
+        }
+    }
+
+    impl<'de, T, E: fmt::Display> DeserializeSeed<'de> for StrDomainVisitor<'_, T, E> {
+        type Value = T;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+            deserializer.deserialize_string(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        StrDomainVisitor { cap, label, parse_str, parse_string },
+        label,
+    )
+}
+
+/// Byte cap passed to `bounded_utf8_prefix_with_cap` when diagnosing oversized
+/// raw-byte closed-set inputs: `prefix_cap = 64 * 4 + 4 = 260` bytes, so any
+/// valid UTF-8 prefix has `>= 257` bytes (`>= 65` scalars > 64) and triggers
+/// `ClosedSetError`'s bounded truncation in `O(1)` time and memory.
+const CLOSED_SET_BYTES_CAP: usize = CLOSED_SET_ERROR_MAX_CHARS * 4 + 7;
+
+/// Deserialize a [`ClosedSet`] directly from a borrowed UTF-8 wire string or
+/// byte slice without allocating a `String`, reporting a bounded
+/// [`ClosedSetError`] (truncated at [`CLOSED_SET_ERROR_MAX_CHARS`] characters)
+/// for any unrecognized wire value.
+///
+/// # Errors
+///
+/// Returns a `serde` error if the wire value is neither a string nor valid
+/// UTF-8 bytes, or does not match any variant of `K`.
+#[doc(hidden)]
+pub fn deserialize_closed_set_with_label<'de, K, D>(
+    deserializer: D,
+    max_wire_bytes: usize,
+    label: FieldLabel<'_>,
+) -> Result<K, D::Error>
+where
+    K: ClosedSet,
+    D: Deserializer<'de>,
+{
+    struct ClosedSetVisitor<'a, K> {
+        max_wire_bytes: usize,
+        label: FieldLabel<'a>,
+        _key: PhantomData<fn() -> K>,
+    }
+
+    impl<K: ClosedSet> Visitor<'_> for ClosedSetVisitor<'_, K> {
+        type Value = K;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a bounded UTF-8 string")
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            if v.len() > self.max_wire_bytes {
+                return Err(self.label.format_err(ClosedSetError::<K>::new(v)));
+            }
+            K::parse(v).map_err(|err| self.label.format_err(err))
+        }
+
+        fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+            if v.len() <= self.max_wire_bytes {
+                return match core::str::from_utf8(v) {
+                    Ok(text) => self.visit_str(text),
+                    Err(_) => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+                };
+            }
+            match bounded_utf8_prefix_with_cap(v, CLOSED_SET_BYTES_CAP) {
+                Some((text, _)) => Err(self.label.format_err(ClosedSetError::<K>::new(text))),
+                None => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+            }
+        }
+    }
+
+    impl<'de, K: ClosedSet> DeserializeSeed<'de> for ClosedSetVisitor<'_, K> {
+        type Value = K;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<K, D::Error> {
+            deserializer.deserialize_string(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        ClosedSetVisitor { max_wire_bytes, label, _key: PhantomData },
+        label,
+    )
+}
+
+fn unknown_field_preview<E: de::Error>(
+    label: FieldLabel<'_>,
+    text: &str,
+    truncated: bool,
+    fields: &'static [&'static str],
+) -> E {
+    if truncated {
+        let mut preview = String::with_capacity(text.len() + 3);
+        preview.push_str(text);
+        preview.push_str("...");
+        label.unknown_field(&preview, fields)
+    } else {
+        label.unknown_field(text, fields)
+    }
+}
+
+/// [`DeserializeSeed`] for `#[verin::model]` map keys that resolves known field
+/// names directly without allocating a `String` and reports bounded
+/// `unknown_field` errors (truncating keys longer than `max_key_bytes` so
+/// unbounded inputs are never copied or echoed).
+#[doc(hidden)]
+pub struct ModelFieldKeySeed<'a> {
+    label: FieldLabel<'a>,
+    fields: &'static [&'static str],
+    max_key_bytes: usize,
+}
+
+impl<'a> ModelFieldKeySeed<'a> {
+    /// Construct a field-key seed for a generated `#[verin::model]`.
+    #[must_use]
+    #[inline]
+    pub const fn new(
+        label: FieldLabel<'a>,
+        fields: &'static [&'static str],
+        max_key_bytes: usize,
+    ) -> Self {
+        Self { label, fields, max_key_bytes }
+    }
+}
+
+impl Visitor<'_> for ModelFieldKeySeed<'_> {
+    type Value = usize;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a bounded UTF-8 string")
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        if let Some(idx) = self.fields.iter().position(|&field| field == v) {
+            return Ok(idx);
+        }
+        let (text, truncated) = bounded_str_prefix_with_cap(v, self.max_key_bytes);
+        Err(unknown_field_preview(self.label, text, truncated, self.fields))
+    }
+
+    fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+        if let Some(idx) = self.fields.iter().position(|&field| field.as_bytes() == v) {
+            return Ok(idx);
+        }
+        match bounded_utf8_prefix_with_cap(v, self.max_key_bytes) {
+            Some((text, truncated)) => {
+                Err(unknown_field_preview(self.label, text, truncated, self.fields))
+            }
+            None => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ModelFieldKeySeed<'_> {
+    type Value = usize;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<usize, D::Error> {
+        struct Inner<'a>(ModelFieldKeySeed<'a>);
+
+        impl<'de> DeserializeSeed<'de> for Inner<'_> {
+            type Value = usize;
+
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<usize, D::Error> {
+                deserializer.deserialize_string(self.0)
+            }
+        }
+
+        let label = self.label;
+        deserialize_seed_prefixing_structural(deserializer, Inner(self), label)
+    }
+}
+
 /// Seed for the item or key immediately past an ingress cap. Rejects immediately
 /// with the cap error without calling any `Deserializer` method, so non-self-describing
 /// formats like bincode never hit `deserialize_ignored_any`.
-struct PastCap<'a> {
+struct PastCap<'a, E> {
     label: FieldLabel<'a>,
-    error: &'static str,
+    error: E,
 }
 
-impl<'de> DeserializeSeed<'de> for PastCap<'_> {
+impl<'de, E: fmt::Display> DeserializeSeed<'de> for PastCap<'_, E> {
     type Value = Infallible;
 
     fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
@@ -591,6 +841,67 @@ impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for SeedAt<'_, S> {
     }
 }
 
+fn deserialize_capped_vec_with_overflow<'de, S, E, D>(
+    deserializer: D,
+    max: usize,
+    label: FieldLabel<'_>,
+    seed: S,
+    overflow_err: E,
+) -> Result<Vec<S::Value>, D::Error>
+where
+    S: LabeledSeed<'de>,
+    E: fmt::Display,
+    D: Deserializer<'de>,
+{
+    struct CappedVecVisitor<'a, S, E> {
+        max: usize,
+        label: FieldLabel<'a>,
+        seed: S,
+        overflow_err: E,
+    }
+
+    impl<'de, S: LabeledSeed<'de>, E: fmt::Display> Visitor<'de> for CappedVecVisitor<'_, S, E> {
+        type Value = Vec<S::Value>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a bounded sequence")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
+            let mut out = Vec::with_capacity(cap);
+            while out.len() < self.max {
+                match seq.next_element_seed(SeedAt(self.seed, self.label.index(out.len())))? {
+                    Some(item) => out.push(item),
+                    None => return Ok(out),
+                }
+            }
+            seq.next_element_seed(PastCap { label: self.label, error: self.overflow_err })
+                .map(|_| out)
+        }
+    }
+
+    impl<'de, S: LabeledSeed<'de>, E: fmt::Display> DeserializeSeed<'de>
+        for CappedVecVisitor<'_, S, E>
+    {
+        type Value = Vec<S::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Vec<S::Value>, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(
+        deserializer,
+        CappedVecVisitor { max, label, seed, overflow_err },
+        label,
+    )
+}
+
 /// Stream-deserialize a `Vec<S::Value>` using item seed `seed`, aborting on
 /// item `max + 1` without decoding tail elements and capping speculative
 /// pre-allocation.
@@ -610,49 +921,12 @@ where
     S: LabeledSeed<'de>,
     D: Deserializer<'de>,
 {
-    struct CappedVecVisitor<'a, S> {
-        max: usize,
-        label: FieldLabel<'a>,
-        seed: S,
-    }
-
-    impl<'de, S: LabeledSeed<'de>> Visitor<'de> for CappedVecVisitor<'_, S> {
-        type Value = Vec<S::Value>;
-
-        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-            f.write_str("a bounded sequence")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let cap = seq.size_hint().unwrap_or(0).min(self.max).min(64);
-            let mut out = Vec::with_capacity(cap);
-            while out.len() < self.max {
-                match seq.next_element_seed(SeedAt(self.seed, self.label.index(out.len())))? {
-                    Some(item) => out.push(item),
-                    None => return Ok(out),
-                }
-            }
-            let error = "sequence item count exceeds ingress cap";
-            seq.next_element_seed(PastCap { label: self.label, error }).map(|_| out)
-        }
-    }
-
-    impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for CappedVecVisitor<'_, S> {
-        type Value = Vec<S::Value>;
-
-        #[inline]
-        fn deserialize<D: Deserializer<'de>>(
-            self,
-            deserializer: D,
-        ) -> Result<Vec<S::Value>, D::Error> {
-            deserializer.deserialize_seq(self)
-        }
-    }
-
-    deserialize_seed_prefixing_structural(
+    deserialize_capped_vec_with_overflow(
         deserializer,
-        CappedVecVisitor { max, label, seed },
+        max,
         label,
+        seed,
+        "sequence item count exceeds ingress cap",
     )
 }
 
@@ -724,9 +998,13 @@ where
     D: Deserializer<'de>,
 {
     match policy {
-        CapPolicy::SeqItems(max) => {
-            deserialize_capped_vec_with_seed(deserializer, max, label, seed)
-        }
+        CapPolicy::SeqItems(max) => deserialize_capped_vec_with_overflow(
+            deserializer,
+            max,
+            label,
+            seed,
+            LenError { actual: max.saturating_add(1) },
+        ),
         _ => deserialize_vec_with_seed(deserializer, label, seed),
     }
 }
@@ -1075,6 +1353,16 @@ pub trait DeserializeRule<'de, T: Value>: Predicate<T> {
         label: FieldLabel<'_>,
     ) -> Result<T, D::Error> {
         Self::deserialize_raw_labeled(deserializer, label.leaf())
+    }
+
+    /// Optional capped string reader used only by checked deserialization paths
+    /// to diagnose near-cap inputs with the predicate error while still
+    /// rejecting every input exceeding the exact cap.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    fn checked_str_reader() -> Option<StrReader<T>> {
+        Self::STR_READER
     }
 }
 
@@ -1749,6 +2037,22 @@ impl<'de, const MIN_NANOS: u128, const MAX_NANOS: u128> DeserializeRule<'de, Dur
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         Duration::deserialize(deserializer)
     }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, label)
+    }
 }
 
 impl<'de, const MIN_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtLeast<MIN_NANOS> {
@@ -1758,6 +2062,22 @@ impl<'de, const MIN_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtLe
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         Duration::deserialize(deserializer)
     }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, label)
+    }
 }
 
 impl<'de, const MAX_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtMost<MAX_NANOS> {
@@ -1766,6 +2086,22 @@ impl<'de, const MAX_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtMo
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         Duration::deserialize(deserializer)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, label)
     }
 }
 
@@ -2043,8 +2379,6 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                check_str_cap(StrCap::Bytes(UUID_STR_LEN), v)
-                    .map_err(|msg| self.0.format_err(msg))?;
                 parse_uuid_version::<V>(v)
                     .map(Refined::into_inner)
                     .map_err(|err| self.0.format_err(err))
@@ -2075,7 +2409,7 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Vec<T>, D::Error> {
-        deserialize_capped_vec(deserializer, MAX)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
     }
 
     #[inline]
@@ -2083,7 +2417,7 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_capped_vec_with_label(deserializer, MAX, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -2091,7 +2425,13 @@ impl<'de, T: Value + Deserialize<'de>, const MIN: usize, const MAX: usize>
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Vec<T>, D::Error> {
-        deserialize_capped_vec_with_label(deserializer, MAX, label)
+        deserialize_capped_vec_with_overflow(
+            deserializer,
+            MAX,
+            label,
+            LabeledItemSeed::<T, Plain>::new(label),
+            LenError { actual: MAX.saturating_add(1) },
+        )
     }
 }
 
@@ -2306,6 +2646,26 @@ fn read_or<'de, T, D: Deserializer<'de>>(
     }
 }
 
+fn read_with_slack_or<'de, T, D: Deserializer<'de>>(
+    reader: Option<StrReader<T>>,
+    deserializer: D,
+    label: FieldLabel<'_>,
+    custom: &dyn Fn(D) -> Result<T, D::Error>,
+) -> Result<(T, Option<&'static str>), D::Error> {
+    match reader {
+        Some(reader) => {
+            let raw = deserialize_capped_string_with_label(
+                deserializer,
+                reader.cap.with_normalization_slack(),
+                label,
+            )?;
+            let cap_err = check_str_cap(reader.cap, &raw).err();
+            Ok(((reader.finish)(raw), cap_err))
+        }
+        None => Ok((custom(deserializer)?, None)),
+    }
+}
+
 impl<'de, T, L, R> DeserializeRule<'de, T> for And<L, R>
 where
     T: Value,
@@ -2354,6 +2714,18 @@ where
             R::deserialize_raw_field_label,
         );
         read_or(and_reader::<T, L, R>(), deserializer, label, &|de| decode(de, label))
+    }
+
+    #[inline]
+    fn checked_str_reader() -> Option<StrReader<T>> {
+        Self::STR_READER.or_else(|| {
+            choose_rule_fn(
+                reads_left::<T, L, R>(),
+                L::checked_str_reader(),
+                R::checked_str_reader(),
+            )
+            .map(StrReader::at_declared_cap)
+        })
     }
 }
 
@@ -2407,20 +2779,29 @@ where
         struct RawRuleSeed<'a, T, P>(FieldLabel<'a>, PhantomData<fn() -> (T, P)>);
 
         impl<'de, T: Value, P: DeserializeRule<'de, T>> DeserializeSeed<'de> for RawRuleSeed<'_, T, P> {
-            type Value = T;
+            type Value = (T, Option<&'static str>);
 
             #[inline]
-            fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
-                P::deserialize_raw_field_label(deserializer, self.0)
+            fn deserialize<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                read_with_slack_or(P::checked_str_reader(), deserializer, self.0, &|de| {
+                    P::deserialize_raw_field_label(de, self.0)
+                })
             }
         }
 
-        let raw = deserialize_seed_prefixing_structural(
+        let (raw, cap_err) = deserialize_seed_prefixing_structural(
             deserializer,
             RawRuleSeed::<T, P>(label, PhantomData),
             label,
         )?;
-        Self::try_new(raw).map_err(|err| label.format_err(err))
+        let refined = Self::try_new(raw).map_err(|err| label.format_err(err))?;
+        if let Some(msg) = cap_err {
+            return Err(label.format_err(msg));
+        }
+        Ok(refined)
     }
 }
 
@@ -2735,17 +3116,12 @@ impl<'de, K: ClosedSet> DeserializeSeed<'de> for ClosedSetKeySeed<'_, K> {
     type Value = K;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        let raw = deserialize_capped_string_with_label(
-            deserializer,
-            StrCap::Bytes(self.max_bytes),
-            self.label,
-        )?;
-        K::parse(&raw).map_err(|err| self.label.format_err(err))
+        deserialize_closed_set_with_label(deserializer, self.max_bytes, self.label)
     }
 }
 
 fn max_closed_set_key_bytes<K: ClosedSet>() -> usize {
-    K::members().iter().map(|m| m.as_str().len()).fold(64, usize::max)
+    K::members().iter().map(|m| m.as_str().len()).fold(0, usize::max)
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -4809,6 +5185,16 @@ pub trait FieldRule<'de, T: Value>: Predicate<T> {
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<T, D::Error>;
+
+    /// Optional capped string reader used only by checked field seeds to
+    /// diagnose near-cap inputs with the predicate error while still rejecting
+    /// every input exceeding the exact cap.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    fn field_str_reader() -> Option<StrReader<T>> {
+        None
+    }
 }
 
 impl<'de, T: Value, P: DeserializeRule<'de, T>> FieldRule<'de, T> for P {
@@ -4819,6 +5205,11 @@ impl<'de, T: Value, P: DeserializeRule<'de, T>> FieldRule<'de, T> for P {
     ) -> Result<T, D::Error> {
         P::deserialize_raw_field_label(deserializer, label)
     }
+
+    #[inline]
+    fn field_str_reader() -> Option<StrReader<T>> {
+        P::checked_str_reader()
+    }
 }
 
 impl<'de, P: StrCapPolicy> FieldRule<'de, Box<str>> for StrRule<P> {
@@ -4827,7 +5218,18 @@ impl<'de, P: StrCapPolicy> FieldRule<'de, Box<str>> for StrRule<P> {
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Box<str>, D::Error> {
-        Self::deserialize_raw_field_label(deserializer, label).map(String::into_boxed_str)
+        deserialize_capped_string_with_label(deserializer, P::CAP_POLICY, label)
+            .map(String::into_boxed_str)
+    }
+
+    #[inline]
+    fn field_str_reader() -> Option<StrReader<Box<str>>> {
+        Some(StrReader {
+            lens: P::LEN_CAP,
+            declared: P::CAP_POLICY,
+            cap: P::CAP_POLICY,
+            finish: String::into_boxed_str,
+        })
     }
 }
 
@@ -4837,7 +5239,17 @@ impl<'de, 'a, P: StrCapPolicy> FieldRule<'de, Cow<'a, str>> for StrRule<P> {
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Cow<'a, str>, D::Error> {
-        Self::deserialize_raw_field_label(deserializer, label).map(Cow::Owned)
+        deserialize_capped_string_with_label(deserializer, P::CAP_POLICY, label).map(Cow::Owned)
+    }
+
+    #[inline]
+    fn field_str_reader() -> Option<StrReader<Cow<'a, str>>> {
+        Some(StrReader {
+            lens: P::LEN_CAP,
+            declared: P::CAP_POLICY,
+            cap: P::CAP_POLICY,
+            finish: Cow::Owned,
+        })
     }
 }
 
@@ -4871,20 +5283,29 @@ where
         struct FieldRuleSeed<'a, T, P>(FieldLabel<'a>, PhantomData<fn() -> (T, P)>);
 
         impl<'de, T: Value, P: FieldRule<'de, T>> DeserializeSeed<'de> for FieldRuleSeed<'_, T, P> {
-            type Value = T;
+            type Value = (T, Option<&'static str>);
 
             #[inline]
-            fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
-                P::read_field(deserializer, self.0)
+            fn deserialize<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                read_with_slack_or(P::field_str_reader(), deserializer, self.0, &|de| {
+                    P::read_field(de, self.0)
+                })
             }
         }
 
-        let raw = deserialize_seed_prefixing_structural(
+        let (raw, cap_err) = deserialize_seed_prefixing_structural(
             deserializer,
             FieldRuleSeed::<T, P>(self.label, PhantomData),
             self.label,
         )?;
-        check_field::<_, P, _>(raw, self.label).map(Refined::into_inner)
+        let checked = check_field::<_, P, _>(raw, self.label)?.into_inner();
+        if let Some(msg) = cap_err {
+            return Err(self.label.format_err(msg));
+        }
+        Ok(checked)
     }
 }
 
@@ -6161,6 +6582,735 @@ mod tests {
         }
     }
 
+    mod deserialize_str_domain_with_label {
+        use alloc::string::String;
+
+        use serde::de::IntoDeserializer;
+        use serde::de::value::{BytesDeserializer, StringDeserializer};
+
+        use super::super::test_support::TestErr;
+        use super::super::{FieldLabel, StrCap, deserialize_str_domain_with_label};
+        use crate::kernel::Refined;
+        use crate::primitive::{CharLenError, LenChars, StrRule};
+
+        type ShortChars = Refined<String, StrRule<LenChars<1, 3>>>;
+
+        fn parse_str(s: &str) -> Result<ShortChars, CharLenError> {
+            ShortChars::try_from_str(s)
+        }
+
+        fn parse_string(s: String) -> Result<ShortChars, CharLenError> {
+            ShortChars::try_new(s)
+        }
+
+        #[test]
+        fn reports_domain_errors_near_cap_and_ingress_cap_on_oversized_inputs() {
+            let read_str = |s: &str, label| {
+                deserialize_str_domain_with_label(
+                    IntoDeserializer::<TestErr>::into_deserializer(s),
+                    StrCap::Chars(3),
+                    label,
+                    parse_str,
+                    parse_string,
+                )
+                .map(Refined::into_inner)
+                .map_err(|err| err.0)
+            };
+            let read_string = |s: String, label| {
+                deserialize_str_domain_with_label(
+                    StringDeserializer::<TestErr>::new(s),
+                    StrCap::Chars(3),
+                    label,
+                    parse_str,
+                    parse_string,
+                )
+                .map(Refined::into_inner)
+                .map_err(|err| err.0)
+            };
+            let read_bytes = |b: &[u8], label| {
+                deserialize_str_domain_with_label(
+                    BytesDeserializer::<TestErr>::new(b),
+                    StrCap::Chars(3),
+                    label,
+                    parse_str,
+                    parse_string,
+                )
+                .map(Refined::into_inner)
+                .map_err(|err| err.0)
+            };
+
+            assert_eq!(read_str("abc", FieldLabel::None), Ok(String::from("abc")));
+            assert_eq!(read_string(String::from("abc"), FieldLabel::None), Ok(String::from("abc")));
+            assert_eq!(read_bytes(b"abc", FieldLabel::None), Ok(String::from("abc")));
+
+            // Just past max reports domain CharLenError across str, String, and bytes paths.
+            let domain_err = String::from("character count 4 is out of allowed range");
+            assert_eq!(read_str("abcd", FieldLabel::None), Err(domain_err.clone()));
+            assert_eq!(
+                read_string(String::from("abcd"), FieldLabel::None),
+                Err(domain_err.clone())
+            );
+            assert_eq!(read_bytes(b"abcd", FieldLabel::None), Err(domain_err));
+            assert_eq!(
+                read_str("abcd", FieldLabel::Single("name")),
+                Err(String::from("field `name`: character count 4 is out of allowed range"))
+            );
+
+            // Far past max (exceeding max + STR_NORM_SLACK) rejects at the O(1) ingress cap.
+            let huge = "a".repeat(200);
+            let cap_err = String::from("string character count exceeds ingress cap");
+            assert_eq!(read_str(&huge, FieldLabel::None), Err(cap_err.clone()));
+            assert_eq!(read_string(huge.clone(), FieldLabel::None), Err(cap_err.clone()));
+            assert_eq!(read_bytes(huge.as_bytes(), FieldLabel::None), Err(cap_err));
+
+            // Invalid UTF-8 bytes and wrong wire types preserve structural diagnostics.
+            assert_eq!(
+                read_bytes(b"\xff", FieldLabel::None),
+                Err(String::from("invalid value: byte array, expected a bounded UTF-8 string"))
+            );
+            let wrong = deserialize_str_domain_with_label(
+                IntoDeserializer::<TestErr>::into_deserializer(7_u8),
+                StrCap::Chars(3),
+                FieldLabel::Single("name"),
+                parse_str,
+                parse_string,
+            )
+            .unwrap_err();
+            assert!(wrong.0.starts_with("field `name`: invalid type:"), "{}", wrong.0);
+            assert!(wrong.0.contains("a bounded UTF-8 string"), "{}", wrong.0);
+        }
+
+        #[test]
+        fn deserialize_str_domain_enforces_exact_cap_after_permissive_parse() {
+            let ok_str: fn(&str) -> Result<String, &'static str> =
+                |s| if s.is_empty() { Err("empty") } else { Ok(String::from(s)) };
+            let ok_string: fn(String) -> Result<String, &'static str> =
+                |s| if s.is_empty() { Err("empty") } else { Ok(s) };
+            let cap_msg = String::from("string byte length exceeds ingress cap");
+            let huge = "a".repeat(100);
+            for (raw, want) in [
+                ("abcd", Ok(String::from("abcd"))),
+                ("", Err(String::from("empty"))),
+                ("abcde", Err(cap_msg.clone())),
+                (huge.as_str(), Err(cap_msg.clone())),
+            ] {
+                assert_eq!(
+                    deserialize_str_domain_with_label(
+                        IntoDeserializer::<TestErr>::into_deserializer(raw),
+                        StrCap::Bytes(4),
+                        FieldLabel::None,
+                        ok_str,
+                        ok_string,
+                    )
+                    .map_err(|err| err.0),
+                    want
+                );
+                assert_eq!(
+                    deserialize_str_domain_with_label(
+                        StringDeserializer::<TestErr>::new(String::from(raw)),
+                        StrCap::Bytes(4),
+                        FieldLabel::None,
+                        ok_str,
+                        ok_string,
+                    )
+                    .map_err(|err| err.0),
+                    want
+                );
+            }
+        }
+
+        #[test]
+        fn never_admits_over_cap_values_for_permissive_predicates() {
+            use alloc::borrow::Cow;
+            use alloc::boxed::Box;
+
+            use serde::de::Deserialize;
+
+            use super::super::{FieldRule, StrCapPolicy, StrLenCap};
+            use crate::kernel::Predicate;
+
+            // Custom StrCapPolicy tighter than its predicate (cap 4 bytes, predicate accepts <= 10).
+            struct TightCapWidePred;
+            impl Predicate<str> for TightCapWidePred {
+                type Error = &'static str;
+
+                fn check(value: &str) -> Result<(), Self::Error> {
+                    if value.len() <= 10 { Ok(()) } else { Err("too wide") }
+                }
+            }
+            impl StrCapPolicy for TightCapWidePred {
+                const LEN_CAP: StrLenCap = StrLenCap::BytesRange { min: 0, max: 4 };
+                const CAP_POLICY: StrCap = StrCap::Bytes(4);
+            }
+            type TightRefined = Refined<String, StrRule<TightCapWidePred>>;
+
+            let cap_msg = String::from("string byte length exceeds ingress cap");
+
+            // Raw FieldRule::read_field enforces the exact cap for String, Box<str>, and Cow<str>.
+            for over in ["abcde", &"a".repeat(68)] {
+                let de = || IntoDeserializer::<TestErr>::into_deserializer(over);
+                assert_eq!(
+                    <StrRule<TightCapWidePred> as FieldRule<String>>::read_field(
+                        de(),
+                        FieldLabel::None,
+                    )
+                    .map_err(|err| err.0),
+                    Err(cap_msg.clone())
+                );
+                assert_eq!(
+                    <StrRule<TightCapWidePred> as FieldRule<Box<str>>>::read_field(
+                        de(),
+                        FieldLabel::None,
+                    )
+                    .map_err(|err| err.0),
+                    Err(cap_msg.clone())
+                );
+                assert_eq!(
+                    <StrRule<TightCapWidePred> as FieldRule<Cow<'static, str>>>::read_field(
+                        de(),
+                        FieldLabel::None,
+                    )
+                    .map_err(|err| err.0),
+                    Err(cap_msg.clone())
+                );
+            }
+
+            assert_eq!(
+                TightRefined::deserialize(IntoDeserializer::<TestErr>::into_deserializer("abcd"))
+                    .unwrap()
+                    .into_inner(),
+                "abcd"
+            );
+            for (raw, want) in [
+                ("abcde", cap_msg.as_str()),
+                ("a".repeat(11).as_str(), "too wide"),
+                ("a".repeat(68).as_str(), "too wide"),
+                ("a".repeat(69).as_str(), cap_msg.as_str()),
+            ] {
+                assert_eq!(
+                    TightRefined::deserialize(IntoDeserializer::<TestErr>::into_deserializer(raw))
+                        .unwrap_err()
+                        .0,
+                    want
+                );
+            }
+            // Exercise all LabeledRefinedFieldSeed outcomes (ok, domain err, cap err, raw cap err) in one instantiation.
+            let seed = || {
+                super::super::LabeledRefinedFieldSeed::<String, StrRule<TightCapWidePred>>::with_field_label(
+                    FieldLabel::Single("s"),
+                )
+            };
+            assert_eq!(
+                serde::de::DeserializeSeed::deserialize(
+                    seed(),
+                    IntoDeserializer::<TestErr>::into_deserializer("abcd")
+                )
+                .unwrap(),
+                "abcd"
+            );
+            for (raw, want) in [
+                ("abcde", "field `s`: string byte length exceeds ingress cap"),
+                ("a".repeat(11).as_str(), "field `s`: too wide"),
+                ("a".repeat(69).as_str(), "field `s`: string byte length exceeds ingress cap"),
+            ] {
+                assert_eq!(
+                    serde::de::DeserializeSeed::deserialize(
+                        seed(),
+                        IntoDeserializer::<TestErr>::into_deserializer(raw)
+                    )
+                    .unwrap_err()
+                    .0,
+                    want
+                );
+            }
+        }
+
+        #[test]
+        fn rejects_over_cap_all_accepting_predicates_across_string_carriers() {
+            use alloc::borrow::Cow;
+            use alloc::boxed::Box;
+            use core::convert::Infallible;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{LabeledRefinedFieldSeed, StrCapPolicy, StrLenCap};
+            use crate::kernel::Predicate;
+
+            struct TightCapAllPred;
+            impl Predicate<str> for TightCapAllPred {
+                type Error = Infallible;
+
+                fn check(_value: &str) -> Result<(), Self::Error> {
+                    Ok(())
+                }
+            }
+            impl StrCapPolicy for TightCapAllPred {
+                const LEN_CAP: StrLenCap = StrLenCap::BytesRange { min: 0, max: 4 };
+                const CAP_POLICY: StrCap = StrCap::Bytes(4);
+            }
+
+            fn de(s: &str) -> serde::de::value::StrDeserializer<'_, TestErr> {
+                IntoDeserializer::<TestErr>::into_deserializer(s)
+            }
+            let label = FieldLabel::Single("s");
+            let labeled_cap = String::from("field `s`: string byte length exceeds ingress cap");
+            assert_eq!(
+                LabeledRefinedFieldSeed::<String, StrRule<TightCapAllPred>>::with_field_label(
+                    label
+                )
+                .deserialize(de("abcd"))
+                .unwrap(),
+                "abcd"
+            );
+            assert_eq!(
+                LabeledRefinedFieldSeed::<Box<str>, StrRule<TightCapAllPred>>::with_field_label(
+                    label
+                )
+                .deserialize(de("abcd"))
+                .unwrap()
+                .as_ref(),
+                "abcd"
+            );
+            assert_eq!(
+                LabeledRefinedFieldSeed::<Cow<'static, str>, StrRule<TightCapAllPred>>::with_field_label(
+                    label
+                )
+                .deserialize(de("abcd"))
+                .unwrap()
+                .as_ref(),
+                "abcd"
+            );
+            for over in ["abcde", &"a".repeat(68), &"a".repeat(69)] {
+                assert_eq!(
+                    LabeledRefinedFieldSeed::<String, StrRule<TightCapAllPred>>::with_field_label(
+                        label
+                    )
+                    .deserialize(de(over))
+                    .map_err(|err| err.0),
+                    Err(labeled_cap.clone())
+                );
+                assert_eq!(
+                    LabeledRefinedFieldSeed::<Box<str>, StrRule<TightCapAllPred>>::with_field_label(
+                        label
+                    )
+                    .deserialize(de(over))
+                    .map_err(|err| err.0),
+                    Err(labeled_cap.clone())
+                );
+                assert_eq!(
+                    LabeledRefinedFieldSeed::<Cow<'static, str>, StrRule<TightCapAllPred>>::with_field_label(
+                        label
+                    )
+                    .deserialize(de(over))
+                    .map_err(|err| err.0),
+                    Err(labeled_cap.clone())
+                );
+            }
+        }
+
+        #[test]
+        fn reports_domain_errors_for_mixed_string_conjunctions() {
+            use core::convert::Infallible;
+
+            use serde::de::Deserialize;
+
+            use super::super::{CapPolicy, DeserializeRule, StrCapPolicy, StrLenCap};
+            use crate::composition::And;
+            use crate::kernel::Predicate;
+            use crate::primitive::LenBytes;
+
+            struct Open;
+            impl Predicate<String> for Open {
+                type Error = Infallible;
+
+                fn check(_value: &String) -> Result<(), Self::Error> {
+                    Ok(())
+                }
+            }
+            impl<'de> DeserializeRule<'de, String> for Open {
+                const CAP_POLICY: CapPolicy = CapPolicy::Uncapped;
+
+                fn deserialize_raw<D: serde::Deserializer<'de>>(
+                    deserializer: D,
+                ) -> Result<String, D::Error> {
+                    String::deserialize(deserializer)
+                }
+            }
+
+            struct TightAll;
+            impl Predicate<str> for TightAll {
+                type Error = Infallible;
+
+                fn check(_value: &str) -> Result<(), Self::Error> {
+                    Ok(())
+                }
+            }
+            impl StrCapPolicy for TightAll {
+                const LEN_CAP: StrLenCap = StrLenCap::BytesRange { min: 0, max: 4 };
+                const CAP_POLICY: StrCap = StrCap::Bytes(4);
+            }
+
+            type LeftMixed = Refined<String, And<StrRule<LenBytes<1, 3>>, Open>>;
+            type RightMixed = Refined<String, And<Open, StrRule<LenBytes<1, 3>>>>;
+            type NestedMixed = Refined<String, And<And<StrRule<LenBytes<1, 3>>, Open>, Open>>;
+            type TightMixed = Refined<String, And<StrRule<TightAll>, Open>>;
+
+            fn de(s: &str) -> serde::de::value::StrDeserializer<'_, TestErr> {
+                IntoDeserializer::<TestErr>::into_deserializer(s)
+            }
+            let cap_msg = String::from("string byte length exceeds ingress cap");
+            assert_eq!(Open::deserialize_raw(de("ok")).unwrap(), "ok");
+            assert_eq!(LeftMixed::deserialize(de("abc")).unwrap().into_inner(), "abc");
+            // Exercise both Some (ok/err) and None (ok/err) arms of read_with_slack_or on one (String, Deserializer) type.
+            assert_eq!(
+                serde_json::from_str::<Refined<String, Open>>(r#""ok""#).unwrap().into_inner(),
+                "ok"
+            );
+            assert!(serde_json::from_str::<Refined<String, Open>>("123").is_err());
+            assert_eq!(serde_json::from_str::<LeftMixed>(r#""abc""#).unwrap().into_inner(), "abc");
+            assert!(
+                serde_json::from_str::<LeftMixed>(&alloc::format!(r#""{}""#, "a".repeat(68)))
+                    .is_err()
+            );
+            let want_len4 = String::from("byte length 4 is out of allowed range");
+            assert_eq!(
+                LeftMixed::deserialize(de("abcd")).map_err(|err| err.0),
+                Err(want_len4.clone())
+            );
+            assert_eq!(
+                RightMixed::deserialize(de("abcd")).map_err(|err| err.0),
+                Err(want_len4.clone())
+            );
+            assert_eq!(NestedMixed::deserialize(de("abcd")).map_err(|err| err.0), Err(want_len4));
+            assert_eq!(
+                LeftMixed::deserialize(de("a".repeat(68).as_str())).map_err(|err| err.0),
+                Err(cap_msg.clone())
+            );
+            assert_eq!(TightMixed::deserialize(de("abcde")).map_err(|err| err.0), Err(cap_msg));
+        }
+
+        #[test]
+        fn plain_field_rule_uses_default_field_str_reader() {
+            use serde::de::{Deserialize, DeserializeSeed};
+
+            use super::super::{FieldRule, LabeledRefinedFieldSeed};
+            use crate::kernel::Predicate;
+
+            struct PlainFieldRule;
+            impl Predicate<u8> for PlainFieldRule {
+                type Error = &'static str;
+
+                fn check(value: &u8) -> Result<(), Self::Error> {
+                    if *value > 0 { Ok(()) } else { Err("must be nonzero") }
+                }
+            }
+            impl<'de> FieldRule<'de, u8> for PlainFieldRule {
+                fn read_field<D: serde::Deserializer<'de>>(
+                    deserializer: D,
+                    _label: FieldLabel<'_>,
+                ) -> Result<u8, D::Error> {
+                    u8::deserialize(deserializer)
+                }
+            }
+
+            assert_eq!(
+                LabeledRefinedFieldSeed::<u8, PlainFieldRule>::with_field_label(
+                    FieldLabel::Single("n")
+                )
+                .deserialize(IntoDeserializer::<TestErr>::into_deserializer(3_u8))
+                .unwrap(),
+                3
+            );
+            assert_eq!(
+                LabeledRefinedFieldSeed::<u8, PlainFieldRule>::with_field_label(
+                    FieldLabel::Single("n")
+                )
+                .deserialize(IntoDeserializer::<TestErr>::into_deserializer(0_u8))
+                .map_err(|err| err.0),
+                Err(String::from("field `n`: must be nonzero"))
+            );
+        }
+    }
+
+    mod deserialize_closed_set_with_label {
+        use alloc::format;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        use serde::de::IntoDeserializer;
+        use serde::de::value::{BytesDeserializer, StringDeserializer};
+
+        use super::super::test_support::TestErr;
+        use super::super::{FieldLabel, deserialize_closed_set_with_label};
+        use crate::kernel::Value;
+        use crate::primitive::{CLOSED_SET_ERROR_MAX_CHARS, ClosedSet};
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Tier {
+            A,
+            B,
+            C,
+        }
+
+        impl crate::kernel::ValueSeal for Tier {}
+        impl Value for Tier {}
+        impl ClosedSet for Tier {
+            const COUNT: usize = 3;
+
+            fn index(self) -> usize {
+                match self {
+                    Self::A => 0,
+                    Self::B => 1,
+                    Self::C => 2,
+                }
+            }
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    Self::A => "a",
+                    Self::B => "b",
+                    Self::C => "c",
+                }
+            }
+
+            fn members() -> &'static [Self] {
+                &[Self::A, Self::B, Self::C]
+            }
+        }
+
+        #[test]
+        fn parses_members_and_reports_bounded_unrecognized_wire_errors() {
+            let read_str = |s: &str, label| {
+                deserialize_closed_set_with_label::<Tier, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(s),
+                    1,
+                    label,
+                )
+                .map_err(|err| err.0)
+            };
+            let read_bytes = |b: &[u8], label| {
+                deserialize_closed_set_with_label::<Tier, _>(
+                    BytesDeserializer::<TestErr>::new(b),
+                    1,
+                    label,
+                )
+                .map_err(|err| err.0)
+            };
+
+            assert_eq!(read_str("a", FieldLabel::None), Ok(Tier::A));
+            assert_eq!(
+                deserialize_closed_set_with_label::<Tier, _>(
+                    StringDeserializer::<TestErr>::new(String::from("b")),
+                    1,
+                    FieldLabel::None,
+                ),
+                Ok(Tier::B)
+            );
+            assert_eq!(read_bytes(b"c", FieldLabel::None), Ok(Tier::C));
+            assert_eq!([Tier::A.index(), Tier::B.index(), Tier::C.index()], [0, 1, 2]);
+
+            // Short and slightly longer unrecognized wire values report ClosedSetError.
+            assert_eq!(
+                read_str("d", FieldLabel::None),
+                Err(String::from("unrecognized closed-set wire value \"d\""))
+            );
+            assert_eq!(
+                read_str("zz", FieldLabel::Single("tier")),
+                Err(String::from("field `tier`: unrecognized closed-set wire value \"zz\""))
+            );
+            assert_eq!(
+                read_bytes(b"zz", FieldLabel::None),
+                Err(String::from("unrecognized closed-set wire value \"zz\""))
+            );
+
+            // Huge text and byte inputs truncate cleanly at CLOSED_SET_ERROR_MAX_CHARS.
+            let huge = "x".repeat(10_000);
+            let want_trunc = format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(CLOSED_SET_ERROR_MAX_CHARS)
+            );
+            assert_eq!(read_str(&huge, FieldLabel::None), Err(want_trunc.clone()));
+            assert_eq!(read_bytes(huge.as_bytes(), FieldLabel::None), Err(want_trunc));
+
+            // Multibyte UTF-8 straddling the 260-byte prefix cap truncates cleanly.
+            let mut straddle = Vec::from([b'a'; 259]);
+            straddle.extend_from_slice("é".as_bytes());
+            straddle.extend_from_slice(&[b'a'; 16]);
+            let want_a = format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "a".repeat(CLOSED_SET_ERROR_MAX_CHARS)
+            );
+            assert_eq!(read_bytes(&straddle, FieldLabel::None), Err(want_a));
+
+            // Invalid UTF-8 within max_wire_bytes and past max_wire_bytes both reject as bytes.
+            for bad in [&[0xff_u8][..], &[0xff_u8; 2][..], &[0xff_u8; 300][..]] {
+                assert_eq!(
+                    read_bytes(bad, FieldLabel::None),
+                    Err(String::from("invalid value: byte array, expected a bounded UTF-8 string"))
+                );
+            }
+
+            // Wrong wire type reports expecting message with field label.
+            let wrong = deserialize_closed_set_with_label::<Tier, _>(
+                IntoDeserializer::<TestErr>::into_deserializer(123_u32),
+                1,
+                FieldLabel::Single("tier"),
+            )
+            .unwrap_err();
+            assert!(wrong.0.starts_with("field `tier`: invalid type:"), "{}", wrong.0);
+            assert!(wrong.0.contains("a bounded UTF-8 string"), "{}", wrong.0);
+        }
+
+        #[test]
+        fn skips_closed_set_parse_when_wire_exceeds_max_bytes() {
+            use core::sync::atomic::{AtomicUsize, Ordering};
+
+            static PARSE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum Guarded {
+                A,
+            }
+
+            impl crate::kernel::ValueSeal for Guarded {}
+            impl Value for Guarded {}
+            impl ClosedSet for Guarded {
+                const COUNT: usize = 1;
+
+                fn index(self) -> usize {
+                    0
+                }
+
+                fn as_str(self) -> &'static str {
+                    "a"
+                }
+
+                fn members() -> &'static [Self] {
+                    &[Self::A]
+                }
+
+                fn parse(raw: &str) -> Result<Self, crate::primitive::ClosedSetError<Self>> {
+                    PARSE_CALLS.fetch_add(1, Ordering::SeqCst);
+                    if raw == "a" {
+                        Ok(Self::A)
+                    } else {
+                        Err(crate::primitive::ClosedSetError::new(raw))
+                    }
+                }
+            }
+
+            assert_eq!(
+                (Guarded::A.index(), Guarded::A.as_str(), Guarded::members()),
+                (0, "a", &[Guarded::A][..])
+            );
+            let read = |s: &str| {
+                deserialize_closed_set_with_label::<Guarded, _>(
+                    IntoDeserializer::<TestErr>::into_deserializer(s),
+                    1,
+                    FieldLabel::None,
+                )
+                .map_err(|err| err.0)
+            };
+
+            let before = PARSE_CALLS.load(Ordering::SeqCst);
+            assert_eq!(read("a"), Ok(Guarded::A));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 1);
+
+            assert_eq!(read("b"), Err(String::from("unrecognized closed-set wire value \"b\"")));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 2);
+
+            // Over max_wire_bytes must short-circuit without invoking ClosedSet::parse.
+            assert_eq!(read("zz"), Err(String::from("unrecognized closed-set wire value \"zz\"")));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 2);
+
+            let huge = "x".repeat(10_000);
+            let want_trunc = format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(CLOSED_SET_ERROR_MAX_CHARS)
+            );
+            assert_eq!(read(&huge), Err(want_trunc));
+            assert_eq!(PARSE_CALLS.load(Ordering::SeqCst), before + 2);
+        }
+    }
+
+    mod model_field_key_seed {
+        use alloc::format;
+        use alloc::string::String;
+
+        use serde::de::value::{BytesDeserializer, StringDeserializer};
+        use serde::de::{DeserializeSeed, IntoDeserializer};
+
+        use super::super::test_support::TestErr;
+        use super::super::{FieldLabel, ModelFieldKeySeed};
+
+        #[test]
+        fn resolves_known_fields_and_reports_bounded_unknown_field_errors() {
+            const FIELDS: &[&str] = &["alpha", "beta"];
+
+            let read_str = |s: &str, max_bytes: usize, label| {
+                ModelFieldKeySeed::new(label, FIELDS, max_bytes)
+                    .deserialize(IntoDeserializer::<TestErr>::into_deserializer(s))
+                    .map_err(|err| err.0)
+            };
+            let read_bytes = |b: &[u8], max_bytes: usize, label| {
+                ModelFieldKeySeed::new(label, FIELDS, max_bytes)
+                    .deserialize(BytesDeserializer::<TestErr>::new(b))
+                    .map_err(|err| err.0)
+            };
+
+            assert_eq!(read_str("alpha", 64, FieldLabel::None), Ok(0));
+            assert_eq!(
+                ModelFieldKeySeed::new(FieldLabel::None, FIELDS, 64)
+                    .deserialize(StringDeserializer::<TestErr>::new(String::from("beta"))),
+                Ok(1)
+            );
+            assert_eq!(read_bytes(b"beta", 64, FieldLabel::None), Ok(1));
+
+            assert_eq!(
+                read_str("gamma", 64, FieldLabel::None),
+                Err(String::from("unknown field `gamma`, expected `alpha` or `beta`"))
+            );
+            assert_eq!(
+                read_bytes(b"gamma", 64, FieldLabel::Single("inner")),
+                Err(String::from(
+                    "field `inner`: unknown field `gamma`, expected `alpha` or `beta`"
+                ))
+            );
+
+            // Oversized unknown keys truncate to <= max_bytes with "..." on a UTF-8 boundary.
+            let over = "z".repeat(5000);
+            let want_trunc =
+                format!("unknown field `{}...`, expected `alpha` or `beta`", "z".repeat(61));
+            assert_eq!(read_str(&over, 64, FieldLabel::None), Err(want_trunc.clone()));
+            assert_eq!(read_bytes(over.as_bytes(), 64, FieldLabel::None), Err(want_trunc));
+
+            let utf8_over = "é".repeat(40);
+            let want_utf8 = format!(
+                "field `inner`: unknown field `{}...`, expected `alpha` or `beta`",
+                "é".repeat(30)
+            );
+            assert_eq!(
+                read_bytes(utf8_over.as_bytes(), 64, FieldLabel::Single("inner")),
+                Err(want_utf8)
+            );
+
+            // Invalid UTF-8 bytes reject as invalid byte array.
+            for bad in [&[0xff_u8][..], &[0xff_u8; 80][..]] {
+                assert_eq!(
+                    read_bytes(bad, 64, FieldLabel::None),
+                    Err(String::from("invalid value: byte array, expected a bounded UTF-8 string"))
+                );
+            }
+
+            // Wrong wire type keeps expecting text and field label.
+            let wrong = ModelFieldKeySeed::new(FieldLabel::Single("inner"), FIELDS, 64)
+                .deserialize(IntoDeserializer::<TestErr>::into_deserializer(42_u8))
+                .unwrap_err();
+            assert!(wrong.0.starts_with("field `inner`: invalid type:"), "{}", wrong.0);
+            assert!(wrong.0.contains("a bounded UTF-8 string"), "{}", wrong.0);
+        }
+    }
+
     mod deserialize_capped_vec {
         use alloc::vec;
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -7282,6 +8432,56 @@ mod tests {
                     }
                 }
             }
+
+            pub mod deserialize_raw_labeled {
+                pub mod duration {
+                    use alloc::string::ToString;
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{DeserializeRule, FieldLabel};
+                    use crate::primitive::DurationInRange;
+
+                    #[test]
+                    fn prefixes_duration_structural_field_errors() {
+                        let ok = <DurationInRange<1, 5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":2,"nanos":0}"#),
+                            Some("du"),
+                        )
+                        .unwrap();
+                        assert_eq!(ok, Duration::from_secs(2));
+
+                        let missing = <DurationInRange<1, 5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1}"#),
+                            Some("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            missing.starts_with("field `du`: missing field `nanos`"),
+                            "{missing}"
+                        );
+
+                        let dup = <DurationInRange<1, 5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_field_label(
+                            &mut serde_json::Deserializer::from_str(
+                                r#"{"secs":1,"secs":2,"nanos":0}"#,
+                            ),
+                            FieldLabel::Single("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(dup.starts_with("field `du`: duplicate field `secs`"), "{dup}");
+                    }
+                }
+            }
         }
     }
 
@@ -7315,6 +8515,38 @@ mod tests {
                     }
                 }
             }
+
+            pub mod deserialize_raw_labeled {
+                pub mod duration {
+                    use alloc::string::ToString;
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{DeserializeRule, FieldLabel};
+                    use crate::primitive::DurationAtLeast;
+
+                    #[test]
+                    fn prefixes_duration_structural_field_errors() {
+                        let missing = <DurationAtLeast<1> as DeserializeRule<'_, Duration>>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1}"#),
+                            Some("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            missing.starts_with("field `du`: missing field `nanos`"),
+                            "{missing}"
+                        );
+
+                        let dup = <DurationAtLeast<1> as DeserializeRule<'_, Duration>>::deserialize_raw_field_label(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1,"secs":2,"nanos":0}"#),
+                            FieldLabel::Single("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(dup.starts_with("field `du`: duplicate field `secs`"), "{dup}");
+                    }
+                }
+            }
         }
     }
 
@@ -7345,6 +8577,46 @@ mod tests {
                             )
                             .is_err()
                         );
+                    }
+                }
+            }
+
+            pub mod deserialize_raw_labeled {
+                pub mod duration {
+                    use alloc::string::ToString;
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{DeserializeRule, FieldLabel};
+                    use crate::primitive::DurationAtMost;
+
+                    #[test]
+                    fn prefixes_duration_structural_field_errors() {
+                        let missing = <DurationAtMost<5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1}"#),
+                            Some("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            missing.starts_with("field `du`: missing field `nanos`"),
+                            "{missing}"
+                        );
+
+                        let dup = <DurationAtMost<5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_field_label(
+                            &mut serde_json::Deserializer::from_str(
+                                r#"{"secs":1,"secs":2,"nanos":0}"#,
+                            ),
+                            FieldLabel::Single("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(dup.starts_with("field `du`: duplicate field `secs`"), "{dup}");
                     }
                 }
             }
@@ -7830,14 +9102,19 @@ mod tests {
                                 )
                             );
                         }
-                        for (text, error) in [
-                            ("bad", "field `id`: input is not a canonical 36-byte hyphenated UUID"),
-                            (
-                                "e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0x",
-                                "field `id`: string byte length exceeds ingress cap",
-                            ),
+                        let huge = "a".repeat(10_000);
+                        for bad in [
+                            "bad",
+                            "e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0x",
+                            "{e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0}",
+                            "urn:uuid:e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0",
+                            " e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0 ",
+                            huge.as_str(),
                         ] {
-                            assert_eq!(read(UuidWireDe(true, text, None)).unwrap_err().0, error);
+                            assert_eq!(
+                                read(UuidWireDe(true, bad, None)).unwrap_err().0,
+                                "field `id`: input is not a canonical 36-byte hyphenated UUID"
+                            );
                         }
                     }
 
@@ -9899,12 +11176,23 @@ mod tests {
             );
             let str_seed_over =
                 LabeledRefinedFieldSeed::<String, StrRule<LenBytes<1, 3>>>::with_field_label(child);
-            assert!(
+            assert_eq!(
                 str_seed_over
                     .deserialize(IntoDeserializer::<TestErr>::into_deserializer("abcd"))
                     .unwrap_err()
-                    .0
-                    .contains("field `outer`: field `inner`: ")
+                    .0,
+                "field `outer`: field `inner`: byte length 4 is out of allowed range"
+            );
+            let str_seed_cap =
+                LabeledRefinedFieldSeed::<String, StrRule<LenBytes<1, 3>>>::with_field_label(child);
+            assert_eq!(
+                str_seed_cap
+                    .deserialize(IntoDeserializer::<TestErr>::into_deserializer(
+                        "a".repeat(70).as_str()
+                    ))
+                    .unwrap_err()
+                    .0,
+                "field `outer`: field `inner`: string byte length exceeds ingress cap"
             );
             assert!(
                 <StrRule<LenBytes<1, 3>> as DeserializeRule<'_, String>>::deserialize_raw_labeled(
@@ -9915,14 +11203,22 @@ mod tests {
                 .0
                 .contains("field `s`: ")
             );
-            assert!(
+            assert_eq!(
                 <LenItems<0, 1> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw_labeled(
                     SeqDeserializer::<_, TestErr>::new([1u8, 2u8].into_iter()),
                     Some("v"),
                 )
                 .unwrap_err()
-                .0
-                .contains("field `v`: ")
+                .0,
+                "field `v`: collection length 2 is out of allowed range"
+            );
+            assert_eq!(
+                <LenItems<0, 1> as DeserializeRule<'_, Vec<u8>>>::deserialize_raw(
+                    SeqDeserializer::<_, TestErr>::new([1u8, 2u8].into_iter()),
+                )
+                .unwrap_err()
+                .0,
+                "collection length 2 is out of allowed range"
             );
             assert!(
                 <LenEntries<0, 1> as DeserializeRule<'_, BTreeMap<String, u8>>>::deserialize_raw_labeled(
@@ -14032,7 +15328,10 @@ mod proptests {
 
             let long_key = format!(r#"{{"{}":1}}"#, "k".repeat(80));
             let oversized = serde_json::from_str::<TotalMap<Tier, u32>>(&long_key).unwrap_err();
-            assert!(oversized.to_string().contains("string byte length exceeds ingress cap"));
+            assert!(oversized.to_string().starts_with(&format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "k".repeat(crate::primitive::CLOSED_SET_ERROR_MAX_CHARS)
+            )));
 
             let bad_val =
                 serde_json::from_str::<TotalMap<Tier, u32>>(r#"{"economy":"bad","business":2}"#)

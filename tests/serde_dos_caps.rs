@@ -188,8 +188,8 @@ fn counting_deserializer_proves_max_plus_one_stream_abort() {
     type AnyNonEmpty = Refined<String, StrRule<NonEmpty>>;
 
     let pulled = AtomicUsize::new(0);
-    let err = Cap3::deserialize(CountingSeqDe { total: 100_000, pulled: &pulled });
-    assert!(err.is_err());
+    let err = Cap3::deserialize(CountingSeqDe { total: 100_000, pulled: &pulled }).unwrap_err();
+    assert_eq!(err.to_string(), "collection length 4 is out of allowed range");
     assert_eq!(pulled.load(Ordering::SeqCst), 4, "must abort at MAX + 1 = 4");
 
     // Exact MAX and < MAX succeed on CountingSeqDe:
@@ -608,11 +608,27 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
     );
     // Missing field:
     assert!(serde_json::from_str::<Payload>(r#"{"tag":"abc","mode":"fast"}"#).is_err());
-    // Oversized unknown field key (> 64 bytes rejected pre-alloc):
+    // Oversized unknown field key (> 64 bytes) reports bounded unknown_field:
     let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
-    assert!(serde_json::from_str::<Payload>(&huge_key).is_err());
-    // ClosedSet cap rejection:
-    assert!(serde_json::from_str::<Mode>(r#""way-too-long-variant""#).is_err());
+    let huge_err = serde_json::from_str::<Payload>(&huge_key).unwrap_err().to_string();
+    assert!(huge_err.starts_with(&format!("unknown field `{}...`, expected", "k".repeat(61))));
+    // ClosedSet unrecognized wire values (both short and over max_wire_bytes) report ClosedSetError:
+    let mode_long_err =
+        serde_json::from_str::<Mode>(r#""way-too-long-variant""#).unwrap_err().to_string();
+    assert!(
+        mode_long_err.starts_with(r#"unrecognized closed-set wire value "way-too-long-variant""#),
+        "unexpected error: {mode_long_err}"
+    );
+    let mode_huge_err = serde_json::from_str::<Mode>(&format!(r#""{}""#, "z".repeat(10_000)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        mode_huge_err.starts_with(&format!(
+            "unrecognized closed-set wire value {:?}... (truncated)",
+            "z".repeat(verin::CLOSED_SET_ERROR_MAX_CHARS)
+        )),
+        "unexpected error: {mode_huge_err}"
+    );
 
     // Exact StrChars UTF-8 byte-ceiling boundary (3 × 4-byte emoji == 12 bytes == max * 4):
     #[verin::domain(chars(1..=3))]
@@ -622,7 +638,7 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
     let emoji_ok: ThreeChars = serde_json::from_str(r#""😀😀😀""#).unwrap();
     assert_eq!(emoji_ok.as_ref(), "😀😀😀");
     let ascii_over = serde_json::from_str::<ThreeChars>(r#""abcd""#).unwrap_err();
-    assert!(ascii_over.to_string().contains("ingress cap"), "unexpected error: {ascii_over}");
+    assert!(ascii_over.to_string().starts_with("character count 4 is out of allowed range"));
 
     // And<L, R> selects the tighter cap regardless of whether L or R carries it:
     {
@@ -635,6 +651,259 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
         assert!(RightCapped::deserialize(CountingSeqDe { total: 100, pulled: &pulled_r }).is_err());
         assert_eq!(pulled_r.load(Ordering::SeqCst), 3);
     }
+}
+
+#[test]
+fn duration_model_field_preserves_labels_and_bounds_unknown_fields() {
+    #[verin::domain(250ms..=30s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Timeout(Duration);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Job {
+        du: Timeout,
+    }
+
+    assert_eq!(
+        serde_json::from_str::<Job>(r#"{"du":{"secs":1,"nanos":0}}"#).unwrap().du().as_inner(),
+        &Duration::from_secs(1)
+    );
+    for (input, expected_prefix) in [
+        (r#"{"du":{"secs":1}}"#, "field `du`: missing field `nanos`"),
+        (r#"{"du":{"secs":1,"secs":2,"nanos":0}}"#, "field `du`: duplicate field `secs`"),
+        (
+            r#"{"du":{"secs":1,"nanos":0,"extra":1}}"#,
+            "field `du`: unknown field `extra`, expected `secs` or `nanos`",
+        ),
+        (
+            r#"{"du":{"secs":18446744073709551615,"nanos":1000000000}}"#,
+            "field `du`: overflow deserializing Duration",
+        ),
+        (r#"{"du":{"secs":0,"nanos":0}}"#, "field `du`: duration 0ns is below the allowed minimum"),
+        (r#"{"du":{"secs":"bad","nanos":0}}"#, "field `du`: invalid type: string \"bad\""),
+    ] {
+        let err = serde_json::from_str::<Job>(input).unwrap_err().to_string();
+        assert!(err.starts_with(expected_prefix), "input {input}: got `{err}`");
+    }
+    let dur_eof = serde_json::from_str::<Job>(r#"{"du":{"secs":1"#).unwrap_err();
+    assert!(dur_eof.is_eof(), "expected EOF error, got `{dur_eof}`");
+    let dur_huge = serde_json::from_str::<Job>(&format!(
+        r#"{{"du":{{"secs":1,"nanos":0,"{}":1}}}}"#,
+        "x".repeat(5000)
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        dur_huge.starts_with(&format!(
+            "field `du`: unknown field `{}...`, expected `secs` or `nanos`",
+            "x".repeat(253)
+        )),
+        "got `{dur_huge}`"
+    );
+}
+
+#[test]
+fn sequence_domains_report_domain_length_error_past_max_without_decoding_excess() {
+    #[verin::domain(3..=200)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Num(u8);
+
+    #[verin::domain(len(0..=5))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoundedSeq(Vec<Num>);
+
+    #[verin::domain(len(3..=5), distinct)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DistinctSeq(Vec<Num>);
+
+    #[verin::domain(len(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GenericSeq<T>(Vec<T>);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct SeqModel {
+        #[verin(len(1..=3))]
+        items: Vec<Num>,
+    }
+
+    let n = |x| Num::try_new(x).unwrap();
+    let want_6 = BoundedSeq::try_new(vec![n(3); 6]).unwrap_err().to_string();
+    assert_eq!(want_6, "collection length 6 is out of allowed range");
+
+    assert!(
+        serde_json::from_str::<BoundedSeq>("[3,3,3,3,3,3]")
+            .unwrap_err()
+            .to_string()
+            .starts_with(&want_6)
+    );
+    assert!(
+        serde_json::from_str::<BoundedSeq>("[3,3,3,3,3,3,3,3,3]")
+            .unwrap_err()
+            .to_string()
+            .starts_with(&want_6)
+    );
+    assert!(
+        serde_json::from_str::<DistinctSeq>("[3,4,5,6,7,8]")
+            .unwrap_err()
+            .to_string()
+            .starts_with(&want_6)
+    );
+    assert!(
+        serde_json::from_str::<GenericSeq<Num>>("[3,4,5,6]")
+            .unwrap_err()
+            .to_string()
+            .starts_with("collection length 4 is out of allowed range")
+    );
+    assert!(
+        serde_json::from_str::<SeqModel>(r#"{"items":[3,4,5,6]}"#)
+            .unwrap_err()
+            .to_string()
+            .starts_with("field `items`: collection length 4 is out of allowed range")
+    );
+
+    // Hostile stream still aborts at MAX + 1 without decoding tail elements:
+    let pulled = AtomicUsize::new(0);
+    let err = GenericSeq::<usize>::deserialize(CountingSeqDe { total: 100_000, pulled: &pulled })
+        .unwrap_err();
+    assert_eq!(err.to_string(), "collection length 4 is out of allowed range");
+    assert_eq!(pulled.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn non_normalizing_string_domains_report_domain_length_errors_in_predicate_order() {
+    #[verin::domain(chars(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CharsOnly(String);
+
+    #[verin::domain(chars(1..=3), bytes(3..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CharsThenBytes(String);
+
+    #[verin::domain(bytes(1..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BytesOnly(String);
+
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct StrModel {
+        #[verin(chars(1..=3))]
+        inline_chars: String,
+        #[verin(bytes(1..=3))]
+        inline_bytes: Box<str>,
+        #[verin(bytes(1..=3))]
+        inline_cow: std::borrow::Cow<'static, str>,
+    }
+
+    assert_eq!(
+        serde_json::from_str::<CharsOnly>(r#""abcd""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", CharsOnly::try_new("abcd".into()).unwrap_err())
+    );
+    assert_eq!(
+        serde_json::from_str::<CharsThenBytes>(r#""abcd""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", CharsThenBytes::try_new("abcd".into()).unwrap_err())
+    );
+    assert_eq!(
+        serde_json::from_str::<CharsThenBytes>(r#""éé""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", CharsThenBytes::try_new("éé".into()).unwrap_err())
+    );
+    assert_eq!(
+        serde_json::from_str::<BytesOnly>(r#""abcd""#).unwrap_err().to_string(),
+        format!("{} at line 1 column 6", BytesOnly::try_new("abcd".into()).unwrap_err())
+    );
+    assert!(
+        serde_json::from_str::<CharsOnly>(&format!(r#""{}""#, "a".repeat(200)))
+            .unwrap_err()
+            .to_string()
+            .starts_with("string character count exceeds ingress cap")
+    );
+    assert!(
+        serde_json::from_str::<BytesOnly>(&format!(r#""{}""#, "a".repeat(200)))
+            .unwrap_err()
+            .to_string()
+            .starts_with("string byte length exceeds ingress cap")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(
+            r#"{"inline_chars":"abcd","inline_bytes":"ok","inline_cow":"ok"}"#
+        )
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_chars`: character count 4 is out of allowed range")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(
+            r#"{"inline_chars":"ok","inline_bytes":"abcd","inline_cow":"ok"}"#
+        )
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_bytes`: byte length 4 is out of allowed range")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(
+            r#"{"inline_chars":"ok","inline_bytes":"ok","inline_cow":"abcd"}"#
+        )
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_cow`: byte length 4 is out of allowed range")
+    );
+    let huge = "a".repeat(200);
+    assert!(
+        serde_json::from_str::<StrModel>(&format!(
+            r#"{{"inline_chars":"ok","inline_bytes":"{huge}","inline_cow":"ok"}}"#
+        ))
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_bytes`: string byte length exceeds ingress cap")
+    );
+    assert!(
+        serde_json::from_str::<StrModel>(&format!(
+            r#"{{"inline_chars":"ok","inline_bytes":"ok","inline_cow":"{huge}"}}"#
+        ))
+        .unwrap_err()
+        .to_string()
+        .starts_with("field `inline_cow`: string byte length exceeds ingress cap")
+    );
+}
+
+#[test]
+fn model_unknown_key_past_field_name_cap_reports_bounded_unknown_field() {
+    #[verin::model]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct LongFieldModel {
+        a: u8,
+        fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:
+            u8,
+    }
+
+    let long_field = "fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    let ok_long = format!(r#"{{"a":1,"{long_field}":2}}"#);
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<LongFieldModel>(&ok_long).unwrap()).unwrap(),
+        ok_long
+    );
+
+    let near_err =
+        serde_json::from_str::<LongFieldModel>(&format!(r#"{{"a":1,"{long_field}y":2}}"#))
+            .unwrap_err()
+            .to_string();
+    assert!(
+        near_err.starts_with(&format!("unknown field `{}...`, expected", &long_field[..97])),
+        "unexpected near-key error: {near_err}"
+    );
+
+    let huge_long_err = serde_json::from_str::<LongFieldModel>(&format!(
+        r#"{{"a":1,"{long_field}":2,"{}":3}}"#,
+        "z".repeat(5000)
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        huge_long_err.starts_with(&format!("unknown field `{}...`, expected", "z".repeat(97))),
+        "unexpected huge-key error: {huge_long_err}"
+    );
+    assert!(huge_long_err.len() < 300, "error must stay bounded: len={}", huge_long_err.len());
 }
 
 /// Non-human-readable binary deserializer emitting raw `&[u8]`.
@@ -845,25 +1114,33 @@ fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
     let valid_v7_str = "0195f1a2-0000-7000-8000-000000000007";
     let valid_v4_str = "550e8400-e29b-41d4-a716-446655440000";
 
-    // 1. Human-readable OwnedStringDe accepts canonical v7 and rejects >36B DoS strings pre-parse.
+    // 1. Human-readable OwnedStringDe accepts canonical v7 and rejects non-canonical or >36B inputs in O(1).
     let parsed_owned = EventId::deserialize(OwnedStringDe(valid_v7_str.to_owned())).unwrap();
     assert_eq!(parsed_owned.as_inner().to_string(), valid_v7_str);
 
+    let want_fmt = "input is not a canonical 36-byte hyphenated UUID";
     let over_37 = format!("{valid_v7_str}x");
     assert_eq!(over_37.len(), UUID_STR_LEN + 1);
-    let err_37 = EventId::deserialize(OwnedStringDe(over_37)).unwrap_err();
-    assert!(err_37.to_string().contains("ingress cap"), "unexpected error: {err_37}");
+    let huge = "a".repeat(10_000);
+    for non_canonical in [
+        over_37.as_str(),
+        huge.as_str(),
+        "0195f1a2000070008000000000000007",
+        "{0195f1a2-0000-7000-8000-000000000007}",
+        "urn:uuid:0195f1a2-0000-7000-8000-000000000007",
+        " 0195f1a2-0000-7000-8000-000000000007 ",
+    ] {
+        let from_str_err = non_canonical.parse::<EventId>().unwrap_err().to_string();
+        assert_eq!(from_str_err, want_fmt);
+        let de_err = EventId::deserialize(OwnedStringDe(non_canonical.to_owned())).unwrap_err();
+        assert_eq!(de_err.to_string(), want_fmt, "input: {non_canonical:?}");
+    }
 
-    let err_huge = EventId::deserialize(OwnedStringDe("a".repeat(10_000))).unwrap_err();
-    assert!(err_huge.to_string().contains("ingress cap"), "unexpected error: {err_huge}");
-
-    // Non-canonical and wrong-version strings rejected:
+    // Wrong-version and nil/max UUIDs rejected:
     for bad in [
         valid_v4_str,
         "00000000-0000-0000-0000-000000000000",
         "ffffffff-ffff-ffff-ffff-ffffffffffff",
-        "0195f1a2000070008000000000000007",
-        "{0195f1a2-0000-7000-8000-000000000007}",
     ] {
         assert!(
             EventId::deserialize(OwnedStringDe(bad.to_owned())).is_err(),
@@ -1155,7 +1432,10 @@ mod text_as_bytes {
         let unknown = read_row::<Row>(&[("seats", 7), ("aisles", 2)]).unwrap_err();
         assert!(unknown.starts_with("unknown field `aisles`"), "{unknown}");
         let long = read_row::<Row>(&[(&"x".repeat(65), 7)]).unwrap_err();
-        assert_eq!(long, "string byte length exceeds ingress cap");
+        assert_eq!(
+            long,
+            format!("unknown field `{}...`, expected `seats` or `rows`", "x".repeat(61))
+        );
     }
 
     #[test]
@@ -1205,7 +1485,13 @@ mod text_as_bytes {
 
         let long_key = "x".repeat(65);
         let long_err = read_row::<verin::TotalMap<Mode, u8>>(&[(&long_key, 1)]).unwrap_err();
-        assert_eq!(long_err, "string byte length exceeds ingress cap");
+        assert_eq!(
+            long_err,
+            format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(verin::CLOSED_SET_ERROR_MAX_CHARS)
+            )
+        );
 
         let late_dup_err =
             read_row::<verin::TotalMap<Mode, u8>>(&[("fast", 1), ("safe", 2), ("fast", 3)])
@@ -1258,7 +1544,13 @@ mod text_as_bytes {
         assert_eq!(capped_bytes_err, "string byte length exceeds ingress cap");
 
         let closed_bytes_err = read_row::<BTreeMap<ClosedKey, u8>>(&[(&huge, 1)]).unwrap_err();
-        assert_eq!(closed_bytes_err, "string byte length exceeds ingress cap");
+        assert_eq!(
+            closed_bytes_err,
+            format!(
+                "unrecognized closed-set wire value {:?}... (truncated)",
+                "x".repeat(verin::CLOSED_SET_ERROR_MAX_CHARS)
+            )
+        );
 
         let model_capped_err = serde_json::from_str::<BoxedMaps>(&format!(
             r#"{{"capped":{{"{huge}":1}},"closed":{{}},"open":{{}}}}"#

@@ -679,8 +679,6 @@ where
 
 /// Maximum UTF-8 byte length of a captured map key in Serde error paths.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-/// Prefix budget leaving room for `"..."` when truncating a long key label.
-const TRUNCATED_KEY_PREFIX_BYTES: usize = MAX_KEY_LABEL_BYTES - 3;
 
 /// Stack-only scalar key snapshot taken before moving `VisitVal` into the
 /// target visitor. Borrowed strings and byte slices copy only the slice
@@ -700,19 +698,23 @@ enum KeySnapshot<'a, 'de> {
     Owned { buf: [u8; MAX_KEY_LABEL_BYTES], len: usize, truncated: bool },
 }
 
-fn bounded_str_prefix(s: &str) -> (&str, bool) {
-    if s.len() <= MAX_KEY_LABEL_BYTES {
+pub(crate) fn bounded_str_prefix_with_cap(s: &str, max_bytes: usize) -> (&str, bool) {
+    if s.len() <= max_bytes {
         (s, false)
     } else {
-        (&s[..s.floor_char_boundary(TRUNCATED_KEY_PREFIX_BYTES)], true)
+        (&s[..s.floor_char_boundary(max_bytes.saturating_sub(3))], true)
     }
 }
 
-fn bounded_utf8_prefix(bytes: &[u8]) -> Option<(&str, bool)> {
-    if bytes.len() <= MAX_KEY_LABEL_BYTES {
+fn bounded_str_prefix(s: &str) -> (&str, bool) {
+    bounded_str_prefix_with_cap(s, MAX_KEY_LABEL_BYTES)
+}
+
+pub(crate) fn bounded_utf8_prefix_with_cap(bytes: &[u8], max_bytes: usize) -> Option<(&str, bool)> {
+    if bytes.len() <= max_bytes {
         return core::str::from_utf8(bytes).ok().map(|text| (text, false));
     }
-    let head = &bytes[..TRUNCATED_KEY_PREFIX_BYTES];
+    let head = &bytes[..max_bytes.saturating_sub(3)];
     match core::str::from_utf8(head) {
         Ok(text) => Some((text, true)),
         Err(err) if err.error_len().is_none() => {
@@ -720,6 +722,10 @@ fn bounded_utf8_prefix(bytes: &[u8]) -> Option<(&str, bool)> {
         }
         Err(_) => None,
     }
+}
+
+fn bounded_utf8_prefix(bytes: &[u8]) -> Option<(&str, bool)> {
+    bounded_utf8_prefix_with_cap(bytes, MAX_KEY_LABEL_BYTES)
 }
 
 fn snapshot_owned(text: &str, truncated: bool) -> KeySnapshot<'static, 'static> {
@@ -1067,6 +1073,18 @@ impl Display for ErasedError {
 
 impl core::error::Error for ErasedError {}
 
+fn bounded_owned_str(s: &str, max_bytes: usize) -> String {
+    let (prefix, truncated) = bounded_str_prefix_with_cap(s, max_bytes);
+    if truncated {
+        let mut out = String::with_capacity(prefix.len() + 3);
+        out.push_str(prefix);
+        out.push_str("...");
+        out
+    } else {
+        String::from(prefix)
+    }
+}
+
 impl de::Error for ErasedError {
     fn custom<T: Display>(msg: T) -> Self {
         make_custom_erased(type_name::<T>(), &msg)
@@ -1094,14 +1112,14 @@ impl de::Error for ErasedError {
 
     fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
         Self::Custom(CustomError::new(CustomKind::UnknownVariant {
-            variant: String::from(variant),
+            variant: bounded_owned_str(variant, MAX_UNEXPECTED_BYTES),
             expected,
         }))
     }
 
     fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
         Self::Custom(CustomError::new(CustomKind::UnknownField {
-            field: String::from(field),
+            field: bounded_owned_str(field, MAX_UNEXPECTED_BYTES),
             expected,
         }))
     }
@@ -3039,6 +3057,25 @@ mod tests {
                     .into_error(&mut [] as &mut [Option<TestErr>], label)
                     .0,
                 "field `x`: duplicate field `a`"
+            );
+        }
+
+        #[test]
+        fn bounds_oversized_unknown_field_and_variant_names() {
+            let label = FieldLabel::Single("x");
+            let huge_name = "k".repeat(1000);
+            let want_prefix = "k".repeat(MAX_UNEXPECTED_BYTES - 3);
+            assert_eq!(
+                ErasedError::unknown_field(&huge_name, &["a"])
+                    .into_error(&mut [] as &mut [Option<TestErr>], label)
+                    .0,
+                format!("field `x`: unknown field `{want_prefix}...`, expected `a`")
+            );
+            assert_eq!(
+                ErasedError::unknown_variant(&huge_name, &["A"])
+                    .into_error(&mut [] as &mut [Option<TestErr>], label)
+                    .0,
+                format!("field `x`: unknown variant `{want_prefix}...`, expected `A`")
             );
         }
 

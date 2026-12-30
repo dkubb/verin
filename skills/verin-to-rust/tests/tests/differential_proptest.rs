@@ -425,8 +425,9 @@ proptest! {
         let at = key.char_indices().nth(index).map_or(key.len(), |(i, _)| i);
         key.insert(at, wide);
         let over = format!("{key}{extra}");
+        let truncated = format!("{}...", &over[..over.floor_char_boundary(61)]);
         prop_assert_eq!(edit_span_key_error(&key), SerdeErrorCause::UnknownField(key));
-        prop_assert_eq!(edit_span_key_error(&over), SerdeErrorCause::StringByteCap);
+        prop_assert_eq!(edit_span_key_error(&over), SerdeErrorCause::UnknownField(truncated));
     }
 
     #[test]
@@ -557,8 +558,9 @@ fn edit_span_json_field_error_priority() {
 fn edit_span_json_key_distinguishes_byte_and_character_counts() {
     let key = "é".repeat(32);
     let over = format!("{key}x");
+    let truncated = format!("{}...", "é".repeat(30));
     assert_eq!(edit_span_key_error(&key), SerdeErrorCause::UnknownField(key));
-    assert_eq!(edit_span_key_error(&over), SerdeErrorCause::StringByteCap);
+    assert_eq!(edit_span_key_error(&over), SerdeErrorCause::UnknownField(truncated));
 
     let escaped = "界".repeat(20) + "\"\\n`";
     assert_eq!(edit_span_key_error(&escaped), SerdeErrorCause::UnknownField(escaped));
@@ -610,20 +612,20 @@ fn diff_strict_raw_json_wire_parity_regressions() {
     assert_raw_json_equiv(r#"{"business":null}"#);
     assert_raw_json_equiv(r#"{"first":null}"#);
 
-    // Oversized OrderLines with invalid 9th element must abort on SeqIngressCap without decoding it:
+    // Oversized OrderLines with invalid 9th element aborts with CollectionLen(9) without decoding it:
     let nine_with_bad_tail = r#"[{"sku":1,"qty":1},{"sku":2,"qty":1},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},"bad"]"#;
     assert_raw_json_equiv(nine_with_bad_tail);
     let seq_err =
         serde_json::from_str::<verin_to_rust_tests::standalone::OrderLines>(nine_with_bad_tail)
-            .expect_err("9th element must trigger ingress cap before LineItem decode");
-    assert_eq!(classify_serde_error(&seq_err), SerdeErrorCause::SeqIngressCap);
+            .expect_err("9th element must abort with CollectionLen(9) before LineItem decode");
+    assert_eq!(classify_serde_error(&seq_err), SerdeErrorCause::CollectionLen(9));
 
-    // Oversized EditSpan key must abort at StringByteCap (strictly distinct from SeqIngressCap and StringCharCap):
+    // Oversized EditSpan key reports bounded unknown_field (distinct from SeqIngressCap/StringCharCap):
     let huge_key = format!(r#"{{"{}":1}}"#, "k".repeat(200));
     assert_raw_json_equiv(&huge_key);
-    let key_err = serde_json::from_str::<verin_to_rust_tests::standalone::EditSpan>(&huge_key)
-        .expect_err("200-byte key must trigger 64-byte ingress cap");
-    assert_eq!(classify_serde_error(&key_err), SerdeErrorCause::StringByteCap);
+    let key_err = serde_json::from_str::<standalone::EditSpan>(&huge_key).unwrap_err();
+    let expected_key = SerdeErrorCause::UnknownField(format!("{}...", "k".repeat(61)));
+    assert_eq!(classify_serde_error(&key_err), expected_key);
     assert_ne!(classify_serde_error(&key_err), classify_serde_error(&seq_err));
 
     let huge_carrier = format!("\"{}\"", "A".repeat(200));
@@ -1119,12 +1121,12 @@ fn order_lines_sequence_error_priority_parity() {
     );
     assert_eq!(classify_serde_error(&dup_bool_v), classify_serde_error(&dup_bool_s));
 
-    // 2. Extra (MAX + 1)-th item reports the ingress cap error (even after a duplicate prefix).
+    // 2. Extra (MAX + 1)-th item reports CollectionLen(9) without decoding excess items.
     let nine_with_dup = r#"[{"sku":1,"qty":1},{"sku":1,"qty":2},{"sku":3,"qty":1},{"sku":4,"qty":1},{"sku":5,"qty":1},{"sku":6,"qty":1},{"sku":7,"qty":1},{"sku":8,"qty":1},{"sku":9,"qty":1}]"#;
     assert_raw_json_equiv(nine_with_dup);
     let cap_v = serde_json::from_str::<verin_ref::OrderLines>(nine_with_dup).unwrap_err();
     let cap_s = serde_json::from_str::<standalone::OrderLines>(nine_with_dup).unwrap_err();
-    assert_eq!(classify_serde_error(&cap_v), SerdeErrorCause::SeqIngressCap);
+    assert_eq!(classify_serde_error(&cap_v), SerdeErrorCause::CollectionLen(9));
     assert_eq!(classify_serde_error(&cap_v), classify_serde_error(&cap_s));
 
     // The item past the cap is not decoded, so malformed text inside it is ignored.
@@ -1132,8 +1134,8 @@ fn order_lines_sequence_error_priority_parity() {
     assert_raw_json_equiv(&cut_ninth);
     let cut_v = serde_json::from_str::<verin_ref::OrderLines>(&cut_ninth).unwrap_err();
     let cut_s = serde_json::from_str::<standalone::OrderLines>(&cut_ninth).unwrap_err();
-    assert_eq!(classify_serde_error(&cut_v), SerdeErrorCause::SeqIngressCap);
-    assert_eq!(classify_serde_error(&cut_s), SerdeErrorCause::SeqIngressCap);
+    assert_eq!(classify_serde_error(&cut_v), SerdeErrorCause::CollectionLen(9));
+    assert_eq!(classify_serde_error(&cut_s), SerdeErrorCause::CollectionLen(9));
 
     // 3. Complete duplicate pair within the cap reports the post-decode duplicate index.
     let dup_pair = r#"[{"sku":7,"qty":1},{"sku":7,"qty":2}]"#;
@@ -1227,13 +1229,14 @@ fn text_readers_refuse_the_same_byte_tokens() {
         ],
     ];
     let too_long = [
-        errors::<verin_ref::FareTier, standalone::FareTier>(&[b'a'; 9]),
         errors::<verin_ref::CarrierCode, standalone::CarrierCode>(&[b'a'; 68]),
-        errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 65]),
-        [
-            read_span::<verin_ref::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
-            read_span::<standalone::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
-        ],
+        errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 129]),
+    ];
+    let near_over_oid = errors::<verin_ref::GitTreeId, standalone::GitTreeId>(&[b'0'; 65]);
+    let over_wire_tier = errors::<verin_ref::FareTier, standalone::FareTier>(&[b'a'; 9]);
+    let over_key_span = [
+        read_span::<verin_ref::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
+        read_span::<standalone::EditSpan>([b"start", &[b'a'; 65]]).unwrap_err(),
     ];
 
     for error in not_text.as_flattened() {
@@ -1241,6 +1244,36 @@ fn text_readers_refuse_the_same_byte_tokens() {
     }
     for error in too_long.as_flattened() {
         assert!(error.contains("ingress cap"), "{error}");
+    }
+    for error in &near_over_oid {
+        assert!(error.contains("65"), "{error}");
+    }
+    for error in &over_wire_tier {
+        assert_eq!(error, r#"unrecognized closed-set wire value "aaaaaaaaa""#);
+    }
+    for error in &over_key_span {
+        assert_eq!(
+            error,
+            &format!("unknown field `{}...`, expected `start` or `end`", "a".repeat(61))
+        );
+    }
+
+    // Valid UTF-8 prefixes past the cap followed by an invalid UTF-8 tail truncate cleanly.
+    let mut tier_tail_bad = vec![b'a'; 263];
+    tier_tail_bad.push(0xff);
+    let tier_trunc =
+        format!("unrecognized closed-set wire value {:?}... (truncated)", "a".repeat(64));
+    for error in errors::<verin_ref::FareTier, standalone::FareTier>(&tier_tail_bad) {
+        assert_eq!(error, tier_trunc);
+    }
+    let mut span_tail_bad = vec![b'a'; 64];
+    span_tail_bad.push(0xff);
+    let span_trunc = format!("unknown field `{}...`, expected `start` or `end`", "a".repeat(61));
+    for error in [
+        read_span::<verin_ref::EditSpan>([b"start", &span_tail_bad]).unwrap_err(),
+        read_span::<standalone::EditSpan>([b"start", &span_tail_bad]).unwrap_err(),
+    ] {
+        assert_eq!(error, span_trunc);
     }
 }
 

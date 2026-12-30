@@ -729,6 +729,29 @@ pub fn emit_string_serde(
     } else {
         cap_expr.clone()
     };
+    let de_body = if has_normalizers {
+        quote! {
+            let #raw = ::verin::__private::deserialize_capped_string_with_label(
+                #deserializer,
+                #cap_const,
+                #label_var,
+            )?;
+            ::core::result::Result::map_err(
+                Self::try_new(#raw),
+                |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
+            )
+        }
+    } else {
+        quote! {
+            ::verin::__private::deserialize_str_domain_with_label(
+                #deserializer,
+                #cap_const,
+                #label_var,
+                <Self as ::core::str::FromStr>::from_str,
+                Self::try_new,
+            )
+        }
+    };
     quote! {
         const _: () = {
             const #cap_const: ::verin::__private::StrCap = #effective_cap;
@@ -755,15 +778,7 @@ pub fn emit_string_serde(
                         #deserializer: #de_ty,
                         #label_var: ::verin::__private::FieldLabel<'_>,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
-                        let #raw = ::verin::__private::deserialize_capped_string_with_label(
-                            #deserializer,
-                            #cap_const,
-                            #label_var,
-                        )?;
-                        ::core::result::Result::map_err(
-                            Self::try_new(#raw),
-                            |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
-                        )
+                        #de_body
                     }
                 }
 
@@ -912,10 +927,8 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
     let de_ty = crate::hygienic_ident("__VerinDe");
     let serializer = crate::hygienic_ident("__verin_serializer");
     let deserializer = crate::hygienic_ident("__verin_deserializer");
-    let raw = crate::hygienic_ident("__verin_raw");
     let label_var = crate::hygienic_ident("__verin_label");
-    let err_var = crate::hygienic_ident("__verin_err");
-    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &raw, &label_var, &err_var]);
+    let masks = crate::emit_local_masks(&[&serializer, &deserializer, &label_var]);
     quote! {
         const _: () = {
             #masks
@@ -939,14 +952,10 @@ pub fn emit_closed_set_serde(name: &Ident, max_wire_bytes: usize) -> TokenStream
                     #deserializer: #de_ty,
                     #label_var: ::verin::__private::FieldLabel<'_>,
                 ) -> ::core::result::Result<Self, #de_ty::Error> {
-                    let #raw = ::verin::__private::deserialize_capped_string_with_label(
+                    ::verin::__private::deserialize_closed_set_with_label(
                         #deserializer,
-                        ::verin::__private::StrCap::Bytes(#max_wire_bytes),
+                        #max_wire_bytes,
                         #label_var,
-                    )?;
-                    ::core::result::Result::map_err(
-                        <Self as ::verin::ClosedSet>::parse(&#raw),
-                        |#err_var| ::verin::__private::FieldLabel::format_err(#label_var, #err_var),
                     )
                 }
             }
@@ -1002,9 +1011,7 @@ pub fn emit_model_serde(
 
     let ser_ty = crate::fresh_hygienic_ident("__VerinSer", &reserved);
     let de_ty = crate::fresh_hygienic_ident("__VerinDe", &reserved);
-    let key_de_ty = crate::fresh_hygienic_ident("__VerinKeyDe", &reserved);
     let acc_ty = crate::fresh_hygienic_ident("__VerinAccess", &reserved);
-    let key_seed = crate::fresh_hygienic_ident("__VerinKeySeed", &reserved);
     let visitor = crate::fresh_hygienic_ident("__VerinVisitor", &reserved);
     let fields_const = crate::fresh_hygienic_ident("__VERIN_FIELDS", &reserved);
     let serializer = crate::fresh_hygienic_ident("__verin_serializer", &reserved);
@@ -1015,7 +1022,6 @@ pub fn emit_model_serde(
     let key_var = crate::fresh_hygienic_ident("__verin_key", &reserved);
     let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
     let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
-    let other_var = crate::fresh_hygienic_ident("__verin_other", &reserved);
     let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
     let hr_var = crate::fresh_hygienic_ident("__verin_human_readable", &reserved);
     let label_var = crate::fresh_hygienic_ident("__verin_label", &reserved);
@@ -1209,7 +1215,7 @@ pub fn emit_model_serde(
         .map(|local| quote! { let mut #local = ::core::option::Option::None; })
         .collect();
 
-    let match_arms: Vec<TokenStream> = fields
+    let field_bodies: Vec<TokenStream> = fields
         .iter()
         .enumerate()
         .map(|(idx, f)| {
@@ -1217,25 +1223,50 @@ pub fn emit_model_serde(
             let key = crate::unraw_ident(f.ident);
             let seed = &seeds[idx];
             quote! {
-                #key => {
-                    if ::core::option::Option::is_some(&#local) {
-                        return ::core::result::Result::Err(
-                            ::verin::__private::FieldLabel::duplicate_field(self.label, #key),
-                        );
-                    }
-                    #local = ::core::option::Option::Some(
-                        ::verin::__private::prefix_structural_err(
-                            ::verin::__private::serde::de::MapAccess::next_value_seed(
-                                &mut #map,
-                                #seed,
-                            ),
-                            ::verin::__private::FieldLabel::child(&self.label, #key),
-                        )?,
+                if ::core::option::Option::is_some(&#local) {
+                    return ::core::result::Result::Err(
+                        ::verin::__private::FieldLabel::duplicate_field(self.label, #key),
                     );
                 }
+                #local = ::core::option::Option::Some(
+                    ::verin::__private::prefix_structural_err(
+                        ::verin::__private::serde::de::MapAccess::next_value_seed(
+                            &mut #map,
+                            #seed,
+                        ),
+                        ::verin::__private::FieldLabel::child(&self.label, #key),
+                    )?,
+                );
             }
         })
         .collect();
+
+    let map_dispatch = match field_bodies.as_slice() {
+        [] => quote! { let _ = #key_var; },
+        [only] => quote! {
+            let _ = #key_var;
+            #only
+        },
+        many => {
+            let last_idx = many.len() - 1;
+            let arms: Vec<TokenStream> = many
+                .iter()
+                .enumerate()
+                .map(|(idx, body)| {
+                    if idx == last_idx {
+                        quote! { _ => { #body } }
+                    } else {
+                        quote! { #idx => { #body } }
+                    }
+                })
+                .collect();
+            quote! {
+                match #key_var {
+                    #(#arms)*
+                }
+            }
+        }
+    };
 
     let unwrap_fields: Vec<TokenStream> = fields
         .iter()
@@ -1296,7 +1327,6 @@ pub fn emit_model_serde(
         &key_var,
         &val_var,
         &err_var,
-        &other_var,
         &fmt_var,
         &hr_var,
         &label_var,
@@ -1342,24 +1372,6 @@ pub fn emit_model_serde(
                         #label_var: ::verin::__private::FieldLabel<'_>,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
                         const #fields_const: &[&::core::primitive::str] = &[#(#field_names),*];
-
-                        struct #key_seed<'a>(::verin::__private::FieldLabel<'a>);
-                        impl<'de> ::verin::__private::serde::de::DeserializeSeed<'de>
-                            for #key_seed<'_>
-                        {
-                            type Value = ::verin::__private::String;
-
-                            fn deserialize<#key_de_ty: ::verin::__private::serde::Deserializer<'de>>(
-                                self,
-                                #deserializer: #key_de_ty,
-                            ) -> ::core::result::Result<Self::Value, #key_de_ty::Error> {
-                                ::verin::__private::deserialize_capped_string_with_label(
-                                    #deserializer,
-                                    ::verin::__private::StrCap::Bytes(#max_field_key_bytes),
-                                    self.0,
-                                )
-                            }
-                        }
 
                         struct #visitor<'a> {
                             human_readable: ::core::primitive::bool,
@@ -1413,21 +1425,14 @@ pub fn emit_model_serde(
                                 while let ::core::option::Option::Some(#key_var) =
                                     ::verin::__private::serde::de::MapAccess::next_key_seed(
                                         &mut #map,
-                                        #key_seed(self.label),
+                                        ::verin::__private::ModelFieldKeySeed::new(
+                                            self.label,
+                                            #fields_const,
+                                            #max_field_key_bytes,
+                                        ),
                                     )?
                                 {
-                                    match ::verin::__private::String::as_str(&#key_var) {
-                                        #(#match_arms)*
-                                        #other_var => {
-                                            return ::core::result::Result::Err(
-                                                ::verin::__private::FieldLabel::unknown_field(
-                                                    self.label,
-                                                    #other_var,
-                                                    #fields_const,
-                                                ),
-                                            );
-                                        }
-                                    }
+                                    #map_dispatch
                                 }
                                 #(#unwrap_fields)*
                                 #build_model
@@ -1860,7 +1865,9 @@ mod tests {
             {
                 assert!(without_norm.contains("Serialize for FlightCode"));
                 assert!(!without_norm.contains("with_normalization_slack"));
+                assert!(without_norm.contains("deserialize_str_domain_with_label"));
                 assert!(with_norm.contains("with_normalization_slack"));
+                assert!(!with_norm.contains("deserialize_str_domain_with_label"));
             }
             #[cfg(not(feature = "serde"))]
             {
@@ -2034,7 +2041,7 @@ mod tests {
                 assert!(plain_out.contains("SpecDispatch :: < 'de , _ > :: of_field"));
                 assert!(plain_out.contains("RefinedSeqSeed"));
                 assert!(plain_out.contains("RefinedMapSeed"));
-                assert!(plain_out.contains("deserialize_capped_string_with_label"));
+                assert!(plain_out.contains("ModelFieldKeySeed"));
                 assert!(infallible_out.contains("Booking :: new"));
                 assert!(!infallible_out.contains("Booking :: try_new"));
                 assert!(empty_out.contains("Serialize for Booking"));
@@ -2604,7 +2611,7 @@ mod proptests {
                     prop_assert!(rendered.contains("SpecDispatch"));
                     prop_assert!(rendered.contains("RefinedSeqSeed"));
                     prop_assert!(rendered.contains("RefinedMapSeed"));
-                    prop_assert!(rendered.contains("deserialize_capped_string_with_label"));
+                    prop_assert!(rendered.contains("ModelFieldKeySeed"));
                     let expected_new = format!("{name} :: new");
                     prop_assert!(infallible_rendered.contains(&expected_new));
                     let expected_empty = format!("Serialize for {name}");

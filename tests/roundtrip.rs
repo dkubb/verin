@@ -2701,9 +2701,13 @@ mod model_key_width {
                         |p| serde_json::from_str::<Short>(&wire(p)).unwrap_err().to_string();
                     let long = |p| serde_json::from_str::<Long>(&wire(p)).unwrap_err().to_string();
                     assert!(short("").contains("unknown field"));
-                    assert!(short("x").contains("ingress cap"));
+                    assert!(
+                        short("x").starts_with(&format!("unknown field `x{}...`", "é".repeat(30)))
+                    );
                     assert!(long("y").contains("unknown field"));
-                    assert!(long("xy").contains("ingress cap"));
+                    assert!(
+                        long("xy").starts_with(&format!("unknown field `xy{}...`", "é".repeat(30)))
+                    );
                 }
             }
         }

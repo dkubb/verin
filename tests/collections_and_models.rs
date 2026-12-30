@@ -2542,17 +2542,22 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         ),
         (
             "field `text_a`: ",
-            "ingress cap",
+            "byte length 9 is out of allowed range",
             valid_outer.replace(r#""text_a":"hi""#, r#""text_a":"123456789""#),
         ),
         (
             "field `text_b`: ",
-            "ingress cap",
+            "byte length 9 is out of allowed range",
             valid_outer.replace(r#""text_b":"yo""#, r#""text_b":"123456789""#),
         ),
         (
-            "field `tag_a`: ",
+            "field `text_a`: ",
             "ingress cap",
+            valid_outer.replace(r#""text_a":"hi""#, &format!(r#""text_a":"{}""#, "a".repeat(200))),
+        ),
+        (
+            "field `tag_a`: ",
+            r#"unrecognized closed-set wire value "toolong""#,
             valid_outer.replace(r#""tag_a":"ok""#, r#""tag_a":"toolong""#),
         ),
         (
@@ -2593,13 +2598,21 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         ))
         .unwrap_err()
         .to_string();
-        assert!(el.contains("field `left`: ") && el.contains("ingress cap"), "{el}");
+        assert!(
+            el.contains("field `left`: ")
+                && el.contains("input is not a canonical 36-byte hyphenated UUID"),
+            "{el}"
+        );
         let er = serde_json::from_str::<UuidPair>(&format!(
             r#"{{"left":"{ok_uuid}","right":"{long_uuid}"}}"#
         ))
         .unwrap_err()
         .to_string();
-        assert!(er.contains("field `right`: ") && er.contains("ingress cap"), "{er}");
+        assert!(
+            er.contains("field `right`: ")
+                && er.contains("input is not a canonical 36-byte hyphenated UUID"),
+            "{er}"
+        );
         let ebad = serde_json::from_str::<UuidPair>(&format!(
             r#"{{"left":"{ok_uuid}","right":"not-a-uuid"}}"#
         ))
@@ -2882,9 +2895,12 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         obj.insert(long_key, serde_json::json!(1));
         over["right_nested"] = serde_json::Value::Object(obj);
         let over_err = serde_json::from_value::<ContainerHost>(over).unwrap_err().to_string();
-        assert!(
-            over_err.contains("field `right_nested`: ") && over_err.contains("ingress cap"),
-            "{over_err}"
+        assert_eq!(
+            over_err,
+            format!(
+                "field `right_nested`: unknown field `{}...`, expected `port` or `priority`",
+                "a".repeat(61)
+            )
         );
 
         // Custom `DeserializeRule` delegating to public `deserialize_raw_field_label`.
@@ -3590,14 +3606,8 @@ mod deserialize {
             check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
         }
 
-        const CAP: &str = "string byte length exceeds ingress cap";
-
         fn keys(key: &str) {
-            let reason = if key.len() > 2 {
-                CAP.to_owned()
-            } else {
-                format!("unrecognized closed-set wire value {key:?}")
-            };
+            let reason = format!("unrecognized closed-set wire value {key:?}");
             let ok_reason = format!("key `ok`: {reason}");
             let indexed = format!("index 0: {reason}");
             let map = json!({"ok": {"socket": 1}});
@@ -3639,18 +3649,22 @@ mod deserialize {
                 #[test]
                 fn nested_item_keeps_both_fields() {
                     items(1, 0, "ok");
-                    for key in ["x".repeat(65), "é".repeat(33)] {
+                    for (key, preview) in [
+                        ("x".repeat(65), format!("{}...", "x".repeat(61))),
+                        ("é".repeat(33), format!("{}...", "é".repeat(30))),
+                    ] {
                         let bad = json!({key: 1});
                         let row = json!({"socket": 1});
+                        let reason = format!("unknown field `{preview}`, expected `socket`");
                         check::<CheckedVec>(
                             &json!([row]),
                             &json!([bad]),
-                            &format!("index 0: {CAP}"),
+                            &format!("index 0: {reason}"),
                         );
                         check::<CheckedMap>(
                             &json!({"ok": row}),
                             &json!({"ok": bad}),
-                            &format!("key `ok`: {CAP}"),
+                            &format!("key `ok`: {reason}"),
                         );
                     }
                 }
@@ -3743,7 +3757,7 @@ mod deserialize {
                     check::<CheckedVec>(
                         &json!([row]),
                         &json!([row, row, 0]),
-                        "sequence item count exceeds ingress cap",
+                        "collection length 3 is out of allowed range",
                     );
                 }
             }

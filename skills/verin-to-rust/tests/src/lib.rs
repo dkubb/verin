@@ -414,6 +414,20 @@ pub mod standalone {
         }
     }
 
+    fn bounded_utf8_prefix_with_cap(bytes: &[u8], max_bytes: usize) -> Option<(&str, bool)> {
+        if bytes.len() <= max_bytes {
+            return core::str::from_utf8(bytes).ok().map(|text| (text, false));
+        }
+        let head = &bytes[..max_bytes.saturating_sub(3)];
+        match core::str::from_utf8(head) {
+            Ok(text) => Some((text, true)),
+            Err(err) if err.error_len().is_none() => {
+                core::str::from_utf8(&head[..err.valid_up_to()]).ok().map(|text| (text, true))
+            }
+            Err(_) => None,
+        }
+    }
+
     // --- 2b. State-space minimized binary enum for GitTreeId (0 invalid bit patterns!) ---
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -549,7 +563,7 @@ pub mod standalone {
                     f.write_str("a 40- or 64-byte lowercase hex Git object ID")
                 }
                 fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                    if v.len() > 64 {
+                    if v.len() > 64 + 64 {
                         return Err(E::custom("Git object ID exceeds 64-byte ingress cap"));
                     }
                     GitTreeId::try_new(v).map_err(E::custom)
@@ -698,6 +712,18 @@ pub mod standalone {
     impl<'de> Deserialize<'de> for FareTier {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             const MAX_WIRE_BYTES: usize = "business".len();
+            const MAX_ERROR_CHARS: usize = 64;
+            const CLOSED_SET_BYTES_CAP: usize = MAX_ERROR_CHARS * 4 + 7;
+
+            fn format_unrecognized_wire(v: &str) -> String {
+                let mut chars = v.chars();
+                let prefix: String = chars.by_ref().take(MAX_ERROR_CHARS).collect();
+                if chars.next().is_some() {
+                    format!("unrecognized closed-set wire value {prefix:?}... (truncated)")
+                } else {
+                    format!("unrecognized closed-set wire value {prefix:?}")
+                }
+            }
 
             struct FareTierVisitor;
 
@@ -710,7 +736,7 @@ pub mod standalone {
 
                 fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
                     if v.len() > MAX_WIRE_BYTES {
-                        return Err(E::custom("fare tier wire value exceeds ingress cap"));
+                        return Err(E::custom(format_unrecognized_wire(v)));
                     }
                     match v {
                         "economy" => Ok(FareTier::Economy),
@@ -721,7 +747,13 @@ pub mod standalone {
                 }
 
                 fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                    visit_utf8(self, v)
+                    if v.len() <= MAX_WIRE_BYTES {
+                        return visit_utf8(self, v);
+                    }
+                    match bounded_utf8_prefix_with_cap(v, CLOSED_SET_BYTES_CAP) {
+                        Some((text, _)) => Err(E::custom(format_unrecognized_wire(text))),
+                        None => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+                    }
                 }
             }
 
@@ -853,7 +885,7 @@ pub mod standalone {
         type Value = core::convert::Infallible;
 
         fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
-            Err(de::Error::custom("order lines exceed 8-item ingress cap"))
+            Err(de::Error::custom(OrderLinesError::Len { actual: OrderLines::MAX_ITEMS + 1 }))
         }
     }
 
@@ -968,7 +1000,9 @@ pub mod standalone {
 
                 fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
                     if v.len() > MAX_KEY_BYTES {
-                        return Err(E::custom("field name exceeds 64-byte ingress cap"));
+                        let prefix = &v[..v.floor_char_boundary(MAX_KEY_BYTES.saturating_sub(3))];
+                        let preview = format!("{prefix}...");
+                        return Err(E::unknown_field(&preview, &["start", "end"]));
                     }
                     match v {
                         "start" => Ok(Field::Start),
@@ -978,7 +1012,18 @@ pub mod standalone {
                 }
 
                 fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                    visit_utf8(self, v)
+                    match v {
+                        b"start" => Ok(Field::Start),
+                        b"end" => Ok(Field::End),
+                        _ => match bounded_utf8_prefix_with_cap(v, MAX_KEY_BYTES) {
+                            Some((text, true)) => {
+                                let preview = format!("{text}...");
+                                Err(E::unknown_field(&preview, &["start", "end"]))
+                            }
+                            Some((text, false)) => Err(E::unknown_field(text, &["start", "end"])),
+                            None => Err(E::invalid_value(de::Unexpected::Bytes(v), &self)),
+                        },
+                    }
                 }
             }
 
@@ -1503,10 +1548,7 @@ fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
     }
     if matches!(
         core,
-        "string byte length exceeds ingress cap"
-            | "Git object ID exceeds 64-byte ingress cap"
-            | "fare tier wire value exceeds ingress cap"
-            | "field name exceeds 64-byte ingress cap"
+        "string byte length exceeds ingress cap" | "Git object ID exceeds 64-byte ingress cap"
     ) {
         return Some(SerdeErrorCause::StringByteCap);
     }
@@ -1516,10 +1558,7 @@ fn classify_standard_serde_data(core: &str) -> Option<SerdeErrorCause> {
     ) {
         return Some(SerdeErrorCause::StringCharCap);
     }
-    if matches!(
-        core,
-        "sequence item count exceeds ingress cap" | "order lines exceed 8-item ingress cap"
-    ) {
+    if core == "sequence item count exceeds ingress cap" {
         return Some(SerdeErrorCause::SeqIngressCap);
     }
     None
