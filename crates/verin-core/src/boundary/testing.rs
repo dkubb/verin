@@ -2433,6 +2433,14 @@ where
     LazyArrayStrategy::<_, N>(LazyStrategy::new(item)).boxed()
 }
 
+/// Defer building the inner strategy for `Box<T>` until drawn.
+#[doc(hidden)]
+pub fn lazy_box_strategy<T: core::fmt::Debug + 'static>(
+    inner: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Box<T>> {
+    LazyStrategy::new(inner).prop_map(Box::new).boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13621,6 +13629,22 @@ mod tests {
             assert_eq!(ok_arr.new_tree(&mut rng).unwrap().current(), [7, 7]);
             let fail_arr = LazyArrayStrategy::<_, 2>(rejecting_strategy::<u8>("no item"));
             assert!(fail_arr.new_tree(&mut rng).is_err());
+        }
+    }
+
+    mod lazy_box {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{lazy_any, lazy_box_strategy};
+
+        #[test]
+        fn draws_boxed_value_lazily() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_box_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            drop(strategy);
         }
     }
 }

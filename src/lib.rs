@@ -293,8 +293,8 @@ pub mod __private {
     };
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::{
-        ModelField, bounded_map_strategy_with, lazy_any, lazy_array_strategy, lazy_result_strategy,
-        map_container_part, model_strategy, proptest,
+        ModelField, bounded_map_strategy_with, lazy_any, lazy_array_strategy, lazy_box_strategy,
+        lazy_result_strategy, map_container_part, model_strategy, proptest,
     };
     #[cfg(feature = "url")]
     pub use verin_core::boundary::url::Url;
