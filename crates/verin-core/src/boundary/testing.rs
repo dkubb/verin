@@ -2672,6 +2672,12 @@ impl<T: RecursiveField> RecursiveField for Option<T> {
     }
 }
 
+impl<T: RecursiveField, E: RecursiveField> RecursiveField for Result<T, E> {
+    fn recursive_strategy() -> BoxedStrategy<Self> {
+        lazy_result_strategy(T::recursive_strategy, E::recursive_strategy)
+    }
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -14136,6 +14142,12 @@ mod tests {
         fn builds_and_draws_option_recursive_field_impl() {
             let mut rng = TestRunner::deterministic();
             draw_once::<Option<u8>>(&mut rng);
+        }
+
+        #[test]
+        fn builds_and_draws_result_recursive_field_impl() {
+            let mut rng = TestRunner::deterministic();
+            draw_once::<Result<u8, u8>>(&mut rng);
         }
     }
 }
