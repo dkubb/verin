@@ -350,6 +350,51 @@ pub const fn check_refined_json_map_key<T: Value, P>(_value: &crate::kernel::Ref
     let () = AssertJsonMapKeyCarrier::<T>::OK;
 }
 
+/// Return `limit` when `max_cardinality` is `Some(limit)`, or `0` when
+/// unbounded (`None`, in which case [`distinct_min_within_cardinality`] always
+/// returns `true`).
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn cardinality_limit(max_cardinality: Option<u128>) -> u128 {
+    match max_cardinality {
+        Some(limit) => limit,
+        None => 0,
+    }
+}
+
+/// Return `true` when `min` does not exceed `max_cardinality` (`None` means
+/// unknown or unbounded, which is always allowed).
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn distinct_min_within_cardinality(max_cardinality: Option<u128>, min: usize) -> bool {
+    match max_cardinality {
+        Some(limit) => (min as u128) <= limit,
+        None => true,
+    }
+}
+
+/// Compile-time guard rejecting `distinct` `Vec` domains and `BTreeMap`
+/// `len_entries` domains or model fields whose minimum length exceeds the
+/// carrier's known maximum distinct cardinality.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "minimum distinct length `{MIN}` exceeds maximum cardinality `{MAX}` of `{T}`",
+    label = "`{T}` has at most `{MAX}` distinct values, so a minimum of `{MIN}` is uninhabited",
+    note = "reduce the minimum length to at most `{MAX}` or widen `{T}` so at least `{MIN}` distinct values exist"
+)]
+pub trait DistinctMinWithinCardinality<T: ?Sized, const MIN: usize, const MAX: u128, const OK: bool>
+{
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized, const MIN: usize, const MAX: u128> DistinctMinWithinCardinality<T, MIN, MAX, true>
+    for ()
+{
+}
+
 macro_rules! impl_value_json_key_primitives {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -1650,6 +1695,52 @@ mod tests {
             );
         }
     }
+
+    mod cardinality_limit {
+        use super::super::cardinality_limit;
+
+        #[test]
+        fn returns_limit_or_zero_when_unbounded() {
+            assert_eq!(cardinality_limit(None), 0);
+            assert_eq!(cardinality_limit(Some(0)), 0);
+            assert_eq!(cardinality_limit(Some(2)), 2);
+            assert_eq!(cardinality_limit(Some(u128::MAX)), u128::MAX);
+        }
+    }
+
+    mod distinct_min_within_cardinality {
+        use super::super::{
+            DistinctMinWithinCardinality, cardinality_limit, distinct_min_within_cardinality,
+        };
+
+        #[test]
+        fn allows_unbounded_or_within_limit_and_rejects_above_limit() {
+            assert!(distinct_min_within_cardinality(None, 0));
+            assert!(distinct_min_within_cardinality(None, usize::MAX));
+            assert!(distinct_min_within_cardinality(Some(0), 0));
+            assert!(!distinct_min_within_cardinality(Some(0), 1));
+            assert!(distinct_min_within_cardinality(Some(2), 2));
+            assert!(!distinct_min_within_cardinality(Some(2), 3));
+            assert!(distinct_min_within_cardinality(Some(256), 256));
+            assert!(!distinct_min_within_cardinality(Some(256), 257));
+            assert!(distinct_min_within_cardinality(Some(u128::MAX), usize::MAX));
+
+            const {
+                let () = <() as DistinctMinWithinCardinality<
+                    bool,
+                    2,
+                    { cardinality_limit(Some(2)) },
+                    { distinct_min_within_cardinality(Some(2), 2) },
+                >>::CHECK;
+                let () = <() as DistinctMinWithinCardinality<
+                    alloc::string::String,
+                    99,
+                    { cardinality_limit(None) },
+                    { distinct_min_within_cardinality(None, 99) },
+                >>::CHECK;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1933,6 +2024,55 @@ mod proptests {
                             prop_assert_eq!(drops.get(), usize::from(drop_on_reject));
                         }
                     }
+                }
+            }
+        }
+    }
+
+    mod cardinality_limit {
+        use proptest::prelude::*;
+
+        use super::super::cardinality_limit;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn unwraps_limit_or_defaults_to_zero(limit in any::<u128>()) {
+                prop_assert_eq!(cardinality_limit(Some(limit)), limit);
+                prop_assert_eq!(cardinality_limit(None), 0);
+            }
+        }
+    }
+
+    mod distinct_min_within_cardinality {
+        use proptest::prelude::*;
+
+        use super::super::distinct_min_within_cardinality;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn compares_min_against_optional_limit(limit in any::<u128>(), min in any::<usize>()) {
+                prop_assert!(distinct_min_within_cardinality(None, min));
+                prop_assert_eq!(
+                    distinct_min_within_cardinality(Some(limit), min),
+                    (min as u128) <= limit
+                );
+                if let Ok(exact) = usize::try_from(limit)
+                    && exact < usize::MAX
+                {
+                    prop_assert!(distinct_min_within_cardinality(Some(limit), exact));
+                    prop_assert!(!distinct_min_within_cardinality(Some(limit), exact + 1));
                 }
             }
         }

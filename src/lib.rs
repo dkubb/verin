@@ -314,12 +314,13 @@ pub mod __private {
     // not implement it manually outside `verin` proc-macro expansions.
     pub use verin_core::kernel::{
         AssertJsonMapKeyCarrier, AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor,
-        FieldSupportsProptest, FieldSupportsSchemars, FieldSupportsSerde, Gate, Implies,
-        JsonMapKeyCarrier, ModelCheck, ModelSeal, NoLossyOptionWire, NoRawBoundaryCarrier,
-        OwnedBoundaryCarrier, SelfRefModelSeal, VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION,
-        VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE,
-        VALUE_FLAG_NON_JSON_MAP_KEY, VALUE_FLAG_RAW_CARRIER, ValueSeal, check_refined_json_map_key,
-        field_needs_drop, force_gate, validate_candidate,
+        DistinctMinWithinCardinality, FieldSupportsProptest, FieldSupportsSchemars,
+        FieldSupportsSerde, Gate, Implies, JsonMapKeyCarrier, ModelCheck, ModelSeal,
+        NoLossyOptionWire, NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal,
+        VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST,
+        VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_NON_JSON_MAP_KEY,
+        VALUE_FLAG_RAW_CARRIER, ValueSeal, cardinality_limit, check_refined_json_map_key,
+        distinct_min_within_cardinality, field_needs_drop, force_gate, validate_candidate,
     };
     pub use verin_core::primitive::{
         AsciiByteGate, AtLeastGate, AtMostGate, DurationBoundGate, DurationRangeGate, IndexGate,
