@@ -20,7 +20,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub struct RepoRelPath(String);
 
 /// Single-segment temporary file or directory entry name (`1..=128` bytes,
-/// no `/` separator or traversal segments).
+/// no `/` separator or `.`/`..` path segments).
 #[verin::domain(
     normal_relative_path,
     bytes(1..=128),
