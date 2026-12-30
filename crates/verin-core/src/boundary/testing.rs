@@ -2,8 +2,18 @@
 //! (`assert_boundaries`), and totality runner (`prop_total`).
 //!
 //! Because ingress normalization is separated from the pure carried invariant,
-//! every constructive strategy samples directly from [`Schema`] with **zero
-//! rejection loops**.
+//! built-in scalar and string strategies—and collection or plain-model
+//! strategies whose child strategies do not filter or reject—sample
+//! constructively from [`Schema`] with zero `proptest` local rejects
+//! (`distinct` and `distinct_by` collections retry colliding elements
+//! internally without `proptest` local rejects, with higher generation cost
+//! near saturation). By contrast, `#[verin::model]` types with
+//! `#[verin::check]` filter generated candidate tuples (and outer plain models
+//! or collections containing them share the same runner's local-reject
+//! budget): under `proptest`'s default 256-case configuration, the
+//! local-reject budget aborts at roughly a 1-in-256 acceptance rate, and
+//! filtering can stall shrinking or concentrate values near field edges when
+//! checks are rare, so use `manual_proptest` for rare cross-field checks.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};

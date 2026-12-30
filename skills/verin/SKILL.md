@@ -357,19 +357,26 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     the alphabet before applying length limits; use
     `verin::testing::str_domain_strategy::<T>()` explicitly for cases like a
     single `é` or a path restricted to `...` or `:`. Built-in scalar,
-    ASCII/Unicode string, discrete-length,
-    `normal_relative_path`, and RFC 9562 UUID strategies sample constructively
-    with zero runner rejections; multi-field models with `#[verin::check]`
-    filter candidate tuples until cross-field checks pass, and `distinct` /
-    `distinct_by` collections perform bounded element retries (use
-    `manual_proptest` when supplying a custom `Arbitrary` so the type stays
-    usable in default models and collections, or `no_proptest` to omit
-    `Arbitrary`, which requires `no_proptest` or `manual_proptest` on any
-    enclosing model or collection; generic `manual_proptest` collections clear
-    only `VALUE_FLAG_NO_PROPTEST` on behalf of their elements and own any
-    element bounds their handwritten impl needs, while raw foreign carriers and
-    borrowed elements still require a concrete collection or enclosing
-    opt-out). Use
+    ASCII/Unicode string, discrete-length, `normal_relative_path`, and RFC 9562
+    UUID strategies—as well as collection and plain-model strategies whose
+    child strategies do not filter or reject—sample constructively with zero
+    `proptest` local rejects; `distinct` and `distinct_by` collections retry
+    colliding elements internally without `proptest` local rejects, with higher
+    generation cost near saturation. Multi-field `#[verin::model]` types with
+    `#[verin::check]` filter generated candidate tuples until cross-field
+    checks pass (and outer plain models or collections containing them share
+    the same runner's local-reject budget): under `proptest`'s default 256-case
+    configuration, the local-reject budget aborts at roughly a 1-in-256
+    acceptance rate, and filtering can stall shrinking or concentrate values
+    near field edges when checks are rare, so use `manual_proptest` for rare
+    cross-field checks. Use `manual_proptest` when supplying a custom
+    `Arbitrary` so the type stays usable in default models and collections, or
+    `no_proptest` to omit `Arbitrary`, which requires `no_proptest` or
+    `manual_proptest` on any enclosing model or collection (generic
+    `manual_proptest` collections clear only `VALUE_FLAG_NO_PROPTEST` on behalf
+    of their elements and own any element bounds their handwritten impl needs,
+    while raw foreign carriers and borrowed elements still require a concrete
+    collection or enclosing opt-out). Use
     `verin::testing::assert_boundaries::<MyDomain>()` and
     `verin::testing::prop_total(...)` to run the supplied strategy (panicking
     on either a failing check or an aborted/empty strategy).
