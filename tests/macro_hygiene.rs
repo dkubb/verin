@@ -5131,6 +5131,97 @@ mod model_field_types_behind_macros {
             assert!(Row::try_new(6, [1, 2], [3, 4], [5, 6]).is_err());
             assert_eq!(a + __verin_field_0 + __verin_error_limit, 3);
         }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn composed_serde_seed_bindings_survive_caller_constants() {
+            use std::borrow::Cow;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            const __verin_sd_0: () = ();
+            const __verin_sk_0: () = ();
+            const __verin_sv_0: () = ();
+            const __verin_st_0_0: () = ();
+            const __verin_st_0_1: () = ();
+            let _ = (__verin_sd_0, __verin_sk_0, __verin_sv_0, __verin_st_0_0, __verin_st_0_1);
+
+            #[verin::model(no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedModel {
+                opt: Option<BTreeSet<u8>>,
+                cow: Cow<'static, [BTreeSet<u8>]>,
+                map: BTreeMap<String, BTreeSet<u8>>,
+                // Nested tuple traverses `emit_composed_seed`'s tuple arm and emits `__verin_st_0_*`.
+                pair: ((Option<BTreeSet<u8>>, BTreeSet<u8>), u8),
+            }
+
+            assert!(
+                serde_json::from_str::<MaskedModel>(
+                    r#"{"opt":[1,1],"cow":[],"map":{},"pair":[[null,[]],0]}"#,
+                )
+                .is_err()
+            );
+            assert!(
+                serde_json::from_str::<MaskedModel>(
+                    r#"{"opt":null,"cow":[],"map":{},"pair":[[[2,2],[]],0]}"#,
+                )
+                .is_err()
+            );
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn composed_serde_model_survives_blanket_extension_trait() {
+            use std::borrow::Cow;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            trait EvilSeed: Sized {
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_run2(self, _f0: (), _f1: ()) {}
+                fn elem(self) {}
+                fn key(self) {}
+                fn value(self) {}
+                fn tuple_elem(self) {}
+            }
+            impl<T> EvilSeed for T {}
+
+            #[verin::model(no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct BlanketSafeModel {
+                opt: Option<BTreeSet<u8>>,
+                cow: Cow<'static, [BTreeSet<u8>]>,
+                map: BTreeMap<String, BTreeSet<u8>>,
+                pair: ((Option<BTreeSet<u8>>, BTreeSet<u8>), u8),
+                #[verin(len(0..=3))]
+                bounded_vec: Vec<Option<BTreeSet<u8>>>,
+                #[verin(len_entries(0..=3))]
+                bounded_map: BTreeMap<String, Option<BTreeSet<u8>>>,
+            }
+
+            let ok: BlanketSafeModel = serde_json::from_str(
+                r#"{"opt":[1],"cow":[[2]],"map":{"k":[3]},"pair":[[[4],[5]],6],"bounded_vec":[[7]],"bounded_map":{"a":[8]}}"#,
+            )
+            .unwrap();
+            assert_eq!(ok.opt().as_ref().map(BTreeSet::len), Some(1));
+            assert!(
+                serde_json::from_str::<BlanketSafeModel>(
+                    r#"{"opt":[1,1],"cow":[],"map":{},"pair":[[null,[]],0],"bounded_vec":[],"bounded_map":{}}"#,
+                )
+                .is_err()
+            );
+            let _ = (
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_run2((), ()),
+                0_u8.elem(),
+                0_u8.key(),
+                0_u8.value(),
+                0_u8.tuple_elem(),
+            );
+        }
     }
 
     #[cfg(feature = "serde")]

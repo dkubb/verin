@@ -332,16 +332,28 @@ use a `#[verin::domain(finite)]` newtype or a
 [bounded float](examples/05_confidence_score.rs) in each position, including
 inside `Option`.
 
-**Sets:** `BTreeSet<T>` values decoded through `DeserializeLabeled` reject
-duplicate decoded elements (`duplicate set element at index N`), matching their
-`uniqueItems: true` JSON Schema and strictly stronger for nested sets such as
-`[[3, 4], [4, 3]]`, whose wire arrays differ in order yet decode to equal sets.
-A `BTreeSet<T>` preserves its members in JSON only when distinct values of `T`
-produce distinct JSON and each reads back unchanged. Verin enforces this on
-`distinct` vector elements, not on sets inside model fields, maps, or
-length-only vectors. `None` and `Some(())` both encode as `null`, so a set
-holding both serializes as `[null,null]`, violating `uniqueItems` and failing
-labeled decoding as a duplicate element. Even a single element can change: in
+**Sets:** `BTreeSet<T>` fields in models reject duplicate decoded elements
+(`duplicate set element at index N`), matching their `uniqueItems: true` JSON
+Schema and strictly stronger for nested sets such as `[[3, 4], [4, 3]]`, whose
+wire arrays differ in order yet decode to equal sets. Model macros compose
+duplicate checks through recognized wrapper paths (`Option`, `Box`, `Box<[T]>`,
+`Cow`, `Vec`, `[T; N]`, `BTreeSet`, `BTreeMap`, `TotalMap`, `Result`, tuples of
+width 2..=8, and `Refined` with `LenItems`/`LenEntries`). An opaque alias
+wrapping an outer container around a third-party `BTreeSet<T>` whose element
+does not implement `DeserializeLabeled` (such as
+`type OptIds = Option<BTreeSet<Id>>`) falls back to plain element decoding
+unless the outer container is written directly (such as `Option<Ids>`) or `T`
+is a Verin domain or model type. Separately, an opaque alias of
+`Refined<Vec<BTreeSet<T>>, LenItems<...>>` or
+`Refined<BTreeMap<K, BTreeSet<T>>, LenEntries<...>>` falls back to `LenItems`/
+`LenEntries` plain element decoding even when `T` is a Verin domain, collapsing
+duplicate `BTreeSet` elements unless the `Refined` container is written
+directly. A `BTreeSet<T>` preserves its members in JSON only when distinct
+values of `T` produce distinct JSON and each reads back unchanged. Verin
+enforces this on `distinct` vector elements, not on sets inside model fields,
+maps, or length-only vectors. `None` and `Some(())` both encode as `null`, so a
+set holding both serializes as `[null,null]`, violating `uniqueItems` and
+failing decoding as a duplicate element. Even a single element can change: in
 `BTreeSet<Option<Option<u8>>>`, `Some(None)` decodes as `None` despite valid
 JSON, and reserializing gives the same JSON bytes. Use a tagged enum to keep
 such states distinct.

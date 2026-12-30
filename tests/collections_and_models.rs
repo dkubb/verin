@@ -3587,7 +3587,7 @@ mod deserialize {
             check::<MapLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
             check::<PlainOuter>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
             check::<PlainLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
-            check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &indexed);
+            check::<PlainTextLists>(&json!({"ok": seq}), &json!({"ok": wrong}), &ok_indexed);
         }
 
         const CAP: &str = "string byte length exceeds ingress cap";

@@ -1500,4 +1500,340 @@ mod btree_set_duplicates {
             assert!(err.starts_with(prefix), "field `{field}`: got `{err}`, expected `{prefix}`");
         }
     }
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Slot {
+        #[verin(wire = "a")]
+        A,
+        #[verin(wire = "b")]
+        B,
+    }
+
+    use std::collections::BTreeSet as RenamedSet;
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct WrappedCustomSets {
+        opt: Option<BTreeSet<CustomId>>,
+        opt_alias: Option<AliasSet>,
+        vec_alias: Vec<AliasSet>,
+        vec_renamed: Vec<RenamedSet<CustomId>>,
+        map_alias: BTreeMap<u8, AliasSet>,
+        boxed: Box<(u8, BTreeSet<CustomId>)>,
+        boxed_str: Box<str>,
+        box_slice: Box<[BTreeSet<CustomId>]>,
+        cow_owned: std::borrow::Cow<'static, BTreeSet<CustomId>>,
+        cow_slice: std::borrow::Cow<'static, [BTreeSet<CustomId>]>,
+        arr: [BTreeSet<CustomId>; 2],
+        total: verin::TotalMap<Slot, BTreeSet<CustomId>>,
+        deep3: BTreeSet<BTreeSet<BTreeSet<CustomId>>>,
+        res_mixed: Result<verin::Refined<Vec<BTreeSet<u8>>, verin::LenItems<0, 3>>, BTreeSet<u8>>,
+        prelude_ref: verin::prelude::Refined<Vec<BTreeSet<u8>>, verin::LenItems<0, 3>>,
+        map_res: BTreeMap<String, Result<u8, BTreeSet<CustomId>>>,
+        map_pair: BTreeMap<u8, (u8, BTreeSet<CustomId>)>,
+        res_vec_pair: Result<u8, Vec<(BTreeSet<CustomId>, u8)>>,
+        ref_vec_pair: verin::Refined<Vec<(u8, BTreeSet<CustomId>)>, verin::LenItems<0, 3>>,
+        ref_map: verin::Refined<BTreeMap<String, BTreeSet<CustomId>>, verin::LenEntries<0, 3>>,
+        vec_triple: Vec<(u8, u8, BTreeSet<CustomId>)>,
+        tup_nested: (u8, Option<BTreeSet<CustomId>>),
+        #[verin(len(0..=3))]
+        bounded_vec_triple: Vec<(u8, u8, BTreeSet<CustomId>)>,
+        #[verin(len_entries(0..=3))]
+        bounded_map: BTreeMap<String, BTreeSet<CustomId>>,
+    }
+
+    fn valid_wrapped_custom_sets_doc() -> serde_json::Value {
+        serde_json::json!({
+            "opt": [1],
+            "opt_alias": [1],
+            "vec_alias": [[1]],
+            "vec_renamed": [[1]],
+            "map_alias": {"1": [1]},
+            "boxed": [1, [1]],
+            "boxed_str": "ok",
+            "box_slice": [[1]],
+            "cow_owned": [1],
+            "cow_slice": [[1]],
+            "arr": [[1], [2]],
+            "total": {"a": [1], "b": [2]},
+            "deep3": [[[1, 2]]],
+            "res_mixed": {"Ok": [[1, 2]]},
+            "prelude_ref": [[1, 2]],
+            "map_res": {"k": {"Err": [1, 2]}},
+            "map_pair": {"1": [7, [1, 2]]},
+            "res_vec_pair": {"Err": [[[1, 2], 9]]},
+            "ref_vec_pair": [[1, [1, 2]]],
+            "ref_map": {"a": [1, 2]},
+            "vec_triple": [[1, 2, [3, 4]]],
+            "tup_nested": [1, [2, 3]],
+            "bounded_vec_triple": [[1, 2, [3, 4]]],
+            "bounded_map": {"k": [1, 2]}
+        })
+    }
+
+    fn assert_wrapped_set_rejections(cases: &[(&str, serde_json::Value, &str)]) {
+        let base = valid_wrapped_custom_sets_doc();
+        for (field, val, expected_prefix) in cases {
+            let mut doc = base.clone();
+            doc[*field] = val.clone();
+            let err = serde_json::from_value::<WrappedCustomSets>(doc).unwrap_err().to_string();
+            assert!(
+                err.starts_with(expected_prefix),
+                "field `{field}`: got `{err}`, expected prefix `{expected_prefix}`"
+            );
+        }
+    }
+
+    #[test]
+    fn wrapped_third_party_sets_reject_duplicates_across_single_carriers() {
+        let base = valid_wrapped_custom_sets_doc();
+        let parsed: WrappedCustomSets = serde_json::from_value(base).unwrap();
+        assert_eq!(parsed.deep3().len(), 1);
+        assert_eq!(&**parsed.boxed_str(), "ok");
+
+        assert_wrapped_set_rejections(&[
+            ("opt", serde_json::json!([2, 2]), "field `opt`: duplicate set element at index 1"),
+            (
+                "opt_alias",
+                serde_json::json!([2, 2]),
+                "field `opt_alias`: duplicate set element at index 1",
+            ),
+            (
+                "vec_alias",
+                serde_json::json!([[2, 2]]),
+                "field `vec_alias`: index 0: duplicate set element at index 1",
+            ),
+            (
+                "vec_renamed",
+                serde_json::json!([[2, 2]]),
+                "field `vec_renamed`: index 0: duplicate set element at index 1",
+            ),
+            (
+                "map_alias",
+                serde_json::json!({"1": [2, 2]}),
+                "field `map_alias`: key `1`: duplicate set element at index 1",
+            ),
+            (
+                "boxed",
+                serde_json::json!([1, [3, 3]]),
+                "field `boxed`: index 1: duplicate set element at index 1",
+            ),
+            (
+                "box_slice",
+                serde_json::json!([[4, 4]]),
+                "field `box_slice`: index 0: duplicate set element at index 1",
+            ),
+            (
+                "cow_owned",
+                serde_json::json!([5, 5]),
+                "field `cow_owned`: duplicate set element at index 1",
+            ),
+            (
+                "cow_slice",
+                serde_json::json!([[6, 6]]),
+                "field `cow_slice`: index 0: duplicate set element at index 1",
+            ),
+            (
+                "arr",
+                serde_json::json!([[1], [7, 7]]),
+                "field `arr`: index 1: duplicate set element at index 1",
+            ),
+            (
+                "total",
+                serde_json::json!({"a": [1], "b": [8, 8]}),
+                "field `total`: key `b`: duplicate set element at index 1",
+            ),
+            (
+                "deep3",
+                serde_json::json!([[[9, 9]]]),
+                "field `deep3`: index 0: index 0: duplicate set element at index 1",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn nested_map_result_tuple_and_domain_third_party_sets_reject_duplicates() {
+        assert_wrapped_set_rejections(&[
+            (
+                "res_mixed",
+                serde_json::json!({"Ok": [[1, 1]]}),
+                "field `res_mixed`: index 0: duplicate set element at index 1",
+            ),
+            (
+                "res_mixed",
+                serde_json::json!({"Err": [1, 1]}),
+                "field `res_mixed`: duplicate set element at index 1",
+            ),
+            (
+                "prelude_ref",
+                serde_json::json!([[1, 1]]),
+                "field `prelude_ref`: index 0: duplicate set element at index 1",
+            ),
+            (
+                "map_res",
+                serde_json::json!({"k": {"Err": [2, 2]}}),
+                "field `map_res`: key `k`: duplicate set element at index 1",
+            ),
+            (
+                "map_pair",
+                serde_json::json!({"1": [7, [3, 3]]}),
+                "field `map_pair`: key `1`: index 1: duplicate set element at index 1",
+            ),
+            (
+                "res_vec_pair",
+                serde_json::json!({"Err": [[[4, 4], 9]]}),
+                "field `res_vec_pair`: index 0: index 0: duplicate set element at index 1",
+            ),
+            (
+                "ref_vec_pair",
+                serde_json::json!([[1, [5, 5]]]),
+                "field `ref_vec_pair`: index 0: index 1: duplicate set element at index 1",
+            ),
+            (
+                "ref_map",
+                serde_json::json!({"a": [6, 6]}),
+                "field `ref_map`: key `a`: duplicate set element at index 1",
+            ),
+            (
+                "vec_triple",
+                serde_json::json!([[1, 2, [7, 7]]]),
+                "field `vec_triple`: index 0: index 2: duplicate set element at index 1",
+            ),
+            (
+                "tup_nested",
+                serde_json::json!([1, [7, 7]]),
+                "field `tup_nested`: index 1: duplicate set element at index 1",
+            ),
+            (
+                "bounded_vec_triple",
+                serde_json::json!([[1, 2, [8, 8]]]),
+                "field `bounded_vec_triple`: index 0: index 2: duplicate set element at index 1",
+            ),
+            (
+                "bounded_map",
+                serde_json::json!({"k": [9, 9]}),
+                "field `bounded_map`: key `k`: duplicate set element at index 1",
+            ),
+        ]);
+    }
+
+    mod shadowed_serde_containers {
+        use super::CustomId;
+
+        type Vec<T> = std::vec::Vec<Option<T>>;
+        type BTreeMap<K, V> = std::collections::BTreeMap<V, K>;
+        type Result<E, T> = std::result::Result<T, E>;
+
+        #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, verin::Value)]
+        #[serde(transparent)]
+        struct Box<T>(T);
+
+        #[verin::model(no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct ShadowedModel {
+            vec_opt: Vec<std::collections::BTreeSet<u8>>,
+            swapped_map: BTreeMap<u8, std::collections::BTreeSet<CustomId>>,
+            swapped_res: Result<std::collections::BTreeSet<CustomId>, u8>,
+            custom_box: Box<std::collections::BTreeSet<CustomId>>,
+        }
+
+        #[test]
+        fn shadowed_container_names_compile_and_preserve_labeled_checks() {
+            let ok: ShadowedModel = serde_json::from_value(serde_json::json!({
+                "vec_opt": [[1, 2], null],
+                "swapped_map": {},
+                "swapped_res": {"Ok": 7},
+                "custom_box": [1, 2]
+            }))
+            .unwrap();
+            assert_eq!(ok.vec_opt().len(), 2);
+
+            let dup_vec = serde_json::from_value::<ShadowedModel>(serde_json::json!({
+                "vec_opt": [[1, 1]],
+                "swapped_map": {},
+                "swapped_res": {"Ok": 7},
+                "custom_box": [1]
+            }))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                dup_vec.starts_with("field `vec_opt`: index 0: duplicate set element at index 1"),
+                "{dup_vec}"
+            );
+
+            let dup_res = serde_json::from_value::<ShadowedModel>(serde_json::json!({
+                "vec_opt": [],
+                "swapped_map": {},
+                "swapped_res": {"Err": [3, 3]},
+                "custom_box": [1]
+            }))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                dup_res.starts_with("field `swapped_res`: duplicate set element at index 1"),
+                "{dup_res}"
+            );
+        }
+    }
+
+    mod custom_refined_rule_and_opaque_alias {
+        use std::collections::BTreeSet;
+
+        use super::CustomId;
+
+        struct Joined;
+
+        impl verin::Predicate<Vec<BTreeSet<u8>>> for Joined {
+            type Error = &'static str;
+
+            fn check(_: &Vec<BTreeSet<u8>>) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+
+        impl<'de> verin::DeserializeRule<'de, Vec<BTreeSet<u8>>> for Joined {
+            const CAP_POLICY: verin::CapPolicy = verin::CapPolicy::Uncapped;
+
+            fn deserialize_raw<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Vec<BTreeSet<u8>>, D::Error> {
+                let s: String = serde::Deserialize::deserialize(deserializer)?;
+                let mut set = BTreeSet::new();
+                for part in s.split(',') {
+                    let n: u8 = part.parse().map_err(serde::de::Error::custom)?;
+                    set.insert(n);
+                }
+                Ok(vec![set])
+            }
+        }
+
+        impl verin::SerializeRule<Vec<BTreeSet<u8>>> for Joined {}
+
+        #[verin::model(no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct CustomRefinedModel {
+            joined: verin::Refined<Vec<BTreeSet<u8>>, Joined>,
+        }
+
+        type OptIds = Option<BTreeSet<CustomId>>;
+
+        #[verin::model(no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct OpaqueAliasBoundary {
+            opt_ids: OptIds,
+        }
+
+        #[test]
+        fn custom_refined_rule_preserves_custom_deserializer_and_pins_opaque_alias_boundary() {
+            let model: CustomRefinedModel = serde_json::from_str(r#"{"joined":"1,2"}"#).unwrap();
+            assert_eq!(model.joined().as_inner().len(), 1);
+            assert_eq!(model.joined().as_inner()[0].len(), 2);
+
+            // Documented boundary: an opaque alias wrapping both an outer container and a
+            // third-party non-`DeserializeLabeled` `BTreeSet` falls through to plain serde.
+            let opaque: OpaqueAliasBoundary = serde_json::from_str(r#"{"opt_ids":[1,1]}"#).unwrap();
+            assert_eq!(opaque.opt_ids().as_ref().map(BTreeSet::len), Some(1));
+        }
+    }
 }
