@@ -133,9 +133,18 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
     inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
     such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
-    cross-field checks. Inline `#[verin(...)]` constraints are not supported on
-    `Option<T>` fields; wrap the inner value in a `#[verin::domain(...)]` type
-    and use `Option<Domain>`. Unconstrained model fields and collection
+    cross-field checks. In plain Rust (without Verus
+    `#[verifier::type_invariant]`), the defining module and its descendant
+    modules are inside the trust boundary of a `#[verin::model]`: private
+    fields prevent modules outside that subtree from mutating fields directly,
+    while methods inside the defining module or its descendants that modify
+    inline-constrained or cross-field-checked fields must rebuild and
+    revalidate through `try_new` (including methods that take `self` and return
+    `Result<Self, _>`, rather than mutating fields via `&mut self` or
+    constructing a struct literal directly). Inline `#[verin(...)]` constraints
+    are not supported on `Option<T>` fields; wrap the inner value in a
+    `#[verin::domain(...)]` type and use `Option<Domain>`. Unconstrained model
+    fields and collection
     elements/keys/values enforce feature-additive acceptance across all Cargo
     feature sets: wrap raw foreign boundary carriers (`chrono::NaiveDate`,
     `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) in a `#[verin::domain]`

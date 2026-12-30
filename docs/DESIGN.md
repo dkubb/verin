@@ -92,7 +92,15 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     checks) emit `View` (`@`) / `spec_<field>` and `#[verifier::type_invariant]`
     automatically. A model without rules emits only `spec_<field>`, so its
     fields can be mutated in place while each field type keeps its own
-    invariant. In contrast, `#[verin::closed_set]` emits `View` (`@`),
+    invariant. In plain Rust (without Verus `#[verifier::type_invariant]`), the
+    defining module and its descendant modules are inside the trust boundary of
+    a `#[verin::model]`: private fields prevent modules outside that subtree
+    from mutating fields directly, while methods inside the defining module or
+    its descendants that modify inline-constrained or cross-field-checked
+    fields must rebuild and revalidate through `try_new` (including methods
+    that take `self` and return `Result<Self, _>`, rather than mutating fields
+    via `&mut self` or constructing a struct literal directly). In contrast,
+    `#[verin::closed_set]` emits `View` (`@`),
     `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
     (e.g., Unicode trim, `distinct_by`, `predicate(..)`, floats, durations,
     external boundary carriers) fall back to plain Rust. Without the `verus`
