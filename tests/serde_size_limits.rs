@@ -1095,7 +1095,7 @@ fn uuid_serde_binary_wire_parity() {
 
 #[cfg(feature = "uuid")]
 #[test]
-fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
+fn uuid_serde_size_limits_binary_wire_and_strict_model() {
     use uuid::Uuid;
     use verin::UUID_STR_LEN;
 
