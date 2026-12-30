@@ -5222,6 +5222,44 @@ mod model_field_types_behind_macros {
                 0_u8.tuple_elem(),
             );
         }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn composed_serde_collection_domains_survive_caller_constants_and_blanket_traits() {
+            use std::collections::{BTreeMap, BTreeSet};
+
+            const __verin_sd_0: () = ();
+            const __verin_sk_0: () = ();
+            const __verin_sv_0: () = ();
+            const __verin_st_0_0: () = ();
+            const __verin_st_0_1: () = ();
+
+            trait EvilDomainSeed: Sized {
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_run2(self, _f0: (), _f1: ()) {}
+            }
+            impl<T> EvilDomainSeed for T {}
+
+            #[verin::domain(len(0..=3), no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedVecDom(Vec<Option<BTreeSet<u8>>>);
+
+            #[verin::domain(len_entries(0..=3), no_proptest, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedMapDom(BTreeMap<String, Option<BTreeSet<u8>>>);
+
+            let _ = (__verin_sd_0, __verin_sk_0, __verin_sv_0, __verin_st_0_0, __verin_st_0_1);
+            assert!(serde_json::from_str::<MaskedVecDom>("[[1,1]]").is_err());
+            assert!(serde_json::from_str::<MaskedMapDom>(r#"{"k":[1,1]}"#).is_err());
+            let _ = (
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_run2((), ()),
+            );
+        }
     }
 
     #[cfg(feature = "serde")]

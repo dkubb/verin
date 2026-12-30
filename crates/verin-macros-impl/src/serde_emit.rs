@@ -286,6 +286,13 @@ fn emit_composed_seed(
 }
 
 #[cfg(feature = "serde")]
+struct SeedEmitCtx<'a> {
+    inner_ty: Option<&'a Type>,
+    reserved: &'a std::collections::BTreeSet<String>,
+    masks: &'a mut std::collections::BTreeMap<String, Ident>,
+}
+
+#[cfg(feature = "serde")]
 fn emit_copy_labeled_seed(
     seed_ident: &Ident,
     val_ty: &Ident,
@@ -293,7 +300,25 @@ fn emit_copy_labeled_seed(
     deserializer: &Ident,
     label_var: &Ident,
     dispatch_var: &Ident,
+    ctx: &mut SeedEmitCtx<'_>,
 ) -> TokenStream {
+    let body = if let Some(ty) =
+        ctx.inner_ty.filter(|ty| crate::container_path::classify_container(ty).is_some())
+    {
+        let composed = emit_composed_seed(ty, &quote!(#dispatch_var), 0, ctx.reserved, ctx.masks);
+        quote! {
+            let #dispatch_var = ::verin::__private::ComposedSeedDispatch::<'de, #val_ty>::SELECT;
+            ::verin::__private::LabeledSeed::deserialize_at(#composed, #deserializer, #label_var)
+        }
+    } else {
+        quote! {
+            let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #val_ty>::new();
+            ::verin::__private::serde::de::DeserializeSeed::deserialize(
+                #dispatch_var[()](#label_var),
+                #deserializer,
+            )
+        }
+    };
     quote! {
         #[::core::derive(::core::clone::Clone, ::core::marker::Copy)]
         struct #seed_ident;
@@ -306,11 +331,7 @@ fn emit_copy_labeled_seed(
                 #deserializer: #de_ty,
                 #label_var: ::verin::__private::FieldLabel<'_>,
             ) -> ::core::result::Result<Self::Value, #de_ty::Error> {
-                let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #val_ty>::new();
-                ::verin::__private::serde::de::DeserializeSeed::deserialize(
-                    #dispatch_var[()](#label_var),
-                    #deserializer,
-                )
+                #body
             }
         }
     }
@@ -323,7 +344,25 @@ fn emit_copy_dispatch_seed(
     de_ty: &Ident,
     deserializer: &Ident,
     dispatch_var: &Ident,
+    ctx: &mut SeedEmitCtx<'_>,
 ) -> TokenStream {
+    let body = if let Some(ty) =
+        ctx.inner_ty.filter(|ty| crate::container_path::classify_container(ty).is_some())
+    {
+        let composed = emit_composed_seed(ty, &quote!(#dispatch_var), 0, ctx.reserved, ctx.masks);
+        quote! {
+            let #dispatch_var = ::verin::__private::ComposedSeedDispatch::<'de, #val_ty>::SELECT;
+            ::verin::__private::LabeledSeed::deserialize_at(#composed, #deserializer, self.0)
+        }
+    } else {
+        quote! {
+            let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #val_ty>::new();
+            ::verin::__private::serde::de::DeserializeSeed::deserialize(
+                #dispatch_var[()](self.0),
+                #deserializer,
+            )
+        }
+    };
     quote! {
         #[::core::derive(::core::clone::Clone, ::core::marker::Copy)]
         struct #seed_ident<'a>(::verin::__private::FieldLabel<'a>);
@@ -335,11 +374,7 @@ fn emit_copy_dispatch_seed(
                 self,
                 #deserializer: #de_ty,
             ) -> ::core::result::Result<Self::Value, #de_ty::Error> {
-                let #dispatch_var = ::verin::__private::SpecDispatch::<'de, #val_ty>::new();
-                ::verin::__private::serde::de::DeserializeSeed::deserialize(
-                    #dispatch_var[()](self.0),
-                    #deserializer,
-                )
+                #body
             }
         }
     }
@@ -389,19 +424,16 @@ pub(crate) fn emit_refined_serde_with_generics(
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
     let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
     let dispatch_var = crate::fresh_hygienic_ident("__verin_dispatch", &reserved);
-    let masks = crate::emit_local_masks(&[
-        &serializer,
-        &deserializer,
-        &label_var,
-        &raw_var,
-        &err_var,
-        &dispatch_var,
-    ]);
+    let mut composed_masks = std::collections::BTreeMap::new();
     if generics.params.is_empty() {
         let de_body = match reader {
             RefinedReader::Sequence(_) => {
                 let elem_alias = crate::fresh_hygienic_ident("__VerinSerdeElem", &reserved);
                 let elem_seed = crate::fresh_hygienic_ident("__VerinElemSeed", &reserved);
+                let elem_ty = match crate::container_path::classify_container(inner_ty) {
+                    Some(crate::container_path::ContainerKind::Vec(elem)) => Some(elem),
+                    _ => None,
+                };
                 let seed_def = emit_copy_labeled_seed(
                     &elem_seed,
                     &elem_alias,
@@ -409,6 +441,11 @@ pub(crate) fn emit_refined_serde_with_generics(
                     &deserializer,
                     &label_var,
                     &dispatch_var,
+                    &mut SeedEmitCtx {
+                        inner_ty: elem_ty,
+                        reserved: &reserved,
+                        masks: &mut composed_masks,
+                    },
                 );
                 quote! {
                     type #elem_alias = <<#name as ::verin::DomainType>::Raw as ::verin::__private::SeqCarrier>::Elem;
@@ -441,12 +478,21 @@ pub(crate) fn emit_refined_serde_with_generics(
                 let v_alias = crate::fresh_hygienic_ident("__VerinSerdeVal", &reserved);
                 let k_seed = crate::fresh_hygienic_ident("__VerinKeySeed", &reserved);
                 let v_seed = crate::fresh_hygienic_ident("__VerinValSeed", &reserved);
+                let kv = match crate::container_path::classify_container(inner_ty) {
+                    Some(crate::container_path::ContainerKind::BTreeMap(k, v)) => Some((k, v)),
+                    _ => None,
+                };
                 let k_seed_def = emit_copy_dispatch_seed(
                     &k_seed,
                     &k_alias,
                     &item_de_ty,
                     &deserializer,
                     &dispatch_var,
+                    &mut SeedEmitCtx {
+                        inner_ty: kv.map(|(k, _)| k),
+                        reserved: &reserved,
+                        masks: &mut composed_masks,
+                    },
                 );
                 let v_seed_def = emit_copy_labeled_seed(
                     &v_seed,
@@ -455,6 +501,11 @@ pub(crate) fn emit_refined_serde_with_generics(
                     &deserializer,
                     &label_var,
                     &dispatch_var,
+                    &mut SeedEmitCtx {
+                        inner_ty: kv.map(|(_, v)| v),
+                        reserved: &reserved,
+                        masks: &mut composed_masks,
+                    },
                 );
                 quote! {
                     type #k_alias = <<#name as ::verin::DomainType>::Raw as ::verin::__private::MapCarrier>::Key;
@@ -500,6 +551,10 @@ pub(crate) fn emit_refined_serde_with_generics(
                 }
             }
         };
+        let mut mask_idents: Vec<&Ident> =
+            vec![&serializer, &deserializer, &label_var, &raw_var, &err_var, &dispatch_var];
+        mask_idents.extend(composed_masks.values());
+        let masks = crate::emit_local_masks(&mask_idents);
         return quote! {
             const _: () = {
                 #masks
@@ -1746,6 +1801,47 @@ mod tests {
                 assert!(map_out.contains("deserialize_map_with_policy_and_seeds"));
                 assert!(!map_out.contains("deserialize_vec_with_policy_and_seed"));
             }
+        }
+
+        #[cfg(feature = "serde")]
+        #[test]
+        fn emits_zero_method_composed_seeds_for_wrapped_btree_set_domains() {
+            use super::super::test_support::method_calls;
+
+            let vec_name = format_ident!("WrappedSetVecDom");
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<Option<BTreeSet<CustomId>>>);
+            let vec_pred = quote!(::verin::LenItems<0, 3>);
+            let vec_tokens = emit_refined_serde_with_generics(
+                &vec_name,
+                &syn::Generics::default(),
+                &vec_ty,
+                RefinedReader::Sequence(&vec_pred),
+                &[],
+                None,
+            );
+            let vec_rendered = vec_tokens.to_string();
+            assert!(vec_rendered.contains("ComposedSeedDispatch"));
+            assert!(vec_rendered.contains("SeedTagOpt"));
+            assert!(vec_rendered.contains("SeedTagSet"));
+            assert_eq!(method_calls(vec_tokens), Vec::<String>::new());
+
+            let map_name = format_ident!("WrappedSetMapDom");
+            let map_ty: syn::Type =
+                syn::parse_quote!(BTreeMap<Option<BTreeSet<CustomId>>, Option<BTreeSet<CustomId>>>);
+            let map_pred = quote!(::verin::LenEntries<0, 3>);
+            let map_tokens = emit_refined_serde_with_generics(
+                &map_name,
+                &syn::Generics::default(),
+                &map_ty,
+                RefinedReader::Map(&map_pred),
+                &[],
+                None,
+            );
+            let map_rendered = map_tokens.to_string();
+            assert!(map_rendered.contains("ComposedSeedDispatch"));
+            assert!(map_rendered.contains("SeedTagOpt"));
+            assert!(map_rendered.contains("SeedTagSet"));
+            assert_eq!(method_calls(map_tokens), Vec::<String>::new());
         }
     }
 

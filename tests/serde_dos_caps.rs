@@ -1718,6 +1718,73 @@ mod btree_set_duplicates {
         ]);
     }
 
+    #[test]
+    fn collection_domains_reject_wrapped_third_party_set_duplicates() {
+        #[verin::domain(len(0..=3), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct CustomSetListDomain(Vec<BTreeSet<CustomId>>);
+
+        #[verin::domain(len_entries(0..=3), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct CustomSetMapDomain(BTreeMap<String, BTreeSet<CustomId>>);
+
+        #[verin::domain(len(0..=3), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct WrappedSetVecDomain(Vec<Option<BTreeSet<CustomId>>>);
+
+        #[verin::domain(len_entries(0..=3), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct WrappedSetMapDomain(BTreeMap<String, Option<BTreeSet<CustomId>>>);
+
+        #[verin::domain(len_entries(0..=3), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct WrappedKeyMapDomain(BTreeMap<Option<BTreeSet<CustomId>>, u8>);
+
+        let dom_list = serde_json::from_str::<CustomSetListDomain>("[[1,1]]").unwrap_err();
+        assert!(
+            dom_list.to_string().starts_with("index 0: duplicate set element at index 1"),
+            "{dom_list}"
+        );
+
+        let dom_map = serde_json::from_str::<CustomSetMapDomain>(r#"{"a":[2,2]}"#).unwrap_err();
+        assert!(
+            dom_map.to_string().starts_with("key `a`: duplicate set element at index 1"),
+            "{dom_map}"
+        );
+
+        let ok_wrapped_vec: WrappedSetVecDomain = serde_json::from_str("[[1,2],null]").unwrap();
+        assert_eq!(ok_wrapped_vec.as_inner().len(), 2);
+        let err_wrapped_vec =
+            serde_json::from_str::<WrappedSetVecDomain>("[[1,1]]").unwrap_err().to_string();
+        assert_eq!(err_wrapped_vec, "index 0: duplicate set element at index 1 at line 1 column 6");
+
+        let ok_wrapped_map: WrappedSetMapDomain =
+            serde_json::from_str(r#"{"a":[1,2],"b":null}"#).unwrap();
+        assert_eq!(ok_wrapped_map.as_inner().len(), 2);
+        let err_wrapped_map =
+            serde_json::from_str::<WrappedSetMapDomain>(r#"{"a":[1,1]}"#).unwrap_err().to_string();
+        assert_eq!(
+            err_wrapped_map,
+            "key `a`: duplicate set element at index 1 at line 1 column 10"
+        );
+
+        // Exercise composed key-seed decoding on a map domain whose key wraps a third-party set.
+        let ok_key_de = serde::de::value::MapDeserializer::<_, serde_json::Error>::new(
+            [(serde_json::json!([1, 2]), serde_json::json!(7))].into_iter(),
+        );
+        let ok_key_map =
+            <WrappedKeyMapDomain as serde::Deserialize>::deserialize(ok_key_de).unwrap();
+        assert_eq!(ok_key_map.as_inner().len(), 1);
+
+        let dup_key_de = serde::de::value::MapDeserializer::<_, serde_json::Error>::new(
+            [(serde_json::json!([1, 1]), serde_json::json!(7))].into_iter(),
+        );
+        let err_key_map = <WrappedKeyMapDomain as serde::Deserialize>::deserialize(dup_key_de)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err_key_map, "duplicate set element at index 1");
+    }
+
     mod shadowed_serde_containers {
         use super::CustomId;
 
@@ -1737,6 +1804,10 @@ mod btree_set_duplicates {
             swapped_res: Result<std::collections::BTreeSet<CustomId>, u8>,
             custom_box: Box<std::collections::BTreeSet<CustomId>>,
         }
+
+        #[verin::domain(len(0..=3), no_proptest, no_schemars)]
+        #[derive(Debug, PartialEq, Eq)]
+        struct ShadowedVecDomain(std::vec::Vec<Vec<std::collections::BTreeSet<u8>>>);
 
         #[test]
         fn shadowed_container_names_compile_and_preserve_labeled_checks() {
@@ -1773,6 +1844,15 @@ mod btree_set_duplicates {
             assert!(
                 dup_res.starts_with("field `swapped_res`: duplicate set element at index 1"),
                 "{dup_res}"
+            );
+
+            let ok_dom: ShadowedVecDomain = serde_json::from_str("[[[1,2],null]]").unwrap();
+            assert_eq!(ok_dom.as_inner().len(), 1);
+            let dup_dom =
+                serde_json::from_str::<ShadowedVecDomain>("[[[4,4]]]").unwrap_err().to_string();
+            assert!(
+                dup_dom.starts_with("index 0: index 0: duplicate set element at index 1"),
+                "{dup_dom}"
             );
         }
     }
