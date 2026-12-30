@@ -2487,6 +2487,15 @@ where
     .boxed()
 }
 
+/// Defer building the inner strategy for `Option<T>` and yield `None` when
+/// the active recursion depth limit is reached.
+#[doc(hidden)]
+pub fn lazy_option_strategy<T: core::fmt::Debug + 'static>(
+    inner: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Option<T>> {
+    WithLeaf(proptest::option::of(LazyStrategy::new(inner)).boxed(), 0, |_| None).boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13741,6 +13750,28 @@ mod tests {
             let _g4 = Draw::enter(&rng, id, "u8").unwrap();
             let _g5 = Draw::enter(&rng, id, "u8").unwrap();
             assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), BTreeMap::<u8, u8>::new());
+        }
+    }
+
+    mod lazy_option {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_option_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_none_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_option_strategy(lazy_any::<u8>);
+            let _val = strategy.new_tree(&mut rng).unwrap().current();
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), None);
         }
     }
 }
