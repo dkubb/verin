@@ -2143,6 +2143,12 @@ impl<T: ModelLeaf, const N: usize> ModelLeaf for [T; N] {
     }
 }
 
+impl<T> ModelLeaf for Vec<T> {
+    fn leaf() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
@@ -13123,6 +13129,21 @@ mod tests {
         #[test]
         fn constructs_empty_values_for_fixed_array_carriers() {
             assert_eq!(<[Option<u8>; 2] as ModelLeaf>::leaf(), [None, None]);
+        }
+
+        #[test]
+        fn constructs_empty_values_for_vec_carriers() {
+            use alloc::borrow::Cow;
+            use alloc::vec::Vec;
+
+            use super::super::TotalMap;
+            use super::super::test_support::TestTier;
+
+            assert_eq!(<Vec<u8> as ModelLeaf>::leaf(), [] as [u8; 0]);
+            assert!(<Cow<'static, [u8]> as ModelLeaf>::leaf().is_empty());
+            let total = <TotalMap<TestTier, Vec<u8>> as ModelLeaf>::leaf();
+            assert_eq!(total.get(TestTier::Free).as_slice(), [] as [u8; 0]);
+            assert_eq!(total.get(TestTier::Pro).as_slice(), [] as [u8; 0]);
         }
     }
 }

@@ -5244,6 +5244,38 @@ mod recursive_models {
                 }
                 assert!(reached_limit);
             }
+
+            #[test]
+            fn fills_required_vec_leaves_at_limit() {
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct NestedVecLeaf {
+                    #[verin(len(0..=1))]
+                    next: Vec<Self>,
+                    #[verin(len(1..=1))]
+                    buckets: Vec<Vec<u8>>,
+                }
+
+                let mut rng = TestRunner::deterministic();
+                let strategy = any::<NestedVecLeaf>();
+                let mut reached_limit = false;
+                for _ in 0..256 {
+                    let root = strategy.new_tree(&mut rng).unwrap().current();
+                    let mut cur = &root;
+                    let mut depth = 1;
+                    while let Some(child) = cur.next().first() {
+                        cur = child;
+                        depth += 1;
+                    }
+                    assert!(depth <= 5);
+                    if depth == 5 {
+                        reached_limit = true;
+                        assert_eq!(cur.buckets().as_slice(), [Vec::<u8>::new()]);
+                        break;
+                    }
+                }
+                assert!(reached_limit);
+            }
         }
     }
 
