@@ -288,7 +288,8 @@ pub mod __private {
         ComposedSeedDispatch, SeedAt, SeedLeaf, SeedTagArr, SeedTagBox, SeedTagBoxSlice,
         SeedTagCow, SeedTagMap, SeedTagOpt, SeedTagRefinedMap, SeedTagRefinedVec, SeedTagRes,
         SeedTagSet, SeedTagTotalMap, SeedTagTup2, SeedTagTup3, SeedTagTup4, SeedTagTup5,
-        SeedTagTup6, SeedTagTup7, SeedTagTup8, seed_leaf, seed_on, seed_run, seed_run2, serde,
+        SeedTagTup6, SeedTagTup7, SeedTagTup8, SeedTagVec, seed_leaf, seed_on, seed_run, seed_run2,
+        serde,
     };
     #[cfg(feature = "proptest")]
     pub use verin_core::boundary::testing::{ModelField, model_strategy, proptest};

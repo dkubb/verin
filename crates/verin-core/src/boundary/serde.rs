@@ -4620,6 +4620,45 @@ impl_seed_tag_tuple!(
     (T7, S7)
 );
 
+/// Tag matching `Vec<T>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagVec;
+
+impl SeedTag for SeedTagVec {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagVec, Vec<T>>[()]`.
+#[doc(hidden)]
+pub struct MatchVecSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchVecSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T> core::ops::Index<()> for MatchSeed<'de, SeedTagVec, Vec<T>> {
+    type Output = MatchVecSeed<'de, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchVecSeed::INSTANCE
+    }
+}
+
+impl<'de, T, S, F> SeedRun1<'de, F> for MatchVecSeed<'de, T>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = VecLabeledSeed<S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        VecLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
@@ -10915,6 +10954,56 @@ mod tests {
                 |(a, b, c, d, e, f, g, h)|,
                 serde_json::json!([1, 2, 3, 4, 5, 6, 7, [8, 8]]),
                 "field `outer`: index 7: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn vec_seed_tag_dispatches_vectors_and_cow_slices() {
+            use alloc::borrow::Cow;
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+            use alloc::vec::Vec;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagCow, SeedTagVec,
+                seed_leaf, seed_on, seed_run,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let vec_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Vec<BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagVec,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(vec_seed, root)
+                    .deserialize(serde_json::json!([[1], [2, 2]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 1: duplicate set element at index 1"
+            );
+
+            let cow_slice_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, Cow<'static, [BTreeSet<ComposableOrd>]>>::SELECT,
+                    SeedTagCow,
+                )[()],
+                |d| {
+                    seed_run(&seed_on(&d, SeedTagVec)[()], |e| {
+                        seed_leaf(&seed_on(&e, SeedLeaf)[()])
+                    })
+                },
+            );
+            assert_eq!(
+                SeedAt(cow_slice_seed, root)
+                    .deserialize(serde_json::json!([[1, 1]]))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: index 0: duplicate set element at index 1"
             );
         }
     }
