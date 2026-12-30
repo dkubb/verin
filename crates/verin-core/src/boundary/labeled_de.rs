@@ -189,6 +189,26 @@ impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for NestedLabelVisitor<'_, S> {
     }
 }
 
+struct NestedStructuralVisitor<'a, S> {
+    seed: S,
+    label: FieldLabel<'a>,
+}
+
+impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for NestedStructuralVisitor<'_, S> {
+    type Value = S::Value;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.label, f)
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        self.seed.deserialize(deserializer)
+    }
+}
+
 struct CapturedKeySeed;
 
 impl<'de> DeserializeSeed<'de> for CapturedKeySeed {
@@ -279,6 +299,7 @@ fn generic_type_prefix(sample: &'static str) -> &'static str {
 #[derive(Clone, Copy)]
 enum NewtypeKind {
     NestedLabel,
+    NestedStructural,
     NestedKeyCapture,
     Normal,
 }
@@ -287,6 +308,10 @@ fn classify_newtype_visitor(visitor_name: &'static str) -> NewtypeKind {
     if visitor_name.starts_with(generic_type_prefix(type_name::<NestedLabelVisitor<'static, ()>>()))
     {
         NewtypeKind::NestedLabel
+    } else if visitor_name
+        .starts_with(generic_type_prefix(type_name::<NestedStructuralVisitor<'static, ()>>()))
+    {
+        NewtypeKind::NestedStructural
     } else if visitor_name
         .starts_with(generic_type_prefix(type_name::<NestedKeyCaptureVisitor<'static, ()>>()))
     {
@@ -297,9 +322,16 @@ fn classify_newtype_visitor(visitor_name: &'static str) -> NewtypeKind {
 }
 
 #[inline]
-fn select_newtype_kind<T>(kind: NewtypeKind, label: T, key_capture: T, normal: T) -> T {
+fn select_newtype_kind<T>(
+    kind: NewtypeKind,
+    label: T,
+    structural: T,
+    key_capture: T,
+    normal: T,
+) -> T {
     match kind {
         NewtypeKind::NestedLabel => label,
+        NewtypeKind::NestedStructural => structural,
         NewtypeKind::NestedKeyCapture => key_capture,
         NewtypeKind::Normal => normal,
     }
@@ -312,6 +344,15 @@ fn run_newtype_nested_label<'de, V: Visitor<'de>>(
 ) -> Result<V::Value, ErasedError> {
     let prefix = format!("{}", VisitorExpecting(&visitor));
     visitor.visit_newtype_struct(de).map_err(|err| err.prepend_prefix(&prefix))
+}
+
+fn run_newtype_nested_structural<'de, V: Visitor<'de>>(
+    de: LabeledDeserializer<'_, 'de>,
+    _name: &'static str,
+    visitor: V,
+) -> Result<V::Value, ErasedError> {
+    let prefix = format!("{}", VisitorExpecting(&visitor));
+    visitor.visit_newtype_struct(de).map_err(|err| err.prepend_structural_prefix(&prefix))
 }
 
 fn run_newtype_nested_key_capture<'de, V: Visitor<'de>>(
@@ -440,6 +481,59 @@ where
         run_key_capture_wrapped::<S, D>,
     );
     run(deserializer, seed, captured)
+}
+
+fn run_structural_direct<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    seed: S,
+    label: FieldLabel<'_>,
+) -> Result<S::Value, D::Error> {
+    deserializer.deserialize_newtype_struct("", NestedStructuralVisitor { seed, label })
+}
+
+fn run_structural_concrete<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    seed: S,
+    label: FieldLabel<'_>,
+) -> Result<S::Value, D::Error> {
+    crate::boundary::serde::prefix_structural_err(seed.deserialize(deserializer), label)
+}
+
+type StructuralPrefixFn<'de, S, D> =
+    fn(
+        D,
+        S,
+        FieldLabel<'_>,
+    ) -> Result<<S as DeserializeSeed<'de>>::Value, <D as Deserializer<'de>>::Error>;
+
+/// Deserialize `seed` while prefixing any unprefixed structural carrier error
+/// with `label`. When running directly inside an outer [`LabeledDeserializer`],
+/// defers formatting by prepending `label` onto structured [`ErasedError`]s in
+/// place instead of eagerly formatting through `Native`.
+#[inline]
+pub(crate) fn deserialize_seed_prefixing_structural<'de, S, D>(
+    deserializer: D,
+    seed: S,
+    label: FieldLabel<'_>,
+) -> Result<S::Value, D::Error>
+where
+    S: DeserializeSeed<'de>,
+    D: Deserializer<'de>,
+{
+    match label {
+        FieldLabel::None => seed.deserialize(deserializer),
+        FieldLabel::Single(_)
+        | FieldLabel::Nested(_, _)
+        | FieldLabel::Index(_, _)
+        | FieldLabel::Key(_, _) => {
+            let run: StructuralPrefixFn<'de, S, D> = select_by_bool(
+                is_labeled_deserializer::<D>(),
+                run_structural_direct::<S, D>,
+                run_structural_concrete::<S, D>,
+            );
+            run(deserializer, seed, label)
+        }
+    }
 }
 
 /// Maximum UTF-8 byte length of a captured map key in Serde error paths.
@@ -710,6 +804,18 @@ impl CustomKind {
             Self::DuplicateField(field) => E::duplicate_field(field),
         }
     }
+
+    fn is_structural(&self) -> bool {
+        match self {
+            Self::Message(msg) => is_structural_data_msg(msg),
+            Self::Unexpected { .. }
+            | Self::InvalidLength { .. }
+            | Self::UnknownVariant { .. }
+            | Self::UnknownField { .. }
+            | Self::MissingField(_)
+            | Self::DuplicateField(_) => true,
+        }
+    }
 }
 
 struct CustomError {
@@ -783,6 +889,16 @@ fn take_stored<E: de::Error>(errs: &mut [Option<E>], idx: usize, msg: String) ->
 impl ErasedError {
     fn prepend_prefix(mut self, label: &str) -> Self {
         if let Self::Custom(ref mut custom) = self {
+            custom.prepend_prefix(label);
+        }
+        self
+    }
+
+    fn prepend_structural_prefix(mut self, label: &str) -> Self {
+        if let Self::Custom(ref mut custom) = self
+            && custom.prefix.is_empty()
+            && custom.kind.is_structural()
+        {
             custom.prepend_prefix(label);
         }
         self
@@ -1615,6 +1731,7 @@ impl<'de> Deserializer<'de> for LabeledDeserializer<'_, 'de> {
         let run: fn(Self, &'static str, V) -> Result<V::Value, ErasedError> = select_newtype_kind(
             classify_newtype_visitor(type_name::<V>()),
             run_newtype_nested_label::<V>,
+            run_newtype_nested_structural::<V>,
             run_newtype_nested_key_capture::<V>,
             run_newtype_normal::<V>,
         );
@@ -1833,15 +1950,18 @@ mod tests {
             ErasedVisitor as _, KeyCaptureMap, LabelDispatch, LabeledDeserializer,
             MAX_KEY_LABEL_BYTES, MAX_UNEXPECTED_BYTES, MapSlot, NestedKeyCaptureVisitor,
             NewtypeKind, SeedSlot, TAG_PRIMARY, TAG_SECONDARY, VariantReq, VisitVal,
-            VisitorAdapter, VisitorSlot, deserialize_seed_capturing_key, deserialize_with_label,
-            find_custom_tag, finish_erased, finish_inner, has_erased_probe, is_custom_erased,
+            VisitorAdapter, VisitorSlot, deserialize_seed_capturing_key,
+            deserialize_seed_prefixing_structural, deserialize_with_label, find_custom_tag,
+            finish_erased, finish_inner, has_erased_probe, is_custom_erased,
             is_erased_error_by_name, is_labeled_deserializer_by_name, probe_erased, select_by_bool,
             select_label_dispatch, select_newtype_kind, snapshot_scalar_key, store_and_erase,
             take_pair, take_slot,
         };
         use crate::boundary::field_label::FieldLabel;
         use crate::boundary::serde::test_support::TestErr;
-        use crate::boundary::serde::{StrCap, deserialize_capped_string_with_label};
+        use crate::boundary::serde::{
+            DeserializeLabeled as _, StrCap, deserialize_capped_string_with_label,
+        };
         use crate::{AtLeast, Refined};
 
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2807,9 +2927,10 @@ mod tests {
             assert_eq!(select_label_dispatch(LabelDispatch::DirectLabeled, 1u8, 2, 3), 1);
             assert_eq!(select_label_dispatch(LabelDispatch::FlatErased, 1u8, 2, 3), 2);
             assert_eq!(select_label_dispatch(LabelDispatch::Wrapped, 1u8, 2, 3), 3);
-            assert_eq!(select_newtype_kind(NewtypeKind::NestedLabel, 1u8, 2, 3), 1);
-            assert_eq!(select_newtype_kind(NewtypeKind::NestedKeyCapture, 1u8, 2, 3), 2);
-            assert_eq!(select_newtype_kind(NewtypeKind::Normal, 1u8, 2, 3), 3);
+            assert_eq!(select_newtype_kind(NewtypeKind::NestedLabel, 1u8, 2, 3, 4), 1);
+            assert_eq!(select_newtype_kind(NewtypeKind::NestedStructural, 1u8, 2, 3, 4), 2);
+            assert_eq!(select_newtype_kind(NewtypeKind::NestedKeyCapture, 1u8, 2, 3, 4), 3);
+            assert_eq!(select_newtype_kind(NewtypeKind::Normal, 1u8, 2, 3, 4), 4);
 
             let label = FieldLabel::Single("x");
             assert_eq!(deserialize_with_label::<u8, _>(FlatErasedDe(0), label).unwrap(), 9);
@@ -2821,6 +2942,178 @@ mod tests {
                 format!("{}", deserialize_with_label::<u8, _>(FlatErasedDe(2), label).unwrap_err()),
                 "flat-raw"
             );
+        }
+
+        #[test]
+        fn classifies_structural_custom_kinds_without_eager_formatting() {
+            let prefix = "field `p`: ";
+            assert_eq!(
+                format!("{}", ErasedError::custom("domain bad").prepend_structural_prefix(prefix)),
+                "domain bad"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    ErasedError::custom("invalid type: bad").prepend_structural_prefix(prefix)
+                ),
+                "field `p`: invalid type: bad"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    ErasedError::invalid_type(Unexpected::Bool(true), &"u8")
+                        .prepend_structural_prefix(prefix)
+                ),
+                "field `p`: invalid type: boolean `true`, expected u8"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    ErasedError::invalid_value(Unexpected::Bool(false), &"u8")
+                        .prepend_structural_prefix(prefix)
+                ),
+                "field `p`: invalid value: boolean `false`, expected u8"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    ErasedError::invalid_length(0, &"2").prepend_structural_prefix(prefix)
+                ),
+                "field `p`: invalid length 0, expected 2"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    ErasedError::unknown_variant("z", &["a"]).prepend_structural_prefix(prefix)
+                ),
+                "field `p`: unknown variant `z`, expected `a`"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    ErasedError::unknown_field("z", &["a"]).prepend_structural_prefix(prefix)
+                ),
+                "field `p`: unknown field `z`, expected `a`"
+            );
+            assert_eq!(
+                format!("{}", ErasedError::missing_field("a").prepend_structural_prefix(prefix)),
+                "field `p`: missing field `a`"
+            );
+            assert_eq!(
+                format!("{}", ErasedError::duplicate_field("a").prepend_structural_prefix(prefix)),
+                "field `p`: duplicate field `a`"
+            );
+            assert_eq!(
+                format!(
+                    "{}",
+                    ErasedError::Stored { idx: 0, msg: String::from("raw") }
+                        .prepend_structural_prefix(prefix)
+                ),
+                "raw"
+            );
+        }
+
+        #[test]
+        fn defers_nested_structural_prefixes_without_eager_native_formatting() {
+            type Port = Refined<u16, AtLeast<1>>;
+            struct LabeledLeafU16;
+            impl<'de> Deserialize<'de> for LabeledLeafU16 {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    u16::deserialize_labeled(d, FieldLabel::Single("inner")).map(|_| Self)
+                }
+            }
+            struct LabeledRefinedPort;
+            impl<'de> Deserialize<'de> for LabeledRefinedPort {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    Port::deserialize_labeled(d, FieldLabel::Single("port")).map(|_| Self)
+                }
+            }
+            struct LabeledVecU16;
+            impl<'de> Deserialize<'de> for LabeledVecU16 {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    Vec::<u16>::deserialize_labeled(d, FieldLabel::Single("items")).map(|_| Self)
+                }
+            }
+            struct AlreadyLabeledInner;
+            impl<'de> Deserialize<'de> for AlreadyLabeledInner {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    struct DeepSeed;
+                    impl<'de> DeserializeSeed<'de> for DeepSeed {
+                        type Value = u16;
+                        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<u16, D::Error> {
+                            u16::deserialize_labeled(d, FieldLabel::Single("deep"))
+                        }
+                    }
+                    deserialize_seed_prefixing_structural(d, DeepSeed, FieldLabel::Single("mid"))
+                        .map(|_| Self)
+                }
+            }
+
+            let outer = FieldLabel::Single("outer");
+            assert_eq!(
+                deserialize_seed_prefixing_structural(
+                    serde_json::json!(9u16),
+                    PhantomData::<u16>,
+                    FieldLabel::None,
+                )
+                .unwrap(),
+                9
+            );
+
+            let mut float_de =
+                serde_json::Deserializer::from_str("44444444444444444444444444444444");
+            let leaf_float =
+                deserialize_with_label::<LabeledLeafU16, _>(&mut float_de, outer).err().unwrap();
+            assert_eq!(
+                format!("{leaf_float}"),
+                "field `outer`: field `inner`: invalid type: floating point `4.444444444444445e+31`, expected u16"
+            );
+
+            let mut refined_float_de =
+                serde_json::Deserializer::from_str("44444444444444444444444444444444");
+            let refined_float =
+                deserialize_with_label::<LabeledRefinedPort, _>(&mut refined_float_de, outer)
+                    .err()
+                    .unwrap();
+            assert_eq!(
+                format!("{refined_float}"),
+                "field `outer`: field `port`: invalid type: floating point `4.444444444444445e+31`, expected u16"
+            );
+
+            let mut refined_domain_de = serde_json::Deserializer::from_str("0");
+            let refined_domain =
+                deserialize_with_label::<LabeledRefinedPort, _>(&mut refined_domain_de, outer)
+                    .err()
+                    .unwrap();
+            assert_eq!(
+                format!("{refined_domain}"),
+                "field `outer`: field `port`: value 0 is below the allowed minimum"
+            );
+
+            let mut vec_null_de = serde_json::Deserializer::from_str("null");
+            let vec_null =
+                deserialize_with_label::<LabeledVecU16, _>(&mut vec_null_de, outer).err().unwrap();
+            assert_eq!(
+                format!("{vec_null}"),
+                "field `outer`: field `items`: invalid type: null, expected a sequence at line 1 column 4"
+            );
+
+            let mut already_labeled_de =
+                serde_json::Deserializer::from_str("44444444444444444444444444444444");
+            let already_labeled =
+                deserialize_with_label::<AlreadyLabeledInner, _>(&mut already_labeled_de, outer)
+                    .err()
+                    .unwrap();
+            assert_eq!(
+                format!("{already_labeled}"),
+                "field `outer`: field `deep`: invalid type: floating point `4.444444444444445e+31`, expected u16"
+            );
+
+            let mut syntax_de = serde_json::Deserializer::from_str("!");
+            let syntax_err =
+                deserialize_with_label::<LabeledLeafU16, _>(&mut syntax_de, outer).err().unwrap();
+            assert!(syntax_err.is_syntax());
+            assert!(!format!("{syntax_err}").contains("field `"));
         }
 
         #[test]
