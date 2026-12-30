@@ -5928,15 +5928,227 @@ mod recursive_models {
                     kids: Vec<Self>,
                 }
 
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct ShadowedConstrainedVec {
+                    #[verin(len(1..=2))]
+                    items: Vec<u8>,
+                }
+
                 #[test]
                 fn shadowed_container_names_compile_and_draw_cleanly() {
                     let mut rng = TestRunner::deterministic();
                     let s = any::<ShadowedArbModel>();
                     let rs = any::<ShadowedRecursiveVec>();
+                    let cs = any::<ShadowedConstrainedVec>();
                     for _ in 0..16 {
                         drop(s.new_tree(&mut rng).unwrap());
                         drop(rs.new_tree(&mut rng).unwrap());
+                        let drawn = cs.new_tree(&mut rng).unwrap().current();
+                        assert!((1..=2).contains(&drawn.items().len()));
                     }
+                }
+            }
+
+            mod constrained_recursive_vectors {
+                use std::borrow::Cow;
+
+                use proptest::arbitrary::any;
+                use proptest::strategy::{Strategy, ValueTree};
+                use proptest::test_runner::TestRunner;
+
+                use super::Hand;
+
+                type AliasOptHand = Option<Hand>;
+                type OptHandVecAlias = Vec<Option<Hand>>;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct ConstrainedHandOptNode {
+                    #[verin(len(2..=2))]
+                    direct: Vec<Option<Hand>>,
+                    #[verin(len(2..=2))]
+                    aliased_elem: Vec<AliasOptHand>,
+                    #[verin(len(2..=2))]
+                    aliased_vec: OptHandVecAlias,
+                    next: Option<Box<Self>>,
+                }
+
+                impl ConstrainedHandOptNode {
+                    fn depth(&self) -> usize {
+                        1 + self.next().as_deref().map_or(0, Self::depth)
+                    }
+                }
+
+                type VecChildRes = Result<u8, Box<ConstrainedVecResNode>>;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                struct ConstrainedVecResNode {
+                    #[verin(len(1..=1))]
+                    kids: Vec<VecChildRes>,
+                }
+
+                impl ConstrainedVecResNode {
+                    fn depth(&self) -> usize {
+                        1 + self
+                            .kids()
+                            .iter()
+                            .filter_map(|v| v.as_ref().err().map(|c| c.depth()))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                }
+
+                type CowVecChild = Result<Cow<'static, u8>, Box<ConstrainedVecCowNode>>;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                struct ConstrainedVecCowNode {
+                    #[verin(len(1..=1))]
+                    kids: Vec<CowVecChild>,
+                }
+
+                impl ConstrainedVecCowNode {
+                    fn depth(&self) -> usize {
+                        1 + self
+                            .kids()
+                            .iter()
+                            .filter_map(|v| v.as_ref().err().map(|c| c.depth()))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                }
+
+                #[test]
+                fn constrained_third_party_option_vectors_retain_model_leaf() {
+                    let mut rng = TestRunner::deterministic();
+                    let s = any::<ConstrainedHandOptNode>();
+                    let mut reached_limit = false;
+                    for _ in 0..64 {
+                        let root = s.new_tree(&mut rng).unwrap().current();
+                        assert!(root.depth() <= 5);
+                        assert_eq!(root.direct().len(), 2);
+                        assert_eq!(root.aliased_elem().len(), 2);
+                        assert_eq!(root.aliased_vec().len(), 2);
+                        let mut cur = &root;
+                        let mut d = 1;
+                        while let Some(child) = cur.next().as_deref() {
+                            cur = child;
+                            d += 1;
+                        }
+                        if d == 5 {
+                            reached_limit = true;
+                            assert_eq!(cur.direct().as_slice(), [None, None]);
+                            assert_eq!(cur.aliased_elem().as_slice(), [None, None]);
+                            assert_eq!(cur.aliased_vec().as_slice(), [None, None]);
+                        }
+                    }
+                    assert!(reached_limit);
+                }
+
+                #[test]
+                fn constrained_vec_aliased_result_shrinks_and_complicates_within_arm() {
+                    let mut rng = TestRunner::deterministic();
+                    let s = any::<ConstrainedVecResNode>();
+                    let mut proved_ok = false;
+                    let mut proved_err = false;
+                    for _ in 0..128 {
+                        let mut tree = s.new_tree(&mut rng).unwrap();
+                        let orig = tree.current();
+                        assert!(orig.depth() <= 5);
+                        assert_eq!(orig.kids().len(), 1);
+                        let start_depth = orig.depth();
+                        let orig_elem = orig.kids()[0].clone();
+                        let expect_ok = orig_elem.is_ok();
+                        if (expect_ok && proved_ok) || (!expect_ok && proved_err) {
+                            continue;
+                        }
+                        while tree.simplify() {
+                            let cur = tree.current();
+                            let cur_elem = &cur.kids()[0];
+                            assert_eq!(cur_elem.is_ok(), expect_ok);
+                            assert!(cur.depth() <= start_depth);
+                            if *cur_elem != orig_elem {
+                                assert!(tree.complicate());
+                                let back = tree.current();
+                                let back_elem = &back.kids()[0];
+                                assert_eq!(back_elem.is_ok(), expect_ok);
+                                assert!(back.depth() <= start_depth);
+                                assert_ne!(back_elem, cur_elem);
+                                if expect_ok {
+                                    proved_ok = true;
+                                } else {
+                                    proved_err = true;
+                                }
+                                break;
+                            }
+                        }
+                        if proved_ok && proved_err {
+                            break;
+                        }
+                    }
+                    assert!(proved_ok);
+                    assert!(proved_err);
+                    super::assert_result_shrinks_exhaustively(
+                        &s,
+                        |node| node.kids()[0].is_ok(),
+                        ConstrainedVecResNode::depth,
+                        32,
+                        256,
+                    );
+                }
+
+                #[test]
+                fn constrained_vec_aliased_cow_result_shrinks_and_complicates_within_arm() {
+                    let mut rng = TestRunner::deterministic();
+                    let s = any::<ConstrainedVecCowNode>();
+                    let mut proved_ok = false;
+                    let mut proved_err = false;
+                    for _ in 0..128 {
+                        let mut tree = s.new_tree(&mut rng).unwrap();
+                        let orig = tree.current();
+                        assert!(orig.depth() <= 5);
+                        assert_eq!(orig.kids().len(), 1);
+                        let start_depth = orig.depth();
+                        let orig_elem = orig.kids()[0].clone();
+                        let expect_ok = orig_elem.is_ok();
+                        if (expect_ok && proved_ok) || (!expect_ok && proved_err) {
+                            continue;
+                        }
+                        while tree.simplify() {
+                            let cur = tree.current();
+                            let cur_elem = &cur.kids()[0];
+                            assert_eq!(cur_elem.is_ok(), expect_ok);
+                            assert!(cur.depth() <= start_depth);
+                            if *cur_elem != orig_elem {
+                                assert!(tree.complicate());
+                                let back = tree.current();
+                                let back_elem = &back.kids()[0];
+                                assert_eq!(back_elem.is_ok(), expect_ok);
+                                assert!(back.depth() <= start_depth);
+                                assert_ne!(back_elem, cur_elem);
+                                if expect_ok {
+                                    proved_ok = true;
+                                } else {
+                                    proved_err = true;
+                                }
+                                break;
+                            }
+                        }
+                        if proved_ok && proved_err {
+                            break;
+                        }
+                    }
+                    assert!(proved_ok);
+                    assert!(proved_err);
+                    super::assert_result_shrinks_exhaustively(
+                        &s,
+                        |node| node.kids()[0].is_ok(),
+                        ConstrainedVecCowNode::depth,
+                        32,
+                        256,
+                    );
                 }
             }
         }

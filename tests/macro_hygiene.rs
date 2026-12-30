@@ -5345,6 +5345,49 @@ mod model_field_types_behind_macros {
                 0_u8.val(),
             );
         }
+
+        #[cfg(feature = "proptest")]
+        #[test]
+        fn constrained_vec_model_arb_survives_caller_constants_and_blanket_traits() {
+            use proptest::prelude::*;
+            use proptest::strategy::ValueTree;
+            use proptest::test_runner::TestRunner;
+
+            const __verin_m: () = ();
+            const __verin_ae: () = ();
+            const __verin_ad_0: () = ();
+
+            trait EvilConstrainedVec: Sized {
+                fn elem(self) {}
+                fn __verin_on(self, _tag: ()) {}
+                fn __verin_leaf(self) {}
+                fn __verin_run(self, _f: ()) {}
+                fn __verin_bounded_vec_with(self, _min: usize, _max: usize, _f: ()) {}
+                fn __verin_item_part(self, _s: ()) {}
+            }
+            impl<T> EvilConstrainedVec for T {}
+
+            #[verin::model(no_serde, no_schemars)]
+            #[derive(Debug, PartialEq, Eq)]
+            struct MaskedConstrainedVecModel {
+                #[verin(len(0..=2))]
+                items: Vec<Option<Box<Self>>>,
+            }
+
+            let _ = (__verin_m, __verin_ae, __verin_ad_0);
+            let mut rng = TestRunner::deterministic();
+            let strat = any::<MaskedConstrainedVecModel>();
+            let val = strat.new_tree(&mut rng).unwrap().current();
+            drop(val);
+            let _ = (
+                0_u8.elem(),
+                0_u8.__verin_on(()),
+                0_u8.__verin_leaf(),
+                0_u8.__verin_run(()),
+                0_u8.__verin_bounded_vec_with(0, 1, ()),
+                0_u8.__verin_item_part(()),
+            );
+        }
     }
 
     #[cfg(feature = "serde")]

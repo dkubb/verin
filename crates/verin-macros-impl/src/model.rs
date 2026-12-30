@@ -621,6 +621,44 @@ fn emit_composed_arb(
     }
 }
 
+fn emit_len_items_arb(
+    field_ty: &Type,
+    field_carrier: &TokenStream,
+    min: usize,
+    max: usize,
+    reserved: &std::collections::BTreeSet<String>,
+    masks: &mut std::collections::BTreeMap<String, Ident>,
+) -> TokenStream {
+    let elem_var = alloc_arb_var("__verin_ae", reserved, masks);
+    let elem_expr = if let Some(crate::container_path::ContainerKind::Vec(elem_ty)) =
+        crate::container_path::classify_container(field_ty)
+    {
+        emit_composed_arb(elem_ty, &quote!(#elem_var), 0, reserved, masks)
+    } else {
+        quote! {
+            ::verin::__private::field_leaf(
+                &::verin::__private::field_on(&#elem_var, ::verin::__private::FieldLeaf)[()],
+            )
+        }
+    };
+    quote! {
+        ::verin::__private::field_bounded_vec(
+            &::verin::__private::field_bounded_vec_on(
+                &::verin::__private::ModelField::elem(&(#field_carrier)),
+            )[()],
+            #min,
+            #max,
+            || {
+                let #elem_var = ::verin::__private::ModelField::elem(&(#field_carrier));
+                ::verin::__private::field_item_part(
+                    &::verin::__private::field_item_part_on(&#elem_var)[()],
+                    #elem_expr,
+                )
+            },
+        )
+    }
+}
+
 fn emit_masked_field_arb(
     field_ident: &Ident,
     reserved: &std::collections::BTreeSet<String>,
@@ -664,12 +702,9 @@ fn field_arb_spec(
             quote! { ::verin::__private::date_range_strategy(#min, #max) }
         }
         FieldConstraint::LenItems(range) => {
-            let (min, max) = (range.min(), range.max());
-            quote! {
-                ::verin::__private::ModelField::<
-                    <#resolved_ty as ::verin::__private::SeqCarrier>::Elem,
-                >::SELECT.__verin_bounded_vec_strategy(#min, #max)
-            }
+            emit_masked_field_arb(field_ident, reserved, |carrier, masks| {
+                emit_len_items_arb(field_ty, carrier, range.min(), range.max(), reserved, masks)
+            })
         }
         FieldConstraint::LenEntries(range) => {
             let (min, max) = (range.min(), range.max());
@@ -3139,7 +3174,7 @@ mod tests {
             {
                 assert!(multi.contains("Arbitrary"));
                 assert!(multi.contains("date_range_strategy"));
-                assert!(multi.contains("bounded_vec_strategy"));
+                assert!(multi.contains("field_bounded_vec"));
                 assert!(multi.contains("bounded_map_strategy"));
                 assert!(multi.contains("text_field_strategy"));
                 assert!(multi.contains("bounded_int_strategy"));
@@ -3239,8 +3274,8 @@ mod tests {
             assert!(dep_field.contains("# [deprecated (note = \"old\")]"));
             #[cfg(feature = "proptest")]
             {
-                assert!(aliases.contains("bounded_vec_strategy"));
-                assert!(aliases.contains("SeqCarrier"));
+                assert!(aliases.contains("field_bounded_vec"));
+                assert!(aliases.contains("ModelField :: elem"));
                 assert!(aliases.contains("bounded_map_strategy"));
                 assert!(aliases.contains("MapCarrier"));
             }
@@ -4018,6 +4053,15 @@ mod tests {
             assert!(masks.contains_key("__verin_ak_0"));
             assert!(masks.contains_key("__verin_av_0"));
             assert!(masks.contains_key("__verin_at_0_0"));
+
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<Option<u8>>);
+            let vec_tokens =
+                super::super::emit_len_items_arb(&vec_ty, &carrier, 0, 3, &reserved, &mut masks);
+            assert_eq!(method_calls(vec_tokens), Vec::<String>::new());
+            let alias_ty: syn::Type = syn::parse_quote!(MyVecAlias);
+            let alias_tokens =
+                super::super::emit_len_items_arb(&alias_ty, &carrier, 0, 3, &reserved, &mut masks);
+            assert_eq!(method_calls(alias_tokens), Vec::<String>::new());
         }
     }
 }
@@ -4805,7 +4849,7 @@ mod proptests {
                 {
                     prop_assert!(multi.contains("Arbitrary"));
                     prop_assert!(multi.contains("date_range_strategy"));
-                    prop_assert!(multi.contains("bounded_vec_strategy"));
+                    prop_assert!(multi.contains("field_bounded_vec"));
                     prop_assert!(multi.contains("bounded_map_strategy"));
                     prop_assert!(multi.contains("text_field_strategy"));
                     prop_assert!(multi.contains("bounded_int_strategy"));
@@ -4964,8 +5008,8 @@ mod proptests {
                 prop_assert!(ok_aliases.contains(aliases_into_parts));
                 #[cfg(feature = "proptest")]
                 {
-                    prop_assert!(ok_aliases.contains("bounded_vec_strategy"));
-                    prop_assert!(ok_aliases.contains("SeqCarrier"));
+                    prop_assert!(ok_aliases.contains("field_bounded_vec"));
+                    prop_assert!(ok_aliases.contains("ModelField :: elem"));
                     prop_assert!(ok_aliases.contains("bounded_map_strategy"));
                     prop_assert!(ok_aliases.contains("MapCarrier"));
                 }

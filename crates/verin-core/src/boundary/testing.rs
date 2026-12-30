@@ -2093,17 +2093,15 @@ fn optional<T: Default + core::fmt::Debug + 'static>(
     if min_len == 0 { WithLeaf(strategy, 0, |_| T::default()).boxed() } else { strategy }
 }
 
-// The expansion knows the concrete type, even through aliases. Inherent
-// methods specialize before deref. Prefix both names to avoid caller traits.
+// The expansion knows the concrete type, even through aliases. Dispatch runs
+// through UFCS helpers and `Index<()>` witnesses so caller blanket traits
+// cannot intercept generated calls.
 #[doc(hidden)]
-pub struct ModelField<T>(DefaultField<T>);
-
-#[doc(hidden)]
-pub struct DefaultField<T>(core::marker::PhantomData<T>);
+pub struct ModelField<T>(core::marker::PhantomData<fn() -> T>);
 
 impl<T> ModelField<T> {
     /// Select a strategy for this field or element type.
-    pub const SELECT: Self = Self(DefaultField(core::marker::PhantomData));
+    pub const SELECT: Self = Self(core::marker::PhantomData);
 
     /// Select a strategy for the field borrowed by `_field`, inferring its
     /// concrete Rust type even through aliases or shadowed names.
@@ -2137,24 +2135,6 @@ impl<T> ModelField<T> {
         T: crate::primitive::MapCarrier,
     {
         ModelField::SELECT
-    }
-}
-
-impl<T> core::ops::Deref for ModelField<T> {
-    type Target = DefaultField<T>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T: Arbitrary> DefaultField<T> {
-    /// Generate a length-constrained vector of ordinary elements.
-    pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>>
-    where
-        T: 'static,
-    {
-        optional(bounded_vec_strategy(min, max), min)
     }
 }
 
@@ -2222,14 +2202,6 @@ impl<T> ModelLeaf for Vec<T> {
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
         Self::from_ordered_values((0..K::COUNT).map(|_| V::leaf()).collect())
-    }
-}
-
-impl<T: Arbitrary + ModelLeaf + 'static> ModelField<T> {
-    /// Fill the minimum number of slots without drawing any children.
-    pub fn __verin_bounded_vec_strategy(&self, min: usize, max: usize) -> BoxedStrategy<Vec<T>> {
-        WithLeaf(bounded_vec_strategy(min, max), min, |len| (0..len).map(|_| T::leaf()).collect())
-            .boxed()
     }
 }
 
