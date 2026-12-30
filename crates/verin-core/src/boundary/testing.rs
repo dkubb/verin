@@ -3348,6 +3348,115 @@ impl<T: Ord + core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchS
     }
 }
 
+/// Container tag for `Box<T>` (`T: Sized`).
+#[doc(hidden)]
+pub struct FieldTagBox;
+
+impl FieldTag for FieldTagBox {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Box<T>` (`T: Sized`) container dispatch.
+#[doc(hidden)]
+pub struct MatchBoxField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchBoxField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for MatchField<FieldTagBox, Box<T>> {
+    type Output = MatchBoxField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchBoxField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchBoxField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Box<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_box_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `Box<[T]>`.
+#[doc(hidden)]
+pub struct FieldTagBoxSlice;
+
+impl FieldTag for FieldTagBoxSlice {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Box<[T]>` container dispatch.
+#[doc(hidden)]
+pub struct MatchBoxSliceField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchBoxSliceField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagBoxSlice, Box<[T]>>
+{
+    type Output = MatchBoxSliceField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchBoxSliceField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchBoxSliceField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Box<[T]>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_box_slice_strategy(move || f(ModelField::SELECT))
+    }
+}
+
+/// Container tag for `Cow<'static, B>`.
+#[doc(hidden)]
+pub struct FieldTagCow;
+
+impl FieldTag for FieldTagCow {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Cow<'static, B>` container dispatch.
+#[doc(hidden)]
+pub struct MatchCowField<B: ?Sized + 'static>(core::marker::PhantomData<fn() -> &'static B>);
+
+impl<B: ?Sized + 'static> MatchCowField<B> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static> core::ops::Index<()>
+    for MatchField<FieldTagCow, alloc::borrow::Cow<'static, B>>
+where
+    B::Owned: core::fmt::Debug + 'static,
+{
+    type Output = MatchCowField<B>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchCowField::INSTANCE
+    }
+}
+
+impl<B: ?Sized + alloc::borrow::ToOwned + core::fmt::Debug + 'static>
+    FieldRun1<BoxedStrategy<B::Owned>> for MatchCowField<B>
+where
+    B::Owned: core::fmt::Debug + 'static,
+{
+    type Arg = ModelField<B::Owned>;
+    type Out = BoxedStrategy<alloc::borrow::Cow<'static, B>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<B::Owned> + 'static) -> Self::Out {
+        lazy_cow_strategy(move || f(ModelField::SELECT))
+    }
+}
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15360,6 +15469,58 @@ mod tests {
                 field_leaf(&field_on(&d, FieldLeaf)[()])
             });
             drop(strat.new_tree(&mut rng).unwrap().current());
+        }
+
+        #[test]
+        fn smart_pointer_field_tags_dispatch_box_slice_cow_and_unsized_box_str() {
+            use alloc::borrow::Cow;
+
+            use super::super::{
+                FieldLeaf, FieldTagBox, FieldTagBoxSlice, FieldTagCow, ModelField, NoMatchField,
+                field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let bx = ModelField::<Box<PlainArb>>::SELECT;
+            drop(
+                field_run(&field_on(&bx, FieldTagBox)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            let bs = ModelField::<Box<[PlainArb]>>::SELECT;
+            drop(
+                field_run(&field_on(&bs, FieldTagBoxSlice)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            let cw = ModelField::<Cow<'static, str>>::SELECT;
+            drop(
+                field_run(&field_on(&cw, FieldTagCow)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            // Unsized `Box<str>` misses `FieldTagBox` and derefs cleanly to `ArbRecursive`.
+            let dead = |d: NoMatchField| field_leaf(&field_on(&d, FieldLeaf)[()]);
+            dead(NoMatchField);
+            let bstr = ModelField::<Box<str>>::SELECT;
+            drop(
+                field_run(&field_on(&bstr, FieldTagBox)[()], dead)
+                    .new_tree(&mut rng)
+                    .unwrap()
+                    .current(),
+            );
         }
     }
 }
