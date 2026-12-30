@@ -1325,6 +1325,43 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let arb_impls = args.emit.proptest.apply(name, emit_int_arbitrary(name));
     let value_flags = args.emit.value_flags_body(false, None);
     let value_json_unique = args.emit.value_json_unique_body(crate::ValueJsonUnique::Key);
+    let value_max_cardinality = match &constraint {
+        NumericConstraint::Within { min, max } => {
+            let min_arg = min.const_i128_arg(name);
+            let max_arg = max.const_i128_arg(name);
+            quote! {
+                const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                    ::verin::__private::numeric_range_cardinality::<#raw_alias>(#min_arg, #max_arg);
+            }
+        }
+        NumericConstraint::AtLeast(min) => {
+            let min_arg = min.const_i128_arg(name);
+            quote! {
+                const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                    ::verin::__private::numeric_range_cardinality::<#raw_alias>(
+                        #min_arg,
+                        <#raw_alias as ::verin::Numeric>::MAX_I128,
+                    );
+            }
+        }
+        NumericConstraint::AtMost(max) => {
+            let max_arg = max.const_i128_arg(name);
+            quote! {
+                const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                    ::verin::__private::numeric_range_cardinality::<#raw_alias>(
+                        <#raw_alias as ::verin::Numeric>::MIN_I128,
+                        #max_arg,
+                    );
+            }
+        }
+        NumericConstraint::IndexBelow(bound) => {
+            let n = bound.runtime_usize_expr(name);
+            quote! {
+                const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                    ::verin::__private::usize_cardinality(#n);
+            }
+        }
+    };
     let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
         Some(0 | 1) => (
             IntSignedness::Unsigned,
@@ -1502,15 +1539,16 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 }
             };
 
+            impl ::verin::__private::ValueSeal for #name {}
+
+            impl ::verin::Value for #name {
+                #value_flags
+                #value_json_unique
+                #value_max_cardinality
+            }
+
             const _: () = {
                 #local_masks
-
-                impl ::verin::__private::ValueSeal for #name {}
-
-                impl ::verin::Value for #name {
-                    #value_flags
-                    #value_json_unique
-                }
 
                 impl ::core::convert::AsRef<#raw_alias> for #name {
                     #[inline]

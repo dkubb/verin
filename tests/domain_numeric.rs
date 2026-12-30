@@ -1448,3 +1448,57 @@ fn suffixed_integer_bounds_support_matching_carriers_shadowed_aliases_and_deprec
 fn closed_set_domains_report_exact_max_cardinality() {
     assert_eq!(<TestTier as Value>::__VERIN_MAX_CARDINALITY, Some(2));
 }
+
+#[test]
+fn numeric_domains_report_exact_max_cardinality() {
+    use core::num::{NonZeroI8, NonZeroU8};
+
+    const LO: u8 = 2;
+    const HI: u8 = 5;
+    const LIMIT: usize = 7;
+
+    #[verin::domain(1..=3)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Three(u8);
+
+    #[verin::domain(253..)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct TopThree(u8);
+
+    #[verin::domain(-2..=2)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NonZeroSpan(NonZeroI8);
+
+    #[verin::domain(..=3)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SmallNonZero(NonZeroU8);
+
+    #[verin::domain(LO..=HI)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ConstRange(u8);
+
+    #[verin::domain(index_below(LIMIT))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ConstIndex(usize);
+
+    type Decimal = u8;
+
+    #[verin::domain(1..=4)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AliasedDecimalInt(Decimal);
+
+    assert_eq!(<AutoCanonicalPercent as Value>::__VERIN_MAX_CARDINALITY, Some(101));
+    assert_eq!(<SignedOffset as Value>::__VERIN_MAX_CARDINALITY, Some(21));
+    assert_eq!(<MinPort as Value>::__VERIN_MAX_CARDINALITY, Some(65_531));
+    assert_eq!(<TightBand as Value>::__VERIN_MAX_CARDINALITY, Some(11));
+    assert_eq!(<TriIndex as Value>::__VERIN_MAX_CARDINALITY, Some(3));
+    assert_eq!(<Three as Value>::__VERIN_MAX_CARDINALITY, Some(3));
+    assert_eq!(<TopThree as Value>::__VERIN_MAX_CARDINALITY, Some(3));
+    assert_eq!(<NonZeroSpan as Value>::__VERIN_MAX_CARDINALITY, Some(4));
+    assert_eq!(<SmallNonZero as Value>::__VERIN_MAX_CARDINALITY, Some(3));
+    assert_eq!(<ConstRange as Value>::__VERIN_MAX_CARDINALITY, Some(4));
+    assert_eq!(<ConstIndex as Value>::__VERIN_MAX_CARDINALITY, Some(7));
+    assert_eq!(<AliasedDecimalInt as Value>::__VERIN_MAX_CARDINALITY, Some(4));
+    assert_eq!(<ImmutableOrder as Value>::__VERIN_MAX_CARDINALITY, None);
+    assert_eq!(<ImmutableState as Value>::__VERIN_MAX_CARDINALITY, None);
+}

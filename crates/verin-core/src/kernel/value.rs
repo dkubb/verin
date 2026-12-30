@@ -382,6 +382,14 @@ pub const fn distinct_min_within_cardinality(max_cardinality: Option<u128>, min:
     }
 }
 
+/// Convert a finite `usize` cardinality into `Option<u128>`.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn usize_cardinality(count: usize) -> Option<u128> {
+    Some(count as u128)
+}
+
 /// Compile-time guard rejecting `distinct` `Vec` domains and `BTreeMap`
 /// `len_entries` domains or model fields whose minimum length exceeds the
 /// carrier's known maximum distinct cardinality.
@@ -1897,6 +1905,17 @@ mod tests {
             }
         }
     }
+
+    mod usize_cardinality {
+        use super::super::usize_cardinality;
+
+        #[test]
+        fn widens_usize_count_into_some_u128() {
+            assert_eq!(usize_cardinality(0), Some(0));
+            assert_eq!(usize_cardinality(3), Some(3));
+            assert_eq!(usize_cardinality(usize::MAX), Some(usize::MAX as u128));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2230,6 +2249,25 @@ mod proptests {
                     prop_assert!(distinct_min_within_cardinality(Some(limit), exact));
                     prop_assert!(!distinct_min_within_cardinality(Some(limit), exact + 1));
                 }
+            }
+        }
+    }
+
+    mod usize_cardinality {
+        use proptest::prelude::*;
+
+        use super::super::usize_cardinality;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 32,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn always_widens_losslessly(count in any::<usize>()) {
+                prop_assert_eq!(usize_cardinality(count), Some(count as u128));
             }
         }
     }

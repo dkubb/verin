@@ -29,5 +29,5 @@ pub use value::{
     VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE,
     VALUE_FLAG_NON_JSON_MAP_KEY, VALUE_FLAG_NULLABLE_WIRE, VALUE_FLAG_RAW_CARRIER, ValueSeal,
     cardinality_limit, check_refined_json_map_key, distinct_min_within_cardinality,
-    field_needs_drop, validate_candidate,
+    field_needs_drop, usize_cardinality, validate_candidate,
 };

@@ -695,6 +695,7 @@ fn emit_domain_standard_impls(
     allow_dep: &TokenStream,
     emit: &crate::EmitControls,
     json_unique: crate::ValueJsonUnique,
+    max_cardinality: &TokenStream,
 ) -> TokenStream {
     let BoundaryHeader { name, inner_ty, err_name, .. } = header;
     let value_flags = emit.value_flags_body(false, None);
@@ -771,6 +772,7 @@ fn emit_domain_standard_impls(
                 #value_flags
                 #value_json_unique
                 #value_non_json_map_key
+                #max_cardinality
             }
 
             impl ::core::convert::AsRef<#raw_ty> for #name {
@@ -846,6 +848,7 @@ fn expand_float_range(
         &allow_dep,
         emit,
         crate::ValueJsonUnique::None,
+        &TokenStream::new(),
     );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
@@ -990,6 +993,7 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
         &allow_dep,
         emit,
         crate::ValueJsonUnique::None,
+        &TokenStream::new(),
     );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
@@ -1251,6 +1255,7 @@ fn expand_decimal(
         &allow_dep,
         emit,
         crate::ValueJsonUnique::None,
+        &TokenStream::new(),
     );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
@@ -1395,6 +1400,10 @@ fn expand_int_or_decimal_range(
         &allow_dep,
         emit,
         crate::ValueJsonUnique::DelegateKey(raw_ty.clone()),
+        &quote! {
+            const __VERIN_MAX_CARDINALITY: ::core::option::Option<::core::primitive::u128> =
+                <#raw_ty as ::verin::__private::IntOrDecimalRange<#min, #max>>::MAX_CARDINALITY;
+        },
     );
     let wire_impls = emit.apply_wire_injective(emit_delegated_wire_injective(
         name,
@@ -1545,6 +1554,7 @@ fn expand_float_or_decimal_range(
         &allow_dep,
         emit,
         crate::ValueJsonUnique::None,
+        &TokenStream::new(),
     );
     let serde_impls = crate::wrap_with_attrs(
         &allow_dep,
@@ -1640,8 +1650,14 @@ fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> To
     let pred_ty = quote! { ::verin::HttpUrl };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls =
-        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::Key,
+        &TokenStream::new(),
+    );
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let url_serde = emit.apply_serde(emit_url_serde(name));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #url_serde });
@@ -1825,8 +1841,14 @@ fn expand_uuid_version(
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls =
-        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::Key,
+        &TokenStream::new(),
+    );
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let uuid_serde = emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #uuid_serde });
@@ -2082,8 +2104,14 @@ fn expand_date_range(
         date_range_tokens(header, constraint, &val_var, &fmt_var, &err_var);
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
-    let standard_impls =
-        emit_domain_standard_impls(header, &pred_ty, &allow_dep, emit, crate::ValueJsonUnique::Key);
+    let standard_impls = emit_domain_standard_impls(
+        header,
+        &pred_ty,
+        &allow_dep,
+        emit,
+        crate::ValueJsonUnique::Key,
+        &TokenStream::new(),
+    );
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
     let date_serde = emit.apply_serde(emit_date_serde(name, inner_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #date_serde });
