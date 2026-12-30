@@ -3354,6 +3354,62 @@ impl<'de, S: LabeledSeed<'de>, const N: usize> LabeledSeed<'de> for ArrayLabeled
     }
 }
 
+/// Composable [`LabeledSeed`] for `BTreeMap<KS::Value, VS::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct MapLabeledSeed<KS, VS>(KS, VS);
+
+impl<'de, KS, VS> LabeledSeed<'de> for MapLabeledSeed<KS, VS>
+where
+    KS: LabeledSeed<'de>,
+    KS::Value: Ord,
+    VS: LabeledSeed<'de>,
+{
+    type Value = BTreeMap<KS::Value, VS::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_map_with_policy_and_seeds(
+            deserializer,
+            CapPolicy::Uncapped,
+            label,
+            SeedAt(self.0, label),
+            self.1,
+        )
+    }
+}
+
+/// Composable [`LabeledSeed`] for `TotalMap<K, VS::Value>`.
+#[doc(hidden)]
+pub struct TotalMapLabeledSeed<K, VS>(VS, PhantomData<fn() -> K>);
+
+impl<K, VS: Copy> Clone for TotalMapLabeledSeed<K, VS> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K, VS: Copy> Copy for TotalMapLabeledSeed<K, VS> {}
+
+#[cfg(not(all(feature = "verus", verus_keep_ghost)))]
+impl<'de, K: ClosedSet, VS: LabeledSeed<'de>> LabeledSeed<'de> for TotalMapLabeledSeed<K, VS> {
+    type Value = TotalMap<K, VS::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_total_map_with_seed(deserializer, label, self.0)
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
@@ -8828,6 +8884,37 @@ mod tests {
             );
         }
 
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum ComposableSlot {
+            A,
+            B,
+        }
+
+        impl crate::kernel::ValueSeal for ComposableSlot {}
+        impl crate::Value for ComposableSlot {}
+
+        impl crate::primitive::ClosedSet for ComposableSlot {
+            const COUNT: usize = 2;
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    Self::A => "a",
+                    Self::B => "b",
+                }
+            }
+
+            fn index(self) -> usize {
+                match self {
+                    Self::A => 0,
+                    Self::B => 1,
+                }
+            }
+
+            fn members() -> &'static [Self] {
+                &[Self::A, Self::B]
+            }
+        }
+
         #[test]
         fn array_labeled_seed_rejects_nested_set_duplicates() {
             use alloc::collections::BTreeSet;
@@ -8845,6 +8932,41 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: index 1: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn map_and_total_map_labeled_seeds_reject_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::{String, ToString};
+            use core::marker::PhantomData;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                FieldLabel, Labeled, LabeledItemSeed, MapLabeledSeed, SeedAt, SetPlain,
+                TotalMapLabeledSeed,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            let str_seed = LabeledItemSeed::<String, Labeled>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&MapLabeledSeed(str_seed, set_plain)), root)
+                    .deserialize(serde_json::json!({ "k": [1, 1] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `k`: duplicate set element at index 1"
+            );
+
+            let tm_seed =
+                dup_seed(&TotalMapLabeledSeed::<ComposableSlot, _>(set_plain, PhantomData));
+            assert_eq!(
+                SeedAt(tm_seed, root)
+                    .deserialize(serde_json::json!({ "a": [1], "b": [2, 2] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: key `b`: duplicate set element at index 1"
             );
         }
     }
