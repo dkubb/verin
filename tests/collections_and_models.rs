@@ -5176,6 +5176,40 @@ mod recursive_models {
             fn shares_children_and_shrinks_to_leaf() {
                 sample(&mut runner(64));
             }
+
+            #[test]
+            fn fills_required_btree_map_leaves_at_limit() {
+                use std::collections::BTreeMap;
+
+                #[verin::model(no_serde, no_schemars)]
+                #[derive(Debug, PartialEq, Eq)]
+                struct NestedMapLeaf {
+                    #[verin(len(0..=1))]
+                    next: Vec<Self>,
+                    #[verin(len(1..=1))]
+                    groups: Vec<BTreeMap<u8, u8>>,
+                }
+
+                let mut rng = TestRunner::deterministic();
+                let strategy = any::<NestedMapLeaf>();
+                let mut reached_limit = false;
+                for _ in 0..256 {
+                    let root = strategy.new_tree(&mut rng).unwrap().current();
+                    let mut cur = &root;
+                    let mut depth = 1;
+                    while let Some(child) = cur.next().first() {
+                        cur = child;
+                        depth += 1;
+                    }
+                    assert!(depth <= 5);
+                    if depth == 5 {
+                        reached_limit = true;
+                        assert_eq!(cur.groups().as_slice(), [BTreeMap::<u8, u8>::new()]);
+                        break;
+                    }
+                }
+                assert!(reached_limit);
+            }
         }
     }
 

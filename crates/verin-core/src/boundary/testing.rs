@@ -2115,6 +2115,12 @@ impl<T> ModelLeaf for Box<[T]> {
     }
 }
 
+impl<K, V> ModelLeaf for BTreeMap<K, V> {
+    fn leaf() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
@@ -13069,6 +13075,13 @@ mod tests {
         #[test]
         fn constructs_empty_values_for_box_slice_carriers() {
             assert!(<Box<[u8]> as ModelLeaf>::leaf().is_empty());
+        }
+
+        #[test]
+        fn constructs_empty_values_for_btree_map_carriers() {
+            use alloc::collections::BTreeMap;
+
+            assert!(<BTreeMap<u8, u8> as ModelLeaf>::leaf().is_empty());
         }
     }
 }
