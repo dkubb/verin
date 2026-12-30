@@ -3122,6 +3122,43 @@ impl<Tag, T> FieldSelect<Tag> for ModelField<T> {
     }
 }
 
+/// Container tag for `[T; N]`.
+#[doc(hidden)]
+pub struct FieldTagArr;
+
+impl FieldTag for FieldTagArr {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `[T; N]` container dispatch.
+#[doc(hidden)]
+pub struct MatchArrField<T, const N: usize>(core::marker::PhantomData<fn() -> [T; N]>);
+
+impl<T, const N: usize> MatchArrField<T, N> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static, const N: usize> core::ops::Index<()>
+    for MatchField<FieldTagArr, [T; N]>
+{
+    type Output = MatchArrField<T, N>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchArrField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static, const N: usize> FieldRun1<BoxedStrategy<T>>
+    for MatchArrField<T, N>
+{
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<[T; N]>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_array_strategy::<T, N>(move || f(ModelField::SELECT))
+    }
+}
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15033,6 +15070,26 @@ mod tests {
             let rec = ModelField::<u8>::SELECT;
             draw_strat(field_run(&field_on(&rec, TestTag1)[()], leaf_dead), &mut rng);
             draw_strat(field_run2(&field_on(&rec, TestTag2)[()], leaf_dead, leaf_dead), &mut rng);
+        }
+
+        #[test]
+        fn array_field_tag_dispatches_matched_array_and_falls_back_on_mismatch() {
+            use super::super::{
+                FieldLeaf, FieldTagArr, ModelField, NoMatchField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let arr = ModelField::<[u8; 2]>::SELECT;
+            let strat = field_run(&field_on(&arr, FieldTagArr)[()], |d| {
+                field_leaf(&field_on(&d, FieldLeaf)[()])
+            });
+            let _ = strat.new_tree(&mut rng).unwrap().current();
+
+            let dead = |d: NoMatchField| field_leaf(&field_on(&d, FieldLeaf)[()]);
+            dead(NoMatchField);
+            let mismatch = ModelField::<PlainArb>::SELECT;
+            let fb = field_run(&field_on(&mismatch, FieldTagArr)[()], dead);
+            let _ = fb.new_tree(&mut rng).unwrap().current();
         }
     }
 }
