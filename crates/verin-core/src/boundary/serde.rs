@@ -1824,6 +1824,22 @@ impl<'de, const MIN_NANOS: u128, const MAX_NANOS: u128> DeserializeRule<'de, Dur
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         Duration::deserialize(deserializer)
     }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, label)
+    }
 }
 
 impl<'de, const MIN_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtLeast<MIN_NANOS> {
@@ -1833,6 +1849,22 @@ impl<'de, const MIN_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtLe
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         Duration::deserialize(deserializer)
     }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, label)
+    }
 }
 
 impl<'de, const MAX_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtMost<MAX_NANOS> {
@@ -1841,6 +1873,22 @@ impl<'de, const MAX_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtMo
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
         Duration::deserialize(deserializer)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Duration, D::Error> {
+        Duration::deserialize_labeled(deserializer, label)
     }
 }
 
@@ -7553,6 +7601,56 @@ mod tests {
                     }
                 }
             }
+
+            pub mod deserialize_raw_labeled {
+                pub mod duration {
+                    use alloc::string::ToString;
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{DeserializeRule, FieldLabel};
+                    use crate::primitive::DurationInRange;
+
+                    #[test]
+                    fn prefixes_duration_structural_field_errors() {
+                        let ok = <DurationInRange<1, 5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":2,"nanos":0}"#),
+                            Some("du"),
+                        )
+                        .unwrap();
+                        assert_eq!(ok, Duration::from_secs(2));
+
+                        let missing = <DurationInRange<1, 5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1}"#),
+                            Some("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            missing.starts_with("field `du`: missing field `nanos`"),
+                            "{missing}"
+                        );
+
+                        let dup = <DurationInRange<1, 5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_field_label(
+                            &mut serde_json::Deserializer::from_str(
+                                r#"{"secs":1,"secs":2,"nanos":0}"#,
+                            ),
+                            FieldLabel::Single("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(dup.starts_with("field `du`: duplicate field `secs`"), "{dup}");
+                    }
+                }
+            }
         }
     }
 
@@ -7586,6 +7684,38 @@ mod tests {
                     }
                 }
             }
+
+            pub mod deserialize_raw_labeled {
+                pub mod duration {
+                    use alloc::string::ToString;
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{DeserializeRule, FieldLabel};
+                    use crate::primitive::DurationAtLeast;
+
+                    #[test]
+                    fn prefixes_duration_structural_field_errors() {
+                        let missing = <DurationAtLeast<1> as DeserializeRule<'_, Duration>>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1}"#),
+                            Some("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            missing.starts_with("field `du`: missing field `nanos`"),
+                            "{missing}"
+                        );
+
+                        let dup = <DurationAtLeast<1> as DeserializeRule<'_, Duration>>::deserialize_raw_field_label(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1,"secs":2,"nanos":0}"#),
+                            FieldLabel::Single("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(dup.starts_with("field `du`: duplicate field `secs`"), "{dup}");
+                    }
+                }
+            }
         }
     }
 
@@ -7616,6 +7746,46 @@ mod tests {
                             )
                             .is_err()
                         );
+                    }
+                }
+            }
+
+            pub mod deserialize_raw_labeled {
+                pub mod duration {
+                    use alloc::string::ToString;
+                    use core::time::Duration;
+
+                    use super::super::super::super::super::{DeserializeRule, FieldLabel};
+                    use crate::primitive::DurationAtMost;
+
+                    #[test]
+                    fn prefixes_duration_structural_field_errors() {
+                        let missing = <DurationAtMost<5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_labeled(
+                            &mut serde_json::Deserializer::from_str(r#"{"secs":1}"#),
+                            Some("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            missing.starts_with("field `du`: missing field `nanos`"),
+                            "{missing}"
+                        );
+
+                        let dup = <DurationAtMost<5_000_000_000> as DeserializeRule<
+                            '_,
+                            Duration,
+                        >>::deserialize_raw_field_label(
+                            &mut serde_json::Deserializer::from_str(
+                                r#"{"secs":1,"secs":2,"nanos":0}"#,
+                            ),
+                            FieldLabel::Single("du"),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(dup.starts_with("field `du`: duplicate field `secs`"), "{dup}");
                     }
                 }
             }

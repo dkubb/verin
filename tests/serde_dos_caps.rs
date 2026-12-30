@@ -652,6 +652,56 @@ fn strict_model_serde_rejects_unknown_duplicate_missing_and_roundtrips() {
     }
 }
 
+#[test]
+fn duration_model_field_preserves_labels_and_bounds_unknown_fields() {
+    #[verin::domain(250ms..=30s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Timeout(Duration);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Job {
+        du: Timeout,
+    }
+
+    assert_eq!(
+        serde_json::from_str::<Job>(r#"{"du":{"secs":1,"nanos":0}}"#).unwrap().du().as_inner(),
+        &Duration::from_secs(1)
+    );
+    for (input, expected_prefix) in [
+        (r#"{"du":{"secs":1}}"#, "field `du`: missing field `nanos`"),
+        (r#"{"du":{"secs":1,"secs":2,"nanos":0}}"#, "field `du`: duplicate field `secs`"),
+        (
+            r#"{"du":{"secs":1,"nanos":0,"extra":1}}"#,
+            "field `du`: unknown field `extra`, expected `secs` or `nanos`",
+        ),
+        (
+            r#"{"du":{"secs":18446744073709551615,"nanos":1000000000}}"#,
+            "field `du`: overflow deserializing Duration",
+        ),
+        (r#"{"du":{"secs":0,"nanos":0}}"#, "field `du`: duration 0ns is below the allowed minimum"),
+        (r#"{"du":{"secs":"bad","nanos":0}}"#, "field `du`: invalid type: string \"bad\""),
+    ] {
+        let err = serde_json::from_str::<Job>(input).unwrap_err().to_string();
+        assert!(err.starts_with(expected_prefix), "input {input}: got `{err}`");
+    }
+    let dur_eof = serde_json::from_str::<Job>(r#"{"du":{"secs":1"#).unwrap_err();
+    assert!(dur_eof.is_eof(), "expected EOF error, got `{dur_eof}`");
+    let dur_huge = serde_json::from_str::<Job>(&format!(
+        r#"{{"du":{{"secs":1,"nanos":0,"{}":1}}}}"#,
+        "x".repeat(5000)
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        dur_huge.starts_with(&format!(
+            "field `du`: unknown field `{}...`, expected `secs` or `nanos`",
+            "x".repeat(253)
+        )),
+        "got `{dur_huge}`"
+    );
+}
+
 /// Non-human-readable binary deserializer emitting raw `&[u8]`.
 #[cfg(feature = "uuid")]
 struct BinaryBytesDe<'a>(&'a [u8]);
