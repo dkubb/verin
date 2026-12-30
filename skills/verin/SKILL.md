@@ -142,9 +142,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     or `manual_serde` is set (a `manual_serde` element inside a default
     `distinct` vector needs a handwritten `WireInjective` impl).
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
-    inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
-    such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
-    cross-field checks. In plain Rust (without Verus
+    single-clause inline `#[verin(...)]` constraints (supported inline clauses:
+    integer literal ranges, `len`, `len_entries`, `chars`, `bytes`, `non_empty`,
+    and `chrono::NaiveDate` literal ranges such as
+    `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
+    cross-field checks. For any other domain clause (`http_url`, `uuid_v4`,
+    `uuid_v7`, float or `Decimal` ranges, `Duration` ranges, `distinct`,
+    `distinct_by`, `normalize`, `each_char`, `finite`, `printable_line`,
+    `normal_relative_path`, `index_below`, `max_scale`, `predicate`, or
+    multi-clause stacks), define a `#[verin::domain(...)]`
+    newtype and use it as the field type. In plain Rust (without Verus
     `#[verifier::type_invariant]`), the defining module and its descendant
     modules are inside the trust boundary of a `#[verin::model]`: private
     fields prevent modules outside that subtree from mutating fields directly,
@@ -157,10 +164,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `#[verin::domain(...)]` type and use `Option<Domain>`. Unconstrained model
     fields and collection
     elements/keys/values enforce feature-additive acceptance across all Cargo
-    feature sets: wrap raw foreign boundary carriers (`chrono::NaiveDate`,
-    `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) in a `#[verin::domain]`
-    newtype or inline `#[verin(...)]` constraint (or opt out with
-    `no_proptest, no_schemars`), and use owned types (`String`, `Box<str>`,
+    feature sets: wrap raw foreign boundary carriers (`rust_decimal::Decimal`,
+    `uuid::Uuid`, `url::Url`) in a `#[verin::domain(...)]` newtype —
+    `chrono::NaiveDate` accepts either a `#[verin::domain(...)]` newtype or an
+    inline date-literal range (or opt out with `no_proptest, no_schemars`), and
+    use owned types (`String`, `Box<str>`,
     `Cow<'static, str>`) instead of borrowed references (`&T` or borrowed
     domain views; or opt out with `no_proptest, no_serde`, adding `no_schemars`
     for borrowed domain views). Inline integer

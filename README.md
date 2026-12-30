@@ -131,17 +131,21 @@ Reach for the smallest tool that expresses your invariant:
     asserting that equal keys stay equal and distinct keys stay distinct across
     encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
-    `verin` types (infallible `new`) or checked models with inline
-    `#[verin(...)]` constraints (inline constraints do not apply to `Option<T>`
-    fields — define a `#[verin::domain(...)]` type and use `Option<Domain>`),
+    `verin` types (infallible `new`) or checked models with a single inline
+    `#[verin(...)]` constraint per field (supported inline clauses: integer
+    literal ranges, `len`, `len_entries`, `chars`, `bytes`, `non_empty`, and
+    `chrono::NaiveDate` literal ranges; inline constraints do not apply to
+    `Option<T>` fields or other domain clauses — define a
+    `#[verin::domain(...)]` type instead),
     `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
     models), fail-fast `try_new`, and bounded `try_new_all`. Field and
     collection-element acceptance is feature-additive across Cargo feature sets:
-    raw foreign boundary carriers (`chrono::NaiveDate`, `rust_decimal::Decimal`,
-    `uuid::Uuid`, `url::Url`) require an inline `#[verin(...)]` constraint or a
-    `#[verin::domain(...)]` newtype (unless opting out with `no_proptest,
-    no_schemars`), borrowed references (`&T` and borrowed views) require an
+    raw foreign boundary carriers (`rust_decimal::Decimal`, `uuid::Uuid`,
+    `url::Url`) require a `#[verin::domain(...)]` newtype — `chrono::NaiveDate`
+    accepts either a `#[verin::domain(...)]` newtype or an inline date-literal
+    range (unless opting out with `no_proptest, no_schemars`), borrowed
+    references (`&T` and borrowed views) require an
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
     opting out with `no_proptest, no_serde`, or adding `no_schemars` for
     borrowed domain views), `len_entries` map keys require
