@@ -433,6 +433,31 @@ impl IntSuffixCarrier<u128> for u128 {}
 #[inline]
 pub const fn assert_int_suffix_carrier<T: IntSuffixCarrier<S>, S>() {}
 
+/// Non-generic range-cardinality core so every branch is instrumented once
+/// rather than per-carrier monomorphization.
+const fn numeric_range_cardinality_inner(
+    min: i128,
+    max: i128,
+    carrier_min: i128,
+    carrier_max: i128,
+    allows_zero: bool,
+) -> Option<u128> {
+    if min > max || min < carrier_min || max > carrier_max {
+        return None;
+    }
+    let span = max.abs_diff(min);
+    if !allows_zero && min <= 0 && 0 <= max { Some(span) } else { span.checked_add(1) }
+}
+
+/// Exact number of valid values of integer carrier `T` in `min..=max`, or
+/// `None` if the range is invalid or its cardinality exceeds `u128::MAX`.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn numeric_range_cardinality<T: Numeric>(min: i128, max: i128) -> Option<u128> {
+    numeric_range_cardinality_inner(min, max, T::MIN_I128, T::MAX_I128, T::ALLOWS_ZERO)
+}
+
 #[cfg(test)]
 fn check_conversions(value: i128) {
     macro_rules! check {
@@ -679,6 +704,41 @@ mod tests {
         #[should_panic(expected = "unsigned const bound exceeds i128::MAX")]
         fn rejects_wrapping_unsigned_bound() {
             assert_int_bound(u128::MAX, u128::MAX as i128);
+        }
+    }
+
+    mod numeric_range_cardinality {
+        use core::num::{NonZeroI8, NonZeroI128, NonZeroU8};
+
+        use super::super::numeric_range_cardinality;
+
+        #[test]
+        fn computes_exact_counts_for_signed_unsigned_nonzero_and_invalid_ranges() {
+            assert_eq!(numeric_range_cardinality::<u8>(1, 3), Some(3));
+            assert_eq!(numeric_range_cardinality::<u8>(0, 10), Some(11));
+            assert_eq!(numeric_range_cardinality::<u8>(0, 255), Some(256));
+            assert_eq!(numeric_range_cardinality::<u8>(5, 5), Some(1));
+            assert_eq!(numeric_range_cardinality::<i8>(-128, 127), Some(256));
+            assert_eq!(numeric_range_cardinality::<i128>(i128::MIN, i128::MAX), None);
+            assert_eq!(
+                numeric_range_cardinality::<i128>(i128::MIN + 1, i128::MAX),
+                Some(u128::MAX)
+            );
+
+            assert_eq!(numeric_range_cardinality::<NonZeroU8>(1, 3), Some(3));
+            assert_eq!(numeric_range_cardinality::<NonZeroU8>(1, 255), Some(255));
+            assert_eq!(numeric_range_cardinality::<NonZeroI8>(-2, 2), Some(4));
+            assert_eq!(numeric_range_cardinality::<NonZeroI8>(-3, -1), Some(3));
+            assert_eq!(numeric_range_cardinality::<NonZeroI8>(1, 3), Some(3));
+            assert_eq!(numeric_range_cardinality::<NonZeroI8>(0, 0), Some(0));
+            assert_eq!(
+                numeric_range_cardinality::<NonZeroI128>(i128::MIN, i128::MAX),
+                Some(u128::MAX)
+            );
+
+            assert_eq!(numeric_range_cardinality::<u8>(5, 4), None);
+            assert_eq!(numeric_range_cardinality::<u8>(-1, 5), None);
+            assert_eq!(numeric_range_cardinality::<u8>(0, 256), None);
         }
     }
 
@@ -993,6 +1053,41 @@ mod proptests {
                 assert_int_bound(unsigned, unsigned as i128);
                 assert_int_bound_inner(true, signed);
                 assert_int_bound_inner(false, unsigned as i128);
+            }
+        }
+    }
+
+    mod numeric_range_cardinality {
+        use core::num::NonZeroI8;
+
+        use proptest::prelude::*;
+
+        use super::super::numeric_range_cardinality;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn matches_enumerated_count_for_i8_and_nonzero_i8(
+                a in -132_i128..=132_i128,
+                b in -132_i128..=132_i128,
+            ) {
+                let valid = a <= b && a >= i128::from(i8::MIN) && b <= i128::from(i8::MAX);
+                let expected_i8 = valid.then(|| (a..=b).count() as u128);
+                let expected_nz = valid.then(|| (a..=b).filter(|&v| v != 0).count() as u128);
+                prop_assert_eq!(numeric_range_cardinality::<i8>(a, b), expected_i8);
+                prop_assert_eq!(numeric_range_cardinality::<NonZeroI8>(a, b), expected_nz);
+                prop_assert_eq!(numeric_range_cardinality::<i128>(i128::MIN, i128::MAX), None);
+                prop_assert_eq!(numeric_range_cardinality::<i8>(10, 5), None);
+                prop_assert_eq!(numeric_range_cardinality::<i8>(-200, 0), None);
+                prop_assert_eq!(numeric_range_cardinality::<i8>(0, 200), None);
+                prop_assert_eq!(numeric_range_cardinality::<NonZeroI8>(-2, 2), Some(4));
+                prop_assert_eq!(numeric_range_cardinality::<NonZeroI8>(-3, -1), Some(3));
+                prop_assert_eq!(numeric_range_cardinality::<NonZeroI8>(1, 3), Some(3));
             }
         }
     }

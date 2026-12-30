@@ -27,7 +27,7 @@ pub use normalize::{NormalizedPostcondition, ToAsciiLowercase, ToAsciiUppercase,
 pub use numeric::{
     AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, IntBoundScalar, IntSuffixCarrier,
     Numeric, ParseError, RangeError, Within, WithinGate, assert_int_bound,
-    assert_int_suffix_carrier, const_value_gate,
+    assert_int_suffix_carrier, const_value_gate, numeric_range_cardinality,
 };
 pub use path::{NormalRelativePath, PathError};
 pub use report::{DEFAULT_MAX_REPORT_ERRORS, ValidationCollector, ValidationReport};
