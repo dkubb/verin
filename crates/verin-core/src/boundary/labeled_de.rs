@@ -15,7 +15,7 @@ use serde::de::{
     Unexpected, VariantAccess, Visitor,
 };
 
-use crate::boundary::field_label::FieldLabel;
+use crate::boundary::field_label::{FieldLabel, strip_error_decoration};
 
 const ERASED_PROBE_TAG: &str = "\0__verin_erased_tag__";
 
@@ -325,6 +325,11 @@ pub(crate) fn is_structural_data_msg(msg: &str) -> bool {
         || msg.starts_with("unknown variant ")
 }
 
+#[inline]
+pub(crate) fn structural_body(body: Option<&str>) -> Option<&str> {
+    body.filter(|text| is_structural_data_msg(text))
+}
+
 /// Internal error carrier crossing the type-erased [`Deserializer`] boundary.
 ///
 /// Native wire errors from the underlying [`Deserializer`] are stored verbatim
@@ -421,10 +426,10 @@ fn take_pair<K, V>(kslot: &mut Option<K>, vslot: &mut Option<V>) -> Result<(K, V
 }
 
 #[inline]
-fn store_and_erase<E: Display>(err: E, errs: &mut Vec<Option<E>>) -> ErasedError {
+fn store_and_erase<E: de::Error>(err: E, errs: &mut Vec<Option<E>>) -> ErasedError {
     let msg = format!("{err}");
-    if is_structural_data_msg(&msg) {
-        return ErasedError::Custom(msg);
+    if let Some(body) = structural_body(strip_error_decoration::<E>(&msg)) {
+        return ErasedError::Custom(String::from(body));
     }
     let idx = errs.len();
     errs.push(Some(err));
@@ -570,7 +575,7 @@ fn finish_inner<E: de::Error>(
 }
 
 #[inline]
-fn finish_erased<T, E: Display>(
+fn finish_erased<T, E: de::Error>(
     res: Result<T, E>,
     errs: &mut Vec<Option<E>>,
     mut first: Option<ErasedError>,
@@ -2386,6 +2391,24 @@ mod tests {
             );
         }
 
+        struct NewlineErr(String);
+        impl fmt::Debug for NewlineErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                writeln!(f, "{}", self.0)
+            }
+        }
+        impl fmt::Display for NewlineErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                writeln!(f, "{}", self.0)
+            }
+        }
+        impl core::error::Error for NewlineErr {}
+        impl de::Error for NewlineErr {
+            fn custom<T: fmt::Display>(msg: T) -> Self {
+                Self(format!("{msg}"))
+            }
+        }
+
         struct DebugWrapErr(String);
         impl fmt::Debug for DebugWrapErr {
             fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -2509,6 +2532,32 @@ mod tests {
             assert_eq!(
                 format!("{debug_nested_err}"),
                 "Wrap(\"field `x`: invalid type: boolean `true`, expected u8\")"
+            );
+        }
+
+        #[test]
+        fn strips_format_decoration_without_double_escaping_in_store_and_erase() {
+            let outer = FieldLabel::Single("x");
+            assert_eq!(format!("{:?}", NewlineErr(String::from("dbg"))), "dbg\n");
+
+            let mut nl_errs = Vec::new();
+            let stored_nl = store_and_erase(
+                NewlineErr(String::from("invalid type: boolean `true`, expected u8")),
+                &mut nl_errs,
+            );
+            assert_eq!(
+                format!("{}", stored_nl.into_error(&mut nl_errs, outer)),
+                "field `x`: invalid type: boolean `true`, expected u8\n"
+            );
+
+            // `{:?}`-escaping formats (such as `ciborium`) fail closed on decoration
+            // stripping so quoted structural errors are never double-escaped.
+            let mut dbg_errs = Vec::new();
+            let quoted = DebugWrapErr(String::from("invalid type: string \"a\\\"b\", expected x"));
+            let stored_quoted = store_and_erase(quoted, &mut dbg_errs);
+            assert_eq!(
+                format!("{}", stored_quoted.into_error(&mut dbg_errs, outer)),
+                "Wrap(\"invalid type: string \\\"a\\\\\\\"b\\\", expected x\")"
             );
         }
 

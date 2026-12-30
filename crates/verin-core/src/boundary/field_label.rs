@@ -23,6 +23,22 @@ pub(crate) fn render_labeled_err(
     if transparent { render_target() } else { render_native() }
 }
 
+fn strip_probe_envelope<'a>(probe: &str, msg: &'a str) -> Option<&'a str> {
+    let (before, after) = probe.split_once(DISPLAY_PROBE)?;
+    msg.strip_prefix(before)?.strip_suffix(after)
+}
+
+/// Strip any constant unescaped prefix/suffix that `E::custom` adds around its
+/// message (such as trailing newlines), returning `Some(body)` when `E::custom`
+/// preserves quotes and backslashes verbatim and `msg` matches that envelope,
+/// or `None` when `E::custom` escapes its message (such as `{:?}`-formatted
+/// wrappers) or `msg` does not match.
+#[inline]
+pub(crate) fn strip_error_decoration<E: de::Error>(msg: &str) -> Option<&str> {
+    let probe = alloc::format!("{}", E::custom(DISPLAY_PROBE));
+    strip_probe_envelope(&probe, msg)
+}
+
 /// Stack-allocated field-path label threaded through Verin's generated Serde
 /// readers so nominal domains, custom [`crate::DeserializeRule`]s, and nested
 /// `#[verin::model]` fields report their enclosing field identity without heap
@@ -390,6 +406,101 @@ mod tests {
                 assert_eq!(format!("{nl_missing}"), "field `a`: missing field `x`\n");
                 assert_eq!(format!("{nl_dup}"), "field `a`: duplicate field `x`\n");
                 assert_eq!(format!("{nl_unknown}"), "field `a`: unknown field `y`, expected `x`\n");
+            }
+
+            #[test]
+            fn strips_only_unescaped_constant_envelopes() {
+                use alloc::format;
+                use alloc::string::String;
+                use core::fmt::{self, Formatter};
+
+                use serde::de;
+
+                struct DebugWrapErr(String);
+                impl fmt::Debug for DebugWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "Wrap({:?})", self.0)
+                    }
+                }
+                impl fmt::Display for DebugWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "Wrap({:?})", self.0)
+                    }
+                }
+                impl core::error::Error for DebugWrapErr {}
+                impl de::Error for DebugWrapErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                }
+
+                struct PlainWrapErr(String);
+                impl fmt::Debug for PlainWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "PlainWrap({})", self.0)
+                    }
+                }
+                impl fmt::Display for PlainWrapErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        write!(f, "PlainWrap({})", self.0)
+                    }
+                }
+                impl core::error::Error for PlainWrapErr {}
+                impl de::Error for PlainWrapErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                }
+
+                struct NewlineErr(String);
+                impl fmt::Debug for NewlineErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        writeln!(f, "{}", self.0)
+                    }
+                }
+                impl fmt::Display for NewlineErr {
+                    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        writeln!(f, "{}", self.0)
+                    }
+                }
+                impl core::error::Error for NewlineErr {}
+                impl de::Error for NewlineErr {
+                    fn custom<T: fmt::Display>(msg: T) -> Self {
+                        Self(format!("{msg}"))
+                    }
+                }
+
+                assert_eq!(format!("{:?}", DebugWrapErr(String::from("dbg"))), "Wrap(\"dbg\")");
+                assert_eq!(format!("{:?}", PlainWrapErr(String::from("dbg"))), "PlainWrap(dbg)");
+                assert_eq!(format!("{:?}", NewlineErr(String::from("dbg"))), "dbg\n");
+
+                assert_eq!(super::super::super::strip_probe_envelope("opaque", "msg"), None);
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<DebugWrapErr>(
+                        "Wrap(\"invalid type: string \\\"a\\\", expected x\")"
+                    ),
+                    None
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<PlainWrapErr>("Syntax(5)"),
+                    None
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<PlainWrapErr>(
+                        "PlainWrap(unclosed"
+                    ),
+                    None
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<PlainWrapErr>(
+                        "PlainWrap(invalid type: x)"
+                    ),
+                    Some("invalid type: x")
+                );
+                assert_eq!(
+                    super::super::super::strip_error_decoration::<NewlineErr>("invalid type: x\n"),
+                    Some("invalid type: x")
+                );
             }
         }
 
