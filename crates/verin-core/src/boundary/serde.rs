@@ -48,25 +48,25 @@ use crate::primitive::{
     TotalMap, Within,
 };
 
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 use crate::boundary::date::{
     DateAtLeast, DateAtMost, DateInRange, NAIVE_DATE_MAX_WIRE_LEN, parse_canonical_naive_date,
 };
-#[cfg(feature = "decimal-serde")]
+#[cfg(feature = "decimal")]
 use crate::boundary::decimal::{DecimalInRange, DecimalMaxScale};
 #[cfg(feature = "regex")]
 use crate::boundary::pattern::{MatchesRegex, RegexPattern};
 #[cfg(feature = "unicode")]
 use crate::boundary::unicode::IsNfc;
-#[cfg(feature = "url-serde")]
+#[cfg(feature = "url")]
 use crate::boundary::url::{
     HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError, check_parts as check_http_url_parts,
     is_valid_http_url_wire,
 };
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 use uuid::Uuid;
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 use crate::boundary::uuid::{UUID_STR_LEN, UuidVersion, parse_uuid_version};
 
 /// String-only wire-ingress `DoS` cap policy declared by every [`StrCapPolicy`].
@@ -1793,7 +1793,7 @@ impl<
     }
 }
 
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 fn deserialize_canonical_naive_date<'de, D: Deserializer<'de>>(
     deserializer: D,
     label: FieldLabel<'_>,
@@ -1829,7 +1829,7 @@ fn deserialize_canonical_naive_date<'de, D: Deserializer<'de>>(
     deserialize_seed_prefixing_structural(deserializer, CanonicalNaiveDateVisitor(label), label)
 }
 
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 impl<'de, const MIN_DAYS: i32, const MAX_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate>
     for DateInRange<MIN_DAYS, MAX_DAYS>
 {
@@ -1859,7 +1859,7 @@ impl<'de, const MIN_DAYS: i32, const MAX_DAYS: i32> DeserializeRule<'de, chrono:
     }
 }
 
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 impl<'de, const MIN_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateAtLeast<MIN_DAYS> {
     const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN);
 
@@ -1887,7 +1887,7 @@ impl<'de, const MIN_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateA
     }
 }
 
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 impl<'de, const MAX_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateAtMost<MAX_DAYS> {
     const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(NAIVE_DATE_MAX_WIRE_LEN);
 
@@ -1915,7 +1915,7 @@ impl<'de, const MAX_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateA
     }
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(feature = "decimal")]
 impl<'de, const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX_SCALE: u32>
     DeserializeRule<'de, rust_decimal::Decimal>
     for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
@@ -1930,7 +1930,7 @@ impl<'de, const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, cons
     }
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(feature = "decimal")]
 impl<'de, const MAX_SCALE: u32> DeserializeRule<'de, rust_decimal::Decimal>
     for DecimalMaxScale<MAX_SCALE>
 {
@@ -1948,7 +1948,7 @@ impl<'de, const MAX_SCALE: u32> DeserializeRule<'de, rust_decimal::Decimal>
 /// `HttpUrl`'s own `DeserializeRule` is selected (in a composed `And<L, R>`,
 /// the tighter declared cap wins, equal caps select the left reader, and only
 /// the selected reader performs raw decoding).
-#[cfg(feature = "url-serde")]
+#[cfg(feature = "url")]
 impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
     const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(HTTP_URL_MAX_LEN);
 
@@ -1985,7 +1985,7 @@ impl<'de> DeserializeRule<'de, url::Url> for HttpUrl {
     }
 }
 
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
     const CAP_POLICY: CapPolicy = CapPolicy::StrBytes(UUID_STR_LEN);
 
@@ -2137,26 +2137,26 @@ impl<
 > SerializeRule<T> for FloatInRange<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
 {
 }
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32, const MAX_DAYS: i32> SerializeRule<chrono::NaiveDate>
     for DateInRange<MIN_DAYS, MAX_DAYS>
 {
 }
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 impl<const MIN_DAYS: i32> SerializeRule<chrono::NaiveDate> for DateAtLeast<MIN_DAYS> {}
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 impl<const MAX_DAYS: i32> SerializeRule<chrono::NaiveDate> for DateAtMost<MAX_DAYS> {}
-#[cfg(feature = "decimal-serde")]
+#[cfg(feature = "decimal")]
 impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX_SCALE: u32>
     SerializeRule<rust_decimal::Decimal>
     for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
 {
 }
-#[cfg(feature = "decimal-serde")]
+#[cfg(feature = "decimal")]
 impl<const MAX_SCALE: u32> SerializeRule<rust_decimal::Decimal> for DecimalMaxScale<MAX_SCALE> {}
-#[cfg(feature = "url-serde")]
+#[cfg(feature = "url")]
 impl SerializeRule<url::Url> for HttpUrl {}
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl<const V: u8> SerializeRule<Uuid> for UuidVersion<V> {}
 impl<T: Value, const MIN: usize, const MAX: usize> SerializeRule<Vec<T>> for LenItems<MIN, MAX> {}
 impl<T: Value + Ord + WireInjective> SerializeRule<Vec<T>> for Distinct {}
@@ -2554,13 +2554,13 @@ impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
     }
 }
 
-#[cfg(feature = "decimal-serde")]
+#[cfg(feature = "decimal")]
 impl_deserialize_labeled_wrapped!(rust_decimal::Decimal);
-#[cfg(feature = "url-serde")]
+#[cfg(feature = "url")]
 impl_deserialize_labeled_wrapped!(url::Url);
-#[cfg(feature = "uuid-serde")]
+#[cfg(feature = "uuid")]
 impl_deserialize_labeled_wrapped!(Uuid);
-#[cfg(feature = "chrono-serde")]
+#[cfg(feature = "chrono")]
 impl_deserialize_labeled_wrapped!(chrono::NaiveDate);
 
 struct OptionVisitor<S>(S);
@@ -3648,7 +3648,7 @@ pub(super) mod test_support {
         check_distinct_by,
     };
 
-    #[cfg(feature = "url-serde")]
+    #[cfg(feature = "url")]
     pub mod url_wire {
         use alloc::collections::{BTreeMap, BTreeSet};
         use alloc::vec;
@@ -4133,10 +4133,10 @@ pub(super) mod test_support {
         }
     }
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(feature = "uuid")]
     pub struct UuidWireDe<'a>(pub bool, pub &'a str, pub Option<&'a [u8]>);
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(feature = "uuid")]
     impl<'de> Deserializer<'de> for UuidWireDe<'de> {
         type Error = TestErr;
 
@@ -6055,7 +6055,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(feature = "chrono")]
     mod date_in_range {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -6131,7 +6131,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(feature = "chrono")]
     mod date_at_least {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -6180,7 +6180,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(feature = "chrono")]
     mod date_at_most {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -6229,7 +6229,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "decimal")]
     mod decimal_in_range {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -6265,7 +6265,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "decimal")]
     mod decimal_max_scale {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -6298,7 +6298,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "url-serde")]
+    #[cfg(feature = "url")]
     mod http_url {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -6378,7 +6378,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(feature = "uuid")]
     mod uuid_version {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -6830,7 +6830,7 @@ mod tests {
                 assert_eq!(serialize_to_string(&cow), "\"hi\"");
             }
 
-            #[cfg(feature = "url-serde")]
+            #[cfg(feature = "url")]
             #[test]
             fn distinct_urls_stay_distinct_after_json() {
                 use alloc::vec;
@@ -8075,7 +8075,7 @@ mod tests {
                 .unwrap(),
                 PhantomData
             );
-            #[cfg(feature = "decimal-serde")]
+            #[cfg(feature = "decimal")]
             assert_eq!(
                 rust_decimal::Decimal::deserialize_labeled(
                     &mut serde_json::Deserializer::from_str(r#""1.25""#),
@@ -8084,7 +8084,7 @@ mod tests {
                 .unwrap(),
                 rust_decimal::Decimal::new(125, 2)
             );
-            #[cfg(feature = "url-serde")]
+            #[cfg(feature = "url")]
             assert_eq!(
                 url::Url::deserialize_labeled(
                     &mut serde_json::Deserializer::from_str(r#""https://example.com/""#),
@@ -8094,7 +8094,7 @@ mod tests {
                 .as_str(),
                 "https://example.com/"
             );
-            #[cfg(feature = "uuid-serde")]
+            #[cfg(feature = "uuid")]
             assert_eq!(
                 uuid::Uuid::deserialize_labeled(
                     &mut serde_json::Deserializer::from_str(
@@ -8106,7 +8106,7 @@ mod tests {
                 .get_version_num(),
                 4
             );
-            #[cfg(feature = "chrono-serde")]
+            #[cfg(feature = "chrono")]
             assert_eq!(
                 chrono::NaiveDate::deserialize_labeled(
                     &mut serde_json::Deserializer::from_str(r#""2026-01-02""#),
@@ -8613,7 +8613,7 @@ mod tests {
                 .contains("field `outer`: field `inner`: ")
             );
 
-            #[cfg(feature = "url-serde")]
+            #[cfg(feature = "url")]
             {
                 use crate::boundary::url::HttpUrlError;
 
@@ -8644,7 +8644,7 @@ mod tests {
                 }
             }
 
-            #[cfg(feature = "uuid-serde")]
+            #[cfg(feature = "uuid")]
             {
                 let long_uuid = "00000000-0000-4000-8000-000000000001x";
                 assert!(
@@ -10112,7 +10112,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(feature = "chrono")]
     mod date_in_range {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -10154,7 +10154,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(feature = "chrono")]
     mod date_at_least {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -10198,7 +10198,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "chrono-serde")]
+    #[cfg(feature = "chrono")]
     mod date_at_most {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -10242,7 +10242,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "decimal")]
     mod decimal_in_range {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -10280,7 +10280,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "decimal")]
     mod decimal_max_scale {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -10318,7 +10318,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "url-serde")]
+    #[cfg(feature = "url")]
     mod http_url {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -10383,7 +10383,7 @@ mod proptests {
         }
     }
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(feature = "uuid")]
     mod uuid_version {
         pub mod deserialize_rule {
             pub mod deserialize_raw {
@@ -10862,7 +10862,7 @@ mod proptests {
                 }
             }
 
-            #[cfg(feature = "url-serde")]
+            #[cfg(feature = "url")]
             #[test]
             fn distinct_urls_stay_distinct_after_json() {
                 use alloc::collections::BTreeSet;

@@ -256,7 +256,7 @@ fn decimal_max_scale_ignores_trailing_zeros() {
     );
 }
 
-#[cfg(all(feature = "decimal", any(feature = "decimal-serde", feature = "schemars")))]
+#[cfg(all(feature = "decimal", any(feature = "serde", feature = "schemars")))]
 #[test]
 fn decimal_max_scale_serde_and_schema_ignore_trailing_zeros() {
     use rust_decimal::Decimal;
@@ -269,7 +269,7 @@ fn decimal_max_scale_serde_and_schema_ignore_trailing_zeros() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct CentsDecimal(Decimal);
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "serde")]
     {
         let whole_num: WholeDecimal = serde_json::from_str("1").unwrap();
         let whole_dec_num: WholeDecimal = serde_json::from_str("1.0").unwrap();
@@ -392,7 +392,7 @@ fn float_alias_domain_macros() {
         }
     }
 
-    #[cfg(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal"))))]
+    #[cfg(feature = "serde")]
     {
         let f: Fraction = serde_json::from_str("0.75").unwrap();
         assert_eq!(f.into_inner(), 0.75);
@@ -586,7 +586,7 @@ fn decimal_ranges_with_integer_endpoints() {
         }
     }
 
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "serde")]
     {
         let amt: Amount = serde_json::from_str("\"42.25\"").unwrap();
         assert_eq!(amt.into_inner(), Decimal::new(4225, 2));
@@ -712,7 +712,7 @@ fn uuid_version_domain_macros_all_seven_rfc9562_versions() {
         Err(IdV7Error::InvalidFormat)
     );
 
-    #[cfg(feature = "uuid-serde")]
+    #[cfg(feature = "serde")]
     {
         let json = serde_json::to_string(&v7).unwrap();
         let back: IdV7 = serde_json::from_str(&json).unwrap();
@@ -1274,7 +1274,7 @@ mod date_domain_macro {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct CanonAtLeast(NaiveDate);
 
-    #[verin::domain(len(0..=3), distinct, serde_cfg(feature = "chrono-serde"))]
+    #[verin::domain(len(0..=3), distinct)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct DistinctDays(Vec<Day>);
 

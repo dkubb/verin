@@ -58,10 +58,15 @@ pub struct SmallIds(Vec<u16>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmallHeaders(BTreeMap<String, String>);
 
-/// RFC 9562 `UUIDv7` domain in `#![no_std]` with `uuid-serde`.
+/// RFC 9562 `UUIDv7` domain in `#![no_std]` with `uuid` + `serde`.
 #[verin::domain(uuid_v7)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventId(uuid::Uuid);
+
+/// Canonical HTTP/HTTPS URL domain in `#![no_std]` with `url` + `serde`.
+#[verin::domain(http_url)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WebhookUrl(url::Url);
 
 /// Closed set of modes in `#![no_std]`.
 #[verin::closed_set]
@@ -93,17 +98,17 @@ impl Window {
     }
 }
 
-/// Decimal domain compiled without `decimal-serde` despite `[build-dependencies]` unifying it.
+/// Decimal domain in `#![no_std]` with `decimal` + `serde`.
 #[verin::domain(0.00..=99.99)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Price(rust_decimal::Decimal);
 
-/// Date domain compiled without `chrono-serde` despite `[build-dependencies]` unifying it.
+/// Date domain in `#![no_std]` with `chrono` + `serde`.
 #[verin::domain(2025-01-01..=2030-12-31)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchDay(chrono::NaiveDate);
 
-/// Date-range model compiled without `chrono-serde` despite `[build-dependencies]` unifying it.
+/// Date-range model in `#![no_std]` with `chrono` + `serde`.
 #[verin::model]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Arrival {
@@ -145,6 +150,10 @@ pub fn smoke_no_std() -> bool {
     assert_serde::<Mode>();
     assert_serde::<Window>();
     assert_serde::<EventId>();
+    assert_serde::<WebhookUrl>();
+    assert_serde::<Price>();
+    assert_serde::<LaunchDay>();
+    assert_serde::<Arrival>();
 
     let pct = Percent::const_new::<25>();
     let slot = Slot::const_new::<2>();
@@ -169,6 +178,7 @@ pub fn smoke_no_std() -> bool {
     let cfg = Config { pct, slot };
 
     let price = Price::try_new(rust_decimal::Decimal::new(1250, 2));
+    let webhook = "https://example.com/hook".parse::<WebhookUrl>();
     let launch_day = LaunchDay::try_new(chrono::NaiveDate::MIN);
     let arrival = Arrival::try_new(chrono::NaiveDate::MIN);
 
@@ -187,6 +197,7 @@ pub fn smoke_no_std() -> bool {
         && win.is_ok()
         && total.is_ok()
         && price.is_ok()
+        && webhook.is_ok()
         && launch_day.is_err()
         && arrival.is_err()
 }

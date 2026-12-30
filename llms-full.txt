@@ -1078,7 +1078,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(UnitPrice::try_new(sub_cent), Err(UnitPriceError::ScaleExceedsMax { actual: 3 }));
 
     // Quoted JSON decimal strings preserve exact decimal digits through ingress:
-    #[cfg(feature = "decimal-serde")]
+    #[cfg(feature = "serde")]
     {
         let parsed: UnitPrice = serde_json::from_str(r#""19.99""#)?;
         assert_eq!(parsed, price);

@@ -2960,7 +2960,7 @@ mod tests {
                 assert!(multi.contains("bounded_int_strategy"));
                 assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
             }
-            #[cfg(all(feature = "serde", feature = "chrono-serde"))]
+            #[cfg(feature = "serde")]
             {
                 assert!(multi.contains("Serialize"));
                 assert!(multi.contains("Deserialize"));
@@ -4545,7 +4545,7 @@ mod proptests {
                     prop_assert!(multi.contains("bounded_int_strategy"));
                     prop_assert!(multi.contains("proptest :: arbitrary :: any :: < u8 > ()"));
                 }
-                #[cfg(all(feature = "serde", feature = "chrono-serde"))]
+                #[cfg(feature = "serde")]
                 {
                     prop_assert!(multi.contains("Serialize"));
                     prop_assert!(multi.contains("Deserialize"));

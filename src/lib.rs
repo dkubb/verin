@@ -189,8 +189,8 @@ macro_rules! __verin_if_serde {
     ($($tt:tt)*) => {};
 }
 
-/// Emits `chrono-serde` macro output when this `verin` build enables `chrono-serde`.
-#[cfg(feature = "chrono-serde")]
+/// Emits `chrono` + `serde` macro output when this `verin` build enables both.
+#[cfg(all(feature = "serde", feature = "chrono"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_chrono_serde {
@@ -199,16 +199,16 @@ macro_rules! __verin_if_chrono_serde {
     };
 }
 
-/// Drops `chrono-serde` macro output when this `verin` build lacks `chrono-serde`.
-#[cfg(not(feature = "chrono-serde"))]
+/// Drops `chrono` + `serde` macro output when this `verin` build lacks either.
+#[cfg(not(all(feature = "serde", feature = "chrono")))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_chrono_serde {
     ($($tt:tt)*) => {};
 }
 
-/// Emits `decimal-serde` macro output when this `verin` build enables `decimal-serde`.
-#[cfg(feature = "decimal-serde")]
+/// Emits `decimal` + `serde` macro output when this `verin` build enables both.
+#[cfg(all(feature = "serde", feature = "decimal"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_decimal_serde {
@@ -217,36 +217,16 @@ macro_rules! __verin_if_decimal_serde {
     };
 }
 
-/// Drops `decimal-serde` macro output when this `verin` build lacks `decimal-serde`.
-#[cfg(not(feature = "decimal-serde"))]
+/// Drops `decimal` + `serde` macro output when this `verin` build lacks either.
+#[cfg(not(all(feature = "serde", feature = "decimal")))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_decimal_serde {
     ($($tt:tt)*) => {};
 }
 
-/// Emits `serde` macro output for carrier-dispatched range domains when every
-/// eligible carrier implements `serde` (`serde` without `decimal`, or `decimal-serde`).
-#[cfg(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal"))))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __verin_if_range_serde {
-    ($($tt:tt)*) => {
-        $($tt)*
-    };
-}
-
-/// Drops `serde` macro output for carrier-dispatched range domains when `decimal`
-/// is enabled without `decimal-serde`.
-#[cfg(not(all(feature = "serde", any(feature = "decimal-serde", not(feature = "decimal")))))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __verin_if_range_serde {
-    ($($tt:tt)*) => {};
-}
-
-/// Emits `url-serde` macro output when this `verin` build enables `url-serde`.
-#[cfg(feature = "url-serde")]
+/// Emits `url` + `serde` macro output when this `verin` build enables both.
+#[cfg(all(feature = "serde", feature = "url"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_url_serde {
@@ -255,16 +235,16 @@ macro_rules! __verin_if_url_serde {
     };
 }
 
-/// Drops `url-serde` macro output when this `verin` build lacks `url-serde`.
-#[cfg(not(feature = "url-serde"))]
+/// Drops `url` + `serde` macro output when this `verin` build lacks either.
+#[cfg(not(all(feature = "serde", feature = "url")))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_url_serde {
     ($($tt:tt)*) => {};
 }
 
-/// Emits `uuid-serde` macro output when this `verin` build enables `uuid-serde`.
-#[cfg(feature = "uuid-serde")]
+/// Emits `uuid` + `serde` macro output when this `verin` build enables both.
+#[cfg(all(feature = "serde", feature = "uuid"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_uuid_serde {
@@ -273,8 +253,8 @@ macro_rules! __verin_if_uuid_serde {
     };
 }
 
-/// Drops `uuid-serde` macro output when this `verin` build lacks `uuid-serde`.
-#[cfg(not(feature = "uuid-serde"))]
+/// Drops `uuid` + `serde` macro output when this `verin` build lacks either.
+#[cfg(not(all(feature = "serde", feature = "uuid")))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __verin_if_uuid_serde {

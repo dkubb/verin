@@ -415,7 +415,7 @@ mod tests {
                         assert_eq!(HttpUrl::check(&url), Err(HttpUrlError::HasFragment));
                     }
 
-                    #[cfg(all(feature = "url-serde", not(debug_assertions)))]
+                    #[cfg(all(feature = "serde", not(debug_assertions)))]
                     #[test]
                     fn rejects_urls_whose_offsets_hide_fragment_or_userinfo() {
                         for (text, field, offset, expected) in [
