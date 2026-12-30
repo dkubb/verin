@@ -1114,25 +1114,33 @@ fn uuid_serde_dos_caps_binary_wire_and_strict_model() {
     let valid_v7_str = "0195f1a2-0000-7000-8000-000000000007";
     let valid_v4_str = "550e8400-e29b-41d4-a716-446655440000";
 
-    // 1. Human-readable OwnedStringDe accepts canonical v7 and rejects >36B DoS strings pre-parse.
+    // 1. Human-readable OwnedStringDe accepts canonical v7 and rejects non-canonical or >36B inputs in O(1).
     let parsed_owned = EventId::deserialize(OwnedStringDe(valid_v7_str.to_owned())).unwrap();
     assert_eq!(parsed_owned.as_inner().to_string(), valid_v7_str);
 
+    let want_fmt = "input is not a canonical 36-byte hyphenated UUID";
     let over_37 = format!("{valid_v7_str}x");
     assert_eq!(over_37.len(), UUID_STR_LEN + 1);
-    let err_37 = EventId::deserialize(OwnedStringDe(over_37)).unwrap_err();
-    assert!(err_37.to_string().contains("ingress cap"), "unexpected error: {err_37}");
+    let huge = "a".repeat(10_000);
+    for non_canonical in [
+        over_37.as_str(),
+        huge.as_str(),
+        "0195f1a2000070008000000000000007",
+        "{0195f1a2-0000-7000-8000-000000000007}",
+        "urn:uuid:0195f1a2-0000-7000-8000-000000000007",
+        " 0195f1a2-0000-7000-8000-000000000007 ",
+    ] {
+        let from_str_err = non_canonical.parse::<EventId>().unwrap_err().to_string();
+        assert_eq!(from_str_err, want_fmt);
+        let de_err = EventId::deserialize(OwnedStringDe(non_canonical.to_owned())).unwrap_err();
+        assert_eq!(de_err.to_string(), want_fmt, "input: {non_canonical:?}");
+    }
 
-    let err_huge = EventId::deserialize(OwnedStringDe("a".repeat(10_000))).unwrap_err();
-    assert!(err_huge.to_string().contains("ingress cap"), "unexpected error: {err_huge}");
-
-    // Non-canonical and wrong-version strings rejected:
+    // Wrong-version and nil/max UUIDs rejected:
     for bad in [
         valid_v4_str,
         "00000000-0000-0000-0000-000000000000",
         "ffffffff-ffff-ffff-ffff-ffffffffffff",
-        "0195f1a2000070008000000000000007",
-        "{0195f1a2-0000-7000-8000-000000000007}",
     ] {
         assert!(
             EventId::deserialize(OwnedStringDe(bad.to_owned())).is_err(),

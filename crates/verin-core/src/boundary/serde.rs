@@ -2379,8 +2379,6 @@ impl<'de, const V: u8> DeserializeRule<'de, Uuid> for UuidVersion<V> {
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                check_str_cap(StrCap::Bytes(UUID_STR_LEN), v)
-                    .map_err(|msg| self.0.format_err(msg))?;
                 parse_uuid_version::<V>(v)
                     .map(Refined::into_inner)
                     .map_err(|err| self.0.format_err(err))
@@ -9104,14 +9102,19 @@ mod tests {
                                 )
                             );
                         }
-                        for (text, error) in [
-                            ("bad", "field `id`: input is not a canonical 36-byte hyphenated UUID"),
-                            (
-                                "e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0x",
-                                "field `id`: string byte length exceeds ingress cap",
-                            ),
+                        let huge = "a".repeat(10_000);
+                        for bad in [
+                            "bad",
+                            "e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0x",
+                            "{e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0}",
+                            "urn:uuid:e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0",
+                            " e0e0e0e0-e0e0-7ae0-8be0-e0e0e0e0e0e0 ",
+                            huge.as_str(),
                         ] {
-                            assert_eq!(read(UuidWireDe(true, text, None)).unwrap_err().0, error);
+                            assert_eq!(
+                                read(UuidWireDe(true, bad, None)).unwrap_err().0,
+                                "field `id`: input is not a canonical 36-byte hyphenated UUID"
+                            );
                         }
                     }
 

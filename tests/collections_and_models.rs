@@ -2598,13 +2598,21 @@ fn nested_and_nominal_model_serde_errors_preserve_field_identity() {
         ))
         .unwrap_err()
         .to_string();
-        assert!(el.contains("field `left`: ") && el.contains("ingress cap"), "{el}");
+        assert!(
+            el.contains("field `left`: ")
+                && el.contains("input is not a canonical 36-byte hyphenated UUID"),
+            "{el}"
+        );
         let er = serde_json::from_str::<UuidPair>(&format!(
             r#"{{"left":"{ok_uuid}","right":"{long_uuid}"}}"#
         ))
         .unwrap_err()
         .to_string();
-        assert!(er.contains("field `right`: ") && er.contains("ingress cap"), "{er}");
+        assert!(
+            er.contains("field `right`: ")
+                && er.contains("input is not a canonical 36-byte hyphenated UUID"),
+            "{er}"
+        );
         let ebad = serde_json::from_str::<UuidPair>(&format!(
             r#"{{"left":"{ok_uuid}","right":"not-a-uuid"}}"#
         ))
