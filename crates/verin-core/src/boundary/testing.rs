@@ -3240,6 +3240,39 @@ impl<K: ClosedSet + core::fmt::Debug + 'static, V: core::fmt::Debug + 'static>
     }
 }
 
+/// Container tag for `Option<T>`.
+#[doc(hidden)]
+pub struct FieldTagOpt;
+
+impl FieldTag for FieldTagOpt {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Option<T>` container dispatch.
+#[doc(hidden)]
+pub struct MatchOptField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchOptField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for MatchField<FieldTagOpt, Option<T>> {
+    type Output = MatchOptField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchOptField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchOptField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Option<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_option_strategy(move || f(ModelField::SELECT))
+    }
+}
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15197,6 +15230,20 @@ mod tests {
                 field_leaf(&field_on(&dv, FieldLeaf)[()])
             });
             drop(ts.new_tree(&mut rng).unwrap().current());
+        }
+
+        #[test]
+        fn option_field_tag_dispatches_option_fields() {
+            use super::super::{
+                FieldLeaf, FieldTagOpt, ModelField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let opt = ModelField::<Option<PlainArb>>::SELECT;
+            let strat = field_run(&field_on(&opt, FieldTagOpt)[()], |d| {
+                field_leaf(&field_on(&d, FieldLeaf)[()])
+            });
+            let _ = strat.new_tree(&mut rng).unwrap().current();
         }
     }
 }
