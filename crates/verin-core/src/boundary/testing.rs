@@ -1953,16 +1953,49 @@ where
 // Compare live runner addresses only, so nested runners have separate budgets.
 extern crate std;
 
+const LEAF_PROBE_RECURSED: &str = "verin internal leaf probe recursed";
+
 struct Frame {
     runner: *const TestRunner,
     model: core::any::TypeId,
     draws: usize,
     repeats: usize,
     limited: bool,
+    probe_leaf: bool,
 }
 
 std::thread_local! {
     static PATH: core::cell::RefCell<Vec<Frame>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+struct LeafProbe {
+    idx: usize,
+    prev: bool,
+}
+
+impl Drop for LeafProbe {
+    fn drop(&mut self) {
+        PATH.with_borrow_mut(|path| {
+            path[self.idx].probe_leaf = self.prev;
+        });
+    }
+}
+
+fn enter_limited_probe(runner: &TestRunner) -> Option<LeafProbe> {
+    PATH.with_borrow_mut(|path| {
+        let (idx, frame) =
+            path.iter_mut().enumerate().rev().find(|(_, f)| core::ptr::eq(f.runner, runner))?;
+        if !frame.limited {
+            return None;
+        }
+        let prev = frame.probe_leaf;
+        frame.probe_leaf = true;
+        Some(LeafProbe { idx, prev })
+    })
+}
+
+fn is_probe_err(err: &Reason) -> bool {
+    err.message() == LEAF_PROBE_RECURSED
 }
 
 struct Draw;
@@ -1973,8 +2006,15 @@ impl Draw {
             let mut active = path.iter_mut().filter(|f| core::ptr::eq(f.runner, runner));
             let mut limited = false;
             if let Some(root) = active.next() {
-                let depth =
-                    usize::from(root.model == model) + active.filter(|f| f.model == model).count();
+                let mut depth = usize::from(root.model == model);
+                let mut probing = root.probe_leaf;
+                for frame in active {
+                    depth += usize::from(frame.model == model);
+                    probing |= frame.probe_leaf;
+                }
+                if depth > 0 && probing {
+                    return Err(Reason::from(LEAF_PROBE_RECURSED));
+                }
                 // A handwritten chain of nine levels may still finish. Stop only
                 // if models under this root also repeated 32 times.
                 if depth >= 8 && root.draws >= 32 {
@@ -1988,7 +2028,7 @@ impl Draw {
                     root.repeats += usize::from(!limited);
                 }
             }
-            path.push(Frame { runner, model, draws: 0, repeats: 0, limited });
+            path.push(Frame { runner, model, draws: 0, repeats: 0, limited, probe_leaf: false });
             Ok(Self)
         })
     }
@@ -2199,6 +2239,125 @@ impl<T: Arbitrary> Strategy for Child<T> {
     fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
         self.strategy().new_tree(runner)
     }
+}
+
+struct LazyStrategy<F, S> {
+    init: F,
+    cell: core::cell::OnceCell<S>,
+}
+
+impl<F, S> core::fmt::Debug for LazyStrategy<F, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("LazyStrategy")
+    }
+}
+
+impl<F: Fn() -> S, S> LazyStrategy<F, S> {
+    fn new(init: F) -> alloc::rc::Rc<Self> {
+        alloc::rc::Rc::new(Self { init, cell: core::cell::OnceCell::new() })
+    }
+
+    fn strategy(&self) -> &S {
+        self.cell.get_or_init(&self.init)
+    }
+}
+
+impl<F: Fn() -> S, S: Strategy> Strategy for LazyStrategy<F, S> {
+    type Tree = S::Tree;
+    type Value = S::Value;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.strategy().new_tree(runner)
+    }
+}
+
+enum LazyResultTree<TT, ET> {
+    Ok(TT),
+    Err(ET),
+}
+
+impl<TT: ValueTree, ET: ValueTree> ValueTree for LazyResultTree<TT, ET> {
+    type Value = Result<TT::Value, ET::Value>;
+
+    fn current(&self) -> Self::Value {
+        match self {
+            Self::Ok(tree) => Ok(tree.current()),
+            Self::Err(tree) => Err(tree.current()),
+        }
+    }
+
+    fn simplify(&mut self) -> bool {
+        match self {
+            Self::Ok(tree) => tree.simplify(),
+            Self::Err(tree) => tree.simplify(),
+        }
+    }
+
+    fn complicate(&mut self) -> bool {
+        match self {
+            Self::Ok(tree) => tree.complicate(),
+            Self::Err(tree) => tree.complicate(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LazyResultStrategy<S1, S2> {
+    ok: S1,
+    err: S2,
+}
+
+impl<S1: Strategy, S2: Strategy> LazyResultStrategy<S1, S2> {
+    fn draw_arm(
+        &self,
+        draw_ok: bool,
+        runner: &mut TestRunner,
+    ) -> Result<LazyResultTree<S1::Tree, S2::Tree>, Reason> {
+        if draw_ok {
+            self.ok.new_tree(runner).map(LazyResultTree::Ok)
+        } else {
+            self.err.new_tree(runner).map(LazyResultTree::Err)
+        }
+    }
+}
+
+impl<S1: Strategy, S2: Strategy> Strategy for LazyResultStrategy<S1, S2> {
+    type Tree = LazyResultTree<S1::Tree, S2::Tree>;
+    type Value = Result<S1::Value, S2::Value>;
+
+    fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        let prefer_ok = proptest::num::sample_uniform_incl(runner, 0_usize, 1) == 0;
+        let Some(probe) = enter_limited_probe(runner) else {
+            return self.draw_arm(prefer_ok, runner);
+        };
+        match self.draw_arm(prefer_ok, runner) {
+            Ok(tree) => Ok(tree),
+            Err(err) if is_probe_err(&err) => match self.draw_arm(!prefer_ok, runner) {
+                Ok(tree) => Ok(tree),
+                Err(other) if is_probe_err(&other) => {
+                    drop(probe);
+                    self.draw_arm(prefer_ok, runner)
+                }
+                Err(other) => Err(other),
+            },
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Defer building both `Result` arm strategies until drawn, probe a
+/// non-recursive arm when the active recursion budget is limited, and preserve
+/// the drawn arm while shrinking.
+#[doc(hidden)]
+pub fn lazy_result_strategy<T, E>(
+    ok: impl Fn() -> BoxedStrategy<T> + 'static,
+    err: impl Fn() -> BoxedStrategy<E> + 'static,
+) -> BoxedStrategy<Result<T, E>>
+where
+    T: core::fmt::Debug + 'static,
+    E: core::fmt::Debug + 'static,
+{
+    LazyResultStrategy { ok: LazyStrategy::new(ok), err: LazyStrategy::new(err) }.boxed()
 }
 
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
@@ -13218,6 +13377,124 @@ mod tests {
             assert!(saw_non_empty);
             let fixed = bounded_map_strategy_with::<u8, u8>(1, 1, key_part, val_part);
             assert_eq!(fixed.new_tree(&mut rng).unwrap().current().len(), 1);
+        }
+    }
+
+    mod lazy_result {
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{
+            Draw, FromTree, LazyResultStrategy, LazyStrategy, lazy_result_strategy, model_strategy,
+            rejecting_strategy,
+        };
+
+        #[test]
+        fn shrinks_within_arm_and_probes_leaf_when_limited() {
+            let mut rng = TestRunner::deterministic();
+            let lazy = LazyStrategy::new(|| proptest::strategy::Just(1_u8).boxed());
+            assert_eq!(alloc::format!("{lazy:?}"), "LazyStrategy");
+            assert_eq!(lazy.new_tree(&mut rng).unwrap().current(), 1);
+
+            // Exercise both Ok and Err arms through `lazy_result_strategy` with
+            // shrinkable payloads, pinning `simplify`, `complicate`, and full
+            // `simplify` exhaustion without switching arms.
+            let res_s = lazy_result_strategy(
+                || FromTree(proptest::num::u8::BinarySearch::new(10)).boxed(),
+                || FromTree(proptest::num::u8::BinarySearch::new(10)).boxed(),
+            );
+            let mut saw_ok = false;
+            let mut saw_err = false;
+            for _ in 0..64 {
+                let mut tree = res_s.new_tree(&mut rng).unwrap();
+                if tree.current().is_ok() {
+                    assert_eq!(tree.current(), Ok(10));
+                    assert!(tree.simplify());
+                    assert_eq!(tree.current(), Ok(5));
+                    assert!(tree.complicate());
+                    assert_eq!(tree.current(), Ok(8));
+                    let mut steps = 0_usize;
+                    while tree.simplify() {
+                        steps += 1;
+                        assert!(steps <= 16);
+                        assert!(tree.current().is_ok());
+                    }
+                    assert!(steps > 0);
+                    assert!(tree.current().is_ok());
+                    saw_ok = true;
+                } else {
+                    assert_eq!(tree.current(), Err(10));
+                    assert!(tree.simplify());
+                    assert_eq!(tree.current(), Err(5));
+                    assert!(tree.complicate());
+                    assert_eq!(tree.current(), Err(8));
+                    let mut steps = 0_usize;
+                    while tree.simplify() {
+                        steps += 1;
+                        assert!(steps <= 16);
+                        assert!(tree.current().is_err());
+                    }
+                    assert!(steps > 0);
+                    assert!(tree.current().is_err());
+                    saw_err = true;
+                }
+            }
+            assert!(saw_ok);
+            assert!(saw_err);
+
+            // Non-limited draw inside an active `Draw` frame (depth 1 -> limited = false).
+            let tid = core::any::TypeId::of::<u8>();
+            let _d0 = Draw::enter(&rng, tid, "u8").unwrap();
+            let _d1 = Draw::enter(&rng, tid, "u8").unwrap();
+            let plain_boxed = LazyResultStrategy {
+                ok: proptest::strategy::Just(1_u8).boxed(),
+                err: proptest::strategy::Just(2_u8).boxed(),
+            };
+            let _ = plain_boxed.new_tree(&mut rng).unwrap().current();
+
+            // Limited draw at depth 4 probes leaf arm and covers all paths on one
+            // `<BoxedStrategy<u8>, BoxedStrategy<u8>>` monomorphization.
+            let _d2 = Draw::enter(&rng, tid, "u8").unwrap();
+            let _d3 = Draw::enter(&rng, tid, "u8").unwrap();
+            let _d4 = Draw::enter(&rng, tid, "u8").unwrap();
+
+            // Non-recursive distinct model inside probe succeeds (`depth == 0 && probing`).
+            let other_model = model_strategy(proptest::strategy::Just(9_u16));
+            let other_in_probe = LazyResultStrategy {
+                ok: other_model.prop_map(|_| 9_u8).boxed(),
+                err: proptest::strategy::Just(2_u8).boxed(),
+            };
+            let _ = other_in_probe.new_tree(&mut rng).unwrap().current();
+
+            // Both arms non-recursive -> succeeds immediately.
+            let _ = plain_boxed.new_tree(&mut rng).unwrap().current();
+
+            // One recursive arm + one leaf arm -> always selects the leaf arm at limit.
+            let rec_arm = model_strategy(proptest::strategy::Just(0_u8));
+            let one_leaf = LazyResultStrategy {
+                ok: rec_arm.clone(),
+                err: proptest::strategy::Just(7_u8).boxed(),
+            };
+            for _ in 0..32 {
+                assert_eq!(one_leaf.new_tree(&mut rng).unwrap().current(), Err(7_u8));
+            }
+
+            // Both arms recursive -> falls back past probe and succeeds on single-level inner draw.
+            let both_rec = LazyResultStrategy { ok: rec_arm.clone(), err: rec_arm.clone() };
+            assert!(both_rec.new_tree(&mut rng).is_ok());
+
+            // Non-probe error on primary or fallback arm propagates directly.
+            let fail_both = LazyResultStrategy {
+                ok: rejecting_strategy::<u8>("fail-a"),
+                err: rejecting_strategy::<u8>("fail-b"),
+            };
+            assert!(fail_both.new_tree(&mut rng).is_err());
+
+            let fail_fallback =
+                LazyResultStrategy { ok: rec_arm, err: rejecting_strategy::<u8>("fail-other") };
+            for _ in 0..32 {
+                assert!(fail_fallback.new_tree(&mut rng).is_err());
+            }
         }
     }
 }
