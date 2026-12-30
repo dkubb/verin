@@ -3518,6 +3518,28 @@ impl<'de, TS: LabeledSeed<'de>, ES: LabeledSeed<'de>> LabeledSeed<'de>
     }
 }
 
+/// Composable duplicate-rejecting [`LabeledSeed`] for `BTreeSet<S::Value>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SetLabeledSeed<S>(S);
+
+impl<'de, S> LabeledSeed<'de> for SetLabeledSeed<S>
+where
+    S: LabeledSeed<'de>,
+    S::Value: Ord,
+{
+    type Value = BTreeSet<S::Value>;
+
+    #[inline]
+    fn deserialize_at<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self::Value, D::Error> {
+        deserialize_set_with_seed(deserializer, label, self.0)
+    }
+}
+
 type MapReader<'de, T, Mode> = fn(&'de ()) -> (T, Mode);
 
 /// Specialization link in the `Deref` chain between [`SpecDispatch`] and
@@ -9187,6 +9209,26 @@ mod tests {
             assert_eq!(
                 SeedAt(dup_seed(&ResultLabeledSeed(u8_seed, set_plain)), root)
                     .deserialize(serde_json::json!({ "Err": [3, 3] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn set_labeled_seed_rejects_nested_set_duplicates() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{FieldLabel, LabeledItemSeed, SeedAt, SetLabeledSeed, SetPlain};
+
+            let root = FieldLabel::Single("outer");
+            let set_plain = LabeledItemSeed::<BTreeSet<ComposableOrd>, SetPlain>::new(root);
+            assert_eq!(
+                SeedAt(dup_seed(&SetLabeledSeed(set_plain)), root)
+                    .deserialize(serde_json::json!([[1, 2], [2, 1]]))
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: duplicate set element at index 1"
