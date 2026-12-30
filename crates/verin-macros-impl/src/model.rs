@@ -1691,6 +1691,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         if has_hidden_names { TokenStream::new() } else { crate::emit_local_masks(&arg_names) };
 
     let value_flags = emit.value_flags_body(false, None);
+    let value_non_json_map_key =
+        emit.value_non_json_map_key_body(crate::ValueNonJsonMapKey::Forbidden);
     let field_value_checks: Vec<TokenStream> = fields
         .iter()
         .map(|f| {
@@ -1727,6 +1729,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
                 impl ::verin::Value for #name {
                     #value_flags
+                    #value_non_json_map_key
                 }
             };
 
@@ -2135,6 +2138,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 
             impl ::verin::Value for #name {
                 #value_flags
+                #value_non_json_map_key
             }
         };
 
@@ -2771,12 +2775,14 @@ mod tests {
                     let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
                     let serde = quote!(let () = <() as ::verin::__private::FieldSupportsSerde<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }>>::CHECK;);
                     let lossy_option = quote!(let () = <() as ::verin::__private::NoLossyOptionWire<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_LOSSY_OPTION }>>::CHECK;);
+                    let map_key = quote!(let () = <() as ::verin::__private::JsonMapKeyCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NON_JSON_MAP_KEY }>>::CHECK;);
                     let schemars = quote!(let () = <() as ::verin::__private::FieldSupportsSchemars<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }>>::CHECK;);
                     assert!(out.contains(&raw.to_string()));
                     assert!(out.contains(&owned.to_string()));
                     assert!(out.contains(&proptest.to_string()));
                     assert!(out.contains(&serde.to_string()));
                     assert!(out.contains(&lossy_option.to_string()));
+                    assert!(out.contains(&map_key.to_string()));
                     assert!(out.contains(&schemars.to_string()));
                 }
             }
@@ -4627,12 +4633,14 @@ mod proptests {
                             let proptest = quote!(let () = <() as ::verin::__private::FieldSupportsProptest<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_PROPTEST }>>::CHECK;);
                             let serde = quote!(let () = <() as ::verin::__private::FieldSupportsSerde<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SERDE }>>::CHECK;);
                             let lossy_option = quote!(let () = <() as ::verin::__private::NoLossyOptionWire<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_LOSSY_OPTION }>>::CHECK;);
+                            let map_key = quote!(let () = <() as ::verin::__private::JsonMapKeyCarrier<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NON_JSON_MAP_KEY }>>::CHECK;);
                             let schemars = quote!(let () = <() as ::verin::__private::FieldSupportsSchemars<#ty, { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NO_SCHEMARS }>>::CHECK;);
                             prop_assert!(out.contains(&raw.to_string()));
                             prop_assert!(out.contains(&owned.to_string()));
                             prop_assert!(out.contains(&proptest.to_string()));
                             prop_assert!(out.contains(&serde.to_string()));
                             prop_assert!(out.contains(&lossy_option.to_string()));
+                            prop_assert!(out.contains(&map_key.to_string()));
                             prop_assert!(out.contains(&schemars.to_string()));
                         }
                     }

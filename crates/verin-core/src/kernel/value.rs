@@ -101,8 +101,9 @@ pub trait Value: ValueSeal {
     /// that omits `proptest::Arbitrary` (`VALUE_FLAG_NO_PROPTEST`), `serde`
     /// (`VALUE_FLAG_NO_SERDE`), or `schemars::JsonSchema`
     /// (`VALUE_FLAG_NO_SCHEMARS`), a wire-nullable payload
-    /// (`VALUE_FLAG_NULLABLE_WIRE`), or an `Option` wrapping a wire-nullable
-    /// payload (`VALUE_FLAG_LOSSY_OPTION`). Defaults to `0`.
+    /// (`VALUE_FLAG_NULLABLE_WIRE`), an `Option` wrapping a wire-nullable
+    /// payload (`VALUE_FLAG_LOSSY_OPTION`), or a `BTreeMap` with a
+    /// non-JSON-encodable key (`VALUE_FLAG_NON_JSON_MAP_KEY`). Defaults to `0`.
     #[doc(hidden)]
     const __VERIN_BOUNDARY_FLAGS: u8 = 0;
 
@@ -120,6 +121,14 @@ pub trait Value: ValueSeal {
     /// to distinct JSON object keys in `BTreeMap<Self, V>`.
     #[doc(hidden)]
     const __VERIN_JSON_KEY_UNIQUE: bool = false;
+
+    /// Internal flag indicating that `Self` is known not to serialize as a
+    /// JSON object key under `serde_json` (such as `Option`, tuples, `Vec`,
+    /// arrays, sets, maps, `Result`, `()`, `Duration`, `PhantomData`,
+    /// or `#[verin::model]`). Defaults to `false` so custom `Value` newtypes
+    /// and unit enums with string/key `serde` remain valid map keys.
+    #[doc(hidden)]
+    const __VERIN_NON_JSON_MAP_KEY: bool = false;
 }
 
 /// Hidden trait implemented by `#[derive(verin::Value)]` to type-check every
@@ -188,6 +197,12 @@ pub const VALUE_FLAG_NULLABLE_WIRE: u8 = 1 << 5;
 pub const VALUE_FLAG_LOSSY_OPTION: u8 = 1 << 6;
 
 const _: () = assert!((VALUE_FLAG_NULLABLE_WIRE << 1) == VALUE_FLAG_LOSSY_OPTION);
+
+/// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for `BTreeMap<K, V>`
+/// carriers whose key type `K` cannot serialize as a JSON object key under
+/// `serde_json`.
+#[doc(hidden)]
+pub const VALUE_FLAG_NON_JSON_MAP_KEY: u8 = 1 << 7;
 
 /// Compile-time guard rejecting raw foreign boundary carriers in unconstrained
 /// `#[verin::model]` fields and collection domains across all feature sets.
@@ -291,6 +306,50 @@ pub trait NoLossyOptionWire<T: ?Sized, const FLAGS: u8> {
 
 impl<T: ?Sized> NoLossyOptionWire<T, 0> for () {}
 
+/// Compile-time guard rejecting `BTreeMap` fields or collection carriers whose
+/// key type cannot serialize as a JSON object key under `serde_json` unless
+/// the enclosing model or collection opts out with `no_serde`, `manual_serde`,
+/// or inactive `serde_cfg(...)`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{T}` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`",
+    label = "use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`",
+    note = "`serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive"
+)]
+pub trait JsonMapKeyCarrier<T: ?Sized, const FLAGS: u8> {
+    /// Zero-cost compile-time assertion anchor.
+    const CHECK: () = ();
+}
+
+impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+
+/// Post-monomorphization compile-time guard verifying `T` carries no
+/// `VALUE_FLAG_NON_JSON_MAP_KEY` bit, used by generic collection domains
+/// where `const`-generic `where` bounds cannot reference type parameters on
+/// stable Rust.
+#[doc(hidden)]
+pub struct AssertJsonMapKeyCarrier<T: Value + ?Sized>(PhantomData<fn() -> T>);
+
+impl<T: Value + ?Sized> AssertJsonMapKeyCarrier<T> {
+    /// Compile-time assertion failing during monomorphization if `T` contains
+    /// a `BTreeMap` whose key type cannot serialize as a JSON object key under
+    /// `serde_json`.
+    pub const OK: () = assert!(
+        (T::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NON_JSON_MAP_KEY) == 0,
+        "verin: BTreeMap key type cannot serialize as a JSON object key under serde_json; \
+         use a JSON-key-encodable key type or opt out with `no_serde`, `manual_serde`, or \
+         inactive `serde_cfg(...)`"
+    );
+}
+
+/// Evaluate [`AssertJsonMapKeyCarrier::OK`] for the carrier `T` of a
+/// [`crate::kernel::Refined`] value without naming `T` at the call site.
+#[doc(hidden)]
+#[inline]
+pub const fn check_refined_json_map_key<T: Value, P>(_value: &crate::kernel::Refined<T, P>) {
+    let () = AssertJsonMapKeyCarrier::<T>::OK;
+}
+
 macro_rules! impl_value_json_key_primitives {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -308,6 +367,7 @@ impl ValueSeal for () {}
 impl Value for () {
     const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = true;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl ValueSeal for f32 {}
 impl Value for f32 {}
@@ -321,6 +381,7 @@ impl ValueSeal for Duration {}
 impl Value for Duration {
     const __VERIN_JSON_UNIQUE: bool = true;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = true;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 
 impl_value_json_key_primitives!(
@@ -361,6 +422,7 @@ impl_value_json_key_primitives!(
 impl<T: ?Sized> ValueSeal for PhantomData<T> {}
 impl<T: ?Sized> Value for PhantomData<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NULLABLE_WIRE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value + ?Sized> ValueSeal for &T {}
 impl<T: Value + ?Sized> Value for &T {
@@ -368,18 +430,21 @@ impl<T: Value + ?Sized> Value for &T {
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = T::__VERIN_NON_JSON_MAP_KEY;
 }
 impl<T: Value> ValueSeal for [T] {}
 impl<T: Value> Value for [T] {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value, const N: usize> ValueSeal for [T; N] {}
 impl<T: Value, const N: usize> Value for [T; N] {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value + ?Sized> ValueSeal for Box<T> {}
 impl<T: Value + ?Sized> Value for Box<T> {
@@ -387,6 +452,7 @@ impl<T: Value + ?Sized> Value for Box<T> {
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool = T::__VERIN_JSON_KEY_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = T::__VERIN_NON_JSON_MAP_KEY;
 }
 impl<B: ToOwned + Value + ?Sized> ValueSeal for Cow<'_, B> where B::Owned: Value {}
 impl<B: ToOwned + Value + ?Sized> Value for Cow<'_, B>
@@ -399,25 +465,31 @@ where
         B::__VERIN_NON_NULL_JSON_UNIQUE && B::Owned::__VERIN_NON_NULL_JSON_UNIQUE;
     const __VERIN_JSON_KEY_UNIQUE: bool =
         B::__VERIN_JSON_KEY_UNIQUE && B::Owned::__VERIN_JSON_KEY_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool =
+        B::__VERIN_NON_JSON_MAP_KEY || B::Owned::__VERIN_NON_JSON_MAP_KEY;
 }
 impl<T: Value> ValueSeal for Vec<T> {}
 impl<T: Value> Value for Vec<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<K: Value, V: Value> ValueSeal for BTreeMap<K, V> {}
 impl<K: Value, V: Value> Value for BTreeMap<K, V> {
-    const __VERIN_BOUNDARY_FLAGS: u8 =
-        (K::__VERIN_BOUNDARY_FLAGS | V::__VERIN_BOUNDARY_FLAGS) & !VALUE_FLAG_NULLABLE_WIRE;
+    const __VERIN_BOUNDARY_FLAGS: u8 = ((K::__VERIN_BOUNDARY_FLAGS | V::__VERIN_BOUNDARY_FLAGS)
+        & !VALUE_FLAG_NULLABLE_WIRE)
+        | if K::__VERIN_NON_JSON_MAP_KEY { VALUE_FLAG_NON_JSON_MAP_KEY } else { 0 };
     const __VERIN_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = K::__VERIN_JSON_KEY_UNIQUE && V::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value> ValueSeal for BTreeSet<T> {}
 impl<T: Value> Value for BTreeSet<T> {
     const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value> ValueSeal for Option<T> {}
 impl<T: Value> Value for Option<T> {
@@ -425,11 +497,13 @@ impl<T: Value> Value for Option<T> {
         | VALUE_FLAG_NULLABLE_WIRE
         | ((T::__VERIN_BOUNDARY_FLAGS & VALUE_FLAG_NULLABLE_WIRE) << 1);
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_NON_NULL_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 impl<T: Value, E: Value> ValueSeal for Result<T, E> {}
 impl<T: Value, E: Value> Value for Result<T, E> {
     const __VERIN_BOUNDARY_FLAGS: u8 =
         (T::__VERIN_BOUNDARY_FLAGS | E::__VERIN_BOUNDARY_FLAGS) & !VALUE_FLAG_NULLABLE_WIRE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 
 macro_rules! impl_value_tuples {
@@ -441,6 +515,7 @@ macro_rules! impl_value_tuples {
                     ($($name::__VERIN_BOUNDARY_FLAGS)|*) & !VALUE_FLAG_NULLABLE_WIRE;
                 const __VERIN_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
                 const __VERIN_NON_NULL_JSON_UNIQUE: bool = $($name::__VERIN_JSON_UNIQUE)&&*;
+                const __VERIN_NON_JSON_MAP_KEY: bool = true;
             }
         )+
     };
@@ -993,11 +1068,12 @@ mod tests {
         use core::marker::PhantomData;
 
         use super::super::{
-            FieldSupportsProptest, FieldSupportsSchemars, FieldSupportsSerde, NoLossyOptionWire,
-            NoRawBoundaryCarrier, OwnedBoundaryCarrier, VALUE_FLAG_BORROWED,
-            VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SCHEMARS,
-            VALUE_FLAG_NO_SERDE, VALUE_FLAG_NULLABLE_WIRE, VALUE_FLAG_RAW_CARRIER, Value,
-            ValueSeal,
+            AssertJsonMapKeyCarrier, FieldSupportsProptest, FieldSupportsSchemars,
+            FieldSupportsSerde, JsonMapKeyCarrier, NoLossyOptionWire, NoRawBoundaryCarrier,
+            OwnedBoundaryCarrier, VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION,
+            VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE,
+            VALUE_FLAG_NON_JSON_MAP_KEY, VALUE_FLAG_NULLABLE_WIRE, VALUE_FLAG_RAW_CARRIER, Value,
+            ValueSeal, check_refined_json_map_key,
         };
         use crate::kernel::Refined;
         use crate::primitive::{ClosedSet, TotalMap, Within};
@@ -1446,6 +1522,131 @@ mod tests {
             assert_eq!(
                 <TotalMap<TestSlot, Option<Option<u8>>> as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_LOSSY_OPTION
+            );
+        }
+
+        #[test]
+        fn marks_builtin_non_json_map_keys() {
+            use core::marker::PhantomData;
+            use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+            use core::num::NonZeroU8;
+            use core::time::Duration;
+
+            struct CustomKey;
+            impl ValueSeal for CustomKey {}
+            impl Value for CustomKey {}
+
+            const {
+                // Valid JSON map keys stay unmarked.
+                assert!(!<bool as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<char as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<u8 as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<NonZeroU8 as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<f32 as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<f64 as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<str as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<String as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<&str as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<Box<String> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<Cow<'static, str> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<IpAddr as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<Ipv4Addr as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<Ipv6Addr as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<SocketAddr as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<SocketAddrV4 as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<SocketAddrV6 as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<Refined<u8, ()> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(!<CustomKey as Value>::__VERIN_NON_JSON_MAP_KEY);
+                #[cfg(feature = "chrono")]
+                assert!(!<chrono::NaiveDate as Value>::__VERIN_NON_JSON_MAP_KEY);
+                #[cfg(feature = "decimal")]
+                assert!(!<rust_decimal::Decimal as Value>::__VERIN_NON_JSON_MAP_KEY);
+                #[cfg(feature = "uuid")]
+                assert!(!<uuid::Uuid as Value>::__VERIN_NON_JSON_MAP_KEY);
+                #[cfg(feature = "url")]
+                assert!(!<url::Url as Value>::__VERIN_NON_JSON_MAP_KEY);
+
+                // Non-JSON-key built-in carriers are flagged.
+                assert!(<() as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Duration as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<PhantomData<u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<[u8] as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<[u8; 2] as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Vec<u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<BTreeSet<u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<BTreeMap<u8, u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Option<u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Result<u8, u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<(u8, u8) as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<&Option<u8> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Box<Option<u8>> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Cow<'static, [u8]> as Value>::__VERIN_NON_JSON_MAP_KEY);
+                assert!(<Refined<Option<u8>, ()> as Value>::__VERIN_NON_JSON_MAP_KEY);
+            }
+        }
+
+        #[test]
+        fn propagates_non_json_map_key_flag_through_containers() {
+            struct CustomKey;
+            impl ValueSeal for CustomKey {}
+            impl Value for CustomKey {}
+
+            assert_ne!(VALUE_FLAG_NON_JSON_MAP_KEY, 0);
+            assert_eq!(
+                VALUE_FLAG_NON_JSON_MAP_KEY
+                    & (VALUE_FLAG_RAW_CARRIER
+                        | VALUE_FLAG_BORROWED
+                        | VALUE_FLAG_NO_PROPTEST
+                        | VALUE_FLAG_NO_SERDE
+                        | VALUE_FLAG_NO_SCHEMARS
+                        | VALUE_FLAG_NULLABLE_WIRE
+                        | VALUE_FLAG_LOSSY_OPTION),
+                0
+            );
+            let () = <() as JsonMapKeyCarrier<
+                BTreeMap<String, u8>,
+                {
+                    <BTreeMap<String, u8> as Value>::__VERIN_BOUNDARY_FLAGS
+                        & VALUE_FLAG_NON_JSON_MAP_KEY
+                },
+            >>::CHECK;
+            let () = AssertJsonMapKeyCarrier::<BTreeMap<String, u8>>::OK;
+            let sample = Refined::<u8, Within<0, 10>>::const_try_new(5).unwrap();
+            check_refined_json_map_key(&sample);
+
+            assert_eq!(<BTreeMap<String, Option<u8>> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<BTreeMap<CustomKey, u8> as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(
+                <BTreeMap<Option<u8>, u8> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+            assert_eq!(
+                <BTreeMap<(u8, u8), u8> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+            assert_eq!(
+                <BTreeMap<Vec<u8>, u8> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+            assert_eq!(
+                <Option<BTreeMap<Option<u8>, u8>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE | VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+            assert_eq!(
+                <Vec<BTreeMap<(u8, u8), u8>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+            assert_eq!(
+                <BTreeMap<String, BTreeMap<Vec<u8>, u8>> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+            assert_eq!(
+                <Refined<BTreeMap<Option<u8>, u8>, ()> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+            assert_eq!(
+                <(u8, BTreeMap<Result<u8, u8>, u8>) as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NON_JSON_MAP_KEY
             );
         }
     }

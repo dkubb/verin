@@ -2972,3 +2972,225 @@ mod nested_field_errors {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn valid_json_map_keys_and_manual_serde_opt_out_round_trip() {
+    use core::num::NonZeroU16;
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeMap;
+
+    #[verin::domain(chars(1..=4))]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct TagKey(String);
+
+    #[verin::domain(1..=9)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct SlotKey(u8);
+
+    #[verin::closed_set]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum ChannelKey {
+        #[verin(wire = "web")]
+        Web,
+        #[verin(wire = "api")]
+        Api,
+    }
+
+    #[derive(
+        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, verin::Value,
+    )]
+    #[serde(transparent)]
+    struct CustomStrKey(String);
+
+    #[verin::domain(len_entries(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CharMap(BTreeMap<char, u8>);
+
+    #[verin::domain(len_entries(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct BoolMap(BTreeMap<bool, u8>);
+
+    #[verin::domain(len_entries(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NonZeroMap(BTreeMap<NonZeroU16, u8>);
+
+    #[verin::domain(len_entries(0..=3), manual_serde)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct OptionalKeyPairs(BTreeMap<Option<u8>, u8>);
+
+    impl Serialize for OptionalKeyPairs {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let pairs: Vec<(Option<u8>, u8)> =
+                self.as_inner().iter().map(|(&k, &v)| (k, v)).collect();
+            pairs.serialize(serializer)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for OptionalKeyPairs {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let pairs = Vec::<(Option<u8>, u8)>::deserialize(deserializer)?;
+            let map: BTreeMap<Option<u8>, u8> = pairs.into_iter().collect();
+            Self::try_new(map).map_err(serde::de::Error::custom)
+        }
+    }
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct KeyCatalog {
+        by_char: CharMap,
+        by_bool: BoolMap,
+        by_nz: NonZeroMap,
+        #[verin(len_entries(0..=3))]
+        by_int: BTreeMap<i32, u8>,
+        #[verin(len_entries(0..=3))]
+        by_str: BTreeMap<String, u8>,
+        #[verin(len_entries(0..=3))]
+        by_tag: BTreeMap<TagKey, u8>,
+        #[verin(len_entries(0..=3))]
+        by_slot: BTreeMap<SlotKey, u8>,
+        #[verin(len_entries(0..=2))]
+        by_channel: BTreeMap<ChannelKey, u8>,
+        #[verin(len_entries(0..=2))]
+        by_custom: BTreeMap<CustomStrKey, u8>,
+        manual_pairs: OptionalKeyPairs,
+    }
+
+    let catalog = KeyCatalog::try_new(
+        CharMap::try_new(BTreeMap::from([('a', 1), ('z', 2)])).unwrap(),
+        BoolMap::try_new(BTreeMap::from([(false, 0), (true, 1)])).unwrap(),
+        NonZeroMap::try_new(BTreeMap::from([(NonZeroU16::new(7).unwrap(), 3)])).unwrap(),
+        BTreeMap::from([(-5, 1), (42, 2)]),
+        BTreeMap::from([(String::from("k"), 9)]),
+        BTreeMap::from([(TagKey::try_new(String::from("ok")).unwrap(), 4)]),
+        BTreeMap::from([(SlotKey::const_new::<3>(), 5)]),
+        BTreeMap::from([(ChannelKey::Web, 6), (ChannelKey::Api, 7)]),
+        BTreeMap::from([(CustomStrKey(String::from("id")), 8)]),
+        OptionalKeyPairs::try_new(BTreeMap::from([(None, 10), (Some(2), 20)])).unwrap(),
+    )
+    .unwrap();
+
+    let encoded = serde_json::to_string(&catalog).unwrap();
+    let decoded: KeyCatalog = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, catalog);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn valid_boundary_domain_map_keys_round_trip() {
+    use std::collections::BTreeMap;
+
+    #[cfg(feature = "chrono-serde")]
+    {
+        #[verin::domain(2025-01-01..=2025-12-31)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct DayKey(chrono::NaiveDate);
+
+        #[verin::domain(len_entries(0..=2))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct DayMap(BTreeMap<DayKey, u8>);
+
+        let day = DayKey::try_new(chrono::NaiveDate::from_ymd_opt(2025, 6, 15).unwrap()).unwrap();
+        let dm = DayMap::try_new(BTreeMap::from([(day, 1)])).unwrap();
+        let json = serde_json::to_string(&dm).unwrap();
+        assert_eq!(serde_json::from_str::<DayMap>(&json).unwrap(), dm);
+    }
+
+    #[cfg(feature = "url-serde")]
+    {
+        #[verin::domain(http_url)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+        struct HookKey(url::Url);
+
+        #[verin::domain(len_entries(0..=2))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct HookMap(BTreeMap<HookKey, u8>);
+
+        let hook: HookKey = "https://example.com/v1".parse().unwrap();
+        let hm = HookMap::try_new(BTreeMap::from([(hook, 2)])).unwrap();
+        let json = serde_json::to_string(&hm).unwrap();
+        assert_eq!(serde_json::from_str::<HookMap>(&json).unwrap(), hm);
+    }
+
+    #[cfg(feature = "uuid-serde")]
+    {
+        #[verin::domain(uuid_v4)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct UuidKey(uuid::Uuid);
+
+        #[verin::domain(len_entries(0..=2))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct UuidMap(BTreeMap<UuidKey, u8>);
+
+        let id: UuidKey = "550e8400-e29b-41d4-a716-446655440000".parse().unwrap();
+        let um = UuidMap::try_new(BTreeMap::from([(id, 3)])).unwrap();
+        let json = serde_json::to_string(&um).unwrap();
+        assert_eq!(serde_json::from_str::<UuidMap>(&json).unwrap(), um);
+    }
+
+    #[cfg(feature = "decimal-serde")]
+    {
+        #[verin::domain(0.00..=100.00, max_scale = 2)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct PriceKey(rust_decimal::Decimal);
+
+        #[verin::domain(len_entries(0..=2))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct PriceMap(BTreeMap<PriceKey, u8>);
+
+        let price: PriceKey = "12.50".parse().unwrap();
+        let pm = PriceMap::try_new(BTreeMap::from([(price, 4)])).unwrap();
+        let json = serde_json::to_string(&pm).unwrap();
+        assert_eq!(serde_json::from_str::<PriceMap>(&json).unwrap(), pm);
+    }
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Ratio(f64);
+
+    impl Eq for Ratio {}
+
+    impl PartialOrd for Ratio {
+        fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for Ratio {
+        fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+            self.as_inner().total_cmp(other.as_inner())
+        }
+    }
+
+    #[verin::domain(len_entries(0..=3))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RatioMap(BTreeMap<Ratio, u8>);
+
+    let rm = RatioMap::try_new(BTreeMap::from([
+        (Ratio::try_new(0.25).unwrap(), 1),
+        (Ratio::try_new(1.0).unwrap(), 2),
+    ]))
+    .unwrap();
+    let rm_json = serde_json::to_string(&rm).unwrap();
+    assert_eq!(rm_json, r#"{"0.25":1,"1.0":2}"#);
+    assert_eq!(serde_json::from_str::<RatioMap>(&rm_json).unwrap(), rm);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn swapped_btreemap_alias_with_valid_json_key_round_trips() {
+    type BTreeMap<K, V> = std::collections::BTreeMap<V, K>;
+
+    #[verin::domain(len_entries(0..=2))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Entries<K>(BTreeMap<Option<u8>, K>);
+
+    let entries = Entries::<String>::try_new(BTreeMap::from([
+        (String::from("a"), Some(1)),
+        (String::from("b"), None),
+    ]))
+    .unwrap();
+    let json = serde_json::to_string(&entries).unwrap();
+    assert_eq!(json, r#"{"a":1,"b":null}"#);
+    assert_eq!(serde_json::from_str::<Entries<String>>(&json).unwrap(), entries);
+}

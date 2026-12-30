@@ -1,0 +1,329 @@
+error[E0277]: `BTreeMap<Option<u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Option<u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Option<u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<(u8, u8), u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<(u8, u8), u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<(u8, u8), u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<Vec<u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Vec<u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Vec<u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<[u8; 2], u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<[u8; 2], u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<[u8; 2], u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<BTreeSet<u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<BTreeSet<u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<BTreeSet<u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<BTreeMap<u8, u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<BTreeMap<u8, u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<BTreeMap<u8, u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<Result<u8, u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Result<u8, u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Result<u8, u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<(), u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<(), u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<(), u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<Duration, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Duration, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Duration, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<InnerModel, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<InnerModel, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<InnerModel, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `GenericMap<Option<u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:23:1
+   |
+23 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<GenericMap<Option<u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<GenericMap<Option<u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<Option<u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:39:1
+   |
+39 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Option<u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Option<u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<BTreeMap<Option<u8>, u8>>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:39:1
+   |
+39 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<Option<BTreeMap<Option<u8>, u8>>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<Option<BTreeMap<Option<u8>, u8>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<BTreeMap<(u8, u8), u8>>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:39:1
+   |
+39 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<Vec<BTreeMap<(u8, u8), u8>>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<Vec<BTreeMap<(u8, u8), u8>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<String, BTreeMap<Vec<u8>, u8>>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:39:1
+   |
+39 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<String, BTreeMap<Vec<u8>, u8>>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<String, BTreeMap<Vec<u8>, u8>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<Option<u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:49:1
+   |
+49 | #[verin::domain(len_entries(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Option<u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Option<u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<(u8, u8), u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:53:1
+   |
+53 | #[verin::domain(len_entries(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<(u8, u8), u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<(u8, u8), u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<Vec<u8>, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:57:1
+   |
+57 | #[verin::domain(len_entries(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Vec<u8>, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Vec<u8>, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<Timeout, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:61:1
+   |
+61 | #[verin::domain(len_entries(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<Timeout, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<Timeout, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<BoundedList, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:65:1
+   |
+65 | #[verin::domain(len_entries(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<BoundedList, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<BoundedList, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `BTreeMap<InnerModel, u8>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:69:1
+   |
+69 | #[verin::domain(len_entries(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<BTreeMap<InnerModel, u8>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<BTreeMap<InnerModel, u8>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<BTreeMap<Option<u8>, u8>>` contains a `BTreeMap` whose key type cannot serialize as a JSON object key under `serde_json`
+  --> tests/ui/reject_non_json_map_keys.rs:73:1
+   |
+73 | #[verin::domain(len(0..=3))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ use a JSON-key-encodable key type (string, integer, `bool`, `char`, `#[verin::closed_set]`, or string/integer/finite-float/date/url/uuid/decimal domain), or add `no_serde`, `manual_serde`, or inactive `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`
+   |
+   = note: `serde_json` rejects non-string map keys (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`, `Duration`, and `#[verin::model]`) at runtime with `key must be a string`; this guard applies across all Cargo feature sets so enabling `verin/serde` stays feature-additive
+help: the trait `JsonMapKeyCarrier<Vec<BTreeMap<Option<u8>, u8>>, 128>` is not implemented for `()`
+      but trait `JsonMapKeyCarrier<Vec<BTreeMap<Option<u8>, u8>>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> JsonMapKeyCarrier<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -113,3 +113,10 @@ All notable changes to `verin` are documented in this file.
     trailing-zero `Decimal::scale()`, so numerically equivalent decimals such as
     `1.23` and `1.230` receive the same validation decision and
     `DecimalScaleError::actual` reports the normalized scale.
+- `serde`-emitting `#[verin::model]` structs (including nested containers) and
+    `#[verin::domain]` collections now reject non-JSON-encodable `BTreeMap` key
+    types (such as `Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`,
+    `Duration`, and `#[verin::model]`) at compile time across all Cargo feature
+    sets instead of failing at runtime in `serde_json` with
+    `"key must be a string"`; opt out with `no_serde`, `manual_serde`, or
+    inactive `serde_cfg(...)`.

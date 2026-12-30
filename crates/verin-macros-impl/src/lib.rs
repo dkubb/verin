@@ -212,6 +212,16 @@ pub(crate) enum ValueJsonUnique {
     DelegateKey(proc_macro2::TokenStream),
 }
 
+/// How a macro-generated `impl ::verin::Value` populates its hidden
+/// non-JSON-map-key constant when `serde` emission is verin-owned.
+pub(crate) enum ValueNonJsonMapKey {
+    /// Verin-generated `serde` serializes this type in a non-JSON-key shape
+    /// (object/struct, sequence/array, or map).
+    Forbidden,
+    /// Delegate `__VERIN_NON_JSON_MAP_KEY` to the underlying carrier type.
+    Delegate(proc_macro2::TokenStream),
+}
+
 /// Per-type `serde`, `schemars`, and `proptest` emission controls parsed from
 /// macro attributes.
 #[derive(Clone, Default)]
@@ -318,6 +328,31 @@ impl EmitControls {
         }
     }
 
+    /// Emit hidden non-JSON-map-key associated constant for a generated
+    /// `impl ::verin::Value`, respecting `no_serde`, `manual_serde`, and
+    /// `serde_cfg(...)`.
+    pub(crate) fn value_non_json_map_key_body(
+        &self,
+        mode: ValueNonJsonMapKey,
+    ) -> proc_macro2::TokenStream {
+        let cfg_attr = match &self.serde {
+            EmitControl::Default => proc_macro2::TokenStream::new(),
+            EmitControl::Cfg(meta) => quote::quote! { #[cfg(#meta)] },
+            EmitControl::Never | EmitControl::Manual => return proc_macro2::TokenStream::new(),
+        };
+        match mode {
+            ValueNonJsonMapKey::Forbidden => quote::quote! {
+                #cfg_attr
+                const __VERIN_NON_JSON_MAP_KEY: ::core::primitive::bool = true;
+            },
+            ValueNonJsonMapKey::Delegate(ty) => quote::quote! {
+                #cfg_attr
+                const __VERIN_NON_JSON_MAP_KEY: ::core::primitive::bool =
+                    <#ty as ::verin::Value>::__VERIN_NON_JSON_MAP_KEY;
+            },
+        }
+    }
+
     /// Emit `const __VERIN_BOUNDARY_FLAGS: u8 = ...;` for a generated type's
     /// `impl ::verin::Value`, recording omitted capabilities, clearing bits
     /// replaced by `manual_*` on generic containers, and combining with
@@ -336,6 +371,7 @@ impl EmitControls {
             if matches!(self.serde, EmitControl::Manual) {
                 clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_SERDE));
                 clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_LOSSY_OPTION));
+                clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NON_JSON_MAP_KEY));
             }
             if matches!(self.schemars, EmitControl::Manual) {
                 clear_bits.push(quote::quote!(::verin::__private::VALUE_FLAG_NO_SCHEMARS));
@@ -400,6 +436,10 @@ impl EmitControls {
             let () = <() as ::verin::__private::NoLossyOptionWire<
                 #ty,
                 { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_LOSSY_OPTION }
+            >>::CHECK;
+            let () = <() as ::verin::__private::JsonMapKeyCarrier<
+                #ty,
+                { <#ty as ::verin::Value>::__VERIN_BOUNDARY_FLAGS & ::verin::__private::VALUE_FLAG_NON_JSON_MAP_KEY }
             >>::CHECK;
         };
         let check_schemars = quote::quote! {
@@ -979,6 +1019,7 @@ mod tests {
             assert!(both_default.contains("OwnedBoundaryCarrier < MyField"));
             assert!(both_default.contains("FieldSupportsProptest < MyField"));
             assert!(both_default.contains("FieldSupportsSerde < MyField"));
+            assert!(both_default.contains("JsonMapKeyCarrier < MyField"));
             assert!(both_default.contains("FieldSupportsSchemars < MyField"));
             let no_prop_ec =
                 EmitControls::parse_attr_options(&quote!(no_proptest), "#[m]").unwrap();
@@ -986,6 +1027,7 @@ mod tests {
             assert!(both_no_prop.contains("NoRawBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("OwnedBoundaryCarrier < MyField"));
             assert!(both_no_prop.contains("FieldSupportsSerde < MyField"));
+            assert!(both_no_prop.contains("JsonMapKeyCarrier < MyField"));
             assert!(both_no_prop.contains("FieldSupportsSchemars < MyField"));
             assert!(!both_no_prop.contains("FieldSupportsProptest"));
             assert!(
@@ -1095,7 +1137,7 @@ mod tests {
                     .value_flags_body(false, Some(quote!(BASE)))
                     .to_string()
                     .contains(
-                        "(BASE) & ! (:: verin :: __private :: VALUE_FLAG_NO_SERDE | :: verin :: __private :: VALUE_FLAG_LOSSY_OPTION)"
+                        "(BASE) & ! (:: verin :: __private :: VALUE_FLAG_NO_SERDE | :: verin :: __private :: VALUE_FLAG_LOSSY_OPTION | :: verin :: __private :: VALUE_FLAG_NON_JSON_MAP_KEY)"
                     )
             );
             assert!(
@@ -1125,6 +1167,7 @@ mod tests {
             assert!(!manual_serde_field.contains("OwnedBoundaryCarrier"));
             assert!(!manual_serde_field.contains("FieldSupportsSerde"));
             assert!(!manual_serde_field.contains("NoLossyOptionWire"));
+            assert!(!manual_serde_field.contains("JsonMapKeyCarrier"));
         }
 
         #[test]
@@ -1205,6 +1248,39 @@ mod tests {
             let cfg_out = cfg_serde.value_json_unique_body(ValueJsonUnique::Key).to_string();
             assert!(cfg_out.contains("# [cfg (feature = \"s\")]"));
             assert!(cfg_out.contains("__VERIN_JSON_UNIQUE"));
+        }
+
+        #[test]
+        fn emits_value_non_json_map_key_body_for_all_modes_and_serde_controls() {
+            use crate::ValueNonJsonMapKey;
+
+            let default_ec = EmitControls::default();
+            let no_serde = EmitControls::parse_attr_options(&quote!(no_serde), "#[m]").unwrap();
+            let manual_serde =
+                EmitControls::parse_attr_options(&quote!(manual_serde), "#[m]").unwrap();
+            let cfg_serde =
+                EmitControls::parse_attr_options(&quote!(serde_cfg(feature = "s")), "#[m]")
+                    .unwrap();
+
+            assert!(no_serde.value_non_json_map_key_body(ValueNonJsonMapKey::Forbidden).is_empty());
+            assert!(
+                manual_serde.value_non_json_map_key_body(ValueNonJsonMapKey::Forbidden).is_empty()
+            );
+
+            let forbidden =
+                default_ec.value_non_json_map_key_body(ValueNonJsonMapKey::Forbidden).to_string();
+            assert!(forbidden.contains("__VERIN_NON_JSON_MAP_KEY"));
+            assert!(forbidden.contains("= true"));
+
+            let delegated = default_ec
+                .value_non_json_map_key_body(ValueNonJsonMapKey::Delegate(quote!(Raw)))
+                .to_string();
+            assert!(delegated.contains("< Raw as :: verin :: Value > :: __VERIN_NON_JSON_MAP_KEY"));
+
+            let cfg_out =
+                cfg_serde.value_non_json_map_key_body(ValueNonJsonMapKey::Forbidden).to_string();
+            assert!(cfg_out.contains("# [cfg (feature = \"s\")]"));
+            assert!(cfg_out.contains("__VERIN_NON_JSON_MAP_KEY"));
         }
     }
 }

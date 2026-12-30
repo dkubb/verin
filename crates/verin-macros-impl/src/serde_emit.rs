@@ -647,6 +647,7 @@ pub(crate) fn emit_refined_serde_with_generics(
                         &self,
                         #owner: #ser_ty,
                     ) -> ::core::result::Result<#ser_ty::Ok, #ser_ty::Error> {
+                        ::verin::__private::check_refined_json_map_key(&self.0);
                         ::verin::__private::serde::Serialize::serialize(&self.0, #owner)
                     }
                 }
@@ -659,13 +660,12 @@ pub(crate) fn emit_refined_serde_with_generics(
                         #owner: #de_ty,
                         #label: ::verin::__private::FieldLabel<'_>,
                     ) -> ::core::result::Result<Self, #de_ty::Error> {
-                        ::core::result::Result::map(
-                            <_ as ::verin::__private::DeserializeLabeled<#de_lt>>::deserialize_labeled(
-                                #owner,
-                                #label,
-                            ),
-                            Self,
-                        )
+                        let #owner = <_ as ::verin::__private::DeserializeLabeled<#de_lt>>::deserialize_labeled(
+                            #owner,
+                            #label,
+                        )?;
+                        ::verin::__private::check_refined_json_map_key(&#owner);
+                        ::core::result::Result::Ok(Self(#owner))
                     }
                 }
 

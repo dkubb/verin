@@ -96,6 +96,7 @@ impl<K: ClosedSet, V: Value> Value for TotalMap<K, V> {
         V::__VERIN_BOUNDARY_FLAGS & !crate::kernel::VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
@@ -741,6 +742,7 @@ impl<K: VerusClosedSet, V: Value> Value for TotalMap<K, V> {
         V::__VERIN_BOUNDARY_FLAGS & !crate::kernel::VALUE_FLAG_NULLABLE_WIRE;
     const __VERIN_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = V::__VERIN_JSON_UNIQUE;
+    const __VERIN_NON_JSON_MAP_KEY: bool = true;
 }
 
 #[cfg(test)]
@@ -800,6 +802,15 @@ mod tests {
                         <TotalMap<Axis, u8> as super::super::Value>::__VERIN_NON_NULL_JSON_UNIQUE
                     );
                     assert!(!<TotalMap<Axis, u8> as super::super::Value>::__VERIN_JSON_KEY_UNIQUE);
+                    assert!(<TotalMap<Axis, u8> as super::super::Value>::__VERIN_NON_JSON_MAP_KEY);
+                    assert!(
+                        <alloc::collections::BTreeMap<TotalMap<Axis, u8>, u8> as super::super::Value>::__VERIN_BOUNDARY_FLAGS
+                            == crate::kernel::VALUE_FLAG_NON_JSON_MAP_KEY
+                    );
+                    assert!(
+                        <TotalMap<Axis, alloc::collections::BTreeMap<Option<u8>, u8>> as super::super::Value>::__VERIN_BOUNDARY_FLAGS
+                            == crate::kernel::VALUE_FLAG_NON_JSON_MAP_KEY
+                    );
                     assert!(!<TotalMap<Axis, f64> as super::super::Value>::__VERIN_JSON_UNIQUE);
                 }
             }

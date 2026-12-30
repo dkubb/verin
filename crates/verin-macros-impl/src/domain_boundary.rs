@@ -710,6 +710,8 @@ fn emit_domain_standard_impls(
     let owner = crate::owner_binding(name, proc_macro2::Span::mixed_site());
     let owner_mask = crate::emit_local_masks(&[&owner]);
     let raw_ty = raw_projection(name);
+    let value_non_json_map_key =
+        emit.value_non_json_map_key_body(crate::ValueNonJsonMapKey::Delegate(raw_ty.clone()));
     quote! {
         #allow_dep
         const _: () = {
@@ -768,6 +770,7 @@ fn emit_domain_standard_impls(
             impl ::verin::Value for #name {
                 #value_flags
                 #value_json_unique
+                #value_non_json_map_key
             }
 
             impl ::core::convert::AsRef<#raw_ty> for #name {

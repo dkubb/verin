@@ -22,9 +22,11 @@ pub use traits::{
 pub use value::Value;
 #[doc(hidden)]
 pub use value::{
-    AssertValue, CheckValueFields, CheckedModelSeal, FieldSupportsProptest, FieldSupportsSchemars,
-    FieldSupportsSerde, ModelCheck, ModelSeal, NoLossyOptionWire, NoRawBoundaryCarrier,
-    OwnedBoundaryCarrier, SelfRefModelSeal, VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION,
-    VALUE_FLAG_NO_PROPTEST, VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_NULLABLE_WIRE,
-    VALUE_FLAG_RAW_CARRIER, ValueSeal, field_needs_drop, validate_candidate,
+    AssertJsonMapKeyCarrier, AssertValue, CheckValueFields, CheckedModelSeal,
+    FieldSupportsProptest, FieldSupportsSchemars, FieldSupportsSerde, JsonMapKeyCarrier,
+    ModelCheck, ModelSeal, NoLossyOptionWire, NoRawBoundaryCarrier, OwnedBoundaryCarrier,
+    SelfRefModelSeal, VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST,
+    VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_NON_JSON_MAP_KEY,
+    VALUE_FLAG_NULLABLE_WIRE, VALUE_FLAG_RAW_CARRIER, ValueSeal, check_refined_json_map_key,
+    field_needs_drop, validate_candidate,
 };
