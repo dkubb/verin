@@ -209,10 +209,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 
 ## 2. Boundary & Ecosystem Integrations
 
-- **DoS-capped `serde`:** Enable `features = ["serde"]` (plus companion
-    `chrono-serde`, `decimal-serde`, `url-serde`, or `uuid-serde` when using
-    those foreign carriers with `serde`; enable `rust_decimal/std` or
-    `chrono/core-error` if propagating parse errors as `Box<dyn Error>`).
+- **DoS-capped `serde`:** Enable `features = ["serde"]`; combining `serde` with
+    `chrono`, `decimal`, `url`, or `uuid` enables carrier serde automatically
+    (`chrono-serde`, `decimal-serde`, `url-serde`, and `uuid-serde` remain as
+    convenience aliases; enable `rust_decimal/std` or `chrono/core-error` if
+    propagating parse errors as `Box<dyn Error>`).
     Bounded string deserializers reject oversized inputs before copying; when a
     string domain uses `normalize(...)`, deserialization allows at most 64
     bytes or characters of pre-normalization slack beyond the configured length

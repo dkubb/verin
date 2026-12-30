@@ -93,6 +93,11 @@ All notable changes to `verin` are documented in this file.
 
 ### Fixed
 
+- Enabling `serde` alongside `chrono`, `decimal`, `url`, or `uuid` now
+    activates carrier `serde` support automatically via Cargo weak dependency
+    features, keeping `chrono-serde`, `decimal-serde`, `url-serde`, and
+    `uuid-serde` as convenience aliases so feature unification never drops
+    carrier, model, or alias-range `Serialize`/`Deserialize` impls.
 - `DecimalMaxScale` now validates `value.normalize().scale()` instead of raw
     trailing-zero `Decimal::scale()`, so numerically equivalent decimals such as
     `1.23` and `1.230` receive the same validation decision and
