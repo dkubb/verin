@@ -3561,6 +3561,39 @@ impl_match_field_tuple!(
     T7
 );
 
+/// Container tag for `Vec<T>`.
+#[doc(hidden)]
+pub struct FieldTagVec;
+
+impl FieldTag for FieldTagVec {
+    type Fallback = NoMatchField;
+}
+
+/// Witness for `Vec<T>` container dispatch.
+#[doc(hidden)]
+pub struct MatchVecField<T>(core::marker::PhantomData<fn() -> T>);
+
+impl<T> MatchVecField<T> {
+    const INSTANCE: Self = Self(core::marker::PhantomData);
+}
+
+impl<T: core::fmt::Debug + 'static> core::ops::Index<()> for MatchField<FieldTagVec, Vec<T>> {
+    type Output = MatchVecField<T>;
+
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchVecField::INSTANCE
+    }
+}
+
+impl<T: core::fmt::Debug + 'static> FieldRun1<BoxedStrategy<T>> for MatchVecField<T> {
+    type Arg = ModelField<T>;
+    type Out = BoxedStrategy<Vec<T>>;
+
+    fn run(&self, f: impl Fn(Self::Arg) -> BoxedStrategy<T> + 'static) -> Self::Out {
+        lazy_vec_strategy(move || f(ModelField::SELECT))
+    }
+}
+
 /// Terminal fallback tier for constrained vector generation without `ModelLeaf`.
 #[doc(hidden)]
 pub struct BoundedVecDefault<T>(core::marker::PhantomData<fn() -> T>);
@@ -15688,6 +15721,39 @@ mod tests {
                     (u(&a), u(&b), u(&c), u(&d), u(&e), u(&f), u(&g), p(&h))
                 }),
                 &mut rng,
+            );
+        }
+
+        #[test]
+        fn vec_field_tag_dispatches_vec_and_cow_slice_fields() {
+            use alloc::borrow::Cow;
+            use alloc::vec::Vec;
+
+            use super::super::{
+                FieldLeaf, FieldTagCow, FieldTagVec, ModelField, field_leaf, field_on, field_run,
+            };
+
+            let mut rng = TestRunner::deterministic();
+            let v = ModelField::<Vec<PlainArb>>::SELECT;
+            drop(
+                field_run(&field_on(&v, FieldTagVec)[()], |d| {
+                    field_leaf(&field_on(&d, FieldLeaf)[()])
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
+            );
+
+            let cs = ModelField::<Cow<'static, [PlainArb]>>::SELECT;
+            drop(
+                field_run(&field_on(&cs, FieldTagCow)[()], |d| {
+                    field_run(&field_on(&d, FieldTagVec)[()], |inner| {
+                        field_leaf(&field_on(&inner, FieldLeaf)[()])
+                    })
+                })
+                .new_tree(&mut rng)
+                .unwrap()
+                .current(),
             );
         }
     }
