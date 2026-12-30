@@ -2109,6 +2109,12 @@ impl<T: ModelLeaf> ModelLeaf for Box<T> {
     }
 }
 
+impl<T> ModelLeaf for Box<[T]> {
+    fn leaf() -> Self {
+        Vec::new().into_boxed_slice()
+    }
+}
+
 #[cfg(not(all(feature = "verus", verus_keep_ghost)))]
 impl<K: ClosedSet, V: ModelLeaf> ModelLeaf for TotalMap<K, V> {
     fn leaf() -> Self {
@@ -13058,6 +13064,11 @@ mod tests {
         fn constructs_empty_values_for_box_carriers() {
             assert_eq!(<Option<u8> as ModelLeaf>::leaf(), None);
             assert_eq!(<Box<Option<u8>> as ModelLeaf>::leaf(), Box::new(None));
+        }
+
+        #[test]
+        fn constructs_empty_values_for_box_slice_carriers() {
+            assert!(<Box<[u8]> as ModelLeaf>::leaf().is_empty());
         }
     }
 }
