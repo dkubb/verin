@@ -506,7 +506,16 @@ impl<T: Value> Value for [T] {
 }
 impl<T: Value, const N: usize> ValueSeal for [T; N] {}
 impl<T: Value, const N: usize> Value for [T; N] {
-    const __VERIN_BOUNDARY_FLAGS: u8 = T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE;
+    const __VERIN_BOUNDARY_FLAGS: u8 = if N == 0 {
+        T::__VERIN_BOUNDARY_FLAGS
+            & !(VALUE_FLAG_NULLABLE_WIRE
+                | VALUE_FLAG_NO_SCHEMARS
+                | VALUE_FLAG_LOSSY_OPTION
+                | VALUE_FLAG_NON_JSON_MAP_KEY)
+    } else {
+        (T::__VERIN_BOUNDARY_FLAGS & !VALUE_FLAG_NULLABLE_WIRE)
+            | if N > 32 { VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_SCHEMARS } else { 0 }
+    };
     const __VERIN_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_NULL_JSON_UNIQUE: bool = T::__VERIN_JSON_UNIQUE;
     const __VERIN_NON_JSON_MAP_KEY: bool = true;
@@ -1911,6 +1920,51 @@ mod tests {
             assert_eq!(
                 <(u8, BTreeMap<Result<u8, u8>, u8>) as Value>::__VERIN_BOUNDARY_FLAGS,
                 VALUE_FLAG_NON_JSON_MAP_KEY
+            );
+        }
+
+        #[test]
+        fn marks_arrays_longer_than_32_without_serde_or_schemars() {
+            struct NoProptestElem;
+            impl ValueSeal for NoProptestElem {}
+            impl Value for NoProptestElem {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NO_PROPTEST;
+            }
+            struct NoSchemarsElem;
+            impl ValueSeal for NoSchemarsElem {}
+            impl Value for NoSchemarsElem {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NO_SCHEMARS;
+            }
+            struct NoSerdeElem;
+            impl ValueSeal for NoSerdeElem {}
+            impl Value for NoSerdeElem {
+                const __VERIN_BOUNDARY_FLAGS: u8 = VALUE_FLAG_NO_SERDE;
+            }
+
+            let over_32 = VALUE_FLAG_NO_SERDE | VALUE_FLAG_NO_SCHEMARS;
+            assert_eq!(<[u8; 0] as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<[NoSchemarsElem; 0] as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<[Option<()>; 0] as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<[BTreeMap<Option<u8>, u8>; 0] as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<[[u8; 33]; 0] as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NO_SERDE);
+            assert_eq!(<[NoSerdeElem; 0] as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NO_SERDE);
+            assert_eq!(
+                <[NoProptestElem; 0] as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NO_PROPTEST
+            );
+            assert_eq!(<[&'static str; 0] as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
+            assert_eq!(<[u8; 32] as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+            assert_eq!(<[u8; 33] as Value>::__VERIN_BOUNDARY_FLAGS, over_32);
+            assert_eq!(<Vec<[u8; 33]> as Value>::__VERIN_BOUNDARY_FLAGS, over_32);
+            assert_eq!(<[[u8; 33]; 1] as Value>::__VERIN_BOUNDARY_FLAGS, over_32);
+            assert_eq!(<[Option<u8>; 33] as Value>::__VERIN_BOUNDARY_FLAGS, over_32);
+            assert_eq!(
+                <[Option<()>; 33] as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_LOSSY_OPTION | over_32
+            );
+            assert_eq!(
+                <Option<[u8; 33]> as Value>::__VERIN_BOUNDARY_FLAGS,
+                VALUE_FLAG_NULLABLE_WIRE | over_32
             );
         }
 

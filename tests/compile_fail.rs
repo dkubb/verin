@@ -13,8 +13,10 @@ fn emit_opt_out_fixture_enabled(name: &str) -> bool {
         | "reject_emit_opt_out_serde_no_features.rs"
         | "reject_emit_opt_out_schemars_no_features.rs"
         | "reject_model_inline_borrowed_str_no_features.rs"
-        | "reject_refined_boundary_flags_no_features.rs" => !any_emit_feature,
-        "reject_refined_boundary_flags_all_features.rs" => {
+        | "reject_refined_boundary_flags_no_features.rs"
+        | "reject_array_over_32_no_features.rs" => !any_emit_feature,
+        "reject_refined_boundary_flags_all_features.rs"
+        | "reject_array_over_32_all_features.rs" => {
             cfg!(feature = "serde") && cfg!(feature = "schemars") && cfg!(feature = "proptest")
         }
         "reject_manual_proptest_missing_impl.rs"

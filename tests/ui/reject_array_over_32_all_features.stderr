@@ -1,0 +1,300 @@
+error[E0277]: `Vec<[u8; 33]>` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_array_over_32_all_features.rs:13:1
+   |
+13 | #[verin::domain(len(2), distinct_by(first, wire_key_preserving))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<[u8; 33]>` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<Vec<[u8; 33]>, 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<Vec<[u8; 33]>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<[u8; 33]>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_array_over_32_all_features.rs:13:1
+   |
+13 | #[verin::domain(len(2), distinct_by(first, wire_key_preserving))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<[u8; 33]>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<Vec<[u8; 33]>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<Vec<[u8; 33]>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `[u8; 33]: serde::Serialize` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:13:1
+   |
+13 | #[verin::domain(len(2), distinct_by(first, wire_key_preserving))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::serde::Serialize` is not implemented for `[u8; 33]`
+   |
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `[u8; 33]` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             [T; 0]
+             [T]
+             [T; 1]
+             [T; 2]
+             [T; 3]
+             [T; 4]
+             [T; 5]
+             [T; 6]
+           and $N others
+   = note: required for `Vec<[u8; 33]>` to implement `verin::__private::serde::Serialize`
+   = note: 1 redundant requirement hidden
+   = note: required for `Refined<Vec<[u8; 33]>, And<LenItems<2, 2>, DistinctBy<Checker<DistinctOver32>>>>` to implement `verin::__private::serde::Serialize`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `[u8; 33]: serde::Deserialize<'de>` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:13:1
+   |
+13 | #[verin::domain(len(2), distinct_by(first, wire_key_preserving))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::serde::Deserialize<'_>` is not implemented for `[u8; 33]`
+   |
+   = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `[u8; 33]` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Deserialize<'de>`:
+             &[u8]
+             [T; 0]
+             [T; 1]
+             [T; 2]
+             [T; 3]
+             [T; 4]
+             [T; 5]
+             [T; 6]
+           and $N others
+   = note: required for `LenItems<2, 2>` to implement `DeserializeRule<'_, Vec<[u8; 33]>>`
+   = note: 1 redundant requirement hidden
+   = note: required for `And<LenItems<2, 2>, DistinctBy<Checker<DistinctOver32>>>` to implement `DeserializeRule<'de, Vec<[u8; 33]>>`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `[u8; 33]: verin::__private::schemars::JsonSchema` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:13:1
+   |
+13 | #[verin::domain(len(2), distinct_by(first, wire_key_preserving))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::schemars::JsonSchema` is not implemented for `[u8; 33]`
+   |
+   = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+             [T; 0]
+             [T]
+             [T; 1]
+             [T; 2]
+             [T; 3]
+             [T; 4]
+             [T; 5]
+             [T; 6]
+           and $N others
+note: required by a bound in `verin::__private::schemars::SchemaGenerator::subschema_for`
+  --> $CARGO/schemars-$VERSION/src/generate.rs
+   |
+   | impl SchemaGenerator {
+...
+   |     pub fn subschema_for<T: ?Sized + JsonSchema>(&mut self) -> Schema {
+   |                                      ^^^^^^^^^^ required by this bound in `SchemaGenerator::subschema_for`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `[u8; 33]` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_array_over_32_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `[u8; 33]` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<[u8; 33], 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<[u8; 33], 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `[u8; 33]` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_array_over_32_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `[u8; 33]` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<[u8; 33], 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<[u8; 33], 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `[u8; 33]: serde::Serialize` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ the trait `verin::__private::serde::Serialize` is not implemented for `[u8; 33]`
+   |
+   = note: for local types consider adding `#[derive(serde::Serialize)]` to your `[u8; 33]` type
+   = note: for types from other crates check whether the crate offers a `serde` feature flag
+   = help: the following other types implement trait `verin::__private::serde::Serialize`:
+             [T; 0]
+             [T]
+             [T; 1]
+             [T; 2]
+             [T; 3]
+             [T; 4]
+             [T; 5]
+             [T; 6]
+           and $N others
+note: required by a bound in `verin::__private::serde::ser::SerializeMap::serialize_entry`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   | pub trait SerializeMap {
+...
+   |     fn serialize_entry<K, V>(&mut self, key: &K, value: &V) -> Result<(), Self::Error>
+...
+   |         V: ?Sized + Serialize,
+   |                     ^^^^^^^^^ required by this bound in `SerializeMap::serialize_entry`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `[u8; 33]: verin::__private::schemars::JsonSchema` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:17:1
+   |
+17 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ the trait `verin::__private::schemars::JsonSchema` is not implemented for `[u8; 33]`
+   |
+   = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+             [T; 0]
+             [T]
+             [T; 1]
+             [T; 2]
+             [T; 3]
+             [T; 4]
+             [T; 5]
+             [T; 6]
+           and $N others
+note: required by a bound in `verin::__private::field_schemars`
+  --> crates/verin-core/src/boundary/schemars.rs
+   |
+   | pub fn field_schemars<M, T: schemars::JsonSchema>(
+   |                             ^^^^^^^^^^^^^^^^^^^^ required by this bound in `field_schemars`
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<[u8; 33]>` omits generated `schemars::JsonSchema` (`no_schemars`, inactive `schemars_cfg(...)`, or borrowed domain view) and cannot be used in a `schemars`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_array_over_32_all_features.rs:23:1
+   |
+23 | #[verin::domain(len(1..=2), no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ add `no_schemars`, `manual_schemars`, or matching `schemars_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `Vec<[u8; 33]>` with `manual_schemars` when supplying a handwritten `JsonSchema` impl
+   |
+   = note: enclosing types that emit `schemars::JsonSchema` require every field and element to emit `JsonSchema` so compilation stays feature-additive when `verin/schemars` is enabled
+help: the trait `FieldSupportsSchemars<Vec<[u8; 33]>, 16>` is not implemented for `()`
+      but trait `FieldSupportsSchemars<Vec<[u8; 33]>, 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `[u8; 33]: verin::__private::schemars::JsonSchema` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:23:1
+   |
+23 | #[verin::domain(len(1..=2), no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `verin::__private::schemars::JsonSchema` is not implemented for `[u8; 33]`
+   |
+   = help: the following other types implement trait `verin::__private::schemars::JsonSchema`:
+             [T; 0]
+             [T]
+             [T; 1]
+             [T; 2]
+             [T; 3]
+             [T; 4]
+             [T; 5]
+             [T; 6]
+           and $N others
+note: required by a bound in `verin::__private::schemars::SchemaGenerator::subschema_for`
+  --> $CARGO/schemars-$VERSION/src/generate.rs
+   |
+   | impl SchemaGenerator {
+...
+   |     pub fn subschema_for<T: ?Sized + JsonSchema>(&mut self) -> Schema {
+   |                                      ^^^^^^^^^^ required by this bound in `SchemaGenerator::subschema_for`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `[NoProptestDom; 0]` omits generated `proptest::Arbitrary` (`no_proptest`, custom string predicate, non-ASCII-only `each_char`, or unsafe-only path charset) and cannot be used in a `proptest`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_array_over_32_all_features.rs:27:1
+   |
+27 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_proptest` or `manual_proptest` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `[NoProptestDom; 0]` with `manual_proptest` when supplying a handwritten `Arbitrary` impl
+   |
+   = note: enclosing types that emit `proptest::Arbitrary` require every field and element to emit `Arbitrary` so compilation stays feature-additive when `verin/proptest` is enabled
+help: the trait `FieldSupportsProptest<[NoProptestDom; 0], 4>` is not implemented for `()`
+      but trait `FieldSupportsProptest<[NoProptestDom; 0], 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsProptest<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoProptestDom: verin::__private::RecursiveField` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:27:1
+   |
+27 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::RecursiveField` is not implemented for `NoProptestDom`
+  --> tests/ui/reject_array_over_32_all_features.rs:5:1
+   |
+ 5 | #[verin::domain(1..=10, no_proptest)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::RecursiveField`:
+             ()
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+             (T0, T1, T2, T3, T4, T5, T6, T7)
+           and $N others
+   = note: required for `verin_core::boundary::testing::ArbRecursive<verin::__private::FieldLeaf, NoProptestDom>` to implement `std::ops::Index<()>`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `[NoSerdeDom; 0]` omits generated `serde` impls (`no_serde`, inactive `serde_cfg(...)`, or in-memory `distinct_by` without `wire_key_preserving`) and cannot be used in a `serde`-emitting model or collection across all Cargo feature sets
+  --> tests/ui/reject_array_over_32_all_features.rs:33:1
+   |
+33 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ add `no_serde`, `manual_serde`, or matching `serde_cfg(...)` to the enclosing `#[verin::model]` or `#[verin::domain]`, or mark the omitting domain or model inside `[NoSerdeDom; 0]` with `manual_serde` when supplying handwritten `Serialize`/`Deserialize` impls
+   |
+   = note: enclosing types that emit `serde` impls require every field and element to emit `serde` so compilation stays feature-additive when `verin/serde` is enabled
+help: the trait `FieldSupportsSerde<[NoSerdeDom; 0], 8>` is not implemented for `()`
+      but trait `FieldSupportsSerde<[NoSerdeDom; 0], 0>` is implemented for it
+  --> crates/verin-core/src/kernel/value.rs
+   |
+   | impl<T: ?Sized> FieldSupportsSerde<T, 0> for () {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `verin::model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `NoSerdeDom: verin::__private::DeserializeLabeled<'_>` is not satisfied
+  --> tests/ui/reject_array_over_32_all_features.rs:33:1
+   |
+33 | #[verin::model]
+   | ^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `verin::__private::DeserializeLabeled<'_>` is not implemented for `NoSerdeDom`
+  --> tests/ui/reject_array_over_32_all_features.rs:9:1
+   |
+ 9 | #[verin::domain(1..=10, no_serde)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `verin::__private::DeserializeLabeled<'de>`:
+             ()
+             (T0,)
+             (T0, T1)
+             (T0, T1, T2)
+             (T0, T1, T2, T3)
+             (T0, T1, T2, T3, T4)
+             (T0, T1, T2, T3, T4, T5)
+             (T0, T1, T2, T3, T4, T5, T6)
+           and $N others
+   = note: required for `verin_core::boundary::serde::LabeledSeedFallback<'_, verin::__private::SeedLeaf, NoSerdeDom>` to implement `std::ops::Index<()>`
+   = note: this error originates in the attribute macro `verin::model` which comes from the expansion of the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
