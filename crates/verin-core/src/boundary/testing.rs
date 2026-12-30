@@ -1752,6 +1752,8 @@ fn decimal_range_raw_strategy(
 ) -> BoxedStrategy<rust_decimal::Decimal> {
     use rust_decimal::Decimal;
 
+    const MAX_96_TENTH: u128 = ((1_u128 << 96) - 1) / 10;
+
     let allowed_s = max_allowed_scale.min(28);
     let inhabited: Vec<(u32, i128, i128)> = (0..=allowed_s)
         .filter_map(|s| {
@@ -1781,15 +1783,29 @@ fn decimal_range_raw_strategy(
                 3 => lo..=hi,
             ];
             let mant_strat = ints_in_order(mant_strat, move |_| 0_i128.clamp(lo, hi));
-            // Shrink the mantissa first, then strip only trailing zeros so reducing
-            // scale never alters the numeric value or replaces a smaller failure.
+            // Optional representable trailing-zero padding shrinks back to `0` first,
+            // then `scale` strips trailing zeros so reducing scale never alters the
+            // numeric value or replaces a smaller failure.
+            let pad_strat = proptest::prop_oneof![
+                1 => proptest::strategy::Just(0_u32),
+                1 => 0_u32..=(28 - s),
+            ];
             let scale = FromTree(proptest::num::u32::BinarySearch::new(s));
-            (mant_strat, proptest::arbitrary::any::<bool>(), scale).prop_map(
-                move |(mut m, neg_zero, target)| {
+            (mant_strat, proptest::arbitrary::any::<bool>(), pad_strat, scale).prop_map(
+                move |(mut m, neg_zero, pad, target)| {
                     let mut scale = s;
-                    while scale > target && m % 10 == 0 {
-                        m /= 10;
-                        scale -= 1;
+                    if pad > 0 {
+                        let mut rem = pad;
+                        while rem > 0 && m.unsigned_abs() <= MAX_96_TENTH {
+                            m *= 10;
+                            scale += 1;
+                            rem -= 1;
+                        }
+                    } else {
+                        while scale > target && m % 10 == 0 {
+                            m /= 10;
+                            scale -= 1;
+                        }
                     }
                     let mut d = Decimal::from_i128_with_scale(m, scale);
                     if m == 0 && neg_zero {
@@ -10403,7 +10419,7 @@ mod tests {
         fn generates_admissible_decimals_within_range_and_scale() {
             let mut runner = TestRunner::new(Config {
                 rng_algorithm: RngAlgorithm::ChaCha,
-                // Covers the numeric and scale endpoints of each grid in 32 draws.
+                // Covers the numeric and scale endpoints of each grid in 256 draws.
                 rng_seed: RngSeed::Fixed(24),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
@@ -10419,7 +10435,7 @@ mod tests {
                 decimal_domain_strategy::<AnyDecDom>(0, 40, 0, 40, 28),
                 decimal_domain_strategy::<AnyDecDom>(2_000_000, 0, 3_000_000, 0, 0),
             );
-            let samples = core::array::from_fn::<_, 32, _>(|_| {
+            let samples = core::array::from_fn::<_, 256, _>(|_| {
                 let (amount, pos, neg, wide_pos, wide_neg, zero, whole) =
                     grids.new_tree(&mut runner).unwrap().current();
                 assert!(zero.as_inner().is_zero());
@@ -10450,11 +10466,22 @@ mod tests {
             .enumerate()
             {
                 let values = samples.iter().map(|(row, _)| row[column]);
-                let scales = values.clone().map(|value| value.scale());
+                let norm_scales = values.clone().map(|value| value.normalize().scale());
                 assert_eq!(values.clone().min(), Some(lo));
                 assert_eq!(values.max(), Some(hi));
-                assert_eq!(scales.clone().min(), Some(first_scale));
-                assert_eq!(scales.max(), Some(last_scale));
+                assert_eq!(norm_scales.clone().min(), Some(first_scale));
+                assert_eq!(norm_scales.max(), Some(last_scale));
+            }
+            // Whole-number `max_scale = 0` emits both unpadded and trailing-zero-padded values.
+            assert!(samples.iter().any(|(row, _)| row[5].scale() == 0));
+            assert!(samples.iter().any(|(row, _)| row[5].scale() > 0));
+            // 96-bit boundary values stop padding without overflowing mantissa.
+            let max_96 = i128::try_from(crate::DECIMAL_MAX_MANTISSA).unwrap();
+            let max_strat = decimal_domain_strategy::<AnyDecDom>(max_96, 0, max_96, 0, 0);
+            for _ in 0..16 {
+                let d = max_strat.new_tree(&mut runner).unwrap().current().into_inner();
+                assert_eq!(d, Decimal::MAX);
+                assert_eq!(d.scale(), 0);
             }
             // Numeric equality discards the sign and scale of zero.
             for encoding in [(0, false), (28, true)] {
@@ -10481,7 +10508,7 @@ mod tests {
 
             let lost = lost_minima(
                 &strategy,
-                |value| usize::try_from(value.as_inner().mantissa()).unwrap(),
+                |value| usize::try_from(value.as_inner().normalize().mantissa()).unwrap(),
                 |mantissa| mantissa == 2,
             );
 
@@ -10513,7 +10540,7 @@ mod tests {
             let lost = lost_minima(
                 &strategy,
                 |value| {
-                    let d = value.as_inner();
+                    let d = value.as_inner().normalize();
                     usize::try_from(d.mantissa() * 10_i128.pow(1 - d.scale())).unwrap()
                 },
                 |tenths| !matches!(tenths, 0 | 20),
@@ -10535,8 +10562,18 @@ mod tests {
                     3 => 0..=hi,
                     3 => 0..=hi,
                 ];
-                (mantissas, any::<bool>())
-                    .prop_map(move |(m, negative)| (m, scale, m == 0 && negative))
+                let pad_strat = proptest::prop_oneof![
+                    1 => proptest::strategy::Just(0_u32),
+                    1 => 0_u32..=(28 - scale),
+                ];
+                (mantissas, any::<bool>(), pad_strat).prop_map(move |(mut m, negative, pad)| {
+                    let mut out_scale = scale;
+                    for _ in 0..pad {
+                        m *= 10;
+                        out_scale += 1;
+                    }
+                    (m, out_scale, m == 0 && negative)
+                })
             });
             let moved = first_moved_start(&(decimals, any::<u64>()), &(weighted, any::<u64>()));
 
@@ -15469,11 +15506,12 @@ mod proptests {
             ) {
                 samples.into_iter().try_for_each(|(amount, pos, neg, wide_pos, wide_neg, zero)| {
                     prop_assert!((Decimal::new(1, 2)..=Decimal::from(100)).contains(amount.as_inner()));
-                    prop_assert!(amount.as_inner().scale() <= 2);
+                    prop_assert!(amount.as_inner().normalize().scale() <= 2);
+                    prop_assert!(amount.as_inner().scale() <= 28);
                     prop_assert!((Decimal::new(1, 3)..=Decimal::new(999, 3)).contains(pos.as_inner()));
-                    prop_assert!(pos.as_inner().scale() <= 2);
+                    prop_assert!(pos.as_inner().normalize().scale() <= 2);
                     prop_assert!((Decimal::new(-999, 3)..=Decimal::new(-1, 3)).contains(neg.as_inner()));
-                    prop_assert!(neg.as_inner().scale() <= 2);
+                    prop_assert!(neg.as_inner().normalize().scale() <= 2);
                     prop_assert!((Decimal::from(10)..=Decimal::from(20)).contains(wide_pos.as_inner()));
                     prop_assert!((Decimal::from(-20)..=Decimal::from(-10)).contains(wide_neg.as_inner()));
                     prop_assert!(zero.as_inner().is_zero());
@@ -15507,7 +15545,7 @@ mod proptests {
                     seed,
                     &strategy,
                     |value| {
-                        let d = value.as_inner();
+                        let d = value.as_inner().normalize();
                         usize::try_from(d.mantissa().unsigned_abs() * 10_u128.pow(1 - d.scale()))
                             .unwrap()
                     },

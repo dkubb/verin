@@ -818,16 +818,23 @@ fn expand_float_range(
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
     let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
     let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
+    let err_var = crate::fresh_hygienic_ident("__verin_err", &reserved);
     let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
     let str_var = crate::fresh_hygienic_ident("__verin_s", &reserved);
     let local_masks =
-        crate::emit_local_masks(&[&raw_var, &refined_var, &val_var, &fmt_var, &str_var]);
+        crate::emit_local_masks(&[&raw_var, &refined_var, &val_var, &err_var, &fmt_var, &str_var]);
     let pred_ty = quote! { ::verin::FloatInRange<#min_num, #min_den, #max_num, #max_den> };
     let gate_ty = quote! {
         ::verin::__private::FloatCarrierRangeGate<#inner_ty, #min_num, #min_den, #max_num, #max_den>
     };
+    let range_gate_ty = quote! {
+        ::verin::__private::FloatRangeGate<#min_num, #min_den, #max_num, #max_den>
+    };
     let allow_dep = crate::domain_allow(attrs);
     let raw_ty = raw_projection(name);
+    let raw_gate_ty = quote! {
+        ::verin::__private::FloatCarrierRangeGate<#raw_ty, #min_num, #min_den, #max_num, #max_den>
+    };
     let standard_impls = emit_domain_standard_impls(
         header,
         &pred_ty,
@@ -876,20 +883,21 @@ fn expand_float_range(
 
             impl ::core::fmt::Display for #err_name {
                 fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    match self {
-                        Self::IsNan => {
-                            ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must not be NaN")
-                        }
-                        Self::IsInfinite => {
-                            ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must be finite")
-                        }
-                        Self::BelowMin { value: #val_var } => {
-                            ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
-                        }
-                        Self::AboveMax { value: #val_var } => {
-                            ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
-                        }
-                    }
+                    let #err_var: ::verin::FloatRangeError<#raw_ty> = match *self {
+                        Self::IsNan => ::verin::FloatRangeError::IsNan,
+                        Self::IsInfinite => ::verin::FloatRangeError::IsInfinite,
+                        Self::BelowMin { value: #val_var } => ::verin::FloatRangeError::BelowMin {
+                            value: #val_var,
+                            bound: <#range_gate_ty>::MIN_F64,
+                            effective_f32: <#raw_gate_ty>::EFFECTIVE_MIN_F32,
+                        },
+                        Self::AboveMax { value: #val_var } => ::verin::FloatRangeError::AboveMax {
+                            value: #val_var,
+                            bound: <#range_gate_ty>::MAX_F64,
+                            effective_f32: <#raw_gate_ty>::EFFECTIVE_MAX_F32,
+                        },
+                    };
+                    ::core::fmt::Display::fmt(&#err_var, #fmt_var)
                 }
             }
 
@@ -912,10 +920,10 @@ fn expand_float_range(
                         ::core::result::Result::Err(::verin::FloatRangeError::IsInfinite) => {
                             ::core::result::Result::Err(#err_name::IsInfinite)
                         }
-                        ::core::result::Result::Err(::verin::FloatRangeError::BelowMin { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::FloatRangeError::BelowMin { value: #val_var, .. }) => {
                             ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
                         }
-                        ::core::result::Result::Err(::verin::FloatRangeError::AboveMax { value: #val_var }) => {
+                        ::core::result::Result::Err(::verin::FloatRangeError::AboveMax { value: #val_var, .. }) => {
                             ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
                         }
                     }
@@ -1156,7 +1164,7 @@ fn expand_decimal(
         err_variants.push(quote! {
             /// Value had more fractional decimal digits than allowed.
             ScaleExceedsMax {
-                /// Observed fractional scale.
+                /// Observed normalized decimal scale (fractional digits without trailing zeros).
                 actual: ::core::primitive::u32,
             },
         });
@@ -2438,6 +2446,10 @@ mod tests {
                     .contains(":: verin :: FloatInRange < 0i64 , 1u64 , 15i64 , 10u64 >")
             );
             assert!(float_reducible.contains("FloatRangeError"));
+            assert!(float_reducible.contains("MIN_F64"));
+            assert!(float_reducible.contains("MAX_F64"));
+            assert!(float_reducible.contains("EFFECTIVE_MIN_F32"));
+            assert!(float_reducible.contains("EFFECTIVE_MAX_F32"));
             #[cfg(feature = "proptest")]
             assert!(
                 float_reducible
@@ -3349,6 +3361,10 @@ mod proptests {
                     quote!(::verin::FloatInRange<#lo_i64, 1u64, #hi_i64, 10u64>).to_string();
                 prop_assert!(float_dyn.contains(&expected_dyn));
                 prop_assert!(float_dyn.contains("FloatRangeError"));
+                prop_assert!(float_dyn.contains("MIN_F64"));
+                prop_assert!(float_dyn.contains("MAX_F64"));
+                prop_assert!(float_dyn.contains("EFFECTIVE_MIN_F32"));
+                prop_assert!(float_dyn.contains("EFFECTIVE_MAX_F32"));
                 #[cfg(feature = "proptest")]
                 prop_assert!(float_dyn.contains("float_range_strategy"));
 

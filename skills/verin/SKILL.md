@@ -172,10 +172,21 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         a non-empty, bounded `ValidationReport<ModelError>` in two phases:
         field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, closed two-sided float
-    (`f32`/`f64`, e.g. `0.0..=1.0`) and `Decimal` ranges (`lo..=hi`, e.g.
-    `0.00..=1000000.00, max_scale = 2`; half-open ranges such as `0.5..` or
-    `..=10.0` are rejected, unlike integer and `Duration` domains — note
-    validation runs on the
+    (`f32`/`f64`, e.g. `0.0..=1.0`; float bounds are widened to nearest-even
+    `f64`, and `f32` intervals round strictly inward relative to those `f64`
+    bounds so every accepted `f32` lies inside the nearest-even `f64` interval
+    `min_f64 <= f64::from(x) <= max_f64` — for example, `0.1..=0.3` admits
+    `0.1_f32..=0.29999998_f32` because `f64::from(0.3_f32) > 0.3`, and
+    `0.7..=0.9` admits `0.70000005_f32..=0.9_f32` because
+    `f64::from(0.7_f32) < 0.7`, with out-of-range errors reporting the `f64`
+    bound and, when the bound is not exactly representable as `f32`, the
+    effective `f32` endpoint) and `Decimal` ranges
+    (`lo..=hi`, e.g.
+    `0.00..=1000000.00, max_scale = 2`; `max_scale` checks
+    `value.normalize().scale()` so trailing zeros such as `1.230` or `1.0`
+    are ignored while preserving the stored `Decimal`; half-open ranges such as
+    `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains —
+    note validation runs on the
     parsed `Decimal` carrier — `serde_json` passes unquoted `i64`/`u64`
     integers exactly, while unquoted fractions, exponents, and out-of-range
     integers pass through `f64`, and quoted JSON strings bypass `f64`;

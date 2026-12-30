@@ -710,11 +710,19 @@ pub enum FloatRangeError<T> {
     BelowMin {
         /// Rejected value.
         value: T,
+        /// Declared inclusive minimum rounded to nearest-even `f64`.
+        bound: f64,
+        /// Smallest representable `f32` accepted when `bound` rounds inward.
+        effective_f32: Option<f32>,
     },
     /// Finite value exceeded the allowed inclusive maximum.
     AboveMax {
         /// Rejected value.
         value: T,
+        /// Declared inclusive maximum rounded to nearest-even `f64`.
+        bound: f64,
+        /// Largest representable `f32` accepted when `bound` rounds inward.
+        effective_f32: Option<f32>,
     },
 }
 
@@ -723,8 +731,22 @@ impl<T: Display> Display for FloatRangeError<T> {
         match self {
             Self::IsNan => f.write_str("floating-point value must not be NaN"),
             Self::IsInfinite => f.write_str("floating-point value must be finite"),
-            Self::BelowMin { value } => write!(f, "value {value} is below the allowed minimum"),
-            Self::AboveMax { value } => write!(f, "value {value} exceeds the allowed maximum"),
+            Self::BelowMin { value, bound, effective_f32: Some(effective) } => write!(
+                f,
+                "value {value} is below the allowed minimum {bound} \
+                 (smallest representable f32: {effective})"
+            ),
+            Self::BelowMin { value, bound, effective_f32: None } => {
+                write!(f, "value {value} is below the allowed minimum {bound}")
+            }
+            Self::AboveMax { value, bound, effective_f32: Some(effective) } => write!(
+                f,
+                "value {value} exceeds the allowed maximum {bound} \
+                 (largest representable f32: {effective})"
+            ),
+            Self::AboveMax { value, bound, effective_f32: None } => {
+                write!(f, "value {value} exceeds the allowed maximum {bound}")
+            }
         }
     }
 }
@@ -760,7 +782,9 @@ impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: 
 impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: u64>
     FloatRangeGate<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
 {
-    pub(crate) const MIN_F64: f64 = {
+    /// Declared inclusive minimum rounded to nearest `f64`.
+    #[doc(hidden)]
+    pub const MIN_F64: f64 = {
         let () = Self::VALID;
         let Some(den) = NonZeroU64::new(MIN_DEN) else {
             panic!("float rational denominator must be > 0");
@@ -768,7 +792,9 @@ impl<const MIN_NUM: i64, const MIN_DEN: u64, const MAX_NUM: i64, const MAX_DEN: 
         rational_to_f64_exact(MIN_NUM, den)
     };
 
-    pub(crate) const MAX_F64: f64 = {
+    /// Declared inclusive maximum rounded to nearest `f64`.
+    #[doc(hidden)]
+    pub const MAX_F64: f64 = {
         let () = Self::VALID;
         let Some(den) = NonZeroU64::new(MAX_DEN) else {
             panic!("float rational denominator must be > 0");
@@ -817,6 +843,45 @@ impl<
     };
 }
 
+impl<
+    T: FloatCarrier,
+    const MIN_NUM: i64,
+    const MIN_DEN: u64,
+    const MAX_NUM: i64,
+    const MAX_DEN: u64,
+> FloatCarrierRangeGate<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>
+{
+    /// Smallest representable `f32` inside the interval when `T` is `f32` and
+    /// `MIN_F64` is not itself an exact `f32` value.
+    #[doc(hidden)]
+    pub const EFFECTIVE_MIN_F32: Option<f32> = {
+        let () = Self::VALID;
+        if T::IS_F32 {
+            let min = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64;
+            let max = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64;
+            let (lo, _) = f32_inward_bounds(min, max);
+            if (lo as f64) > min { Some(lo) } else { None }
+        } else {
+            None
+        }
+    };
+
+    /// Largest representable `f32` inside the interval when `T` is `f32` and
+    /// `MAX_F64` is not itself an exact `f32` value.
+    #[doc(hidden)]
+    pub const EFFECTIVE_MAX_F32: Option<f32> = {
+        let () = Self::VALID;
+        if T::IS_F32 {
+            let min = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64;
+            let max = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64;
+            let (_, hi) = f32_inward_bounds(min, max);
+            if (hi as f64) < max { Some(hi) } else { None }
+        } else {
+            None
+        }
+    };
+}
+
 /// Predicate requiring a finite float in `[MIN_NUM / MIN_DEN, MAX_NUM / MAX_DEN]`.
 ///
 /// Both endpoints can round to the same nearest `f32` outside the interval.
@@ -860,10 +925,18 @@ impl<
         let min = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64;
         let max = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64;
         if v < min {
-            return Err(FloatRangeError::BelowMin { value: *value });
+            return Err(FloatRangeError::BelowMin {
+                value: *value,
+                bound: min,
+                effective_f32: FloatCarrierRangeGate::<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::EFFECTIVE_MIN_F32,
+            });
         }
         if v > max {
-            return Err(FloatRangeError::AboveMax { value: *value });
+            return Err(FloatRangeError::AboveMax {
+                value: *value,
+                bound: max,
+                effective_f32: FloatCarrierRangeGate::<T, MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::EFFECTIVE_MAX_F32,
+            });
         }
         Ok(())
     }
@@ -1274,7 +1347,7 @@ mod tests {
                 use crate::boundary::float::FloatRangeError;
 
                 #[test]
-                fn formats_all_four_error_variants() {
+                fn formats_all_error_variants() {
                     assert_eq!(
                         format!("{}", FloatRangeError::<core::primitive::f64>::IsNan),
                         "floating-point value must not be NaN"
@@ -1284,12 +1357,80 @@ mod tests {
                         "floating-point value must be finite"
                     );
                     assert_eq!(
-                        format!("{}", FloatRangeError::BelowMin { value: -1.0_f64 }),
-                        "value -1 is below the allowed minimum"
+                        format!("{}", FloatRangeError::<core::primitive::f32>::IsNan),
+                        "floating-point value must not be NaN"
                     );
                     assert_eq!(
-                        format!("{}", FloatRangeError::AboveMax { value: 2.0_f64 }),
-                        "value 2 exceeds the allowed maximum"
+                        format!("{}", FloatRangeError::<core::primitive::f32>::IsInfinite),
+                        "floating-point value must be finite"
+                    );
+                    assert_eq!(
+                        format!(
+                            "{}",
+                            FloatRangeError::BelowMin {
+                                value: -1.0_f64,
+                                bound: 0.0,
+                                effective_f32: None,
+                            }
+                        ),
+                        "value -1 is below the allowed minimum 0"
+                    );
+                    assert_eq!(
+                        format!(
+                            "{}",
+                            FloatRangeError::AboveMax {
+                                value: 2.0_f64,
+                                bound: 1.0,
+                                effective_f32: None,
+                            }
+                        ),
+                        "value 2 exceeds the allowed maximum 1"
+                    );
+                    assert_eq!(
+                        format!(
+                            "{}",
+                            FloatRangeError::BelowMin {
+                                value: 0.24_f32,
+                                bound: 0.25,
+                                effective_f32: None,
+                            }
+                        ),
+                        "value 0.24 is below the allowed minimum 0.25"
+                    );
+                    assert_eq!(
+                        format!(
+                            "{}",
+                            FloatRangeError::AboveMax {
+                                value: 0.76_f32,
+                                bound: 0.75,
+                                effective_f32: None,
+                            }
+                        ),
+                        "value 0.76 exceeds the allowed maximum 0.75"
+                    );
+                    assert_eq!(
+                        format!(
+                            "{}",
+                            FloatRangeError::BelowMin {
+                                value: 0.7_f32,
+                                bound: 0.7,
+                                effective_f32: Some(0.700_000_05_f32),
+                            }
+                        ),
+                        "value 0.7 is below the allowed minimum 0.7 \
+                         (smallest representable f32: 0.70000005)"
+                    );
+                    assert_eq!(
+                        format!(
+                            "{}",
+                            FloatRangeError::AboveMax {
+                                value: 0.3_f32,
+                                bound: 0.3,
+                                effective_f32: Some(0.299_999_98_f32),
+                            }
+                        ),
+                        "value 0.3 exceeds the allowed maximum 0.3 \
+                         (largest representable f32: 0.29999998)"
                     );
                 }
             }
@@ -1300,11 +1441,18 @@ mod tests {
         pub(super) mod predicate {
             pub(super) mod check {
                 pub(super) mod t {
+                    use alloc::format;
+
                     use crate::boundary::float::{FloatInRange, FloatRangeError};
                     use crate::kernel::Predicate;
 
                     type UnitInterval = FloatInRange<0, 1, 1, 1>;
                     type QuarterToThreeQuarters = FloatInRange<1, 4, 3, 4>;
+                    type TenthToThreeTenths = FloatInRange<1, 10, 3, 10>;
+                    type SevenTenthsToNineTenths = FloatInRange<7, 10, 9, 10>;
+                    type NegThreeTenthsToNegTenth = FloatInRange<-3, 10, -1, 10>;
+                    type NegNineTenthsToNegSevenTenths = FloatInRange<-9, 10, -7, 10>;
+                    type ZeroToF32Midpoint = FloatInRange<0, 1, 16_777_217, 16_777_216>;
 
                     #[test]
                     fn accepts_inclusive_bounds_and_rejects_nan_inf_and_out_of_range() {
@@ -1332,21 +1480,165 @@ mod tests {
                         );
                         assert_eq!(
                             UnitInterval::check(&-0.1_f64),
-                            Err(FloatRangeError::BelowMin { value: -0.1_f64 })
+                            Err(FloatRangeError::BelowMin {
+                                value: -0.1_f64,
+                                bound: 0.0,
+                                effective_f32: None,
+                            })
                         );
                         assert_eq!(
                             UnitInterval::check(&1.1_f64),
-                            Err(FloatRangeError::AboveMax { value: 1.1_f64 })
+                            Err(FloatRangeError::AboveMax {
+                                value: 1.1_f64,
+                                bound: 1.0,
+                                effective_f32: None,
+                            })
                         );
                         assert!(QuarterToThreeQuarters::check(&0.25_f64).is_ok());
                         assert!(QuarterToThreeQuarters::check(&0.75_f64).is_ok());
                         assert_eq!(
                             QuarterToThreeQuarters::check(&0.24_f32),
-                            Err(FloatRangeError::BelowMin { value: 0.24_f32 })
+                            Err(FloatRangeError::BelowMin {
+                                value: 0.24_f32,
+                                bound: 0.25,
+                                effective_f32: None,
+                            })
                         );
                         assert_eq!(
                             QuarterToThreeQuarters::check(&0.76_f32),
-                            Err(FloatRangeError::AboveMax { value: 0.76_f32 })
+                            Err(FloatRangeError::AboveMax {
+                                value: 0.76_f32,
+                                bound: 0.75,
+                                effective_f32: None,
+                            })
+                        );
+                    }
+
+                    #[test]
+                    fn reports_effective_f32_bounds_for_positive_non_dyadic_intervals() {
+                        assert!(TenthToThreeTenths::check(&0.1_f32).is_ok());
+                        assert!(TenthToThreeTenths::check(&0.299_999_98_f32).is_ok());
+                        let err_max = TenthToThreeTenths::check(&0.3_f32).unwrap_err();
+                        assert_eq!(
+                            err_max,
+                            FloatRangeError::AboveMax {
+                                value: 0.3_f32,
+                                bound: 0.3,
+                                effective_f32: Some(0.299_999_98_f32),
+                            }
+                        );
+                        assert_eq!(
+                            format!("{err_max}"),
+                            "value 0.3 exceeds the allowed maximum 0.3 \
+                             (largest representable f32: 0.29999998)"
+                        );
+                        assert_eq!(
+                            TenthToThreeTenths::check(&0.09_f32),
+                            Err(FloatRangeError::BelowMin {
+                                value: 0.09_f32,
+                                bound: 0.1,
+                                effective_f32: Some(0.1_f32),
+                            })
+                        );
+                        assert_eq!(
+                            TenthToThreeTenths::check(&0.31_f64),
+                            Err(FloatRangeError::AboveMax {
+                                value: 0.31_f64,
+                                bound: 0.3,
+                                effective_f32: None,
+                            })
+                        );
+
+                        assert!(SevenTenthsToNineTenths::check(&0.700_000_05_f32).is_ok());
+                        assert!(SevenTenthsToNineTenths::check(&0.9_f32).is_ok());
+                        let err_min = SevenTenthsToNineTenths::check(&0.7_f32).unwrap_err();
+                        assert_eq!(
+                            err_min,
+                            FloatRangeError::BelowMin {
+                                value: 0.7_f32,
+                                bound: 0.7,
+                                effective_f32: Some(0.700_000_05_f32),
+                            }
+                        );
+                        assert_eq!(
+                            format!("{err_min}"),
+                            "value 0.7 is below the allowed minimum 0.7 \
+                             (smallest representable f32: 0.70000005)"
+                        );
+                        assert_eq!(
+                            SevenTenthsToNineTenths::check(&0.95_f32),
+                            Err(FloatRangeError::AboveMax {
+                                value: 0.95_f32,
+                                bound: 0.9,
+                                effective_f32: Some(0.9_f32),
+                            })
+                        );
+                    }
+
+                    #[test]
+                    fn reports_effective_f32_bounds_for_midpoint_and_negative_intervals() {
+                        // Exact f32 midpoint `1 + 2^-24` rounds to nearest-even `1.0_f32`,
+                        // yet differs from `f64::from(1.0_f32)` so the effective endpoint is shown.
+                        let midpoint = 1.0_f64 + (1.0_f64 / 16_777_216.0_f64);
+                        assert!(ZeroToF32Midpoint::check(&1.0_f32).is_ok());
+                        let next_up = 1.0_f32.next_up();
+                        let midpoint_err = ZeroToF32Midpoint::check(&next_up).unwrap_err();
+                        assert_eq!(
+                            midpoint_err,
+                            FloatRangeError::AboveMax {
+                                value: next_up,
+                                bound: midpoint,
+                                effective_f32: Some(1.0_f32),
+                            }
+                        );
+                        assert_eq!(
+                            format!("{midpoint_err}"),
+                            "value 1.0000001 exceeds the allowed maximum 1.0000000596046448 \
+                             (largest representable f32: 1)"
+                        );
+                        assert_eq!(
+                            ZeroToF32Midpoint::check(&-0.1_f32),
+                            Err(FloatRangeError::BelowMin {
+                                value: -0.1_f32,
+                                bound: 0.0,
+                                effective_f32: None,
+                            })
+                        );
+
+                        // Negative non-dyadic bounds round inward symmetrically.
+                        assert!(NegThreeTenthsToNegTenth::check(&-0.299_999_98_f32).is_ok());
+                        assert!(NegThreeTenthsToNegTenth::check(&-0.1_f32).is_ok());
+                        let err_neg_min = NegThreeTenthsToNegTenth::check(&-0.3_f32).unwrap_err();
+                        assert_eq!(
+                            err_neg_min,
+                            FloatRangeError::BelowMin {
+                                value: -0.3_f32,
+                                bound: -0.3,
+                                effective_f32: Some(-0.299_999_98_f32),
+                            }
+                        );
+                        assert_eq!(
+                            format!("{err_neg_min}"),
+                            "value -0.3 is below the allowed minimum -0.3 \
+                             (smallest representable f32: -0.29999998)"
+                        );
+
+                        assert!(NegNineTenthsToNegSevenTenths::check(&-0.9_f32).is_ok());
+                        assert!(NegNineTenthsToNegSevenTenths::check(&-0.700_000_05_f32).is_ok());
+                        let err_neg_max =
+                            NegNineTenthsToNegSevenTenths::check(&-0.7_f32).unwrap_err();
+                        assert_eq!(
+                            err_neg_max,
+                            FloatRangeError::AboveMax {
+                                value: -0.7_f32,
+                                bound: -0.7,
+                                effective_f32: Some(-0.700_000_05_f32),
+                            }
+                        );
+                        assert_eq!(
+                            format!("{err_neg_max}"),
+                            "value -0.7 exceeds the allowed maximum -0.7 \
+                             (largest representable f32: -0.70000005)"
                         );
                     }
                 }
@@ -1901,9 +2193,11 @@ mod proptests {
                     })]
 
                     #[test]
-                    fn renders_all_four_variants_consistently(
+                    fn renders_all_variants_consistently(
                         low in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 0.0),
                         high in <core::primitive::f64 as crate::boundary::testing::FloatSample>::range_strategy(1.0, 1_000.0),
+                        low32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::range_strategy(-1_000.0, 0.0),
+                        high32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::range_strategy(1.0, 1_000.0),
                     ) {
                         prop_assert_eq!(
                             format!("{}", FloatRangeError::<core::primitive::f64>::IsNan),
@@ -1914,12 +2208,84 @@ mod proptests {
                             "floating-point value must be finite"
                         );
                         prop_assert_eq!(
-                            format!("{}", FloatRangeError::BelowMin { value: low }),
-                            format!("value {low} is below the allowed minimum")
+                            format!("{}", FloatRangeError::<core::primitive::f32>::IsNan),
+                            "floating-point value must not be NaN"
                         );
                         prop_assert_eq!(
-                            format!("{}", FloatRangeError::AboveMax { value: high }),
-                            format!("value {high} exceeds the allowed maximum")
+                            format!("{}", FloatRangeError::<core::primitive::f32>::IsInfinite),
+                            "floating-point value must be finite"
+                        );
+                        prop_assert_eq!(
+                            format!(
+                                "{}",
+                                FloatRangeError::BelowMin {
+                                    value: low,
+                                    bound: 0.0,
+                                    effective_f32: None,
+                                }
+                            ),
+                            format!("value {low} is below the allowed minimum 0")
+                        );
+                        prop_assert_eq!(
+                            format!(
+                                "{}",
+                                FloatRangeError::AboveMax {
+                                    value: high,
+                                    bound: 1.0,
+                                    effective_f32: None,
+                                }
+                            ),
+                            format!("value {high} exceeds the allowed maximum 1")
+                        );
+                        prop_assert_eq!(
+                            format!(
+                                "{}",
+                                FloatRangeError::BelowMin {
+                                    value: low32,
+                                    bound: 0.0,
+                                    effective_f32: None,
+                                }
+                            ),
+                            format!("value {low32} is below the allowed minimum 0")
+                        );
+                        prop_assert_eq!(
+                            format!(
+                                "{}",
+                                FloatRangeError::AboveMax {
+                                    value: high32,
+                                    bound: 1.0,
+                                    effective_f32: None,
+                                }
+                            ),
+                            format!("value {high32} exceeds the allowed maximum 1")
+                        );
+                        prop_assert_eq!(
+                            format!(
+                                "{}",
+                                FloatRangeError::BelowMin {
+                                    value: low32,
+                                    bound: 0.7,
+                                    effective_f32: Some(0.700_000_05_f32),
+                                }
+                            ),
+                            format!(
+                                "value {low32} is below the allowed minimum 0.7 \
+                                 (smallest representable f32: 0.70000005)"
+                            )
+                        );
+                        prop_assert_eq!(
+                            format!(
+                                "{}",
+                                FloatRangeError::AboveMax {
+                                    value: high32,
+                                    bound: 0.3,
+                                    effective_f32: Some(0.299_999_98_f32),
+                                }
+                            ),
+                            format!(
+                                "value {high32} exceeds the allowed maximum 0.3 \
+                                 (largest representable f32: 0.29999998)"
+                            )
                         );
                     }
                 }
@@ -1938,6 +2304,8 @@ mod proptests {
 
                     type UnitInterval = FloatInRange<0, 1, 1, 1>;
                     type HalfToFiveHalves = FloatInRange<1, 2, 5, 2>;
+                    type TenthToThreeTenths = FloatInRange<1, 10, 3, 10>;
+                    type SevenTenthsToNineTenths = FloatInRange<7, 10, 9, 10>;
 
                     proptest! {
                         #![proptest_config(proptest::test_runner::Config {
@@ -1971,12 +2339,20 @@ mod proptests {
                             );
                             prop_assert_eq!(
                                 UnitInterval::check(&low64),
-                                Err(FloatRangeError::BelowMin { value: low64 })
+                                Err(FloatRangeError::BelowMin {
+                                    value: low64,
+                                    bound: 0.0,
+                                    effective_f32: None,
+                                })
                             );
                             prop_assert!(UnitInterval::check(&in64).is_ok());
                             prop_assert_eq!(
                                 UnitInterval::check(&high64),
-                                Err(FloatRangeError::AboveMax { value: high64 })
+                                Err(FloatRangeError::AboveMax {
+                                    value: high64,
+                                    bound: 1.0,
+                                    effective_f32: None,
+                                })
                             );
 
                             prop_assert_eq!(
@@ -1989,12 +2365,36 @@ mod proptests {
                             );
                             prop_assert_eq!(
                                 UnitInterval::check(&low32),
-                                Err(FloatRangeError::BelowMin { value: low32 })
+                                Err(FloatRangeError::BelowMin {
+                                    value: low32,
+                                    bound: 0.0,
+                                    effective_f32: None,
+                                })
                             );
                             prop_assert!(UnitInterval::check(&in32).is_ok());
                             prop_assert_eq!(
                                 UnitInterval::check(&high32),
-                                Err(FloatRangeError::AboveMax { value: high32 })
+                                Err(FloatRangeError::AboveMax {
+                                    value: high32,
+                                    bound: 1.0,
+                                    effective_f32: None,
+                                })
+                            );
+                            prop_assert_eq!(
+                                TenthToThreeTenths::check(&high32),
+                                Err(FloatRangeError::AboveMax {
+                                    value: high32,
+                                    bound: 0.3,
+                                    effective_f32: Some(0.299_999_98_f32),
+                                })
+                            );
+                            prop_assert_eq!(
+                                SevenTenthsToNineTenths::check(&low32),
+                                Err(FloatRangeError::BelowMin {
+                                    value: low32,
+                                    bound: 0.7,
+                                    effective_f32: Some(0.700_000_05_f32),
+                                })
                             );
                         }
                     }
