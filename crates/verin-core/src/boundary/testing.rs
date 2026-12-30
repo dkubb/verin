@@ -2536,6 +2536,24 @@ where
         .boxed()
 }
 
+/// Defer building the element strategy for `Vec<T>`, using proptest's default
+/// `SizeRange` while collapsing to an empty vector at the recursion limit.
+#[doc(hidden)]
+pub fn lazy_vec_strategy<T: core::fmt::Debug + 'static>(
+    item: impl Fn() -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<Vec<T>> {
+    WithLeaf(
+        proptest::collection::vec(
+            LazyStrategy::new(item),
+            proptest::collection::SizeRange::default(),
+        )
+        .boxed(),
+        0,
+        |_| Vec::new(),
+    )
+    .boxed()
+}
+
 fn empty_vec_strategy<T: core::fmt::Debug + 'static>() -> BoxedStrategy<Vec<T>> {
     proptest::strategy::Just(()).prop_map(|()| Vec::new()).boxed()
 }
@@ -13854,6 +13872,38 @@ mod tests {
             let val = strategy.new_tree(&mut rng).unwrap().current();
             drop(val);
             drop(strategy);
+        }
+    }
+
+    mod lazy_vec {
+        use alloc::borrow::Cow;
+        use alloc::vec::Vec;
+
+        use proptest::strategy::{Strategy, ValueTree};
+        use proptest::test_runner::TestRunner;
+
+        use super::super::{Draw, lazy_any, lazy_cow_strategy, lazy_vec_strategy};
+
+        #[test]
+        fn draws_and_collapses_to_empty_vec_at_limit() {
+            let mut rng = TestRunner::deterministic();
+            let strategy = lazy_vec_strategy(lazy_any::<u8>);
+            let val = strategy.new_tree(&mut rng).unwrap().current();
+            drop(val);
+
+            let cow_s = lazy_cow_strategy::<[u8]>(|| lazy_vec_strategy(lazy_any::<u8>));
+            let cow_val = cow_s.new_tree(&mut rng).unwrap().current();
+            drop(cow_val);
+
+            let id = core::any::TypeId::of::<u8>();
+            let _g1 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g2 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g3 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g4 = Draw::enter(&rng, id, "u8").unwrap();
+            let _g5 = Draw::enter(&rng, id, "u8").unwrap();
+            assert_eq!(strategy.new_tree(&mut rng).unwrap().current(), Vec::<u8>::new());
+            let cow_empty: Cow<'static, [u8]> = cow_s.new_tree(&mut rng).unwrap().current();
+            assert!(cow_empty.is_empty());
         }
     }
 }
