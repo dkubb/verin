@@ -2649,51 +2649,69 @@ impl<'de, T: DeserializeLabeled<'de>> DeserializeLabeled<'de> for Vec<T> {
     }
 }
 
+fn deserialize_set_with_seed<'de, S, D>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+    seed: S,
+) -> Result<BTreeSet<S::Value>, D::Error>
+where
+    S: LabeledSeed<'de>,
+    S::Value: Ord,
+    D: Deserializer<'de>,
+{
+    struct SetVisitor<'a, S>(FieldLabel<'a>, S);
+
+    impl<'de, S> Visitor<'de> for SetVisitor<'_, S>
+    where
+        S: LabeledSeed<'de>,
+        S::Value: Ord,
+    {
+        type Value = BTreeSet<S::Value>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a sequence of unique elements")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeSet::new();
+            let mut idx = 0usize;
+            while let Some(item) = seq.next_element_seed(SeedAt(self.1, self.0.index(idx)))? {
+                if !out.insert(item) {
+                    return Err(self
+                        .0
+                        .format_err(format_args!("duplicate set element at index {idx}")));
+                }
+                idx += 1;
+            }
+            Ok(out)
+        }
+    }
+
+    impl<'de, S: LabeledSeed<'de>> DeserializeSeed<'de> for SetVisitor<'_, S>
+    where
+        S::Value: Ord,
+    {
+        type Value = BTreeSet<S::Value>;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<BTreeSet<S::Value>, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(deserializer, SetVisitor(label, seed), label)
+}
+
 impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeLabeled<'de> for BTreeSet<T> {
     #[inline]
     fn deserialize_labeled<D: Deserializer<'de>>(
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Self, D::Error> {
-        struct SetVisitor<'a, T>(FieldLabel<'a>, PhantomData<T>);
-
-        impl<'de, T: DeserializeLabeled<'de> + Ord> Visitor<'de> for SetVisitor<'_, T> {
-            type Value = BTreeSet<T>;
-
-            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                f.write_str("a sequence of unique elements")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut out = BTreeSet::new();
-                let mut idx = 0usize;
-                while let Some(item) =
-                    seq.next_element_seed(LabeledItemSeed::<T>::new(self.0.index(idx)))?
-                {
-                    if !out.insert(item) {
-                        return Err(self
-                            .0
-                            .format_err(format_args!("duplicate set element at index {idx}")));
-                    }
-                    idx += 1;
-                }
-                Ok(out)
-            }
-        }
-
-        impl<'de, T: DeserializeLabeled<'de> + Ord> DeserializeSeed<'de> for SetVisitor<'_, T> {
-            type Value = BTreeSet<T>;
-
-            #[inline]
-            fn deserialize<D: Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<BTreeSet<T>, D::Error> {
-                deserializer.deserialize_seq(self)
-            }
-        }
-
-        deserialize_seed_prefixing_structural(deserializer, SetVisitor(label, PhantomData), label)
+        deserialize_set_with_seed(deserializer, label, LabeledItemSeed::<T>::new(label))
     }
 }
 
