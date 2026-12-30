@@ -4387,6 +4387,45 @@ where
     }
 }
 
+/// Tag matching `BTreeSet<T>`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SeedTagSet;
+
+impl SeedTag for SeedTagSet {
+    type Fallback<'de> = NoMatchSeed<'de>;
+}
+
+/// Type-checked witness returned by `MatchSeed<SeedTagSet, BTreeSet<T>>[()]`.
+#[doc(hidden)]
+pub struct MatchSetSeed<'de, T>(PhantomData<fn(&'de ()) -> T>);
+
+impl<T> MatchSetSeed<'_, T> {
+    const INSTANCE: Self = Self(PhantomData);
+}
+
+impl<'de, T: Ord> core::ops::Index<()> for MatchSeed<'de, SeedTagSet, BTreeSet<T>> {
+    type Output = MatchSetSeed<'de, T>;
+
+    #[inline]
+    fn index(&self, (): ()) -> &Self::Output {
+        &MatchSetSeed::INSTANCE
+    }
+}
+
+impl<'de, T: Ord, S, F> SeedRun1<'de, F> for MatchSetSeed<'de, T>
+where
+    S: LabeledSeed<'de, Value = T>,
+    F: FnOnce(ComposedSeedDispatch<'de, T>) -> S,
+{
+    type Out = SetLabeledSeed<S>;
+
+    #[inline]
+    fn run(&self, f: F) -> Self::Out {
+        SetLabeledSeed(f(ComposedSeedDispatch::SELECT))
+    }
+}
+
 /// Zero-sized carrier indexed by `#[verin::model]` and collection macros to
 /// select how to deserialize `T`.
 ///
@@ -10496,6 +10535,35 @@ mod tests {
             assert_eq!(
                 SeedAt(res_seed, root)
                     .deserialize(serde_json::json!({ "Err": [3, 3] }))
+                    .unwrap_err()
+                    .to_string(),
+                "field `outer`: duplicate set element at index 1"
+            );
+        }
+
+        #[test]
+        fn set_seed_tag_dispatches_nested_btree_sets() {
+            use alloc::collections::BTreeSet;
+            use alloc::string::ToString;
+
+            use serde::de::DeserializeSeed;
+
+            use super::super::{
+                ComposedSeedDispatch, FieldLabel, SeedAt, SeedLeaf, SeedTagSet, seed_leaf, seed_on,
+                seed_run,
+            };
+
+            let root = FieldLabel::Single("outer");
+            let set_seed = seed_run(
+                &seed_on(
+                    &ComposedSeedDispatch::<'_, BTreeSet<BTreeSet<ComposableOrd>>>::SELECT,
+                    SeedTagSet,
+                )[()],
+                |d| seed_leaf(&seed_on(&d, SeedLeaf)[()]),
+            );
+            assert_eq!(
+                SeedAt(set_seed, root)
+                    .deserialize(serde_json::json!([[1, 2], [2, 1]]))
                     .unwrap_err()
                     .to_string(),
                 "field `outer`: duplicate set element at index 1"
