@@ -460,6 +460,26 @@ pub fn parse_decimal_or_float_range(range: &ExprRange) -> syn::Result<(DecimalLi
     }
 }
 
+impl DecimalLit {
+    fn cmp_value(self, other: Self) -> core::cmp::Ordering {
+        let d1 = 10_i128.pow(*self.scale.as_inner());
+        let d2 = 10_i128.pow(*other.scale.as_inner());
+        let q1 = self.mantissa.div_euclid(d1);
+        let q2 = other.mantissa.div_euclid(d2);
+        q1.cmp(&q2).then_with(|| {
+            let r1 = self.mantissa.rem_euclid(d1);
+            let r2 = other.mantissa.rem_euclid(d2);
+            let s1 = *self.scale.as_inner();
+            let s2 = *other.scale.as_inner();
+            match s1.cmp(&s2) {
+                core::cmp::Ordering::Less => (r1 * 10_i128.pow(s2 - s1)).cmp(&r2),
+                core::cmp::Ordering::Equal => r1.cmp(&r2),
+                core::cmp::Ordering::Greater => r1.cmp(&(r2 * 10_i128.pow(s1 - s2))),
+            }
+        })
+    }
+}
+
 /// Returns whether `ty` is spelled as `f32` or `f64` (including `core::primitive::f64`).
 pub fn is_binary_float_type(ty: &Type) -> bool {
     crate::verus_emit::extract_primitive_ident(ty)
@@ -665,6 +685,12 @@ pub fn expand_boundary_domain_with_emit(
                     return Err(syn::Error::new(
                         bound.span,
                         "decimal bound mantissa exceeds 96-bit `Decimal` range",
+                    ));
+                }
+                if min.cmp_value(*max).is_gt() {
+                    return Err(syn::Error::new(
+                        min.span,
+                        "decimal range minimum must be <= maximum",
                     ));
                 }
                 let (spec, allowed_scale) = match max_scale {
@@ -2908,6 +2934,48 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(gated_f32.contains("FloatCarrierRangeGate < f32"));
+        }
+
+        #[test]
+        fn rejects_reversed_decimal_ranges() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("RevDec");
+            let dec_ty: syn::Type = syn::parse_quote!(Decimal);
+            for (min, max) in [
+                (dlit(100, 2), dlit(0, 2)),
+                (dlit(51, 2), dlit(5, 1)),
+                (dlit(5, 1), dlit(49, 2)),
+                (dlit(-10, 1), dlit(-20, 1)),
+                (dlit(-12, 1), dlit(-150, 2)),
+            ] {
+                let err = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty,
+                    &BoundaryDomainArgs::DecimalRange { min, max, max_scale: Some(dscale(2)) },
+                    false,
+                )
+                .unwrap_err();
+                assert!(err.to_string().contains("decimal range minimum must be <= maximum"));
+            }
+            for (min, max) in [
+                (dlit(50, 2), dlit(5, 1)),
+                (dlit(5, 1), dlit(50, 2)),
+                (dlit(-150, 2), dlit(-12, 1)),
+            ] {
+                assert!(
+                    expand_boundary_domain(
+                        &vis,
+                        &name,
+                        &[],
+                        &dec_ty,
+                        &BoundaryDomainArgs::DecimalRange { min, max, max_scale: Some(dscale(2)) },
+                        false,
+                    )
+                    .is_ok()
+                );
+            }
         }
 
         #[test]

@@ -1,0 +1,5 @@
+error: decimal range minimum must be <= maximum
+ --> tests/ui/reject_decimal_reversed_range.rs:4:17
+  |
+4 | #[verin::domain(1.00..=0.00, max_scale = 2)]
+  |                 ^^^^
