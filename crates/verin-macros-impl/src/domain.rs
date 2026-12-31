@@ -1124,10 +1124,31 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
         crate::reject_where_clause(&item_struct.generics, "#[verin::domain]")?;
     }
+    let skips_serde_emit = !matches!(args.emit.serde, crate::EmitControl::Default)
+        || matches!(
+            args.kind,
+            DomainKind::Collection(crate::domain_collection::CollectionDomainArgs {
+                kind: crate::domain_collection::CollectionKind::VecLen {
+                    distinct: Some(crate::domain_collection::VecDistinct::By {
+                        wire_key_preserving: false,
+                        ..
+                    }),
+                    ..
+                } | crate::domain_collection::CollectionKind::VecDistinctOnly(
+                    crate::domain_collection::VecDistinct::By { wire_key_preserving: false, .. },
+                ),
+            })
+        );
+    let serialize_policy = if skips_serde_emit {
+        crate::model::SerializeDerivePolicy::Allow
+    } else {
+        crate::model::SerializeDerivePolicy::Forbid
+    };
     for attr in &item_struct.attrs {
         crate::model::reject_forbidden_derive(
             attr,
             crate::model::DefaultDerivePolicy::ForbidDomain,
+            serialize_policy,
             "#[verin::domain]",
         )?;
     }
@@ -3673,6 +3694,74 @@ mod tests {
                     quote!(1..=10, no_serde, serde_cfg(test)),
                     quote!(
                         pub struct BadEmit(u8);
+                    ),
+                ),
+            ] {
+                assert!(expand(attr, item).is_err());
+            }
+        }
+
+        #[test]
+        fn allows_derived_serialize_only_on_serde_opt_out_domains() {
+            for (attr, item) in [
+                (
+                    quote!(0..=9, no_serde),
+                    quote!(
+                        #[derive(Debug, serde::Serialize)]
+                        pub struct OptOut(u8);
+                    ),
+                ),
+                (
+                    quote!(0..=9, manual_serde),
+                    quote!(
+                        #[derive(Debug, serde::Serialize)]
+                        pub struct OptOut(u8);
+                    ),
+                ),
+                (
+                    quote!(0..=9, serde_cfg(any())),
+                    quote!(
+                        #[derive(Debug, serde::Serialize)]
+                        pub struct OptOut(u8);
+                    ),
+                ),
+                (
+                    quote!(len(1..=4), distinct_by(Item::key)),
+                    quote!(
+                        #[derive(Debug, serde::Serialize)]
+                        pub struct DistinctLenOptOut(Vec<Item>);
+                    ),
+                ),
+                (
+                    quote!(distinct_by(Item::key)),
+                    quote!(
+                        #[derive(Debug, serde::Serialize)]
+                        pub struct DistinctOptOut(Vec<Item>);
+                    ),
+                ),
+            ] {
+                assert!(expand(attr, item).is_ok());
+            }
+            for (attr, item) in [
+                (
+                    quote!(0..=9),
+                    quote!(
+                        #[derive(Debug, serde::Serialize)]
+                        pub struct DefaultSerde(u8);
+                    ),
+                ),
+                (
+                    quote!(distinct_by(Item::key, wire_key_preserving)),
+                    quote!(
+                        #[derive(Debug, serde::Serialize)]
+                        pub struct DistinctWireSerde(Vec<Item>);
+                    ),
+                ),
+                (
+                    quote!(0..=9, no_serde),
+                    quote!(
+                        #[derive(Debug, serde::Deserialize)]
+                        pub struct StillRejectDe(u8);
                     ),
                 ),
             ] {

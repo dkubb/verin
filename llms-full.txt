@@ -955,8 +955,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `#[verin::domain]`, and `#[derive(Deserialize)]`, `#[derive(Serialize)]`,
     or `#[derive(JsonSchema)]` on `#[verin::model]`, `#[verin::domain]`, or
     `#[verin::closed_set]` (enable `verin`'s `serde` / `schemars` features
-    instead). Always place `#[verin::domain]`, `#[verin::closed_set]`, and
-    `#[verin::model]` as the outermost attribute above any `#[derive(...)]`.
+    instead; `#[verin::domain]` accepts a user `#[derive(Serialize)]` under
+    `no_serde`, `manual_serde`, or an inactive `serde_cfg(...)`). Always place
+    `#[verin::domain]`, `#[verin::closed_set]`, and `#[verin::model]` as the
+    outermost attribute above any `#[derive(...)]`.
 - Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) and ordinary
     hand-written `impl verin::Value` blocks (sealed behind the macro-only
     `#[doc(hidden)]` `verin::__private::ValueSeal` hook; use

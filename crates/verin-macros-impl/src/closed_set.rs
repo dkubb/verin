@@ -76,6 +76,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         crate::model::reject_forbidden_derive(
             attr,
             crate::model::DefaultDerivePolicy::Allow,
+            crate::model::SerializeDerivePolicy::Forbid,
             "#[verin::closed_set]",
         )?;
     }
