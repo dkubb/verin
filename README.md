@@ -132,11 +132,11 @@ Reach for the smallest tool that expresses your invariant:
     encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
     `verin` types (infallible `new`) or checked models with a single inline
-    `#[verin(...)]` constraint per field (supported inline clauses: integer
-    literal ranges, `len`, `len_entries`, `chars`, `bytes`, `non_empty`, and
-    `chrono::NaiveDate` literal ranges; inline constraints do not apply to
-    `Option<T>` fields or other domain clauses — define a
-    `#[verin::domain(...)]` type instead),
+    `#[verin(...)]` constraint per field (supported inline clauses: literal
+    integer ranges, literal-bounded `len`, `len_entries`, `chars`, and `bytes`,
+    `non_empty`, and `chrono::NaiveDate` literal ranges; inline constraints do
+    not apply to `Option<T>` fields, named constants, or other domain
+    clauses — define a `#[verin::domain(...)]` type instead),
     `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
     models), fail-fast `try_new`, and bounded `try_new_all`. Field and

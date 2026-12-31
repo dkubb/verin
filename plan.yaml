@@ -125,6 +125,31 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - AR-1
+- id: BH-10
+  title: Make checked-model Verus try_new and try_new_all_capped proofs linear
+  description: 'No new functionality; same ensures and API. Under cargo verus verify, generated try_new_all_capped (crates/verin-macros-impl/src/verus_emit.rs:2050-2110) and try_new proofs grow exponentially with the number of #[verin::check] rules (5x-9x per two checks), exceeding Verus default 30M rlimit at 11 checks. Structure the generated proof bodies so Z3 verifies each check step linearly (asserting collector and ghost-tag state after each check instead of case-splitting all outcome combinations at the end). Graduate the 11-check reproducer (parity-search/b/vx3; recheck.sh model-checks-rlimit) into tests/verus_consumer.'
+  status: pending
+  assignee: https://github.com/dkubb
+- id: BH-11
+  title: Fix Verus fallback for models with non-eligible fields or Copy tuples
+  description: 'Restore DESIGN.md:89-108 contract; no new functionality. Under cargo verus verify, a #[verin::model] containing a non-Verus-eligible domain field (Duration, f64, Unicode trim, non-ASCII each_char, Vec<Domain>, Option<NonVerusDomain>, nested model over one, or &Self-checked model) still emits spec_<field> accessors and fails verification ("cannot use type D which is ignored") instead of falling back cleanly to plain Rust. Separately, a model with a tuple field (u8, u8) and #[derive(Debug, Clone, Copy)] fails Verus ("Verus does not currently support this built-in instance: Misc") while plain verin::verus! verifies it. Fix both model fallback/derivation paths under verus and graduate reproducers (parity-search/b/vx4/run.sh, run4.sh; recheck.sh model-ineligible-field, model-tuple-clone) into tests/verus_consumer.'
+  status: pending
+  assignee: https://github.com/dkubb
+- id: BH-12
+  title: Document Verus < 2^32 limit for usize length and index bounds
+  description: Docs only (Dan scope decision, 2026-12-31); no new code machinery. Under cargo verus verify, Verus does not assume 64-bit usize, so index_below, len, len_entries, chars, and bytes bounds >= 2^32 (or usize::MAX const paths) fail Verus verification while bounds < 2^32 verify. Document this < 2^32 limit for Verus-verified length and index bounds in README.md, skills/verin/SKILL.md, and docs/DESIGN.md, and regenerate llms-full.txt via cargo xtask llms-full (resolves recheck.sh index-below-usize-literal and usize-max-bound-proof).
+  status: pending
+  assignee: https://github.com/dkubb
+- id: BH-13
+  title: Avoid Verus const_new parameter clash with caller type named N
+  description: 'No new functionality; same const_new::<V>() API. Integer and index domains emit const fn const_new<const N: ...>() using fresh_hygienic_ident("N", ...) (crates/verin-macros-impl/src/domain.rs:1321,1787). In plain Rust this is hygienic, but under cargo verus verify any caller type, enum, model, closed_set, or use import named N in the same module triggers E0747 ("type provided when a constant was expected") at #[verin::domain]. Rename the generated const parameter to a verin-prefixed hygienic name (e.g. __VERIN_CONST_N) so caller items named N cannot clash under Verus, and graduate reproducer (parity-search/b/vx4/run5.sh; recheck.sh const-new-param-name) into tests/verus_consumer.'
+  status: pending
+  assignee: https://github.com/dkubb
+- id: BH-14
+  title: Add plan.yaml validation gate to xtask and CI
+  description: Enforce plan.yaml integrity in CI so invalid YAML, over-4096-byte task descriptions, broken dependencies/cycles, or completed tasks missing evidence cannot merge. Because dkubb/dag-chart is a private repository with no public release artifact, implement a self-hosted plan-check in xtask (run in CI Hygiene job) that validates plan.yaml syntax, unique IDs, nonblank titles, 4096-byte editable field limits, depends_on references/acyclicity, and nonblank evidence/evidence_waived on every completed task, and additionally invokes dag-chart --file plan.yaml validate --require-evidence when dag-chart is available locally.
+  status: pending
+  assignee: https://github.com/dkubb
 - id: BH-2
   title: Document the exact-fraction limit on float domain bounds
   description: 'Docs only; no new bound syntax. README:206 and SKILL.md:189 describe closed float ranges with no magnitude or precision limit, but the macro reduces each written bound to an exact fraction (reduce_decimal_to_rational, crates/verin-core/src/boundary/float.rs:139): it strips shared factors of 10 and, if that does not fit, shared factors of 2 and 5. The reduced numerator must fit i64 and the denominator u64, or compilation fails with "float bound numerator exceeds `i64`" or "float bound denominator exceeds `u64`" (domain_boundary.rs:493-496). So #[verin::domain(0.0..=9223372036854775808.0)] struct F(f64); fails while 9223372036854775807.0 compiles, 9999999999999999999.0 and 100000000000000000000.0 fail, and 0.00000000000000000001 fails on the denominator, while 1.00000095367431640625 (21 digits, an exact dyadic) compiles. Scientific notation is refused, so no spelling reaches these bounds. State the rule in README and SKILL.md (regenerate llms-full.txt with cargo xtask llms-full): a bound written as a decimal must reduce to a fraction whose numerator fits i64 and denominator fits u64, so magnitudes stay below about 9.2e18 and very long or very small bounds may be refused.'
@@ -167,6 +192,16 @@ tasks:
   assignee: https://github.com/dkubb
   git_branch: dkubb/fix/bh6-bh7-boundary-and-derives
   evidence: 'PR #47 (b46edd89): added SerializeDerivePolicy allowing derived Serialize on serde opt-out and in-memory distinct_by domains, replaced characterization test with tests/ui/pass/opt_out_derive_serialize, narrowed docs; 12/12 CI green; 100.00% 4-axis coverage; sibling-sweep audit clean'
+- id: BH-8
+  title: Fix verus+proptest facade build under cargo verus verify
+  description: 'Regression from 01493e7a; no new functionality. src/lib.rs:298-299 re-exports verin_core::boundary::testing::lazy_total_map_strategy under #[cfg(all(feature = "proptest", not(all(feature = "verus", verus_keep_ghost))))], while verin-core defines it under #[cfg(not(all(feature = "verus", verus_keep_ghost)))] (testing.rs:2522). Under cargo verus verify, verin-core builds with verus_keep_ghost set (verify = true) while the verin facade builds without it, causing E0432 unresolved import whenever features = ["verus", "proptest"] are enabled together. Align the facade and verin-core gates so verus + proptest compiles and verifies under cargo verus verify, and graduate the reproducer (parity-search/b/vx5/run.sh, recheck.sh verus-proptest-facade) into permanent in-repo CI verification.'
+  status: pending
+  assignee: https://github.com/dkubb
+- id: BH-9
+  title: Make closed_set Verus wire injectivity and parser proofs linear
+  description: 'No new functionality; same specs and API. Under cargo verus verify, __verin_lemma_wire_injective (crates/verin-macros-impl/src/closed_set.rs:472-483) and verus_parse_bytes (closed_set.rs:431-455) leave Z3 to split all variant pairs or prove a set-wide forall, causing rlimit usage to swing with wire spelling and exceed Verus default 30M rlimit on 32-64 member closed sets (e.g. 32-member set ending in check_core_ensures_snapshot and 64-member shared-prefix set). Make both proofs independent of wire spelling and linear/explicit: split variants and assert the single distinguishing length or byte index per pair for injectivity, and prove None member by member from failed bytes_eq without set-wide forall for parsing. Graduate reproducers (parity-search/b/vx, b/vx2; recheck.sh closed-set-rlimit, closed-set-parse-rlimit) into tests/verus_consumer.'
+  status: pending
+  assignee: https://github.com/dkubb
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
@@ -340,6 +375,7 @@ tasks:
   assignee: antigravity://primary/1
   depends_on:
   - S16-D4
+  evidence: 'Commit 2ae6a370 (recorded in ae2aaf1a): fixed 11 Verus proof-helper hygiene, local visibility, and primitive-alias regressions across verus_consumer and plain Rust with 100% 4-axis coverage'
 - id: S16-E2
   title: Fix verus! parser, loop-tail, and proof-erasure edge cases
   description: |-
@@ -358,6 +394,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E1
+  evidence: 'Commit 9466ec69 (recorded in f6aec7f5): fixed 8 verin::verus! loop, union, turbofish, and proof-erasure regressions with 100% 4-axis coverage'
 - id: S16-E3
   title: Fix proof error/wire/getter collisions and derive-alias hygiene
   description: |-
@@ -375,6 +412,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - S16-E2
+  evidence: 'Commit 9617caaa (recorded in 869188f7): fixed 7 proof-collision, derive-alias, and closed-set wire-routing regressions with 100% 4-axis coverage'
 - id: S16-E4
   title: Harden Verus Clone/closed-set/error tests, bundled docs, and consumer fmt
   description: |-
@@ -3794,6 +3832,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-410
+  evidence: 'PR #13 (f3b52fa6): added mutant-killing tests and simplifications across verus_attr.rs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-420
   title: Kill or simplify surviving mutants in nested-fn, opaque-item, and strip helpers
   description: Address surviving cargo-mutants in verus_attr.rs (is_verus_item_starter_after_modifier, is_unexpected_item_boundary, is_union_item_after_union, nested_fn_body_index, opaque_attr_len, opaque_macro_len, pop_trailing_outer_attrs, next_continues_nested_fn_clause, nested_item_slice_end, rewrite_nested_fn, rebuild_stripped_group, unwrap_none_group_stream, consume_ghost_const, is_const_fn_modifier_token).
@@ -3801,6 +3840,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-419
+  evidence: 'PR #13 (f3b52fa6): added mutant-killing tests and simplifications across verus_attr.rs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-421
   title: Kill or simplify surviving mutants in clause-expression, loop, closure, and wrapper helpers
   description: Address remaining surviving cargo-mutants in verus_attr.rs (continues_expr_tail, advance_clause_operator, turbofish_call_end, reject_unsupported_exec_ops, find_loop_body_brace, rewrite_closure, matches_or_fragment_end, is_verus_proof_expr, and single-mutant helpers) and rerun full cargo-mutants sweep on verus_attr.rs.
@@ -3808,6 +3848,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-420
+  evidence: 'PR #13 (f3b52fa6): added mutant-killing tests and simplifications across verus_attr.rs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-422
   title: Add expect(dead_code) warning parity tests for verin::verus!
   description: 'Add explicit #[expect(dead_code)] free-function and inherent-method regression cases to the verin::verus! warning parity test suite.'
@@ -3815,6 +3856,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-411
+  evidence: 'PR #11 (f90debfc): fixed map-key propertyNames exact-or-drop fallback, checked-model Clone diagnostics, and verus! parity matrices; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-423
   title: Add spec_fn position x type-form matrix tests to verus_parity
   description: Add a comprehensive test table covering spec_fn and Verus type forms across exec, generic, trait-impl, and spec/proof positions in tests/verus_parity.rs.
@@ -3822,6 +3864,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-411
+  evidence: 'PR #11 (f90debfc): fixed map-key propertyNames exact-or-drop fallback, checked-model Clone diagnostics, and verus! parity matrices; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-424
   title: Enforce exact-or-drop propertyNames translation for custom map key schemas
   description: Update key_schema_to_property_names in verin-core schemars so custom integer, string, and boolean map key schemas either translate constraints exactly or drop propertyNames cleanly without keeping partial constraints, and document the contract.
@@ -3829,6 +3872,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-412
+  evidence: 'PR #11 (f90debfc): fixed map-key propertyNames exact-or-drop fallback, checked-model Clone diagnostics, and verus! parity matrices; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-425
   title: Improve checked-model Clone error guidance and document float/Decimal range and schema bounds
   description: Clarify the error message when a checked model with a non-Copy field derives Clone, and document that float and Decimal domains require closed two-sided ranges and that Decimal schemas omit numeric bounds.
@@ -3836,6 +3880,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-418
+  evidence: 'PR #11 (f90debfc): fixed map-key propertyNames exact-or-drop fallback, checked-model Clone diagnostics, and verus! parity matrices; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-426
   title: Preserve attribute and doc-comment lints inside verin::verus! bodies
   description: Preserve spans for attributes and doc comments on expressions, statements, let bindings, and match arms inside verin::verus! exec bodies so rustc misplaced-attribute and unused-doc-comment lints match native verus!.
@@ -3843,6 +3888,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-422
+  evidence: 'PR #12 (52243271): added TotalMap serde/schemars, preserved verus! body lints, and clarified model/borrowed-str/TOML diagnostics and docs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-427
   title: Clarify borrowed &str validation allocation docs
   description: Replace remaining zero-heap-allocation claims on borrowed &str validation in verus_emit.rs and examples/02_flight_code.rs to clarify that input text is not copied before validation while the rule itself may allocate.
@@ -3850,6 +3896,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-425
+  evidence: 'PR #12 (52243271): added TotalMap serde/schemars, preserved verus! body lints, and clarified model/borrowed-str/TOML diagnostics and docs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-428
   title: Document strict required-field Option contract and TOML limitation
   description: 'Document in README.md and skills/verin/SKILL.md that #[verin::model] requires every field key (including Option<T>) on the wire, so TOML (which omits None and has no null) cannot round-trip models with Option fields set to None.'
@@ -3857,6 +3904,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-425
+  evidence: 'PR #12 (52243271): added TotalMap serde/schemars, preserved verus! body lints, and clarified model/borrowed-str/TOML diagnostics and docs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-429
   title: Add serde and schemars support for TotalMap
   description: Implement strict closed-object Serialize, Deserialize, DeserializeLabeled, and JsonSchema support for TotalMap<K, V> (requiring every ClosedSet wire key exactly once with standard caps) so models containing TotalMap fields compile and round-trip cleanly across all feature sets.
@@ -3864,6 +3912,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-424
+  evidence: 'PR #12 (52243271): added TotalMap serde/schemars, preserved verus! body lints, and clarified model/borrowed-str/TOML diagnostics and docs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-430
   title: Improve self-ref model Clone/Copy and inline Option field diagnostics
   description: 'Emit actionable compile-time diagnostics when a self-referential checked model derives Clone/Copy or when an inline #[verin(...)] constraint is placed on an Option<T> model field, and document the Option<Domain> pattern.'
@@ -3871,6 +3920,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-425
+  evidence: 'PR #12 (52243271): added TotalMap serde/schemars, preserved verus! body lints, and clarified model/borrowed-str/TOML diagnostics and docs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-431
   title: Enforce feature-additive model and collection field acceptance
   description: Ensure unconstrained model fields and collection elements accept the same verin-supported types across base, proptest, serde, and schemars feature sets by rejecting raw foreign carriers and borrowed references consistently with actionable diagnostics across all feature configurations.
@@ -3878,6 +3928,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-429
+  evidence: 'PR #14 (50086275): enforced feature-additive boundary carrier acceptance and clarified normalize slack cap and const_new docs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-432
   title: Document normalize ingress slack cap and const_new codegen errors
   description: Document the 64-byte/char pre-normalization ingress slack cap for normalize(..) string domains and clarify that out-of-range const_new::<N>() failures are post-monomorphization errors reported by cargo build rather than cargo check.
@@ -3885,6 +3936,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-428
+  evidence: 'PR #14 (50086275): enforced feature-additive boundary carrier acceptance and clarified normalize slack cap and const_new docs; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-433
   title: Format serde decode errors with Display and field labels
   description: Format rule validation errors using Display instead of Debug during serde deserialization, preserve enclosing field labels on carrier type errors across models, TotalMap, Vec, and maps, and include sequence index and escaped bounded map key paths.
@@ -3892,6 +3944,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-429
+  evidence: 'PR #15 (38a55540): formatted Serde decode errors with Display and field labels and made TotalMap duplicate/unknown key errors order-independent; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-434
   title: Make TotalMap duplicate and unknown key errors order-independent
   description: Decode capped TotalMap keys before checking entry-count overflow so repeated or unknown keys after all ClosedSet members have been seen report duplicate-field or unrecognized-wire-value errors instead of map entry count cap errors.
@@ -3899,6 +3952,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-429
+  evidence: 'PR #15 (38a55540): formatted Serde decode errors with Display and field labels and made TotalMap duplicate/unknown key errors order-independent; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-435
   title: Enforce WireInjective on generic distinct model fields without serde
   description: 'Ensure generic distinct Vec domains used in #[verin::model] fields enforce the same WireInjective requirement across base and serde feature sets so Option<Option<T>> cannot compile under default features and fail under verin/serde.'
@@ -3906,6 +3960,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-431
+  evidence: 'PR #16 (961252de): enforced WireInjective on generic distinct Vec domains across all Cargo feature sets; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-436
   title: Align http_url wire decoding with JSON Schema
   description: Reject non-canonical http_url wire strings (non-lowercase scheme prefixes, trailing ASCII spaces, and ASCII control bytes) during parse_http_url and Serde decoding so every decoded value satisfies the emitted JSON Schema pattern.
@@ -3913,6 +3968,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-424
+  evidence: 'PR #17 (63e4eecb): aligned http_url wire decoding with JSON Schema and added manual_* emit-control compatibility flags; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-437
   title: Enforce feature-additive emit-control compatibility on model fields
   description: Add manual_proptest, manual_serde, and manual_schemars emit controls and propagate per-capability omission flags through Value::__VERIN_BOUNDARY_FLAGS so model and collection emit-control mismatches fail consistently across all Cargo feature sets.
@@ -3920,6 +3976,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-435
+  evidence: 'PR #17 (63e4eecb): aligned http_url wire decoding with JSON Schema and added manual_* emit-control compatibility flags; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-438
   title: Emit contract-aware JSON Schema for normalizing string domains
   description: Honor schemars SchemaGenerator::contract() on normalizing string domains so Contract::Deserialize emits a raw-input schema accepting every wire string the decoder accepts while Contract::Serialize preserves the canonical output schema.
@@ -3927,6 +3984,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-436
+  evidence: 'PR #20 (6de7f0e7): emitted contract-aware normalized string schemas, rejected unsatisfiable stacked lengths and duplicate options, and documented manual_* feature gating; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-439
   title: Reject unsatisfiable stacked string lengths and duplicate options
   description: Reject stacked string length clauses whose intersection admits no valid string and reject duplicate error_copy, finite, http_url, or normalize clauses at macro expansion time.
@@ -3934,6 +3992,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-437
+  evidence: 'PR #20 (6de7f0e7): emitted contract-aware normalized string schemas, rejected unsatisfiable stacked lengths and duplicate options, and documented manual_* feature gating; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-440
   title: Document manual emit-control feature gating and workspace unification
   description: Document that manual_serde, manual_schemars, and manual_proptest declaration-site checks run only when the matching verin feature is enabled and that handwritten impls must not sit behind a separate crate feature gate.
@@ -3941,6 +4000,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-437
+  evidence: 'PR #20 (6de7f0e7): emitted contract-aware normalized string schemas, rejected unsatisfiable stacked lengths and duplicate options, and documented manual_* feature gating; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-441
   title: Enforce full-string matching in MatchesRegex predicate
   description: Require MatchesRegex<P> to match the entire input string rather than any substring (handling alternations cleanly) and document full-string matching semantics.
@@ -3948,6 +4008,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-436
+  evidence: 'PR #19 (28840433): enforced full-string MatchesRegex semantics, required canonical NaiveDate wire text, and supported NaiveDate domain ranges; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-442
   title: Require canonical wire text when decoding NaiveDate constraints
   description: Reject non-canonical NaiveDate wire strings (unpadded fields, leading/trailing/interior whitespace, or leading plus on 4-digit years) during Serde decoding so every accepted wire string satisfies the emitted JSON Schema.
@@ -3955,6 +4016,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-436
+  evidence: 'PR #19 (28840433): enforced full-string MatchesRegex semantics, required canonical NaiveDate wire text, and supported NaiveDate domain ranges; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-443
   title: 'Support bounded NaiveDate ranges in #[verin::domain]'
   description: 'Accept date range syntax (lo..=hi, lo.., ..=hi) in #[verin::domain] on NaiveDate reusing DateRangeGate so Option<Day> and Vec<Day> preserve plain RFC 3339 string wire format.'
@@ -3962,6 +4024,7 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-442
+  evidence: 'PR #19 (28840433): enforced full-string MatchesRegex semantics, required canonical NaiveDate wire text, and supported NaiveDate domain ranges; 12/12 CI green; 100% 4-axis coverage'
 - id: NH-444
   title: Add field-scoped and constructive checked-model proptest strategies
   description: 'Support field-scoped retries and constructive strategy hooks on #[verin::check] plus linear without-replacement sampling for small finite distinct collections, and document rejection-sampling limits.'
