@@ -179,23 +179,31 @@ tasks:
 - id: NH-467
   title: Document same-carrier widens_to rule and improve diagnostic
   description: Document that widens_to requires source and target domains to share the same integer carrier type, and emit a clearer compile-time diagnostic naming both types when carriers differ.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  git_branch: dkubb/fix/diagnostics-batch-10
+  evidence: 'PR #41 (c88a52c1): added SameWidenCarrier guard, cross-carrier UI test, and same-integer-carrier widens_to docs; 12/12 CI green; 100.00% 4-axis coverage'
 - id: NH-468
   title: Surface try_clone hint on distinct_by Clone diagnostics
   description: Put the Copy requirement on ClonePreservingFor<DistinctBy<C>> behind a sealed helper trait with an on_unimplemented hint naming try_clone(), pin with a UI test, and mention try_clone beside distinct_by in SKILL.md.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  git_branch: dkubb/fix/diagnostics-batch-10
+  evidence: 'PR #41 (c88a52c1): added diagnostic::do_not_recommend on DistinctBy ClonePreservingFor impls to surface try_clone() hint, UI test, and SKILL.md note; 12/12 CI green; 100.00% 4-axis coverage'
 - id: NH-469
   title: Clarify supported inline model field constraints in docs and diagnostics
   description: 'Update README.md, SKILL.md, and Value diagnostics to clarify that Uuid, Url, and Decimal require domain newtypes rather than inline #[verin(...)] clauses, list supported inline clauses, and give clearer errors for domain-only clauses on model fields.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  git_branch: dkubb/fix/diagnostics-batch-10
+  evidence: 'PR #41 (c88a52c1): clarified supported inline model constraints in README, SKILL.md, NoRawBoundaryCarrier, and ParsedFieldConstraint::parse with UI test; 12/12 CI green; 100.00% 4-axis coverage'
 - id: NH-470
   title: Check reversed string/Decimal and out-of-range integer bounds in macros
   description: Reject reversed chars/bytes/Decimal literal ranges and integer bounds outside the carrier range in the proc macros with user-spanned errors while keeping const assertions as backstops for named constants.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  git_branch: dkubb/fix/diagnostics-batch-10
+  evidence: 'PR #41 (c88a52c1): validated reversed chars/bytes/Decimal literal ranges and out-of-range integer bounds at macro expansion time with UI tests; 12/12 CI green; 100.00% 4-axis coverage'
 - id: NH-471
   title: Implement Value for core::net IP and socket address types
   description: Implement verin::Value for core::net IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6, and SocketAddr so IpAddr, Ipv4Addr, Ipv6Addr, and SocketAddrV4 can use their WireInjective and NonNullWire impls while SocketAddrV6 and SocketAddr remain usable in models and still refused by distinct vectors.
@@ -206,8 +214,10 @@ tasks:
 - id: NH-472
   title: Update stale Kani and MSRV numbers in docs/PLAN.md
   description: Update docs/PLAN.md S9 gate from Kani 9/9 to Kani 16/16 and S17 gate from MSRV 1.85.0 to MSRV 1.100.1 to match Cargo.toml and CI.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  git_branch: dkubb/fix/diagnostics-batch-10
+  evidence: 'PR #41 (c88a52c1): updated stale Kani (16/16) and MSRV (1.100.1) gate numbers in docs/PLAN.md; 12/12 CI green'
 - id: S16-C2
   title: Replace child proof modules with caller-scope const blocks and fix fmt-check
   description: |-
@@ -4036,12 +4046,13 @@ tasks:
 - id: NH-455
   title: Reword verin to describe size limits and allowlists without security vocabulary
   description: Reword docs, comments, test and example names, and private identifiers so verin describes its limits as modelling a finite real world (size limits, decode limits, external input) instead of DoS, untrusted, hostile, adversarial, or traversal wording, keeping every claim (what is limited, by how much, and when it is checked). Split into atomic Change (prose) and Rename (per identifier or file family) commits; the "exceeds ingress cap" error text is a separate Change that reports the domain limit. Done when searching for those terms finds nothing in verin text except where a commit message explains why.
-  status: active
+  status: completed
   assignee: antigravity://lane-w/1
   depends_on:
   - NH-437
   - NH-450
   git_branch: dkubb/change/reword-size-limits
+  evidence: 'PR #40 (74d3967f): reworded docs, comments, examples, tests, and private identifiers to describe size limits and allowlists without security vocabulary; 12/12 CI green'
 - id: NH-456
   title: Enforce feature-additive acceptance for Refined, arrays, derives, and borrowed fields
   description: 'Propagate missing serde, schemars, and proptest capability flags through #[derive(verin::Value)], inline borrowed &str fields, Refined<C, P> fields, and arrays over length 32, and remove unnecessary K: JsonSchema bounds on generic TotalMap collections.'
@@ -4060,13 +4071,6 @@ tasks:
   - NH-438
   git_branch: dkubb/change/contract-docs-444-457-473
   evidence: 'PR #33 (13cd68ed): documented schemars-owned schemas for plain model fields vs verin-owned schemas for refined fields; 12/12 CI green; multi-model review clean'
-- id: NH-458
-  title: Ensure constructive proptest strategies cover all inhabited domain values
-  description: Use full allowed alphabets for byte-range and inline model string strategies, occasionally sample declared collection maxima and longer unbounded strings, and fix IsNfc starter-plus-jamo coverage.
-  status: pending
-  assignee: https://github.com/dkubb
-  depends_on:
-  - NH-444
 - id: NH-459
   title: Fix each_char string-literal parsing and index_below Drop compilation
   description: 'Reject string literals in each_char(...) instead of silently skipping them, and allow impl Drop on #[verin::domain(index_below(N))] types without E0493.'
@@ -4106,21 +4110,18 @@ tasks:
 - id: NH-474
   title: Improve diagnostics for length and range rules on wrong carriers
   description: Emit clear compile-time diagnostics when len, len_entries, or integer range rules are attached to unsupported carrier types instead of cascading internal trait errors.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - NH-439
-- id: NH-475
-  title: Omit private model seal field from derived Debug output
-  description: 'Intercept #[derive(Debug)] on #[verin::model] so emitted Debug implementations format user fields with debug_struct without printing the private model seal field.'
-  status: pending
-  assignee: https://github.com/dkubb
-  depends_on:
-  - NH-433
+  git_branch: dkubb/fix/diagnostics-batch-10
+  evidence: 'PR #41 (c88a52c1): added field-spanned carrier checks and on_unimplemented diagnostics across boundary, index, numeric, string, collection, and model clauses with UI tests; 12/12 CI green; 100.00% 4-axis coverage'
 - id: NH-476
   title: Refuse conflicting Serialize and JsonSchema derives with clear diagnostics
   description: 'Refuse #[derive(Serialize)] and #[derive(JsonSchema)] on verin models, domains, and closed sets with actionable messages instead of bare E0119/ModelSeal errors, and align domain Default refusal wording.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - NH-439
+  git_branch: dkubb/fix/diagnostics-batch-10
+  evidence: 'PR #41 (c88a52c1): refused conflicting Serialize and JsonSchema derives across model, domain, and closed_set, aligned domain Default refusal wording, updated docs and UI tests; 12/12 CI green; 100.00% 4-axis coverage'
