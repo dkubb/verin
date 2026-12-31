@@ -4055,13 +4055,6 @@ tasks:
   - NH-438
   git_branch: dkubb/change/contract-docs-444-457-473
   evidence: 'PR #33 (13cd68ed): documented schemars-owned schemas for plain model fields vs verin-owned schemas for refined fields; 12/12 CI green; multi-model review clean'
-- id: NH-458
-  title: Ensure constructive proptest strategies cover all inhabited domain values
-  description: Use full allowed alphabets for byte-range and inline model string strategies, occasionally sample declared collection maxima and longer unbounded strings, and fix IsNfc starter-plus-jamo coverage.
-  status: pending
-  assignee: https://github.com/dkubb
-  depends_on:
-  - NH-444
 - id: NH-459
   title: Fix each_char string-literal parsing and index_below Drop compilation
   description: 'Reject string literals in each_char(...) instead of silently skipping them, and allow impl Drop on #[verin::domain(index_below(N))] types without E0493.'
@@ -4105,13 +4098,6 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - NH-439
-- id: NH-475
-  title: Omit private model seal field from derived Debug output
-  description: 'Intercept #[derive(Debug)] on #[verin::model] so emitted Debug implementations format user fields with debug_struct without printing the private model seal field.'
-  status: pending
-  assignee: https://github.com/dkubb
-  depends_on:
-  - NH-433
 - id: NH-476
   title: Refuse conflicting Serialize and JsonSchema derives with clear diagnostics
   description: 'Refuse #[derive(Serialize)] and #[derive(JsonSchema)] on verin models, domains, and closed sets with actionable messages instead of bare E0119/ModelSeal errors, and align domain Default refusal wording.'
