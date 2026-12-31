@@ -8714,3 +8714,58 @@ fn model_len_entries_accepts_exact_cardinality_boundaries() {
         assert_eq!(date_model.days().len(), 2);
     }
 }
+
+/// Characterization of known bug BH-6: the compile-time refusal of
+/// collapsing `Option` payloads (README "Nullable `Option` payloads") does not
+/// extend to `#[derive(verin::Value)]` types whose serde form is `null`, so a
+/// model field `Option<T>` over one compiles and its `Some(...)` and `None`
+/// share the wire value `null`. The fix for BH-6 replaces these tests with a
+/// compile-fail test of the refusal.
+#[cfg(feature = "serde")]
+mod known_bug_bh6_option_over_null_derived {
+    #[derive(Debug, Clone, PartialEq, verin::Value, serde::Serialize, serde::Deserialize)]
+    pub struct Unit;
+
+    #[derive(Debug, Clone, PartialEq, verin::Value, serde::Serialize, serde::Deserialize)]
+    pub struct UnitNewtype(());
+
+    #[derive(Debug, Clone, PartialEq, verin::Value, serde::Serialize, serde::Deserialize)]
+    pub struct OptionNewtype(Option<u8>);
+
+    #[derive(Debug, Clone, PartialEq, verin::Value, serde::Serialize, serde::Deserialize)]
+    #[serde(transparent)]
+    pub struct TransparentOption(Option<u8>);
+
+    #[verin::model(no_proptest, no_schemars)]
+    #[derive(Debug, PartialEq)]
+    pub struct Collapsing {
+        unit: Option<Unit>,
+        unit_newtype: Option<UnitNewtype>,
+        option_newtype: Option<OptionNewtype>,
+        transparent: Option<TransparentOption>,
+    }
+
+    const ALL_NULL: &str =
+        r#"{"unit":null,"unit_newtype":null,"option_newtype":null,"transparent":null}"#;
+
+    #[test]
+    fn some_values_serialize_as_null() {
+        let some = Collapsing::new(
+            Some(Unit),
+            Some(UnitNewtype(())),
+            Some(OptionNewtype(None)),
+            Some(TransparentOption(None)),
+        );
+
+        let wire = serde_json::to_string(&some).unwrap();
+
+        assert_eq!(wire, ALL_NULL);
+    }
+
+    #[test]
+    fn null_wire_decodes_as_none() {
+        let decoded: Collapsing = serde_json::from_str(ALL_NULL).unwrap();
+
+        assert_eq!(decoded, Collapsing::new(None, None, None, None));
+    }
+}
