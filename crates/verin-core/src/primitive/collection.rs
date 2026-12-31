@@ -60,6 +60,11 @@ impl<const MIN: usize> Gate for NonEmptyGate<MIN> {
 /// Sealed carrier trait exposing the resolved element type of `Vec<T>` so
 /// macro-generated schemas, samplers, and element methods work identically
 /// across explicit, qualified, and type-aliased `Vec` spellings.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a `Vec<T>` carrier supported by `len(...)`, `distinct`, or `distinct_by(...)`",
+    label = "`len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier",
+    note = "use `len_entries(...)` for `BTreeMap<K, V>`, or `chars(...)`/`bytes(...)` for `String`"
+)]
 pub trait SeqCarrier: SealedSeqCarrier {
     /// Resolved sequence element type.
     type Elem;
@@ -73,6 +78,11 @@ impl<T> SeqCarrier for Vec<T> {
 /// Sealed carrier trait exposing the resolved key and value types of
 /// `BTreeMap<K, V>` so macro-generated schemas and samplers work identically
 /// across explicit, qualified, and type-aliased `BTreeMap` spellings.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a `BTreeMap<K, V>` carrier supported by `len_entries(...)`",
+    label = "`len_entries(...)` requires a `BTreeMap<K, V>` carrier",
+    note = "use `len(...)` for `Vec<T>`, or `chars(...)`/`bytes(...)` for `String`"
+)]
 pub trait MapCarrier: SealedMapCarrier {
     /// Resolved map key type.
     type Key;

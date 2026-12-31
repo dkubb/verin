@@ -1,0 +1,21 @@
+error[E0308]: mismatched types
+ --> tests/ui/reject_wrong_index_carrier.rs:6:20
+  |
+6 | pub struct SlotU32(u32);
+  |                    ^^^ expected `u32`, found `usize`
+  |
+help: you can convert a `usize` to a `u32` and panic if the converted value doesn't fit
+  |
+6 | pub struct SlotU32(u32.try_into().unwrap());
+  |                       ++++++++++++++++++++
+
+error[E0308]: mismatched types
+  --> tests/ui/reject_wrong_index_carrier.rs:10:22
+   |
+10 | pub struct SlotIsize(isize);
+   |                      ^^^^^ expected `isize`, found `usize`
+   |
+help: you can convert a `usize` to an `isize` and panic if the converted value doesn't fit
+   |
+10 | pub struct SlotIsize(isize.try_into().unwrap());
+   |                           ++++++++++++++++++++

@@ -1,0 +1,101 @@
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier; use `len_entries(...)` for `BTreeMap<K, V>`
+ --> tests/ui/reject_wrong_clause_carrier.rs:8:26
+  |
+8 | pub struct MapWithVecLen(std::collections::BTreeMap<String, u8>);
+  |                          ^^^
+
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier; use `chars(...)`, `bytes(...)`, or `non_empty` for `String`
+  --> tests/ui/reject_wrong_clause_carrier.rs:12:26
+   |
+12 | pub struct StrWithVecLen(String);
+   |                          ^^^^^^
+
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier
+  --> tests/ui/reject_wrong_clause_carrier.rs:16:26
+   |
+16 | pub struct SetWithVecLen(std::collections::BTreeSet<u8>);
+   |                          ^^^
+
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier
+  --> tests/ui/reject_wrong_clause_carrier.rs:20:28
+   |
+20 | pub struct ArrayWithVecLen([u8; 4]);
+   |                            ^^^^^^^
+
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier
+  --> tests/ui/reject_wrong_clause_carrier.rs:24:31
+   |
+24 | pub struct BoxSliceWithVecLen(Box<[u8]>);
+   |                               ^^^
+
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier
+  --> tests/ui/reject_wrong_clause_carrier.rs:28:28
+   |
+28 | pub struct DequeWithVecLen(std::collections::VecDeque<u8>);
+   |                            ^^^
+
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier
+  --> tests/ui/reject_wrong_clause_carrier.rs:32:28
+   |
+32 | pub struct SetWithDistinct(std::collections::BTreeSet<u8>);
+   |                            ^^^
+
+error: `len_entries(...)` requires a `BTreeMap<K, V>` carrier; use `len(...)` for `Vec<T>`
+  --> tests/ui/reject_wrong_clause_carrier.rs:36:26
+   |
+36 | pub struct VecWithMapLen(Vec<u8>);
+   |                          ^^^
+
+error: `len_entries(...)` requires a `BTreeMap<K, V>` carrier
+  --> tests/ui/reject_wrong_clause_carrier.rs:40:30
+   |
+40 | pub struct HashMapWithMapLen(std::collections::HashMap<String, u8>);
+   |                              ^^^
+
+error: integer range constraints are not supported on `String`; use `chars(...)`, `bytes(...)`, or `non_empty` instead
+  --> tests/ui/reject_wrong_clause_carrier.rs:44:31
+   |
+44 | pub struct StringWithIntRange(String);
+   |                               ^^^^^^
+
+error: `chars(...)`, `bytes(...)`, and `non_empty` require a string carrier (`String`, `&str`, `Box<str>`, or `Cow<'_, str>`)
+  --> tests/ui/reject_wrong_clause_carrier.rs:50:8
+   |
+50 |     x: u8,
+   |        ^^
+
+error: `chars(...)`, `bytes(...)`, and `non_empty` require a string carrier (`String`, `&str`, `Box<str>`, or `Cow<'_, str>`); use `len(...)` for `Vec<T>`
+  --> tests/ui/reject_wrong_clause_carrier.rs:57:8
+   |
+57 |     x: Vec<u8>,
+   |        ^^^
+
+error: `len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier; use `len_entries(...)` for `BTreeMap<K, V>`
+  --> tests/ui/reject_wrong_clause_carrier.rs:64:8
+   |
+64 |     x: std::collections::BTreeMap<String, u8>,
+   |        ^^^
+
+error: `len_entries(...)` requires a `BTreeMap<K, V>` carrier; use `len(...)` for `Vec<T>`
+  --> tests/ui/reject_wrong_clause_carrier.rs:71:8
+   |
+71 |     x: Vec<u8>,
+   |        ^^^
+
+error: integer range constraints are not supported on `String`; use `chars(...)`, `bytes(...)`, or `non_empty` instead
+  --> tests/ui/reject_wrong_clause_carrier.rs:78:8
+   |
+78 |     x: String,
+   |        ^^^^^^
+
+error: integer range constraints are not supported on floating-point model fields; define a `#[verin::domain(...)]` newtype instead
+  --> tests/ui/reject_wrong_clause_carrier.rs:85:8
+   |
+85 |     x: f64,
+   |        ^^^
+
+error: date range constraints require a `chrono::NaiveDate` carrier
+  --> tests/ui/reject_wrong_clause_carrier.rs:92:8
+   |
+92 |     x: String,
+   |        ^^^^^^

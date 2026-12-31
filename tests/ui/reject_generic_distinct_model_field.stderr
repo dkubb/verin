@@ -33,10 +33,10 @@ note: required by a bound in `Refined`
    = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `Option<u8>: NonNullWire` is not satisfied
-  --> tests/ui/reject_generic_distinct_model_field.rs:59:19
+  --> tests/ui/reject_generic_distinct_model_field.rs:57:1
    |
-59 | struct WrappedVec(Vec<GenDistinct<Option<Option<u8>>>>);
-   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
+57 | #[verin::domain(len(0..=2), no_proptest, no_serde, no_schemars)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `NonNullWire` is not implemented for `Option<u8>`
    |
    = help: the following other types implement trait `NonNullWire<Marker>`:
              &T

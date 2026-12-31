@@ -106,9 +106,9 @@ error[E0277]: the trait bound `NonEmpty: SerializeRule<String>` is not satisfied
              `And<L, R>` implements `SerializeRule<T>`
              `AtLeast<MIN>` implements `SerializeRule<T>`
              `AtMost<MAX>` implements `SerializeRule<T>`
-             `DateAtLeast<MIN_DAYS>` implements `SerializeRule<chrono::naive::date::NaiveDate>`
-             `DateAtMost<MAX_DAYS>` implements `SerializeRule<chrono::naive::date::NaiveDate>`
-             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `SerializeRule<chrono::naive::date::NaiveDate>`
+             `DateAtLeast<MIN_DAYS>` implements `SerializeRule<verin::__private::NaiveDate>`
+             `DateAtMost<MAX_DAYS>` implements `SerializeRule<verin::__private::NaiveDate>`
+             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `SerializeRule<verin::__private::NaiveDate>`
              `DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>` implements `SerializeRule<rust_decimal::decimal::Decimal>`
              `DecimalMaxScale<MAX_SCALE>` implements `SerializeRule<rust_decimal::decimal::Decimal>`
            and $N others
@@ -134,9 +134,9 @@ error[E0277]: the trait bound `NonEmpty: DeserializeRule<'_, String>` is not sat
              `And<L, R>` implements `DeserializeRule<'de, T>`
              `AtLeast<MIN>` implements `DeserializeRule<'de, T>`
              `AtMost<MAX>` implements `DeserializeRule<'de, T>`
-             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
+             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
              `DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
              `DecimalMaxScale<MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
            and $N others
@@ -163,9 +163,9 @@ error[E0277]: the trait bound `NonEmpty: DeserializeRule<'_, String>` is not sat
              `And<L, R>` implements `DeserializeRule<'de, T>`
              `AtLeast<MIN>` implements `DeserializeRule<'de, T>`
              `AtMost<MAX>` implements `DeserializeRule<'de, T>`
-             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
+             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
              `DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
              `DecimalMaxScale<MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
            and $N others
@@ -274,9 +274,9 @@ error[E0277]: the trait bound `Or<Within<1, 2>, Within<4, 5>>: DeserializeRule<'
              `And<L, R>` implements `DeserializeRule<'de, T>`
              `AtLeast<MIN>` implements `DeserializeRule<'de, T>`
              `AtMost<MAX>` implements `DeserializeRule<'de, T>`
-             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
+             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
              `DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
              `DecimalMaxScale<MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
            and $N others
@@ -303,9 +303,9 @@ error[E0277]: the trait bound `Or<Within<1, 2>, Within<4, 5>>: DeserializeRule<'
              `And<L, R>` implements `DeserializeRule<'de, T>`
              `AtLeast<MIN>` implements `DeserializeRule<'de, T>`
              `AtMost<MAX>` implements `DeserializeRule<'de, T>`
-             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
-             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, chrono::naive::date::NaiveDate>`
+             `DateAtLeast<MIN_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateAtMost<MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
+             `DateInRange<MIN_DAYS, MAX_DAYS>` implements `DeserializeRule<'de, verin::__private::NaiveDate>`
              `DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
              `DecimalMaxScale<MAX_SCALE>` implements `DeserializeRule<'de, rust_decimal::decimal::Decimal>`
            and $N others

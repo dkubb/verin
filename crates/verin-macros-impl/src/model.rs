@@ -1358,6 +1358,7 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 }
                 match &parsed.constraint {
                     FieldConstraint::NumWithin(range) => {
+                        crate::domain::reject_non_numeric_model_carrier(ty, ty.span())?;
                         crate::domain::validate_known_int_range(
                             ty,
                             Some(range.min()),
@@ -1366,12 +1367,29 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         )?;
                     }
                     FieldConstraint::NumAtLeast(min) => {
+                        crate::domain::reject_non_numeric_model_carrier(ty, ty.span())?;
                         crate::domain::validate_known_int_range(ty, Some(*min), None, attr.span())?;
                     }
                     FieldConstraint::NumAtMost(max) => {
+                        crate::domain::reject_non_numeric_model_carrier(ty, ty.span())?;
                         crate::domain::validate_known_int_range(ty, None, Some(*max), attr.span())?;
                     }
-                    _ => {}
+                    FieldConstraint::LenItems(_) => {
+                        crate::domain::reject_non_vec_carrier(ty, ty.span())?;
+                    }
+                    FieldConstraint::LenEntries(_) => {
+                        crate::domain::reject_non_map_carrier(ty, ty.span())?;
+                    }
+                    FieldConstraint::Bytes(_)
+                    | FieldConstraint::Chars(_)
+                    | FieldConstraint::NonEmpty => {
+                        crate::domain::reject_non_str_carrier(ty, ty.span())?;
+                    }
+                    FieldConstraint::DateRange(_)
+                    | FieldConstraint::DateAtLeast(_)
+                    | FieldConstraint::DateAtMost(_) => {
+                        crate::domain::reject_non_date_carrier(ty, ty.span())?;
+                    }
                 }
                 field_constraint = Some(match parsed.constraint {
                     FieldConstraint::NumWithin(range) => {
@@ -2646,44 +2664,26 @@ mod tests {
                     );
                 }
 
-                for (item, expected_msg) in [
+                for (attr, field_ty, expected_msg) in [
+                    (quote!(0..=300), quote!(u8), "exceeds carrier maximum 255"),
+                    (quote!(300..), quote!(u8), "exceeds carrier maximum 255"),
+                    (quote!(..=-1), quote!(u8), "is below carrier minimum 0"),
+                    (quote!(0..=5), quote!(core::num::NonZeroU8), "is below carrier minimum 1"),
+                    (quote!(1..=9), quote!(String), "use `chars(...)`"),
+                    (quote!(1..), quote!(String), "use `chars(...)`"),
+                    (quote!(..=9), quote!(String), "use `chars(...)`"),
+                    (quote!(len(1..=2)), quote!(BTreeMap<String, u8>), "use `len_entries(...)`"),
+                    (quote!(len_entries(1..=2)), quote!(Vec<u8>), "use `len(...)`"),
+                    (quote!(chars(1..=2)), quote!(u8), "require a string carrier"),
+                    (quote!(0..=9), quote!(f64), "floating-point model fields"),
+                    (quote!(0..=9), quote!(rust_decimal::Decimal), "for `Decimal` ranges"),
                     (
-                        quote!(
-                            struct M {
-                                #[verin(0..=300)]
-                                x: u8,
-                            }
-                        ),
-                        "exceeds carrier maximum 255",
-                    ),
-                    (
-                        quote!(
-                            struct M {
-                                #[verin(300..)]
-                                x: u8,
-                            }
-                        ),
-                        "exceeds carrier maximum 255",
-                    ),
-                    (
-                        quote!(
-                            struct M {
-                                #[verin(..=-1)]
-                                x: u8,
-                            }
-                        ),
-                        "is below carrier minimum 0",
-                    ),
-                    (
-                        quote!(
-                            struct M {
-                                #[verin(0..=5)]
-                                x: core::num::NonZeroU8,
-                            }
-                        ),
-                        "is below carrier minimum 1",
+                        quote!(2025 - 01 - 01..=2035 - 12 - 31),
+                        quote!(String),
+                        "`chrono::NaiveDate`",
                     ),
                 ] {
+                    let item = quote!(struct M { #[verin(#attr)] x: #field_ty });
                     let err = super::super::super::expand(&quote!(), item).unwrap_err().to_string();
                     assert!(err.contains(expected_msg), "expected `{expected_msg}` in `{err}`");
                 }

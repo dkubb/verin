@@ -2,6 +2,7 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
+use syn::spanned::Spanned;
 use syn::{Attribute, ExprPath, GenericArgument, Ident, PathArguments, Type, Visibility};
 
 use crate::bounds::{UsizeBound, UsizeRange};
@@ -284,6 +285,9 @@ pub fn expand_collection_domain_with_emit(
 
     match &args.kind {
         CollectionKind::Map { len_entries } => {
+            if let Err(err) = crate::domain::reject_non_map_carrier(inner_ty, inner_ty.span()) {
+                return err.to_compile_error();
+            }
             let (min, max) = (len_entries.min(), len_entries.max());
             let min_const = min.const_usize_arg(name);
             let max_const = max.const_usize_arg(name);
@@ -291,16 +295,33 @@ pub fn expand_collection_domain_with_emit(
             let max_rt = max.runtime_usize_expr(name);
             let pred_ty = quote! { ::verin::LenEntries<#min_const, #max_const> };
             let kv = extract_map_kv_types_opt(inner_ty);
-            let key_ty: Type =
-                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key);
-            let val_ty: Type =
-                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Value);
+            let canonical_map: Type = syn::parse_quote!(
+                ::verin::__private::BTreeMap<
+                    <#inner_ty as ::verin::__private::MapCarrier>::Key,
+                    <#inner_ty as ::verin::__private::MapCarrier>::Value,
+                >
+            );
+            let raw_ty: Type = if is_generic {
+                canonical_map.clone()
+            } else {
+                syn::parse_quote!(<#name as ::verin::DomainType>::Raw)
+            };
+            let key_ty: Type = if is_generic {
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key)
+            } else {
+                syn::parse_quote!(<#raw_ty as ::verin::__private::MapCarrier>::Key)
+            };
+            let val_ty: Type = if is_generic {
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Value)
+            } else {
+                syn::parse_quote!(<#raw_ty as ::verin::__private::MapCarrier>::Value)
+            };
             let struct_extra = if is_generic {
                 vec![
                     quote! { #key_ty: ::verin::Value },
                     quote! { #key_ty: ::core::cmp::Ord },
                     quote! { #val_ty: ::verin::Value },
-                    quote! { #inner_ty: ::verin::Value },
+                    quote! { #canonical_map: ::verin::Value },
                 ]
             } else {
                 Vec::new()
@@ -327,7 +348,7 @@ pub fn expand_collection_domain_with_emit(
                 name,
                 generics,
                 &struct_extra,
-                inner_ty,
+                &raw_ty,
                 &min_rt,
                 &max_rt,
             ));
@@ -352,7 +373,8 @@ pub fn expand_collection_domain_with_emit(
                 crate::ProptestControl::Manual => emit.proptest.apply_manual_check(name),
             };
             let allow_dep = crate::domain_allow(attrs);
-            let generic_key_assert = emit_generic_json_map_key_assert(is_generic, emit, inner_ty);
+            let generic_key_assert =
+                emit_generic_json_map_key_assert(is_generic, emit, &canonical_map);
             let lt = &generics.lt_token;
             let params = &generics.params;
             let gt = &generics.gt_token;
@@ -360,7 +382,7 @@ pub fn expand_collection_domain_with_emit(
                 #allow_dep
                 #(#attrs)*
                 #[repr(transparent)]
-                #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #pred_ty>) #struct_where;
+                #vis struct #name #lt #params #gt (::verin::Refined<#canonical_map, #pred_ty>) #struct_where;
 
                 #allow_dep
                 const _: () = {
@@ -386,14 +408,14 @@ pub fn expand_collection_domain_with_emit(
                         /// Zero-cost shared borrow of the underlying map.
                         #[inline]
                         #[must_use]
-                        #vis const fn as_inner(&self) -> &#inner_ty {
+                        #vis const fn as_inner(&self) -> &#raw_ty {
                             ::verin::Refined::as_inner(&self.0)
                         }
 
                         /// Consume this domain value and return the underlying map.
                         #[inline]
                         #[must_use]
-                        #vis fn into_inner(self) -> #inner_ty {
+                        #vis fn into_inner(self) -> #raw_ty {
                             ::verin::Refined::into_inner(self.0)
                         }
                     }
@@ -409,9 +431,9 @@ pub fn expand_collection_domain_with_emit(
                             ///
                             /// Returns an error variant when `raw` violates the entry count bound.
                             #[inline]
-                            #vis fn try_new(#owner: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
+                            #vis fn try_new(#owner: #raw_ty) -> ::core::result::Result<Self, #err_alias> {
                                 #generic_key_assert
-                                match ::verin::Refined::<#inner_ty, #pred_ty>::try_new(#owner) {
+                                match ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#owner) {
                                     ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
                                     ::core::result::Result::Err(::verin::LenError { actual: #owner }) => {
                                         ::core::result::Result::Err(#err_alias::Len { actual: #owner })
@@ -422,11 +444,24 @@ pub fn expand_collection_domain_with_emit(
                     };
                 };
             };
+            let verus_key_ty: Type =
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key);
+            let verus_val_ty: Type =
+                syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Value);
             let (struct_and_impl, verus_block) = if kv.is_some_and(|(k, v)| {
                 is_verus_int_key_type(k) && (is_generic || is_verus_builtin_type(v))
             }) {
                 let verus_tokens = emit_map_verus(
-                    vis, name, generics, attrs, inner_ty, &key_ty, &val_ty, min, max, &err_name,
+                    vis,
+                    name,
+                    generics,
+                    attrs,
+                    inner_ty,
+                    &verus_key_ty,
+                    &verus_val_ty,
+                    min,
+                    max,
+                    &err_name,
                 );
                 (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
             } else {
@@ -461,7 +496,7 @@ pub fn expand_collection_domain_with_emit(
                 crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
             };
             let value_impl_body = if is_generic {
-                emit.value_flags_body_for_generic_inner(inner_ty)
+                emit.value_flags_body_for_generic_inner(&canonical_map)
             } else {
                 emit.value_flags_body(false, None)
             };
@@ -502,16 +537,16 @@ pub fn expand_collection_domain_with_emit(
                         #value_non_json_map_key
                     }
 
-                    impl #impl_generics ::core::convert::AsRef<#inner_ty> for #self_ref #ty_generics #struct_where {
+                    impl #impl_generics ::core::convert::AsRef<#canonical_map> for #self_ref #ty_generics #struct_where {
                         #[inline]
-                        fn as_ref(&self) -> &#inner_ty {
+                        fn as_ref(&self) -> &#canonical_map {
                             ::verin::Refined::as_inner(&self.0)
                         }
                     }
 
-                    impl #impl_generics ::core::borrow::Borrow<#inner_ty> for #self_ref #ty_generics #struct_where {
+                    impl #impl_generics ::core::borrow::Borrow<#canonical_map> for #self_ref #ty_generics #struct_where {
                         #[inline]
-                        fn borrow(&self) -> &#inner_ty {
+                        fn borrow(&self) -> &#canonical_map {
                             ::verin::Refined::as_inner(&self.0)
                         }
                     }
@@ -520,7 +555,7 @@ pub fn expand_collection_domain_with_emit(
                         #owner_mask
 
                         impl #impl_generics ::verin::DomainType for #self_ref #ty_generics #struct_where {
-                            type Raw = #inner_ty;
+                            type Raw = #canonical_map;
                             type Predicate = #pred_ty;
                             type Error = #err_alias;
 
@@ -563,11 +598,11 @@ pub fn expand_collection_domain_with_emit(
                             }
                         }
 
-                        impl #impl_generics ::core::convert::TryFrom<#inner_ty> for #self_ref #ty_generics #struct_where {
+                        impl #impl_generics ::core::convert::TryFrom<#canonical_map> for #self_ref #ty_generics #struct_where {
                             type Error = #err_alias;
 
                             #[inline]
-                            fn try_from(#owner: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                            fn try_from(#owner: #canonical_map) -> ::core::result::Result<Self, Self::Error> {
                                 Self::try_new(#owner)
                             }
                         }
@@ -720,6 +755,9 @@ fn expand_vec_domain(
     spec: VecSpec<'_>,
     emit: &crate::EmitControls,
 ) -> TokenStream {
+    if let Err(err) = crate::domain::reject_non_vec_carrier(inner_ty, inner_ty.span()) {
+        return err.to_compile_error();
+    }
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     crate::collect_generics_idents(generics, &mut reserved);
@@ -744,7 +782,20 @@ fn expand_vec_domain(
     let [fmt_var, actual_var, index_var] = display_bindings();
     let verus_elem_ty = extract_vec_elem_type_opt(inner_ty);
     let is_generic = !generics.params.is_empty();
-    let elem_ty: &Type = &syn::parse_quote!(<#inner_ty as ::verin::__private::SeqCarrier>::Elem);
+    let canonical_vec: Type = syn::parse_quote!(
+        ::verin::__private::Vec<<#inner_ty as ::verin::__private::SeqCarrier>::Elem>
+    );
+    let raw_ty: Type = if is_generic {
+        canonical_vec.clone()
+    } else {
+        syn::parse_quote!(<#name as ::verin::DomainType>::Raw)
+    };
+    let elem_ty_owned: Type = if is_generic {
+        syn::parse_quote!(<#inner_ty as ::verin::__private::SeqCarrier>::Elem)
+    } else {
+        syn::parse_quote!(<#raw_ty as ::verin::__private::SeqCarrier>::Elem)
+    };
+    let elem_ty: &Type = &elem_ty_owned;
     let (impl_generics, ty_generics, base_where) = generics.split_for_impl();
 
     let raw_distinct = match spec {
@@ -769,7 +820,7 @@ fn expand_vec_domain(
         VecSpec::Len(_, _, Some(VecDistinct::Ord)) | VecSpec::DistinctOnly(VecDistinct::Ord)
     );
     let mut struct_extra = if is_generic {
-        vec![quote! { #elem_ty: ::verin::Value }, quote! { #inner_ty: ::verin::Value }]
+        vec![quote! { #elem_ty: ::verin::Value }, quote! { #canonical_vec: ::verin::Value }]
     } else {
         Vec::new()
     };
@@ -1034,7 +1085,7 @@ fn expand_vec_domain(
         adjusted
     };
     let vec_generic_key_assert =
-        emit_generic_json_map_key_assert(is_generic, &effective_emit, inner_ty);
+        emit_generic_json_map_key_assert(is_generic, &effective_emit, &canonical_vec);
     let lt = &generics.lt_token;
     let params = &generics.params;
     let gt = &generics.gt_token;
@@ -1049,7 +1100,7 @@ fn expand_vec_domain(
         #allow_dep
         #(#attrs)*
         #[repr(transparent)]
-        #vis struct #name #lt #params #gt (::verin::Refined<#inner_ty, #field_pred>) #struct_where;
+        #vis struct #name #lt #params #gt (::verin::Refined<#canonical_vec, #field_pred>) #struct_where;
 
         #allow_dep
         const _: () = {
@@ -1061,14 +1112,14 @@ fn expand_vec_domain(
                 /// Zero-cost shared borrow of the underlying vector.
                 #[inline]
                 #[must_use]
-                #vis const fn as_inner(&self) -> &#inner_ty {
+                #vis const fn as_inner(&self) -> &#raw_ty {
                     ::verin::Refined::as_inner(&self.0)
                 }
 
                 /// Consume this domain value and return the underlying vector.
                 #[inline]
                 #[must_use]
-                #vis fn into_inner(self) -> #inner_ty {
+                #vis fn into_inner(self) -> #raw_ty {
                     ::verin::Refined::into_inner(self.0)
                 }
 
@@ -1086,7 +1137,7 @@ fn expand_vec_domain(
                     ///
                     /// Returns an error variant when `raw` violates any collection constraint.
                     #[inline]
-                    #vis fn try_new(#owner: #inner_ty) -> ::core::result::Result<Self, #err_alias> {
+                    #vis fn try_new(#owner: #raw_ty) -> ::core::result::Result<Self, #err_alias> {
                         #vec_generic_key_assert
                         match ::verin::Refined::try_new(#owner) {
                             ::core::result::Result::Ok(#owner) => ::core::result::Result::Ok(Self(#owner)),
@@ -1124,9 +1175,20 @@ fn expand_vec_domain(
         #err_clone
     };
 
+    let verus_elem_proj: Type =
+        syn::parse_quote!(<#inner_ty as ::verin::__private::SeqCarrier>::Elem);
     let (struct_and_impl, verus_block) = if let Some(vk) = verus_kind {
-        let verus_tokens =
-            emit_vec_verus(vis, name, generics, attrs, inner_ty, elem_ty, &pred_ty, err_name, vk);
+        let verus_tokens = emit_vec_verus(
+            vis,
+            name,
+            generics,
+            attrs,
+            inner_ty,
+            &verus_elem_proj,
+            &pred_ty,
+            err_name,
+            vk,
+        );
         (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
     } else {
         (plain_struct_and_impl, TokenStream::new())
@@ -1140,7 +1202,7 @@ fn expand_vec_domain(
         crate::wrap_with_attrs(&allow_dep, quote! { const _: () = { #check }; })
     };
     let vec_value_impl_body = if is_generic {
-        effective_emit.value_flags_body_for_generic_inner(inner_ty)
+        effective_emit.value_flags_body_for_generic_inner(&canonical_vec)
     } else {
         effective_emit.value_flags_body(false, None)
     };
@@ -1226,16 +1288,16 @@ fn expand_vec_domain(
                 }
             }
 
-            impl #impl_generics ::core::convert::AsRef<#inner_ty> for #self_ref #ty_generics #struct_where {
+            impl #impl_generics ::core::convert::AsRef<#canonical_vec> for #self_ref #ty_generics #struct_where {
                 #[inline]
-                fn as_ref(&self) -> &#inner_ty {
+                fn as_ref(&self) -> &#canonical_vec {
                     ::verin::Refined::as_inner(&self.0)
                 }
             }
 
-            impl #impl_generics ::core::borrow::Borrow<#inner_ty> for #self_ref #ty_generics #struct_where {
+            impl #impl_generics ::core::borrow::Borrow<#canonical_vec> for #self_ref #ty_generics #struct_where {
                 #[inline]
-                fn borrow(&self) -> &#inner_ty {
+                fn borrow(&self) -> &#canonical_vec {
                     ::verin::Refined::as_inner(&self.0)
                 }
             }
@@ -1244,7 +1306,7 @@ fn expand_vec_domain(
                 #owner_mask
 
                 impl #impl_generics ::verin::DomainType for #self_ref #ty_generics #domain_where {
-                    type Raw = #inner_ty;
+                    type Raw = #canonical_vec;
                     type Predicate = #pred_ty;
                     type Error = #err_alias;
 
@@ -1291,11 +1353,11 @@ fn expand_vec_domain(
                     }
                 }
 
-                impl #impl_generics ::core::convert::TryFrom<#inner_ty> for #self_ref #ty_generics #struct_where {
+                impl #impl_generics ::core::convert::TryFrom<#canonical_vec> for #self_ref #ty_generics #struct_where {
                     type Error = #err_alias;
 
                     #[inline]
-                    fn try_from(#owner: #inner_ty) -> ::core::result::Result<Self, Self::Error> {
+                    fn try_from(#owner: #canonical_vec) -> ::core::result::Result<Self, Self::Error> {
                         #try_from_body
                     }
                 }
@@ -2191,6 +2253,25 @@ mod tests {
                 expand_collection_domain(&vis, &name, &no_gen, &[], &alias_ty, &args).to_string();
             assert!(rendered.contains("SeqCarrier > :: Elem"));
             assert!(!rendered.contains("__verin_if_not_verus"));
+
+            let map_ty: syn::Type = syn::parse_quote!(BTreeMap<String, u8>);
+            let bad_vec =
+                expand_collection_domain(&vis, &name, &no_gen, &[], &map_ty, &args).to_string();
+            assert!(bad_vec.contains("compile_error !"));
+
+            let vec_ty: syn::Type = syn::parse_quote!(Vec<u8>);
+            let map_args = CollectionDomainArgs {
+                kind: CollectionKind::Map {
+                    len_entries: crate::bounds::UsizeRange::try_new(
+                        crate::bounds::UsizeBound::Lit(1),
+                        crate::bounds::UsizeBound::Lit(4),
+                    )
+                    .unwrap(),
+                },
+            };
+            let bad_map =
+                expand_collection_domain(&vis, &name, &no_gen, &[], &vec_ty, &map_args).to_string();
+            assert!(bad_map.contains("compile_error !"));
         }
 
         #[test]
@@ -2220,7 +2301,7 @@ mod tests {
                 &crate::EmitControls::default(),
             )
             .to_string();
-            let base_where = "where < Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: verin :: Value , Vec < T > : :: verin :: Value , < Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: core :: cmp :: Ord";
+            let base_where = "where < Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: verin :: Value , :: verin :: __private :: Vec < < Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem > : :: verin :: Value , < Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: core :: cmp :: Ord";
             let wire_bound = "< Vec < T > as :: verin :: __private :: SeqCarrier > :: Elem : :: verin :: WireInjective";
             assert!(
                 default_out.contains(&format!(
