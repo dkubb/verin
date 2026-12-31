@@ -7,7 +7,6 @@
 - [README.md](README.md): Overview, quickstart, least-power ladder, feature matrix, and verification commands.
 - [skills/verin/SKILL.md](skills/verin/SKILL.md): Concise AI coding-agent playbook for modeling domains, models, size-limited serde, OpenAPI schemas, proptest, and Verus proofs.
 - [skills/verin-to-rust/SKILL.md](skills/verin-to-rust/SKILL.md): Playbook for porting verified `verin` types into standalone idiomatic Rust with zero `verin` dependency.
-- [docs/PLAN.md](docs/PLAN.md): Example-driven vertical slice architecture and verification gates.
 - [llms-full.txt](llms-full.txt): Single-file bundle combining README, `skills/verin/SKILL.md`, and all runnable examples.
 
 ## Runnable Examples
