@@ -331,8 +331,11 @@ dependency can alter your domain wire format. Measured with `rust_decimal`
 | `serde-str` and `serde-float` | rounded number | rounded number only | rounded |
 | all three | exact number | rounded number only | fails on read |
 
-Strings are always exact, whereas rounded numbers pass through `f64` (~17
-significant digits; on input this affects fractions and exponents).
+Strings are exact up to `Decimal`'s 28–29 significant digits (longer input
+rounds during parsing before domain validation runs; use
+`Decimal::from_str_exact` before `try_new` for strict exact ingress, as
+detailed in `skills/verin/SKILL.md`), whereas rounded numbers pass through
+`f64` (~17 significant digits; on input this affects fractions and exponents).
 `serde-bincode` aliases `serde-str`. For exact values in both JSON and Bincode,
 enable `serde-str` without `serde-float` and exchange decimals as strings.
 
