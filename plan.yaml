@@ -4031,12 +4031,13 @@ tasks:
 - id: NH-455
   title: Reword verin to describe size limits and allowlists without security vocabulary
   description: Reword docs, comments, test and example names, and private identifiers so verin describes its limits as modelling a finite real world (size limits, decode limits, external input) instead of DoS, untrusted, hostile, adversarial, or traversal wording, keeping every claim (what is limited, by how much, and when it is checked). Split into atomic Change (prose) and Rename (per identifier or file family) commits; the "exceeds ingress cap" error text is a separate Change that reports the domain limit. Done when searching for those terms finds nothing in verin text except where a commit message explains why.
-  status: active
+  status: completed
   assignee: antigravity://lane-w/1
   depends_on:
   - NH-437
   - NH-450
   git_branch: dkubb/change/reword-size-limits
+  evidence: 'PR #40 (74d3967f): reworded docs, comments, examples, tests, and private identifiers to describe size limits and allowlists without security vocabulary; 12/12 CI green'
 - id: NH-456
   title: Enforce feature-additive acceptance for Refined, arrays, derives, and borrowed fields
   description: 'Propagate missing serde, schemars, and proptest capability flags through #[derive(verin::Value)], inline borrowed &str fields, Refined<C, P> fields, and arrays over length 32, and remove unnecessary K: JsonSchema bounds on generic TotalMap collections.'
