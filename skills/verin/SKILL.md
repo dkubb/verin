@@ -457,11 +457,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 ## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
 
 - Public inner fields on `#[verin::domain]` or `#[verin::model]` structs.
-- Invariant-bypassing `#[derive(Default)]` or `#[derive(Deserialize)]` on
-    `#[verin::model]` (sealed with `ModelSeal`), and `#[derive(Deserialize)]`
-    on `#[verin::domain]` or `#[verin::closed_set]`. Always place
-    `#[verin::domain]`, `#[verin::closed_set]`, and `#[verin::model]` as the
-    outermost attribute above any `#[derive(...)]`.
+- Invariant-bypassing `#[derive(Default)]` on `#[verin::model]` or
+    `#[verin::domain]`, and `#[derive(Deserialize)]`, `#[derive(Serialize)]`,
+    or `#[derive(JsonSchema)]` on `#[verin::model]`, `#[verin::domain]`, or
+    `#[verin::closed_set]` (enable `verin`'s `serde` / `schemars` features
+    instead). Always place `#[verin::domain]`, `#[verin::closed_set]`, and
+    `#[verin::model]` as the outermost attribute above any `#[derive(...)]`.
 - Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) and ordinary
     hand-written `impl verin::Value` blocks (sealed behind the macro-only
     `#[doc(hidden)]` `verin::__private::ValueSeal` hook; use

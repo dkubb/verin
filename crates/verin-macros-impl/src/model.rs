@@ -259,7 +259,8 @@ impl Parse for FieldConstraint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DefaultDerivePolicy {
     Allow,
-    Forbid,
+    ForbidModel,
+    ForbidDomain,
 }
 
 fn is_canonical_deserialize_derive(path: &syn::Path) -> bool {
@@ -273,6 +274,35 @@ fn is_canonical_deserialize_derive(path: &syn::Path) -> bool {
             true
         }
         [root, mid, leaf] if root == "serde" && mid == "de" && leaf == "Deserialize" => true,
+        _ => false,
+    }
+}
+
+fn is_canonical_serialize_derive(path: &syn::Path) -> bool {
+    let segs: Vec<String> =
+        path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => only == "Serialize",
+        [root, leaf]
+            if matches!(root.as_str(), "serde" | "serde_derive") && leaf == "Serialize" =>
+        {
+            true
+        }
+        [root, mid, leaf] if root == "serde" && mid == "ser" && leaf == "Serialize" => true,
+        _ => false,
+    }
+}
+
+fn is_canonical_json_schema_derive(path: &syn::Path) -> bool {
+    let segs: Vec<String> =
+        path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => only == "JsonSchema",
+        [root, leaf]
+            if matches!(root.as_str(), "schemars" | "schemars_derive") && leaf == "JsonSchema" =>
+        {
+            true
+        }
         _ => false,
     }
 }
@@ -310,21 +340,46 @@ pub(crate) fn reject_forbidden_derive(
     target_macro: &str,
 ) -> syn::Result<()> {
     visit_derive_paths(&attr.meta, &mut |path| {
-        if default_policy == DefaultDerivePolicy::Forbid
-            && crate::verus_emit::is_canonical_std_derive(path, "default", "Default")
-        {
-            return Err(syn::Error::new(
-                path.span(),
-                format!(
-                    "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
-                ),
-            ));
+        if crate::verus_emit::is_canonical_std_derive(path, "default", "Default") {
+            let reason = match default_policy {
+                DefaultDerivePolicy::Allow => None,
+                DefaultDerivePolicy::ForbidModel => {
+                    Some("default field values can bypass model invariants")
+                }
+                DefaultDerivePolicy::ForbidDomain => {
+                    Some("a default value can bypass domain invariants")
+                }
+            };
+            if let Some(reason) = reason {
+                return Err(syn::Error::new(
+                    path.span(),
+                    format!(
+                        "`#[derive(Default)]` is forbidden on `{target_macro}` because {reason}; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                    ),
+                ));
+            }
         }
         if is_canonical_deserialize_derive(path) {
             return Err(syn::Error::new(
                 path.span(),
                 format!(
                     "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and size limits; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        if is_canonical_serialize_derive(path) {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(Serialize)]` is forbidden on `{target_macro}` because `{target_macro}` already implements `Serialize` when `verin`'s `serde` feature is enabled; remove `Serialize` from `#[derive(...)]` and enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        if is_canonical_json_schema_derive(path) {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(JsonSchema)]` is forbidden on `{target_macro}` because `{target_macro}` already implements `JsonSchema` when `verin`'s `schemars` feature is enabled; remove `JsonSchema` from `#[derive(...)]` and enable `verin`'s `schemars` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
                 ),
             ));
         }
@@ -354,7 +409,7 @@ fn reject_self_ref_clone_copy_derive(attr: &Attribute) -> syn::Result<()> {
 }
 
 fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
-    reject_forbidden_derive(attr, DefaultDerivePolicy::Forbid, "#[verin::model]")
+    reject_forbidden_derive(attr, DefaultDerivePolicy::ForbidModel, "#[verin::model]")
 }
 
 fn is_option_type(ty: &Type) -> bool {
@@ -4168,6 +4223,67 @@ mod tests {
         use super::super::{DefaultDerivePolicy, reject_forbidden_derive};
 
         #[test]
+        fn rejects_serialize_and_json_schema_derives() {
+            for canonical in [
+                syn::parse_quote!(#[derive(Serialize)]),
+                syn::parse_quote!(#[derive(serde::Serialize)]),
+                syn::parse_quote!(#[derive(::serde_derive::Serialize)]),
+                syn::parse_quote!(#[derive(serde::ser::Serialize)]),
+                syn::parse_quote!(#[derive(JsonSchema)]),
+                syn::parse_quote!(#[derive(schemars::JsonSchema)]),
+                syn::parse_quote!(#[derive(::schemars_derive::JsonSchema)]),
+                syn::parse_quote!(#[cfg_attr(all(), derive(Serialize))]),
+                syn::parse_quote!(#[cfg_attr(all(), derive(JsonSchema))]),
+            ] {
+                assert!(
+                    reject_forbidden_derive(
+                        &canonical,
+                        DefaultDerivePolicy::ForbidModel,
+                        "#[verin::model]"
+                    )
+                    .is_err()
+                );
+                assert!(
+                    reject_forbidden_derive(
+                        &canonical,
+                        DefaultDerivePolicy::ForbidDomain,
+                        "#[verin::domain]"
+                    )
+                    .is_err()
+                );
+                assert!(
+                    reject_forbidden_derive(
+                        &canonical,
+                        DefaultDerivePolicy::Allow,
+                        "#[verin::closed_set]"
+                    )
+                    .is_err()
+                );
+            }
+            let default_attr: Attribute = syn::parse_quote!(#[derive(Default)]);
+            assert!(
+                reject_forbidden_derive(
+                    &default_attr,
+                    DefaultDerivePolicy::ForbidDomain,
+                    "#[verin::domain]"
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("domain invariants")
+            );
+            assert!(
+                reject_forbidden_derive(
+                    &default_attr,
+                    DefaultDerivePolicy::ForbidModel,
+                    "#[verin::model]"
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("model invariants")
+            );
+        }
+
+        #[test]
         fn rejects_forbidden_derives_and_allows_safe_or_unparseable_attributes() {
             for canonical_default in [
                 syn::parse_quote!(#[derive(Debug, Default)]),
@@ -4178,7 +4294,7 @@ mod tests {
                 assert!(
                     reject_forbidden_derive(
                         &canonical_default,
-                        DefaultDerivePolicy::Forbid,
+                        DefaultDerivePolicy::ForbidModel,
                         "#[verin::model]"
                     )
                     .is_err()
@@ -4187,7 +4303,7 @@ mod tests {
                     reject_forbidden_derive(
                         &canonical_default,
                         DefaultDerivePolicy::Allow,
-                        "#[verin::domain]"
+                        "#[verin::closed_set]"
                     )
                     .is_ok()
                 );
@@ -4201,25 +4317,25 @@ mod tests {
             ] {
                 let model_err = reject_forbidden_derive(
                     &canonical_deser,
-                    DefaultDerivePolicy::Forbid,
+                    DefaultDerivePolicy::ForbidModel,
                     "#[verin::model]",
                 )
                 .unwrap_err();
                 assert!(model_err.to_string().contains("bypasses invariants and size limits"));
-                let domain_err = reject_forbidden_derive(
+                let closed_set_err = reject_forbidden_derive(
                     &canonical_deser,
                     DefaultDerivePolicy::Allow,
-                    "#[verin::domain]",
+                    "#[verin::closed_set]",
                 )
                 .unwrap_err();
-                assert!(domain_err.to_string().contains("bypasses invariants and size limits"));
+                assert!(closed_set_err.to_string().contains("bypasses invariants and size limits"));
             }
 
             let cfg_default: Attribute = syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
             assert!(
                 reject_forbidden_derive(
                     &cfg_default,
-                    DefaultDerivePolicy::Forbid,
+                    DefaultDerivePolicy::ForbidModel,
                     "#[verin::model]"
                 )
                 .is_err()
@@ -4228,7 +4344,7 @@ mod tests {
                 reject_forbidden_derive(
                     &cfg_default,
                     DefaultDerivePolicy::Allow,
-                    "#[verin::domain]"
+                    "#[verin::closed_set]"
                 )
                 .is_ok()
             );
@@ -4238,7 +4354,7 @@ mod tests {
             assert!(
                 reject_forbidden_derive(
                     &nested_cfg_deser,
-                    DefaultDerivePolicy::Forbid,
+                    DefaultDerivePolicy::ForbidModel,
                     "#[verin::model]"
                 )
                 .is_err()
@@ -4246,11 +4362,11 @@ mod tests {
 
             for ok_attr in [
                 syn::parse_quote!(#[derive(Debug, Clone)]),
-                syn::parse_quote!(#[derive(self::Default, self::Deserialize)]),
-                syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize)]),
-                syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize)]),
-                syn::parse_quote!(#[derive(::Default, ::Deserialize)]),
-                syn::parse_quote!(#[derive(serde::Serialize, other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize)]),
+                syn::parse_quote!(#[derive(self::Default, self::Deserialize, self::Serialize, self::JsonSchema)]),
+                syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize, self::serde::Serialize, self::schemars::JsonSchema)]),
+                syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize, crate::tags::Serialize, crate::tags::JsonSchema)]),
+                syn::parse_quote!(#[derive(::Default, ::Deserialize, ::Serialize, ::JsonSchema)]),
+                syn::parse_quote!(#[derive(other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize, serde::Other, other::Serialize, serde::other::Serialize, serde::ser::Other, other::ser::Serialize, other::JsonSchema, schemars::Other)]),
                 syn::parse_quote!(#[derive(1 + 2)]),
                 syn::parse_quote!(#[cfg_attr(all(), derive(Debug))]),
                 syn::parse_quote!(#[cfg_attr(1 + 2)]),
@@ -4264,7 +4380,7 @@ mod tests {
                 assert!(
                     reject_forbidden_derive(
                         &ok_attr,
-                        DefaultDerivePolicy::Forbid,
+                        DefaultDerivePolicy::ForbidModel,
                         "#[verin::model]"
                     )
                     .is_ok()
@@ -5814,32 +5930,44 @@ mod proptests {
             fn enforces_forbidden_derive_policy_for_any_macro_label(
                 policy in prop_oneof![
                     Just(DefaultDerivePolicy::Allow),
-                    Just(DefaultDerivePolicy::Forbid),
+                    Just(DefaultDerivePolicy::ForbidModel),
+                    Just(DefaultDerivePolicy::ForbidDomain),
                 ],
                 label in proptest::string::string_regex("#\\[verin::[a-z_]{1,12}\\]")
                     .expect("valid pattern"),
             ) {
-                let forbids_default = policy == DefaultDerivePolicy::Forbid;
+                let forbids_default = policy != DefaultDerivePolicy::Allow;
                 let derive_default: Attribute = syn::parse_quote!(#[derive(Debug, Default)]);
                 prop_assert_eq!(
                     reject_forbidden_derive(&derive_default, policy, &label).is_err(),
                     forbids_default
                 );
 
-                let derive_deser: Attribute = syn::parse_quote!(#[derive(serde::de::Deserialize)]);
-                let err = reject_forbidden_derive(&derive_deser, policy, &label)
-                    .unwrap_err()
-                    .to_string();
-                prop_assert!(err.contains(&label));
-                prop_assert!(err.contains("rename its import, or use a `self::` path if the import is at module level"));
-                let local: Attribute =
-                    syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize)]);
-                prop_assert!(reject_forbidden_derive(&local, policy, &label).is_ok());
-                let derive_serde_deser: Attribute =
-                    syn::parse_quote!(#[derive(::serde_derive::Deserialize)]);
-                prop_assert!(
-                    reject_forbidden_derive(&derive_serde_deser, policy, &label).is_err()
+                for forbidden in [
+                    syn::parse_quote!(#[derive(serde::de::Deserialize)]),
+                    syn::parse_quote!(#[derive(::serde_derive::Deserialize)]),
+                    syn::parse_quote!(#[derive(Serialize)]),
+                    syn::parse_quote!(#[derive(serde::ser::Serialize)]),
+                    syn::parse_quote!(#[derive(::serde_derive::Serialize)]),
+                    syn::parse_quote!(#[derive(JsonSchema)]),
+                    syn::parse_quote!(#[derive(schemars::JsonSchema)]),
+                    syn::parse_quote!(#[derive(::schemars_derive::JsonSchema)]),
+                ] {
+                    let err = reject_forbidden_derive(&forbidden, policy, &label)
+                        .unwrap_err()
+                        .to_string();
+                    prop_assert!(err.contains(&label));
+                    prop_assert!(err.contains("rename its import, or use a `self::` path if the import is at module level"));
+                }
+                let local: Attribute = syn::parse_quote!(
+                    #[derive(
+                        self::core::default::Default,
+                        self::serde::Deserialize,
+                        self::serde::Serialize,
+                        self::schemars::JsonSchema
+                    )]
                 );
+                prop_assert!(reject_forbidden_derive(&local, policy, &label).is_ok());
 
                 let cfg_default: Attribute =
                     syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
@@ -5856,9 +5984,9 @@ mod proptests {
 
                 for ok_attr in [
                     syn::parse_quote!(#[derive(Debug, Clone)]),
-                    syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize)]),
-                    syn::parse_quote!(#[derive(::Default, ::Deserialize)]),
-                    syn::parse_quote!(#[derive(serde::Serialize, other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize)]),
+                    syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize, crate::tags::Serialize, crate::tags::JsonSchema)]),
+                    syn::parse_quote!(#[derive(::Default, ::Deserialize, ::Serialize, ::JsonSchema)]),
+                    syn::parse_quote!(#[derive(other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize, serde::Other, other::Serialize, serde::other::Serialize, serde::ser::Other, other::ser::Serialize, other::JsonSchema, schemars::Other)]),
                     syn::parse_quote!(#[derive(1 + 2)]),
                     syn::parse_quote!(#[cfg_attr(all(), derive(Debug))]),
                     syn::parse_quote!(#[cfg_attr(1 + 2)]),

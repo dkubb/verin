@@ -1,0 +1,41 @@
+error: `#[derive(Serialize)]` is forbidden on `#[verin::model]` because `#[verin::model]` already implements `Serialize` when `verin`'s `serde` feature is enabled; remove `Serialize` from `#[derive(...)]` and enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
+ --> tests/ui/reject_derive_serialize_and_json_schema.rs:7:17
+  |
+7 | #[derive(Debug, serde::Serialize)]
+  |                 ^^^^^
+
+error: `#[derive(JsonSchema)]` is forbidden on `#[verin::model]` because `#[verin::model]` already implements `JsonSchema` when `verin`'s `schemars` feature is enabled; remove `JsonSchema` from `#[derive(...)]` and enable `verin`'s `schemars` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
+  --> tests/ui/reject_derive_serialize_and_json_schema.rs:14:17
+   |
+14 | #[derive(Debug, schemars::JsonSchema)]
+   |                 ^^^^^^^^
+
+error: `#[derive(Serialize)]` is forbidden on `#[verin::domain]` because `#[verin::domain]` already implements `Serialize` when `verin`'s `serde` feature is enabled; remove `Serialize` from `#[derive(...)]` and enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
+  --> tests/ui/reject_derive_serialize_and_json_schema.rs:21:17
+   |
+21 | #[derive(Debug, Serialize)]
+   |                 ^^^^^^^^^
+
+error: `#[derive(JsonSchema)]` is forbidden on `#[verin::domain]` because `#[verin::domain]` already implements `JsonSchema` when `verin`'s `schemars` feature is enabled; remove `JsonSchema` from `#[derive(...)]` and enable `verin`'s `schemars` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
+  --> tests/ui/reject_derive_serialize_and_json_schema.rs:25:17
+   |
+25 | #[derive(Debug, JsonSchema)]
+   |                 ^^^^^^^^^^
+
+error: `#[derive(Default)]` is forbidden on `#[verin::domain]` because a default value can bypass domain invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
+  --> tests/ui/reject_derive_serialize_and_json_schema.rs:29:17
+   |
+29 | #[derive(Debug, Default)]
+   |                 ^^^^^^^
+
+error: `#[derive(Serialize)]` is forbidden on `#[verin::closed_set]` because `#[verin::closed_set]` already implements `Serialize` when `verin`'s `serde` feature is enabled; remove `Serialize` from `#[derive(...)]` and enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
+  --> tests/ui/reject_derive_serialize_and_json_schema.rs:33:45
+   |
+33 | #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+   |                                             ^^^^^^^^^
+
+error: `#[derive(JsonSchema)]` is forbidden on `#[verin::closed_set]` because `#[verin::closed_set]` already implements `JsonSchema` when `verin`'s `schemars` feature is enabled; remove `JsonSchema` from `#[derive(...)]` and enable `verin`'s `schemars` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level
+  --> tests/ui/reject_derive_serialize_and_json_schema.rs:39:45
+   |
+39 | #[derive(Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+   |                                             ^^^^^^^^^^

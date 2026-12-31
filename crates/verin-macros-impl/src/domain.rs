@@ -1127,7 +1127,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     for attr in &item_struct.attrs {
         crate::model::reject_forbidden_derive(
             attr,
-            crate::model::DefaultDerivePolicy::Forbid,
+            crate::model::DefaultDerivePolicy::ForbidDomain,
             "#[verin::domain]",
         )?;
     }
