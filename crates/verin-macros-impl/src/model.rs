@@ -1356,6 +1356,23 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 for entry in parsed.suffixes.iter() {
                     gates.push(crate::emit_int_suffix_guard(entry, &resolved_ty));
                 }
+                match &parsed.constraint {
+                    FieldConstraint::NumWithin(range) => {
+                        crate::domain::validate_known_int_range(
+                            ty,
+                            Some(range.min()),
+                            Some(range.max()),
+                            attr.span(),
+                        )?;
+                    }
+                    FieldConstraint::NumAtLeast(min) => {
+                        crate::domain::validate_known_int_range(ty, Some(*min), None, attr.span())?;
+                    }
+                    FieldConstraint::NumAtMost(max) => {
+                        crate::domain::validate_known_int_range(ty, None, Some(*max), attr.span())?;
+                    }
+                    _ => {}
+                }
                 field_constraint = Some(match parsed.constraint {
                     FieldConstraint::NumWithin(range) => {
                         let (known_min, known_max) = crate::domain::known_int_bounds(ty);
@@ -2627,6 +2644,48 @@ mod tests {
                         err.to_string().contains(expected_msg),
                         "expected `{expected_msg}` in `{err}`"
                     );
+                }
+
+                for (item, expected_msg) in [
+                    (
+                        quote!(
+                            struct M {
+                                #[verin(0..=300)]
+                                x: u8,
+                            }
+                        ),
+                        "exceeds carrier maximum 255",
+                    ),
+                    (
+                        quote!(
+                            struct M {
+                                #[verin(300..)]
+                                x: u8,
+                            }
+                        ),
+                        "exceeds carrier maximum 255",
+                    ),
+                    (
+                        quote!(
+                            struct M {
+                                #[verin(..=-1)]
+                                x: u8,
+                            }
+                        ),
+                        "is below carrier minimum 0",
+                    ),
+                    (
+                        quote!(
+                            struct M {
+                                #[verin(0..=5)]
+                                x: core::num::NonZeroU8,
+                            }
+                        ),
+                        "is below carrier minimum 1",
+                    ),
+                ] {
+                    let err = super::super::super::expand(&quote!(), item).unwrap_err().to_string();
+                    assert!(err.contains(expected_msg), "expected `{expected_msg}` in `{err}`");
                 }
             }
 

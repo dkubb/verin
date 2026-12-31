@@ -1,0 +1,59 @@
+error: numeric range maximum 300 exceeds carrier maximum 255
+ --> tests/ui/reject_out_of_range_int_bounds.rs:7:12
+  |
+7 | pub struct AboveU8Max(u8);
+  |            ^^^^^^^^^^
+
+error: numeric range minimum -1 is below carrier minimum 0
+  --> tests/ui/reject_out_of_range_int_bounds.rs:11:12
+   |
+11 | pub struct BelowU8Min(u8);
+   |            ^^^^^^^^^^
+
+error: numeric range maximum 70000 exceeds carrier maximum 65535
+  --> tests/ui/reject_out_of_range_int_bounds.rs:15:12
+   |
+15 | pub struct AboveU16Max(u16);
+   |            ^^^^^^^^^^^
+
+error: numeric range minimum -129 is below carrier minimum -128
+  --> tests/ui/reject_out_of_range_int_bounds.rs:19:12
+   |
+19 | pub struct BelowI8Min(i8);
+   |            ^^^^^^^^^^
+
+error: numeric range maximum 18446744073709551616 exceeds carrier maximum 18446744073709551615
+  --> tests/ui/reject_out_of_range_int_bounds.rs:23:12
+   |
+23 | pub struct AboveU64Max(u64);
+   |            ^^^^^^^^^^^
+
+error: numeric range minimum 0 is below carrier minimum 1
+  --> tests/ui/reject_out_of_range_int_bounds.rs:27:12
+   |
+27 | pub struct ZeroOnNonZeroU8(core::num::NonZeroU8);
+   |            ^^^^^^^^^^^^^^^
+
+error: numeric range `0..=0` has no valid value for non-zero carrier
+  --> tests/ui/reject_out_of_range_int_bounds.rs:31:12
+   |
+31 | pub struct ZeroSingletonOnNonZeroI8(core::num::NonZeroI8);
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: numeric range minimum 300 exceeds carrier maximum 255
+  --> tests/ui/reject_out_of_range_int_bounds.rs:35:12
+   |
+35 | pub struct AtLeastAboveU8Max(u8);
+   |            ^^^^^^^^^^^^^^^^^
+
+error: numeric range maximum -1 is below carrier minimum 0
+  --> tests/ui/reject_out_of_range_int_bounds.rs:39:12
+   |
+39 | pub struct AtMostBelowU8Min(u8);
+   |            ^^^^^^^^^^^^^^^^
+
+error: numeric range maximum 300 exceeds carrier maximum 255
+  --> tests/ui/reject_out_of_range_int_bounds.rs:44:5
+   |
+44 |     #[verin(0..=300)]
+   |     ^

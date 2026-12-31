@@ -730,6 +730,46 @@ pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
     }
 }
 
+pub(crate) fn validate_known_int_range(
+    ty: &Type,
+    min: Option<i128>,
+    max: Option<i128>,
+    span: Span,
+) -> syn::Result<()> {
+    let (known_min, known_max) = known_int_bounds(ty);
+    for (bound, label) in [(min, "numeric range minimum"), (max, "numeric range maximum")] {
+        let Some(value) = bound else {
+            continue;
+        };
+        if let Some(carrier_min) = known_min
+            && value < carrier_min
+        {
+            return Err(syn::Error::new(
+                span,
+                format!("{label} {value} is below carrier minimum {carrier_min}"),
+            ));
+        }
+        if let Some(carrier_max) = known_max
+            && value > carrier_max
+        {
+            return Err(syn::Error::new(
+                span,
+                format!("{label} {value} exceeds carrier maximum {carrier_max}"),
+            ));
+        }
+    }
+    if min == Some(0)
+        && max == Some(0)
+        && crate::verus_emit::extract_nonzero_primitive(ty).is_some()
+    {
+        return Err(syn::Error::new(
+            span,
+            "numeric range `0..=0` has no valid value for non-zero carrier",
+        ));
+    }
+    Ok(())
+}
+
 const KNOWN_NUMERIC_PRIMS: [&str; 11] =
     ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
 
@@ -882,6 +922,19 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         suffixes.iter().map(|entry| crate::emit_int_suffix_guard(entry, &carrier_tokens)).collect();
 
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
+
+    match &raw_constraint {
+        NumericConstraint::Within { min, max } => {
+            validate_known_int_range(inner_ty, min.lit_value(), max.lit_value(), name.span())?;
+        }
+        NumericConstraint::AtLeast(bound) => {
+            validate_known_int_range(inner_ty, bound.lit_value(), None, name.span())?;
+        }
+        NumericConstraint::AtMost(bound) => {
+            validate_known_int_range(inner_ty, None, bound.lit_value(), name.span())?;
+        }
+        NumericConstraint::IndexBelow(_) => {}
+    }
 
     // Auto-canonicalize ranges pinned to a known primitive carrier floor or
     // ceiling (e.g. `0..=100` or `1..=255` on `u8`, `-128..=0` on `i8`) into
@@ -2861,6 +2914,37 @@ mod tests {
             assert!(
                 nz_i16.contains("const fn const_new < const N : :: core :: primitive :: i16 >")
             );
+        }
+
+        #[test]
+        fn rejects_out_of_range_integer_literal_bounds() {
+            for (attr, carrier, expected) in [
+                (quote!(0..=300), quote!(u8), "exceeds carrier maximum 255"),
+                (quote!(-1..=5), quote!(u8), "is below carrier minimum 0"),
+                (quote!(0..=5), quote!(NonZeroU8), "is below carrier minimum 1"),
+                (quote!(0..=0), quote!(NonZeroI8), "has no valid value for non-zero carrier"),
+                (quote!(300..), quote!(u8), "exceeds carrier maximum 255"),
+                (quote!(-1..), quote!(u8), "is below carrier minimum 0"),
+                (quote!(..=300), quote!(u8), "exceeds carrier maximum 255"),
+                (quote!(..=-1), quote!(u8), "is below carrier minimum 0"),
+                (
+                    quote!(0..=18446744073709551616),
+                    quote!(u64),
+                    "exceeds carrier maximum 18446744073709551615",
+                ),
+            ] {
+                let err = expand(attr, quote!(struct Bad(#carrier);)).unwrap_err().to_string();
+                assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+            }
+            for (attr, carrier) in [
+                (quote!(0..=0), quote!(i8)),
+                (quote!(-1..=0), quote!(NonZeroI8)),
+                (quote!(0..=1), quote!(NonZeroI8)),
+                (quote!(0..=300), quote!(usize)),
+                (quote!(0..=300), quote!(MyInt)),
+            ] {
+                assert!(expand(attr, quote!(struct Good(#carrier);)).is_ok());
+            }
         }
 
         #[test]
