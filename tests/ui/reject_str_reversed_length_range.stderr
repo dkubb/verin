@@ -1,0 +1,11 @@
+error: length range minimum must be <= maximum
+ --> tests/ui/reject_str_reversed_length_range.rs:4:23
+  |
+4 | #[verin::domain(chars(5..=1))]
+  |                       ^
+
+error: length range minimum must be <= maximum
+ --> tests/ui/reject_str_reversed_length_range.rs:8:23
+  |
+8 | #[verin::domain(bytes(5..=1))]
+  |                       ^
