@@ -125,6 +125,11 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - AR-1
+- id: BH-2
+  title: Document the exact-fraction limit on float domain bounds
+  description: 'Docs only; no new bound syntax. README:206 and SKILL.md:189 describe closed float ranges with no magnitude or precision limit, but the macro reduces each written bound to an exact fraction (reduce_decimal_to_rational, crates/verin-core/src/boundary/float.rs:139): it strips shared factors of 10 and, if that does not fit, shared factors of 2 and 5. The reduced numerator must fit i64 and the denominator u64, or compilation fails with "float bound numerator exceeds `i64`" or "float bound denominator exceeds `u64`" (domain_boundary.rs:493-496). So #[verin::domain(0.0..=9223372036854775808.0)] struct F(f64); fails while 9223372036854775807.0 compiles, 9999999999999999999.0 and 100000000000000000000.0 fail, and 0.00000000000000000001 fails on the denominator, while 1.00000095367431640625 (21 digits, an exact dyadic) compiles. Scientific notation is refused, so no spelling reaches these bounds. State the rule in README and SKILL.md (regenerate llms-full.txt with cargo xtask llms-full): a bound written as a decimal must reduce to a fraction whose numerator fits i64 and denominator fits u64, so magnitudes stay below about 9.2e18 and very long or very small bounds may be refused.'
+  status: pending
+  assignee: https://github.com/dkubb
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
