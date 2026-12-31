@@ -15,7 +15,7 @@ pub const CLOSED_SET_ERROR_MAX_CHARS: usize = 64;
 /// Bounded error returned when parsing an unrecognized [`ClosedSet`] wire string.
 ///
 /// Retains at most [`CLOSED_SET_ERROR_MAX_CHARS`] characters of the rejected
-/// input so untrusted payloads cannot inflate error memory.
+/// input so oversized external values cannot inflate error memory.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClosedSetError<K> {
     received: Refined<String, StrRule<LenChars<0, CLOSED_SET_ERROR_MAX_CHARS>>>,

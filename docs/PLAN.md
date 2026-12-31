@@ -13,7 +13,7 @@ Every milestone is a vertical slice that lights up one or more files in
 | **S4** | Done | `Duration` literal bounds (`250ms..=30s`, `..=5m`) + `#[verin::closed_set]` + `TotalMap` | `03_retry_backoff`, `08_cabin_class_fares` | `03` & `08` compile/run; duplicate wire strings fail compile |
 | **S5** | Done | Collections (`len`, `distinct_by`, `len_entries`, `.first()`, `try_push`), `chrono` dates, `#[verin::model]` + `#[verin::check]` (`try_new` & bounded `try_new_all`) | `09_order_line_items`, `10_booking_window` | `09` & `10` compile/run; `try_new_all` bounded error cap |
 | **S6** | Done | Quarantined foreign carriers (`float`, `decimal`, `url`, `uuid` RFC 9562 v1–v8, `regex`, `unicode`) in `boundary/` | `04_money_invoice`, `05_confidence_score`, `07_webhook_url`, `17_entity_uuid` | `04`, `05`, `07`, `17` compile/run; zero `from_proven` in `boundary/` |
-| **S7** | Done | DoS-capped `serde` with required `const CAP_POLICY: CapPolicy` (no weak default) + strict `#[verin::model]` serde | `12_api_payload_dos_caps` | `12` compiles/runs; counting-deserializer matrix `<= MAX + 1` |
+| **S7** | Done | Size-limited `serde` with required `const CAP_POLICY: CapPolicy` (no weak default) + strict `#[verin::model]` serde | `12_api_payload_size_limits` | `12` compiles/runs; counting-deserializer matrix `<= MAX + 1` |
 | **S8** | Done | Self-hosted `Schema` algebra + `schemars 1.2` `JsonSchema` + constructive `proptest` / `verin::testing` (`assert_boundaries`, `prop_total`) | `13_schema_and_openapi`, `14_proptest_boundaries` | `13` & `14` compile/run; 3-way `jsonschema` differential oracle |
 | **S9** | Done | Verus proofs across Layers 0–2 + `verin::verus!` + Kani CBMC harnesses + `verus-mutants` + downstream `tests/verus_consumer` | `16_verus_ledger_proof` | `cargo-verus verify` 0 errors, 0 trigger notes; Kani 9/9; 0 `coverage(off)` |
 | **S10** | Done | `verin::prelude`, `#[doc(alias)]`, `README.md`, `SKILL.md`, `llms.txt` / `llms-full.txt`, self-hosted `xtask`, three downstream consumers, fuzzing harnesses | All 17 examples | `plain_consumer`, `no_std_consumer` (zero `vstd`), `verus_consumer` green |
@@ -533,7 +533,7 @@ All open work is externalized here and worked strictly in order.
   on a lucky random draw.
 - [ ] **S21-7 (L173):** The standalone OrderLines comparison omits is_empty.
 - [ ] **S21-8 (L174):** The standalone CarrierCode generator can miss both sides
-  of its ingress cap.
+  of its decode limit.
 - [ ] **S21-9 (L175):** Standalone EditSpan tests miss the exact UTF-8 key
   cutoff.
 - [ ] **S21-10 (L176):** The standalone EditSpan differential tests miss changes

@@ -2,12 +2,12 @@
 
 Verus-verified, parse-don't-validate refinement types for Rust.
 
-A `verin` domain constructor normalizes untrusted input when requested and
+A `verin` domain constructor normalizes external input when requested and
 checks the resulting value once at ingress. The kernel wraps a value in
 `#[repr(transparent)]` `Refined<T, P>` once its predicate has been established
 — only the kernel can call `Refined::from_proven` (`pub(in crate::kernel)`).
 Downstream code receives zero-cost domain types with predicate-specific
-error enums, DoS-capped `serde`, OpenAPI `schemars` export, constructive
+error enums, size-limited `serde`, OpenAPI `schemars` export, constructive
 `proptest` generators, and optional machine-checked Verus proofs.
 
 ## Design Guarantees
@@ -25,8 +25,8 @@ error enums, DoS-capped `serde`, OpenAPI `schemars` export, constructive
     seal manually); `Cell`, `RefCell`, and `Mutex` fail to compile.
 - **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
     with compile-time gate checks and zero runtime re-validation.
-- **DoS-capped `serde`:** `verin` checks borrowed string lengths before copying
-    and aborts collections at the first excess item or key, while
+- **Size-limited `serde`:** `verin` checks borrowed string lengths before
+    copying and aborts collections at the first excess item or key, while
     `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
     as `serde_json` may read and buffer an entire string before handing it to
     `verin`, enforce an outer request-size limit as well.
@@ -241,20 +241,21 @@ Reach for the smallest tool that expresses your invariant:
     Verus should reason about, use a single-field `#[verin::model]` with
     `#[verin::check(Variant, "msg", exec = Self::check_fn, spec = Self::spec_fn)]`.
 
-> **Serde DoS Cap & Precision Note:** Bounded string deserializers check
+> **Serde Size-Limit & Precision Note:** Bounded string deserializers check
 > borrowed byte length before copying into a `String`; when a string domain
-> uses `normalize(...)`, deserialization enforces a deliberate pre-normalization
-> ingress cap of at most 64 bytes or characters of slack beyond the configured
-> length bound (blocking whitespace bombs), whereas in-memory `try_new` /
-> `try_from` has no pre-normalization slack cap. Under `schemars`, normalizing
-> string domains honor `generator.contract()`: `Contract::Deserialize` (the
-> default) emits a sound pre-normalization schema admitting padded or
-> case-folded raw wire strings up to the 64-unit ingress slack cap, while
-> `Contract::Serialize` emits the canonical post-normalization schema (matching
-> `DomainType::schema()`). Bounded collection
-> and model deserializers materialize at most the permitted prefix (`<= MAX`
-> items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
-> field before the enclosing domain `try_new` or cross-field model check runs.
+> uses `normalize(...)`, deserialization enforces a pre-normalization decode
+> limit of at most 64 bytes or characters of slack beyond the configured length
+> bound (rejecting excessively padded strings up front), whereas in-memory
+> `try_new` / `try_from` has no pre-normalization slack limit. Under `schemars`,
+> normalizing string domains honor `generator.contract()`:
+> `Contract::Deserialize` (the default) emits a sound pre-normalization schema
+> admitting padded or case-folded raw wire strings up to the 64-unit
+> pre-normalization slack limit, while `Contract::Serialize` emits the canonical
+> post-normalization schema (matching `DomainType::schema()`). Bounded
+> collection and model deserializers materialize at most the permitted prefix
+> (`<= MAX` items or keys) and reject the `MAX + 1`-th item, key, or
+> unknown/duplicate field before the enclosing domain `try_new` or cross-field
+> model check runs.
 > Enable `serde_json/float_roundtrip` for exact round trips on singleton or
 > 1-ULP-tight `f64` domains. Enable it in `serde_json::Value` relays too;
 > otherwise reading and rewriting a number can move an `f32` endpoint outside
@@ -271,12 +272,12 @@ Reach for the smallest tool that expresses your invariant:
 | Feature | Enables |
 | --- | --- |
 | *(default)* | `#![no_std]` + `alloc` kernel, numeric/index/string/path/duration/collection primitives, `ClosedSet`, `TotalMap`, `ValidationReport`, `Schema`, proc-macros |
-| `serde` | DoS-capped streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde (automatically enables carrier serde when combined with `chrono`, `decimal`, `url`, or `uuid`) |
+| `serde` | Size-limited streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde (automatically enables carrier serde when combined with `chrono`, `decimal`, `url`, or `uuid`) |
 | `schemars` | `schemars 1.2` `JsonSchema` export derived from canonical `Schema` |
 | `proptest` | Constructive `Arbitrary` impls and `verin::testing` (`assert_boundaries`, `prop_total`) |
 | `chrono` (`chrono-serde`) | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`); `chrono-serde` aliases `chrono` + `serde` |
 | `decimal` (`decimal-serde`) | `rust_decimal::Decimal` range and `max_scale` predicates; `decimal-serde` aliases `decimal` + `serde` |
-| `url` (`url-serde`) | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs; `url-serde` aliases `url` + `serde` |
+| `url` (`url-serde`) | `HttpUrl` pre- and post-parse size-limited HTTP/HTTPS URLs; `url-serde` aliases `url` + `serde` |
 | `uuid` (`uuid-serde`) | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `uuid_v3`, `uuid_v4`, `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`) validating variant + version; `uuid-serde` aliases `uuid` + `serde` |
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
@@ -418,13 +419,13 @@ optional and unused here.
 | `03_retry_backoff` | `Duration` literal bounds (`250ms..=30s`) |
 | `04_money_invoice` | `Decimal` bounds and `max_scale = 2` |
 | `05_confidence_score` | Finite `f64` ranges rejecting `NaN` and infinities |
-| `06_upload_path` | Traversal-free `normal_relative_path` |
+| `06_upload_path` | `normal_relative_path` without roots or `..` segments |
 | `07_webhook_url` | `http_url` with pre- and post-parse length caps |
 | `08_cabin_class_fares` | `#[verin::closed_set]` and total `TotalMap` |
 | `09_order_line_items` | Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`) |
 | `10_booking_window` | `#[verin::model]` + `chrono` dates + `#[verin::check]` + `try_new_all` |
 | `11_rate_limit_widening` | Zero-cost `widens_to` along sealed `Implies` edges |
-| `12_api_payload_dos_caps` | Streaming `MAX + 1` serde DoS caps and strict model serde |
+| `12_api_payload_size_limits` | Streaming `MAX + 1` serde size limits and strict model serde |
 | `13_schema_and_openapi` | Self-hosted `Schema` algebra and `schemars` OpenAPI export |
 | `14_proptest_boundaries` | Constructive `proptest` generators and `try_assert_boundaries` |
 | `15_custom_iban_check` | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |

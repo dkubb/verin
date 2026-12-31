@@ -125,7 +125,7 @@ pub trait Predicate<T: ?Sized> {
     }
 }
 
-/// Ingress canonicalizer that runs once at the untrusted boundary before
+/// Input canonicalizer that runs once at the external boundary before
 /// checking a [`Predicate`].
 ///
 /// Built-in normalizers do **not** implement [`Predicate`], so placing one

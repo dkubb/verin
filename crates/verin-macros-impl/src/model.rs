@@ -264,7 +264,7 @@ pub(crate) fn reject_forbidden_derive(
             return Err(syn::Error::new(
                 path.span(),
                 format!(
-                    "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and DoS caps; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                    "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and size limits; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
                 ),
             ));
         }
@@ -4035,22 +4035,20 @@ mod tests {
                 syn::parse_quote!(#[derive(::serde_derive::Deserialize)]),
                 syn::parse_quote!(#[derive(serde::de::Deserialize)]),
             ] {
-                assert!(
-                    reject_forbidden_derive(
-                        &canonical_deser,
-                        DefaultDerivePolicy::Forbid,
-                        "#[verin::model]"
-                    )
-                    .is_err()
-                );
-                assert!(
-                    reject_forbidden_derive(
-                        &canonical_deser,
-                        DefaultDerivePolicy::Allow,
-                        "#[verin::domain]"
-                    )
-                    .is_err()
-                );
+                let model_err = reject_forbidden_derive(
+                    &canonical_deser,
+                    DefaultDerivePolicy::Forbid,
+                    "#[verin::model]",
+                )
+                .unwrap_err();
+                assert!(model_err.to_string().contains("bypasses invariants and size limits"));
+                let domain_err = reject_forbidden_derive(
+                    &canonical_deser,
+                    DefaultDerivePolicy::Allow,
+                    "#[verin::domain]",
+                )
+                .unwrap_err();
+                assert!(domain_err.to_string().contains("bypasses invariants and size limits"));
             }
 
             let cfg_default: Attribute = syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);

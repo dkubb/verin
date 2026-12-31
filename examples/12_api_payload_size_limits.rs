@@ -1,4 +1,4 @@
-//! `DoS`-capped HTTP JSON ingress (`CreateDeploymentRequest`).
+//! Size-limited HTTP JSON input (`CreateDeploymentRequest`).
 //!
 //! Least-power choice: bound every string, sequence, and map at the type level.
 //! `verin` checks borrowed strings before copying them, aborts collections at

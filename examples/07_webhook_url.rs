@@ -1,9 +1,9 @@
-//! Hardened outbound webhook destination (`WebhookUrl`).
+//! Bounded outbound webhook destination (`WebhookUrl`).
 //!
-//! Least-power choice: `http_url` caps both raw ingress AND post-parse canonical
-//! URL length at 2,048 bytes (blocking percent-encoding / punycode expansion
-//! `DoS`), requires an `http` or `https` scheme with a host, and forbids embedded
-//! credentials (`user:pass@`) and fragments (`#...`).
+//! Least-power choice: `http_url` limits both raw input AND post-parse canonical
+//! URL length to 2,048 bytes (rejecting percent-encoding or punycode expansion
+//! past the limit), requires an `http` or `https` scheme with a host, and forbids
+//! embedded credentials (`user:pass@`) and fragments (`#...`).
 
 use url::Url;
 

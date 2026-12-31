@@ -104,7 +104,8 @@ different tokens from the tokens Verus verifies:
       bidirectional equivalence
       `out.is_ok() <==> spec_normal_relative_path(bytes@)` proving absence of
       empty paths, backslashes, control/DEL bytes, leading `/`, Windows drive
-      prefixes, empty segments, `.` segments, and `..` traversal segments.
+      prefixes, empty segments, `.` segments, and `..` parent-directory
+      segments.
     - `algebra::schema`: `mask_range`, `CharSet` methods (`literal`, `union`,
       `intersect`, `is_empty`, `contains`, `ascii_chars`) proved
       `by(bit_vector)`, plus `min_opt`, `intersect_int_interval`, and

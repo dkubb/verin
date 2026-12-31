@@ -22,7 +22,8 @@ inputs you did *not* hand-write.
       raw unquoted JSON strings directly into `serde_json::from_str` for every
       type (not only structs), catching derive wire-shape differences such as
       positional JSON arrays (`[4, 6]` via `visit_seq`), externally-tagged unit
-      enums (`{"economy":null}`), duplicate JSON keys, and `MAX + 1` DoS caps.
+      enums (`{"economy":null}`), duplicate JSON keys, and `MAX + 1` size
+      limits.
 1. Run both tiers below until zero counterexamples remain, then remove the
    temporary `verin` dev-dependency and bridge module.
 
@@ -39,7 +40,7 @@ Property generators target the known valid space and known failure boundaries:
   standalone port never spuriously rejects a valid domain value.
 - **Known-bad & near-boundary inputs:** Explicitly bias toward `min - 1`,
   `max + 1`, `0`, empty strings, whitespace-padded strings, wrong byte vs.
-  char lengths, control bytes, traversal segments (`.`, `..`, `//`, `\`,
+  char lengths, control bytes, non-normal path segments (`.`, `..`, `//`, `\`,
   `C:foo`), duplicate items, and unknown/duplicate JSON keys.
 
 ### Tier 2: Coverage-Guided Fuzzing (`cargo-fuzz` / `libFuzzer`)
@@ -54,7 +55,7 @@ neither author nor generator anticipated — such as:
 - Windows drive-letter prefixes (`C:foo`) or DEL (`0x7F`) in relative paths.
 - Check ordering differences (e.g., checking length before vs. after invalid
   character scanning when both fail).
-- `serde` ingress cap cliffs (`MAX` vs. `MAX + 1` bytes or items) and JSON
+- `serde` decode-limit cliffs (`MAX` vs. `MAX + 1` bytes or items) and JSON
   escape expansion.
 
 ## Reference Harness in This Repository

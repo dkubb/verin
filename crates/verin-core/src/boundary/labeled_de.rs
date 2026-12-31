@@ -819,7 +819,7 @@ pub(crate) fn structural_body(body: Option<&str>) -> Option<&str> {
 
 /// Maximum rejected `Unexpected::{Bytes,Str,Other}` byte length copied into
 /// [`OwnedUnexpected`]. Larger rejected inputs fall back to static category
-/// markers so malformed multi-megabyte payloads cannot bypass ingress caps.
+/// markers so rejected multi-megabyte payloads are never copied into the error.
 const MAX_UNEXPECTED_BYTES: usize = 256;
 
 enum UnexpectedKind {

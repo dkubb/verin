@@ -41,7 +41,7 @@ pub mod verin_ref {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct GitTreeId(String);
 
-    /// Traversal-free normal relative path.
+    /// Normalized relative path without roots or `..` segments.
     #[verin::domain(normal_relative_path)]
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct SourcePath(String);
@@ -293,7 +293,7 @@ pub mod standalone {
         }
     }
 
-    // --- 2a. Normalized string + borrowed view + DoS-capped serde ---
+    // --- 2a. Normalized string + borrowed view + size-limited serde ---
 
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
     #[serde(transparent)]
@@ -610,11 +610,11 @@ pub mod standalone {
     impl core::error::Error for SourcePathError {}
 
     impl SourcePath {
-        /// Validate a traversal-free normalized relative path.
+        /// Validate a normalized relative path without roots or `..` segments.
         ///
         /// # Errors
         ///
-        /// Returns [`SourcePathError`] on empty, absolute, traversal, or control bytes.
+        /// Returns [`SourcePathError`] on empty, absolute, `.`/`..`, or control bytes.
         pub fn try_new(raw: String) -> Result<Self, SourcePathError> {
             let bytes = raw.as_bytes();
             if bytes.is_empty() {
@@ -878,7 +878,7 @@ pub mod standalone {
         }
     }
 
-    /// Rejects the item past the ingress cap without decoding it.
+    /// Rejects the item past the decode limit without decoding it.
     struct PastCap;
 
     impl<'de> de::DeserializeSeed<'de> for PastCap {
@@ -1278,7 +1278,7 @@ pub fn assert_carrier_equiv(raw: &str) {
         (l, r) => panic!("CarrierCodeRef mismatch on {raw:?}: verin={l:?}, standalone={r:?}"),
     }
 
-    // Wire JSON parity (including ingress cap and structured error payloads):
+    // Wire JSON parity (including decode limits and structured error payloads):
     let json = string_fixture(raw);
     let vj = serde_json::from_str::<verin_ref::CarrierCode>(&json);
     let sj = serde_json::from_str::<standalone::CarrierCode>(&json);
@@ -1418,7 +1418,7 @@ pub fn assert_fare_tier_equiv(raw: &str, fares: (u32, u32, u32)) {
 
 /// Structured, payload-preserving serde error classification used by the
 /// differential oracle to verify exact cause parity (field names, indices,
-/// lengths, numeric bounds, byte offsets, invalid characters, and ingress caps).
+/// lengths, numeric bounds, byte offsets, invalid characters, and decode limits).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SerdeErrorCause {
     Io,
@@ -1727,7 +1727,7 @@ fn strip_error_path_prefix(mut core: &str) -> &str {
 }
 
 /// Classify a `serde_json::Error` using anchored prefixes and structured payloads
-/// so arbitrary string payloads cannot spoof error categories.
+/// so arbitrary string payloads cannot be misclassified as another error category.
 #[must_use]
 pub fn classify_serde_error(err: &serde_json::Error) -> SerdeErrorCause {
     match err.classify() {

@@ -21,12 +21,12 @@ Each example focuses on one aspect of `verin`. Most follow this pattern:
 | Fixed-point currency & tax rates | [04_money_invoice.rs](04_money_invoice.rs) | `Decimal` range, `max_scale` |
 | Probability / ML score without `NaN` | [05_confidence_score.rs](05_confidence_score.rs) | Finite float range `0.0..=1.0`, rejects `NaN` / `±inf` |
 | Relative file upload path without `..` | [06_upload_path.rs](06_upload_path.rs) | `normal_relative_path` blocking `..`, roots, NUL (does not inspect symlinks) |
-| SSRF-hardened webhook URL | [07_webhook_url.rs](07_webhook_url.rs) | `http_url` (`<= 2048` bytes, no userinfo/fragment) |
+| Bounded HTTP/HTTPS webhook URL | [07_webhook_url.rs](07_webhook_url.rs) | `http_url` (`<= 2048` bytes, no userinfo/fragment) |
 | Finite wire enum + exhaustive pricing table | [08_cabin_class_fares.rs](08_cabin_class_fares.rs) | `#[verin::closed_set]` + `TotalMap<K, V>` |
 | Non-empty unique order line items | [09_order_line_items.rs](09_order_line_items.rs) | `len(1..=64)`, `distinct_by`, `.first()`, `try_push`, `#[verin::model]` |
 | Cross-field date window + form errors | [10_booking_window.rs](10_booking_window.rs) | `#[verin::model]`, `#[verin::check]`, `try_new` vs `try_new_all` |
 | Proof-preserving widening & array indexing | [11_rate_limit_widening.rs](11_rate_limit_widening.rs) | `widens_to(...)`, `index_below(N)`, `get_from` |
-| DoS-capped HTTP JSON ingress | [12_api_payload_dos_caps.rs](12_api_payload_dos_caps.rs) | Limits on strings and collections, strict fields |
+| Size-limited HTTP JSON input | [12_api_payload_size_limits.rs](12_api_payload_size_limits.rs) | Limits on strings and collections, strict fields |
 | Verified `Schema` algebra & OpenAPI export | [13_schema_and_openapi.rs](13_schema_and_openapi.rs) | `Schema` intersection/empty check + `schemars` `JsonSchema` |
 | Constructive property & boundary testing | [14_proptest_boundaries.rs](14_proptest_boundaries.rs) | `Arbitrary` (works with `trim`), `assert_boundaries`, `prop_total` |
 | Custom domain checksum invariant | [15_custom_iban_check.rs](15_custom_iban_check.rs) | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |

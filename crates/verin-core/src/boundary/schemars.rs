@@ -1799,7 +1799,7 @@ const fn str_norm_raw_cap(
 ///   [`Schema::Str`] (or [`Schema::Empty`] / [`Schema::Opaque`]).
 /// - `byte_ranges` and `char_ranges` must list the domain's declared
 ///   `bytes(min..=max)` and `chars(min..=max)` bounds so the pre-slack
-///   wire-ingress cap matches `StrLenCap::into_str_cap` without requiring the
+///   wire decode limit matches `StrLenCap::into_str_cap` without requiring the
 ///   `serde` feature.
 /// - `discrete_bytes`, when non-empty, must list the byte lengths surviving
 ///   the intersection of all `bytes(a | b)` clauses on the domain; exact

@@ -7,12 +7,12 @@ Generated from `README.md`, `skills/verin/SKILL.md`, and `examples/*.rs` via `ca
 
 Verus-verified, parse-don't-validate refinement types for Rust.
 
-A `verin` domain constructor normalizes untrusted input when requested and
+A `verin` domain constructor normalizes external input when requested and
 checks the resulting value once at ingress. The kernel wraps a value in
 `#[repr(transparent)]` `Refined<T, P>` once its predicate has been established
 — only the kernel can call `Refined::from_proven` (`pub(in crate::kernel)`).
 Downstream code receives zero-cost domain types with predicate-specific
-error enums, DoS-capped `serde`, OpenAPI `schemars` export, constructive
+error enums, size-limited `serde`, OpenAPI `schemars` export, constructive
 `proptest` generators, and optional machine-checked Verus proofs.
 
 ## Design Guarantees
@@ -30,8 +30,8 @@ error enums, DoS-capped `serde`, OpenAPI `schemars` export, constructive
     seal manually); `Cell`, `RefCell`, and `Mutex` fail to compile.
 - **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
     with compile-time gate checks and zero runtime re-validation.
-- **DoS-capped `serde`:** `verin` checks borrowed string lengths before copying
-    and aborts collections at the first excess item or key, while
+- **Size-limited `serde`:** `verin` checks borrowed string lengths before
+    copying and aborts collections at the first excess item or key, while
     `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
     as `serde_json` may read and buffer an entire string before handing it to
     `verin`, enforce an outer request-size limit as well.
@@ -246,20 +246,21 @@ Reach for the smallest tool that expresses your invariant:
     Verus should reason about, use a single-field `#[verin::model]` with
     `#[verin::check(Variant, "msg", exec = Self::check_fn, spec = Self::spec_fn)]`.
 
-> **Serde DoS Cap & Precision Note:** Bounded string deserializers check
+> **Serde Size-Limit & Precision Note:** Bounded string deserializers check
 > borrowed byte length before copying into a `String`; when a string domain
-> uses `normalize(...)`, deserialization enforces a deliberate pre-normalization
-> ingress cap of at most 64 bytes or characters of slack beyond the configured
-> length bound (blocking whitespace bombs), whereas in-memory `try_new` /
-> `try_from` has no pre-normalization slack cap. Under `schemars`, normalizing
-> string domains honor `generator.contract()`: `Contract::Deserialize` (the
-> default) emits a sound pre-normalization schema admitting padded or
-> case-folded raw wire strings up to the 64-unit ingress slack cap, while
-> `Contract::Serialize` emits the canonical post-normalization schema (matching
-> `DomainType::schema()`). Bounded collection
-> and model deserializers materialize at most the permitted prefix (`<= MAX`
-> items or keys) and reject the `MAX + 1`-th item, key, or unknown/duplicate
-> field before the enclosing domain `try_new` or cross-field model check runs.
+> uses `normalize(...)`, deserialization enforces a pre-normalization decode
+> limit of at most 64 bytes or characters of slack beyond the configured length
+> bound (rejecting excessively padded strings up front), whereas in-memory
+> `try_new` / `try_from` has no pre-normalization slack limit. Under `schemars`,
+> normalizing string domains honor `generator.contract()`:
+> `Contract::Deserialize` (the default) emits a sound pre-normalization schema
+> admitting padded or case-folded raw wire strings up to the 64-unit
+> pre-normalization slack limit, while `Contract::Serialize` emits the canonical
+> post-normalization schema (matching `DomainType::schema()`). Bounded
+> collection and model deserializers materialize at most the permitted prefix
+> (`<= MAX` items or keys) and reject the `MAX + 1`-th item, key, or
+> unknown/duplicate field before the enclosing domain `try_new` or cross-field
+> model check runs.
 > Enable `serde_json/float_roundtrip` for exact round trips on singleton or
 > 1-ULP-tight `f64` domains. Enable it in `serde_json::Value` relays too;
 > otherwise reading and rewriting a number can move an `f32` endpoint outside
@@ -276,12 +277,12 @@ Reach for the smallest tool that expresses your invariant:
 | Feature | Enables |
 | --- | --- |
 | *(default)* | `#![no_std]` + `alloc` kernel, numeric/index/string/path/duration/collection primitives, `ClosedSet`, `TotalMap`, `ValidationReport`, `Schema`, proc-macros |
-| `serde` | DoS-capped streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde (automatically enables carrier serde when combined with `chrono`, `decimal`, `url`, or `uuid`) |
+| `serde` | Size-limited streaming `Serialize`/`Deserialize` + strict `#[verin::model]` serde (automatically enables carrier serde when combined with `chrono`, `decimal`, `url`, or `uuid`) |
 | `schemars` | `schemars 1.2` `JsonSchema` export derived from canonical `Schema` |
 | `proptest` | Constructive `Arbitrary` impls and `verin::testing` (`assert_boundaries`, `prop_total`) |
 | `chrono` (`chrono-serde`) | `NaiveDate` range predicates (`DateInRange`, `DateAtLeast`, `DateAtMost`); `chrono-serde` aliases `chrono` + `serde` |
 | `decimal` (`decimal-serde`) | `rust_decimal::Decimal` range and `max_scale` predicates; `decimal-serde` aliases `decimal` + `serde` |
-| `url` (`url-serde`) | `HttpUrl` pre- and post-parse DoS-capped HTTP/HTTPS URLs; `url-serde` aliases `url` + `serde` |
+| `url` (`url-serde`) | `HttpUrl` pre- and post-parse size-limited HTTP/HTTPS URLs; `url-serde` aliases `url` + `serde` |
 | `uuid` (`uuid-serde`) | RFC 9562 versioned `Uuid` domains (`uuid_v1`, `uuid_v3`, `uuid_v4`, `uuid_v5`, `uuid_v6`, `uuid_v7`, `uuid_v8`) validating variant + version; `uuid-serde` aliases `uuid` + `serde` |
 | `regex` | `RegexPattern` / `MatchesRegex` boundary predicate |
 | `unicode` | `NormalizeNfc` / `IsNfc` Unicode NFC boundary adapter |
@@ -423,13 +424,13 @@ optional and unused here.
 | `03_retry_backoff` | `Duration` literal bounds (`250ms..=30s`) |
 | `04_money_invoice` | `Decimal` bounds and `max_scale = 2` |
 | `05_confidence_score` | Finite `f64` ranges rejecting `NaN` and infinities |
-| `06_upload_path` | Traversal-free `normal_relative_path` |
+| `06_upload_path` | `normal_relative_path` without roots or `..` segments |
 | `07_webhook_url` | `http_url` with pre- and post-parse length caps |
 | `08_cabin_class_fares` | `#[verin::closed_set]` and total `TotalMap` |
 | `09_order_line_items` | Non-empty `Vec` (`len`, `distinct_by`, `.first()`, `try_push`) |
 | `10_booking_window` | `#[verin::model]` + `chrono` dates + `#[verin::check]` + `try_new_all` |
 | `11_rate_limit_widening` | Zero-cost `widens_to` along sealed `Implies` edges |
-| `12_api_payload_dos_caps` | Streaming `MAX + 1` serde DoS caps and strict model serde |
+| `12_api_payload_size_limits` | Streaming `MAX + 1` serde size limits and strict model serde |
 | `13_schema_and_openapi` | Self-hosted `Schema` algebra and `schemars` OpenAPI export |
 | `14_proptest_boundaries` | Constructive `proptest` generators and `try_assert_boundaries` |
 | `15_custom_iban_check` | Custom pure `Predicate<str>` via `predicate(IbanChecksum)` |
@@ -459,7 +460,7 @@ Dual-licensed under MIT or Apache-2.0.
 ---
 name: verin
 description: >
-  Model Rust domain types, multi-field models, DoS-capped serde boundaries,
+  Model Rust domain types, multi-field models, size-limited serde boundaries,
   OpenAPI schemas, constructive proptests, and optional Verus formal proofs
   using the verin crate.
 ---
@@ -682,15 +683,15 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 
 ## 2. Boundary & Ecosystem Integrations
 
-- **DoS-capped `serde`:** Enable `features = ["serde"]`; combining `serde` with
-    `chrono`, `decimal`, `url`, or `uuid` enables carrier serde automatically
-    (`chrono-serde`, `decimal-serde`, `url-serde`, and `uuid-serde` remain as
-    convenience aliases; enable `rust_decimal/std` or `chrono/core-error` if
-    propagating parse errors as `Box<dyn Error>`).
+- **Size-limited `serde`:** Enable `features = ["serde"]`; combining `serde`
+    with `chrono`, `decimal`, `url`, or `uuid` enables carrier serde
+    automatically (`chrono-serde`, `decimal-serde`, `url-serde`, and
+    `uuid-serde` remain as convenience aliases; enable `rust_decimal/std` or
+    `chrono/core-error` if propagating parse errors as `Box<dyn Error>`).
     Bounded string deserializers reject oversized inputs before copying; when a
     string domain uses `normalize(...)`, deserialization allows at most 64
     bytes or characters of pre-normalization slack beyond the configured length
-    cap (a deliberate DoS guard against padding bombs), whereas in-memory
+    limit (rejecting excessively padded inputs up front), whereas in-memory
     `try_new` and `try_from` have no pre-normalization slack limit. Bounded
     collection and `#[verin::model]` deserializers materialize at most
     `MAX` items/keys and reject the `MAX + 1`-th item, key, or
@@ -780,15 +781,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     outputs, and for normalizing string domains (`normalize(...)`),
     `Contract::Deserialize` (the default) emits a sound pre-normalization JSON
     Schema admitting raw wire inputs (widening ASCII case classes, wrapping
-    trimmed patterns linearly without ReDoS backtracking, and expanding
-    `maxLength` by the 64-unit ingress slack cap for bounded trimming while
-    case-only normalization keeps the canonical maximum and uncapped trimming
-    omits `maxLength`), while `DomainType::schema()` stays canonical. Generated
-    JSON Schemas emit strict closed objects for models, exact `"const"` for
-    singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
-    `propertyNames` for constrained map keys (exact-or-drop: emitted only when
-    every constraint on the key schema translates faithfully — string schemas,
-    self-contained string unions, plain `bool`, and integer schemas using
+    trimmed patterns linearly without superlinear backtracking, and expanding
+    `maxLength` by the 64-unit pre-normalization slack limit for bounded
+    trimming while case-only normalization keeps the canonical maximum and
+    uncapped trimming omits `maxLength`), while `DomainType::schema()` stays
+    canonical. Generated JSON Schemas emit strict closed objects for models,
+    exact `"const"` for singleton dates, `anyOf` exact-length branches for
+    discrete ASCII lengths, `propertyNames` for constrained map keys
+    (exact-or-drop: emitted only when every constraint on the key schema
+    translates faithfully — string schemas, self-contained string unions,
+    plain `bool`, and integer schemas using
     `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`const`/`enum`/
     exact `not` exclusions — and omitted whenever untranslatable keywords such
     as `multipleOf`, integer combinators, or untyped string constraints appear,
@@ -798,7 +800,7 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     IEEE-754 binary floats), `format: "uuid"` for RFC 9562
     UUIDs, `format: "date"` for 4-digit RFC 3339 dates (range-constrained
     `NaiveDate` decoding requires canonical ISO-8601 / RFC 3339 wire text
-    matching `NaiveDate`'s serialization with a 13-byte ingress cap, rejecting
+    matching `NaiveDate`'s serialization with a 13-byte decode limit, rejecting
     lenient whitespace, unpadded months/days, and `+YYYY` forms so every
     accepted wire string satisfies the schema; bare `NaiveDate` fields keep
     `chrono`'s lenient parser), and `minLength: 1` /
@@ -969,7 +971,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(apply_discount(promo, 100), 85);
     assert_eq!(apply_discount(promo, u64::MAX), 15_679_732_462_653_118_873);
 
-    // Runtime construction from untrusted integer or string (CLI / query param).
+    // Runtime construction from an external integer or string (CLI / query param).
     let half_off = DiscountRate::try_new(50)?;
     let parsed = DiscountRate::from_str("50")?;
     assert_eq!(half_off, parsed);
@@ -1218,11 +1220,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### `examples/06_upload_path.rs`
 
 ```rust
-//! Path-traversal-safe relative upload path (`UploadPath`).
+//! Normalized relative upload path without `..` segments (`UploadPath`).
 //!
 //! Least-power choice: `normal_relative_path` rejects empty strings, Unix/Windows
 //! absolute roots, drive prefixes, UNC paths, backslashes, control/NUL bytes,
-//! empty segments, `.` segments, and `..` parent traversal — with zero regex
+//! empty segments, `.` segments, and `..` parent segments — with zero regex
 //! and zero filesystem syscalls.
 
 use std::path::{Path, PathBuf};
@@ -1249,7 +1251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let full = resolve_object_path(Path::new("/var/data/tenant-42"), clean.as_domain_ref());
     assert_eq!(full, PathBuf::from("/var/data/tenant-42/invoices/2026/receipt.pdf"));
 
-    // Rejects parent traversal, Unix roots, Windows drives, and NUL bytes:
+    // Rejects `..` parent segments, Unix roots, Windows drives, and NUL bytes:
     assert_eq!(UploadPath::try_from("../etc/passwd"), Err(UploadPathError::ParentSegment));
     assert_eq!(UploadPath::try_from("/etc/passwd"), Err(UploadPathError::AbsoluteRoot));
     assert_eq!(
@@ -1264,12 +1266,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### `examples/07_webhook_url.rs`
 
 ```rust
-//! Hardened outbound webhook destination (`WebhookUrl`).
+//! Bounded outbound webhook destination (`WebhookUrl`).
 //!
-//! Least-power choice: `http_url` caps both raw ingress AND post-parse canonical
-//! URL length at 2,048 bytes (blocking percent-encoding / punycode expansion
-//! `DoS`), requires an `http` or `https` scheme with a host, and forbids embedded
-//! credentials (`user:pass@`) and fragments (`#...`).
+//! Least-power choice: `http_url` limits both raw input AND post-parse canonical
+//! URL length to 2,048 bytes (rejecting percent-encoding or punycode expansion
+//! past the limit), requires an `http` or `https` scheme with a host, and forbids
+//! embedded credentials (`user:pass@`) and fragments (`#...`).
 
 use url::Url;
 
@@ -1471,7 +1473,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!
 //! Least-power choice: use `#[verin::model]` + `#[verin::check(...)]` when an
 //! invariant spans multiple fields. Fields stay private, `try_new` fails fast
-//! for untrusted wire traffic, and `try_new_all` collects errors in two phases
+//! for external wire input, and `try_new_all` collects errors in two phases
 //! (field errors first, then cross-field checks only if all fields pass,
 //! retaining the first 64 failures by default) for user-facing API 422 responses.
 
@@ -1588,10 +1590,10 @@ fn main() {
 }
 ```
 
-### `examples/12_api_payload_dos_caps.rs`
+### `examples/12_api_payload_size_limits.rs`
 
 ```rust
-//! `DoS`-capped HTTP JSON ingress (`CreateDeploymentRequest`).
+//! Size-limited HTTP JSON input (`CreateDeploymentRequest`).
 //!
 //! Least-power choice: bound every string, sequence, and map at the type level.
 //! `verin` checks borrowed strings before copying them, aborts collections at
@@ -1675,7 +1677,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! Self-hosted canonical `Schema` algebra and `OpenAPI` / JSON Schema export.
 //!
 //! Least-power choice: declare the domain invariant ONCE on the Rust type and
-//! derive runtime validation, `serde` `DoS` caps, `Schema` intersection checks,
+//! derive runtime validation, `serde` size limits, `Schema` intersection checks,
 //! AND `schemars` JSON Schema / `OpenAPI` from that single verified source of truth.
 
 use verin::{DomainType, Schema};
@@ -1791,7 +1793,7 @@ fn main() {
 //! Least-power choice: reach for a custom `Predicate` only when a domain rule
 //! cannot be expressed with built-in primitives (such as ISO-13616 MOD-97 IBAN
 //! check digits). Combine built-in rules (`normalize`, `chars`, `each_char`)
-//! with the custom predicate so `verin` still handles length/charset/DoS bounds
+//! with the custom predicate so `verin` still handles length, charset, and decode limits
 //! and generates a flat domain error enum.
 
 use verin::Predicate;

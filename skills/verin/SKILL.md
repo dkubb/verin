@@ -1,7 +1,7 @@
 ---
 name: verin
 description: >
-  Model Rust domain types, multi-field models, DoS-capped serde boundaries,
+  Model Rust domain types, multi-field models, size-limited serde boundaries,
   OpenAPI schemas, constructive proptests, and optional Verus formal proofs
   using the verin crate.
 ---
@@ -224,15 +224,15 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 
 ## 2. Boundary & Ecosystem Integrations
 
-- **DoS-capped `serde`:** Enable `features = ["serde"]`; combining `serde` with
-    `chrono`, `decimal`, `url`, or `uuid` enables carrier serde automatically
-    (`chrono-serde`, `decimal-serde`, `url-serde`, and `uuid-serde` remain as
-    convenience aliases; enable `rust_decimal/std` or `chrono/core-error` if
-    propagating parse errors as `Box<dyn Error>`).
+- **Size-limited `serde`:** Enable `features = ["serde"]`; combining `serde`
+    with `chrono`, `decimal`, `url`, or `uuid` enables carrier serde
+    automatically (`chrono-serde`, `decimal-serde`, `url-serde`, and
+    `uuid-serde` remain as convenience aliases; enable `rust_decimal/std` or
+    `chrono/core-error` if propagating parse errors as `Box<dyn Error>`).
     Bounded string deserializers reject oversized inputs before copying; when a
     string domain uses `normalize(...)`, deserialization allows at most 64
     bytes or characters of pre-normalization slack beyond the configured length
-    cap (a deliberate DoS guard against padding bombs), whereas in-memory
+    limit (rejecting excessively padded inputs up front), whereas in-memory
     `try_new` and `try_from` have no pre-normalization slack limit. Bounded
     collection and `#[verin::model]` deserializers materialize at most
     `MAX` items/keys and reject the `MAX + 1`-th item, key, or
@@ -322,15 +322,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     outputs, and for normalizing string domains (`normalize(...)`),
     `Contract::Deserialize` (the default) emits a sound pre-normalization JSON
     Schema admitting raw wire inputs (widening ASCII case classes, wrapping
-    trimmed patterns linearly without ReDoS backtracking, and expanding
-    `maxLength` by the 64-unit ingress slack cap for bounded trimming while
-    case-only normalization keeps the canonical maximum and uncapped trimming
-    omits `maxLength`), while `DomainType::schema()` stays canonical. Generated
-    JSON Schemas emit strict closed objects for models, exact `"const"` for
-    singleton dates, `anyOf` exact-length branches for discrete ASCII lengths,
-    `propertyNames` for constrained map keys (exact-or-drop: emitted only when
-    every constraint on the key schema translates faithfully — string schemas,
-    self-contained string unions, plain `bool`, and integer schemas using
+    trimmed patterns linearly without superlinear backtracking, and expanding
+    `maxLength` by the 64-unit pre-normalization slack limit for bounded
+    trimming while case-only normalization keeps the canonical maximum and
+    uncapped trimming omits `maxLength`), while `DomainType::schema()` stays
+    canonical. Generated JSON Schemas emit strict closed objects for models,
+    exact `"const"` for singleton dates, `anyOf` exact-length branches for
+    discrete ASCII lengths, `propertyNames` for constrained map keys
+    (exact-or-drop: emitted only when every constraint on the key schema
+    translates faithfully — string schemas, self-contained string unions,
+    plain `bool`, and integer schemas using
     `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`const`/`enum`/
     exact `not` exclusions — and omitted whenever untranslatable keywords such
     as `multipleOf`, integer combinators, or untyped string constraints appear,
@@ -340,7 +341,7 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     IEEE-754 binary floats), `format: "uuid"` for RFC 9562
     UUIDs, `format: "date"` for 4-digit RFC 3339 dates (range-constrained
     `NaiveDate` decoding requires canonical ISO-8601 / RFC 3339 wire text
-    matching `NaiveDate`'s serialization with a 13-byte ingress cap, rejecting
+    matching `NaiveDate`'s serialization with a 13-byte decode limit, rejecting
     lenient whitespace, unpadded months/days, and `+YYYY` forms so every
     accepted wire string satisfies the schema; bare `NaiveDate` fields keep
     `chrono`'s lenient parser), and `minLength: 1` /

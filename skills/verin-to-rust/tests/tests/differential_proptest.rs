@@ -103,7 +103,7 @@ fn by_deletion_shrinks_by_whole_characters() {
 }
 
 #[test]
-fn adversarial_string_keeps_a_single_character_path_failure() {
+fn mixed_boundary_string_keeps_a_single_character_path_failure() {
     use proptest::test_runner::{RngAlgorithm, RngSeed, TestError, TestRunner};
 
     let mut runner = TestRunner::new(ProptestConfig {
@@ -118,7 +118,7 @@ fn adversarial_string_keeps_a_single_character_path_failure() {
     });
 
     // Simulate a reader that uppercases valid paths and verify shrinking reaches "é".
-    let result = runner.run(&adversarial_string(), |raw| {
+    let result = runner.run(&mixed_boundary_string(), |raw| {
         if verin_ref::SourcePath::try_new(raw.clone()).is_ok() && raw.to_uppercase() != raw {
             return Err(TestCaseError::fail("case changed"));
         }
@@ -127,7 +127,7 @@ fn adversarial_string_keeps_a_single_character_path_failure() {
     assert_eq!(result, Err(TestError::Fail("case changed".into(), "é".into())));
 }
 
-fn adversarial_string() -> impl Strategy<Value = String> {
+fn mixed_boundary_string() -> impl Strategy<Value = String> {
     let strings = prop_oneof![
         // Known-good constructive values from `verin`:
         any::<verin_ref::CarrierCode>().prop_map(|c| c.as_ref().to_owned()),
@@ -236,17 +236,17 @@ proptest! {
     }
 
     #[test]
-    fn diff_carrier_code_known_good_bad_and_random(raw in adversarial_string()) {
+    fn diff_carrier_code_known_good_bad_and_random(raw in mixed_boundary_string()) {
         assert_carrier_equiv(&raw);
     }
 
     #[test]
-    fn diff_git_oid_known_good_bad_and_random(raw in adversarial_string()) {
+    fn diff_git_oid_known_good_bad_and_random(raw in mixed_boundary_string()) {
         assert_git_oid_equiv(&raw);
     }
 
     #[test]
-    fn diff_source_path_known_good_bad_and_random(raw in adversarial_string()) {
+    fn diff_source_path_known_good_bad_and_random(raw in mixed_boundary_string()) {
         assert_source_path_equiv(&raw);
         let reference =
             serde_json::from_value::<verin_ref::SourcePath>(serde_json::Value::String(raw.clone()))
@@ -257,7 +257,7 @@ proptest! {
 
     #[test]
     fn diff_fare_tier_and_total_map(
-        raw in adversarial_string(),
+        raw in mixed_boundary_string(),
         fares in (any::<u32>(), any::<u32>(), any::<u32>()),
     ) {
         assert_fare_tier_equiv(&raw, fares);
@@ -1447,7 +1447,7 @@ proptest! {
 
 mod try_from {
     use super::{
-        adversarial_string,
+        mixed_boundary_string,
         standalone::{SourcePath, SourcePathError},
     };
 
@@ -1478,7 +1478,7 @@ mod try_from {
             failure_persistence: None,
             ..Config::default()
         })
-        .run(&adversarial_string(), |raw| {
+        .run(&mixed_boundary_string(), |raw| {
             let path = SourcePath::try_from(raw.clone());
             assert_eq!(path, SourcePath::try_new(raw.clone()));
             if let Ok(value) = path {

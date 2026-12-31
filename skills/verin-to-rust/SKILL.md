@@ -5,7 +5,7 @@ description: >-
   optional Verus proofs into tight, idiomatic, zero-verin standalone Rust
   code. Use when translating a verin prototype or library into a codebase that
   cannot depend on verin, while preserving state-space minimization, invariants,
-  and boundary defenses without vestigial framework plumbing.
+  and boundary size limits without vestigial framework plumbing.
 compatibility: Unified agent skills CLI
 metadata:
   author: dkubb
@@ -18,10 +18,10 @@ Translate `verin` code into the tight, constrained Rust that a disciplined
 engineer would have written by hand *prior* to `verin`.
 
 Preserve every semantic obligation (unrepresentable invalid states,
-zero-dead-variant errors, `#![forbid(unsafe_code)]`, boundary DoS caps where
-needed) while deleting 100% of `verin`'s framework plumbing (`Refined<T, P>`,
-`Predicate`, `Gate`, `DomainType`, `Value`, `StrRule`, `And`/`Or`/`Either`,
-`verin::__private`, and unused `Schema` reflection).
+zero-dead-variant errors, `#![forbid(unsafe_code)]`, boundary size limits
+where needed) while deleting 100% of `verin`'s framework plumbing
+(`Refined<T, P>`, `Predicate`, `Gate`, `DomainType`, `Value`, `StrRule`,
+`And`/`Or`/`Either`, `verin::__private`, and unused `Schema` reflection).
 
 ## When to Activate
 
@@ -198,11 +198,11 @@ impl From<UserPort> for Port {
     - Emit `AsRef<str>`, `Borrow<str>`, `Display`, `FromStr`, `into_inner`,
       `as_path`, and `FooRef<'a>` **only** when non-test callsites use them.
 - **Serde on bounded strings:**
-    - At **untrusted ingress boundaries** (HTTP/API payloads, external inputs):
+    - At **external input boundaries** (HTTP/API payloads, wire inputs):
       emit a custom `serde::de::Visitor` that rejects inputs exceeding `MAX`
       (plus normalization slack — `MAX + 64` for `trim`-normalized `verin`
       strings) *before* allocating a `String`.
-    - For **trusted/internal data**: use plain
+    - For **internal data**: use plain
       `#[serde(try_from = "String", into = "String")]`. Note that for
       `trim`-normalized domains, `verin`'s `Deserialize` always enforces
       `MAX + 64` on the wire while plain `try_from = "String"` accepts
@@ -216,15 +216,15 @@ impl From<UserPort> for Port {
       `{"economy":null}` in `serde_json` (and integer variant indices in
       non-JSON formats), whereas `#[verin::closed_set]` only accepts capped
       wire strings.
-    - When wire parity or ingress capping is required at an untrusted boundary,
+    - When wire parity or decode limits are required at an external boundary,
       write a `serde::de::Visitor` whose `visit_str` is capped at the longest
       canonical variant byte length. Add a `visit_bytes` that passes valid
       UTF-8 to `visit_str`, because `verin` also reads text that a format
       passes as bytes. The same applies to string newtypes and field names.
     - Prefer `#[derive(Serialize, Deserialize)]` with
-      `#[serde(rename_all = "...")]` / `#[serde(rename = "...")]` on trusted
-      internal enums; prune `as_str`, `parse`, and `ALL` unless non-test
-      callsites invoke them.
+      `#[serde(rename_all = "...")]` / `#[serde(rename = "...")]` on internal
+      enums; prune `as_str`, `parse`, and `ALL` unless non-test callsites
+      invoke them.
     - When `parse` is called directly, return `Option<Self>` if callers only
       branch on match/mismatch, or `Result<Self, FooError>` if callers report
       the bad wire value.
@@ -261,7 +261,7 @@ impl From<UserPort> for Port {
   `#[serde(try_from = "BTreeMap<K, V>")]` silently deduplicate duplicate items
   or keys before `try_from` runs, whereas `verin` rejects duplicates.
     - **Sequences (`Vec<T>` with `len` / `distinct` / `distinct_by`):** At
-      untrusted ingress boundaries, write a custom `SeqAccess` visitor that
+      external input boundaries, write a custom `SeqAccess` visitor that
       caps speculative `Vec::with_capacity` at `.min(MAX).min(64)`, decodes at
       most `MAX` elements (surfacing element type/domain errors immediately),
       probes element `MAX + 1` with a `DeserializeSeed` that returns the cap
@@ -291,13 +291,13 @@ impl From<UserPort> for Port {
   decoding, so map-only readers fail. In human-readable formats it writes maps
   and rejects positional arrays. In compact formats it writes structs and reads
   either a named map or a field-order sequence, whichever the decoder supplies.
-    - When strict object-only JSON wire parity or streaming field caps are
-      required at an untrusted boundary, write a `visit_map`-only
+    - When strict object-only JSON wire parity or streaming field limits are
+      required at an external boundary, write a `visit_map`-only
       `serde::de::Visitor` rejecting positional arrays, duplicate fields, and
       unknown fields.
     - Only use a private `#[derive(Deserialize)] #[serde(deny_unknown_fields)]`
       `RawModel` + `#[serde(try_from = "RawModel")]` when accepting positional
-      sequences is acceptable on trusted/internal inputs.
+      sequences is acceptable on internal inputs.
 
 ### 6. Errors, Proofs, Tests, and OpenAPI Schemas
 
@@ -333,7 +333,7 @@ impl From<UserPort> for Port {
 1. **Implement minimal surfaces:** Emit only constructors, getters, errors, and
    traits backed by real callsites or boundary requirements, matching the
    destination's error and `serde` style.
-1. **Port boundary defenses and tests:** Preserve DoS caps at untrusted ingress
+1. **Port boundary limits and tests:** Preserve size limits at external input
    boundaries, port unit boundary tests (and constructive `Arbitrary` / native
    Verus proofs only where used in the destination repo). If you have the
    original `verin` implementation alongside the port and want high-assurance
@@ -354,5 +354,5 @@ impl From<UserPort> for Port {
 - No new Cargo dependencies were added solely for porting; existing crates
   (`thiserror`, non-empty `Vec`, `serde`, `proptest`, `vstd`) were reused where
   present.
-- Untrusted ingress boundaries preserve `MAX` / `MAX + 1` DoS caps.
+- External input boundaries preserve `MAX` / `MAX + 1` size limits.
 - All destination tests, strict clippy lints, and docs pass cleanly.

@@ -1,4 +1,5 @@
-//! Path-traversal-safe relative path predicate (`NormalRelativePath`).
+//! Normalized relative path predicate (`NormalRelativePath`) without roots or
+//! `..` segments.
 
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
@@ -26,7 +27,7 @@ pub enum PathError {
     EmptySegment,
     /// Path contained a `.` current-directory segment.
     CurrentSegment,
-    /// Path contained a `..` parent-directory traversal segment.
+    /// Path contained a `..` parent-directory segment.
     ParentSegment,
 }
 
@@ -53,7 +54,7 @@ impl Error for PathError {}
 ///
 /// Rejects empty strings, backslashes, NUL/control bytes, leading `/` or
 /// Windows drive prefixes (`C:...`), empty segments (`a//b`, trailing `/`),
-/// `.` segments, and `..` traversal segments.
+/// `.` segments, and `..` parent-directory segments.
 ///
 /// This check inspects only the path text and never touches the filesystem; a
 /// joined path can still escape its base directory through a symbolic link.

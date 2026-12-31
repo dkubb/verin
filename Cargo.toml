@@ -126,8 +126,8 @@ name = "11_rate_limit_widening"
 path = "examples/11_rate_limit_widening.rs"
 
 [[example]]
-name = "12_api_payload_dos_caps"
-path = "examples/12_api_payload_dos_caps.rs"
+name = "12_api_payload_size_limits"
+path = "examples/12_api_payload_size_limits.rs"
 required-features = ["serde"]
 
 [[example]]

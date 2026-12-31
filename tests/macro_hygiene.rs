@@ -1,5 +1,5 @@
-//! Adversarial macro hygiene tests ensuring generated expansions are immune
-//! to downstream trait imports, competing extension methods, and name shadows.
+//! Macro hygiene tests checking that generated expansions are unaffected by
+//! downstream trait imports, competing extension methods, and name shadows.
 
 #![allow(
     clippy::unwrap_used,

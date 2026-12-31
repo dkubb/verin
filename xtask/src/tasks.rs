@@ -1121,7 +1121,7 @@ mod tests {
             assert_eq!(r.status_calls[0].args, vec!["check", "README.md", "docs/DESIGN.md"]);
             assert_eq!(r.status_calls[0].stdin, StdinMode::Null);
 
-            // git spawn err, git non-zero exit, empty/dup/traversal markdown lists, mado err.
+            // git spawn err, git non-zero exit, empty/dup/parent-segment markdown lists, mado err.
             let mut spawn_err = FakeRunner::default();
             spawn_err.push_output(Err("git".to_owned()));
             assert_eq!(docs(Path::new("/repo"), &mut spawn_err).unwrap_err(), "git");

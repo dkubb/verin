@@ -8200,7 +8200,7 @@ fn normalized_string_trim_overlapping_pattern_rejects_long_padding() {
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct LongTrimAsciiPrintable(String);
 
-    let attacks = [
+    let padded_inputs = [
         format!("{}\u{0001}", " ".repeat(2_100)),
         format!("a{}a{}\u{0001}", " ".repeat(1_000), " ".repeat(1_000)),
     ];
@@ -8209,8 +8209,8 @@ fn normalized_string_trim_overlapping_pattern_rejects_long_padding() {
         serde_json::to_value(schemars::schema_for!(LongTrimAsciiPrintable)).unwrap(),
     ] {
         let v = jsonschema::validator_for(&schema).unwrap();
-        for attack in &attacks {
-            assert!(!v.is_valid(&json!(attack)));
+        for input in &padded_inputs {
+            assert!(!v.is_valid(&json!(input)));
         }
     }
 }
