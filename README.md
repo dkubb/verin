@@ -209,13 +209,25 @@ Reach for the smallest tool that expresses your invariant:
     (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
     keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
     and emits only the object form of `Duration` (while Serde also accepts
-    `[secs, nanos]`).
+    `[secs, nanos]`). Integer schemas emit `{"type": "integer"}`, which JSON
+    Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
+    decoding additionally requires an integer literal such as `5`. Several
+    domain and model constraints likewise remain enforced by `try_new` /
+    `Deserialize` while JSON Schema emits a sound superset: trim, NFC, relative
+    paths, non-singleton dates, `distinct_by`, `Duration` domain ranges,
+    `MatchesRegex`, `bytes(...)` (JSON Schema counts characters rather than
+    UTF-8 bytes), `#[verin::check]` model invariants, and `http_url` (which
+    also admits userinfo, fragments, unparseable URLs, and non-ASCII strings
+    under 2,048 characters that exceed 2,048 bytes).
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains;
-    float bounds are widened to nearest-even `f64`, and `f32` intervals round
-    strictly inward relative to those `f64` bounds so every accepted `f32`
-    lies inside the nearest-even `f64` interval
+    float bounds must be decimal literals without scientific notation that
+    reduce to an exact fraction whose numerator fits `i64` and denominator fits
+    `u64`, so magnitudes stay below about `9.2e18` and very long or very small
+    bounds may be refused; float bounds are widened to nearest-even `f64`, and
+    `f32` intervals round strictly inward relative to those `f64` bounds so
+    every accepted `f32` lies inside the nearest-even `f64` interval
     `min_f64 <= f64::from(x) <= max_f64` — for example, `0.1..=0.3` admits
     `0.1_f32..=0.29999998_f32` because `f64::from(0.3_f32) > 0.3`, and
     `0.7..=0.9` admits `0.70000005_f32..=0.9_f32` because
@@ -323,8 +335,11 @@ dependency can alter your domain wire format. Measured with `rust_decimal`
 | `serde-str` and `serde-float` | rounded number | rounded number only | rounded |
 | all three | exact number | rounded number only | fails on read |
 
-Strings are always exact, whereas rounded numbers pass through `f64` (~17
-significant digits; on input this affects fractions and exponents).
+Strings are exact up to `Decimal`'s 28–29 significant digits (longer input
+rounds during parsing before domain validation runs; use
+`Decimal::from_str_exact` before `try_new` for strict exact ingress, as
+detailed in `skills/verin/SKILL.md`), whereas rounded numbers pass through
+`f64` (~17 significant digits; on input this affects fractions and exponents).
 `serde-bincode` aliases `serde-str`. For exact values in both JSON and Bincode,
 enable `serde-str` without `serde-float` and exchange decimals as strings.
 

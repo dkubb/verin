@@ -200,10 +200,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         a non-empty, bounded `ValidationReport<ModelError>` in two phases:
         field errors first, then cross-field checks only when all fields pass.
 1. **Foreign boundary carriers:** Use `finite`, closed two-sided float
-    (`f32`/`f64`, e.g. `0.0..=1.0`; float bounds are widened to nearest-even
-    `f64`, and `f32` intervals round strictly inward relative to those `f64`
-    bounds so every accepted `f32` lies inside the nearest-even `f64` interval
-    `min_f64 <= f64::from(x) <= max_f64` — for example, `0.1..=0.3` admits
+    (`f32`/`f64`, e.g. `0.0..=1.0`; float bounds must be written as decimal
+    literals without scientific notation and reduce to an exact fraction whose
+    numerator fits `i64` and denominator fits `u64`, so magnitudes stay below
+    about `9.2e18` and very long or very small bounds may be refused; bounds
+    are widened to nearest-even `f64`, and `f32` intervals round strictly
+    inward relative to those `f64` bounds so every accepted `f32` lies inside
+    the nearest-even `f64` interval `min_f64 <= f64::from(x) <= max_f64` — for
+    example, `0.1..=0.3` admits
     `0.1_f32..=0.29999998_f32` because `f64::from(0.3_f32) > 0.3`, and
     `0.7..=0.9` admits `0.70000005_f32..=0.9_f32` because
     `f64::from(0.7_f32) < 0.7`, with out-of-range errors reporting the `f64`
@@ -362,13 +366,19 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     decoding requires a lowercase `http://` or `https://` prefix, no trailing
     ASCII space, and no ASCII control bytes `0x00..=0x1F` or `0x7F`, so every
     accepted wire string satisfies the schema while the schema conservatively
-    over-approximates trailing spaces and control bytes. For
-    `each_char(...)`, the generated JSON Schema pattern is exact for ASCII
-    characters, while any non-ASCII literal widens the schema pattern to accept
-    every non-ASCII Unicode scalar (Rust `try_new` and `Deserialize` still
-    enforce the exact literal set). Note that wire equality (e.g. `"1.0"` vs
-    `"1.00"` for `Decimal`) and opaque predicates (trim, NFC, relative path,
-    non-singleton dates, `distinct_by`) remain enforced by `try_new` /
+    over-approximates trailing spaces, control bytes, userinfo, fragments,
+    unparseable URLs, and non-ASCII inputs under 2,048 characters that exceed
+    2,048 UTF-8 or percent-encoded bytes. For `each_char(...)`, the generated
+    JSON Schema pattern is exact for ASCII characters, while any non-ASCII
+    literal widens the schema pattern to accept every non-ASCII Unicode scalar
+    (Rust `try_new` and `Deserialize` still enforce the exact literal set).
+    Note that wire equality (e.g. `"1.0"` vs `"1.00"` for `Decimal`) and
+    decode-only or approximated constraints — trim, NFC, relative path,
+    non-singleton dates, `distinct_by`, `Duration` domain ranges (schema emits
+    plain `secs`/`nanos` without bounds), `MatchesRegex` (unconstrained string
+    schema), `bytes(...)` clauses (JSON Schema counts characters rather than
+    UTF-8 bytes), `#[verin::check]` model invariants (absent from schema), and
+    the conservative `http_url` superset — remain enforced by `try_new` /
     `Deserialize`. Plain (unannotated) model fields delegate to `schemars`' own
     schema, which remains a sound superset of valid canonical
     JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
@@ -376,8 +386,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
     keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
     and emits only the object form of `Duration` (while Serde also accepts
-    `[secs, nanos]`). Raw collection elements, keys, and
-    values inherit their `schemars` formats; with `chrono04` or `url2`, strict
+    `[secs, nanos]`). Integer schemas emit `{"type": "integer"}`, which JSON
+    Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
+    decoding additionally requires an integer literal such as `5`. Raw
+    collection elements, keys, and values inherit their `schemars` formats;
+    with `chrono04` or `url2`, strict
     format checks can reject a valid `NaiveDate` in year `+10000` or a `Url`
     ending in a bare `%`, so treat `format` as an annotation in that case.
 - **Constructive property testing:** Enable `features = ["proptest"]`. The
