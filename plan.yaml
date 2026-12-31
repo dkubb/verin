@@ -125,6 +125,11 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - AR-1
+- id: BH-10
+  title: Make checked-model Verus try_new and try_new_all_capped proofs linear
+  description: 'No new functionality; same ensures and API. Under cargo verus verify, generated try_new_all_capped (crates/verin-macros-impl/src/verus_emit.rs:2050-2110) and try_new proofs grow exponentially with the number of #[verin::check] rules (5x-9x per two checks), exceeding Verus default 30M rlimit at 11 checks. Structure the generated proof bodies so Z3 verifies each check step linearly (asserting collector and ghost-tag state after each check instead of case-splitting all outcome combinations at the end). Graduate the 11-check reproducer (parity-search/b/vx3; recheck.sh model-checks-rlimit) into tests/verus_consumer.'
+  status: pending
+  assignee: https://github.com/dkubb
 - id: BH-2
   title: Document the exact-fraction limit on float domain bounds
   description: 'Docs only; no new bound syntax. README:206 and SKILL.md:189 describe closed float ranges with no magnitude or precision limit, but the macro reduces each written bound to an exact fraction (reduce_decimal_to_rational, crates/verin-core/src/boundary/float.rs:139): it strips shared factors of 10 and, if that does not fit, shared factors of 2 and 5. The reduced numerator must fit i64 and the denominator u64, or compilation fails with "float bound numerator exceeds `i64`" or "float bound denominator exceeds `u64`" (domain_boundary.rs:493-496). So #[verin::domain(0.0..=9223372036854775808.0)] struct F(f64); fails while 9223372036854775807.0 compiles, 9999999999999999999.0 and 100000000000000000000.0 fail, and 0.00000000000000000001 fails on the denominator, while 1.00000095367431640625 (21 digits, an exact dyadic) compiles. Scientific notation is refused, so no spelling reaches these bounds. State the rule in README and SKILL.md (regenerate llms-full.txt with cargo xtask llms-full): a bound written as a decimal must reduce to a fraction whose numerator fits i64 and denominator fits u64, so magnitudes stay below about 9.2e18 and very long or very small bounds may be refused.'
