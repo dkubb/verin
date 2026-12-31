@@ -209,7 +209,9 @@ Reach for the smallest tool that expresses your invariant:
     (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
     keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
     and emits only the object form of `Duration` (while Serde also accepts
-    `[secs, nanos]`).
+    `[secs, nanos]`). Integer schemas emit `{"type": "integer"}`, which JSON
+    Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
+    decoding additionally requires an integer literal such as `5`.
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains;

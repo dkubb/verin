@@ -380,8 +380,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
     keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
     and emits only the object form of `Duration` (while Serde also accepts
-    `[secs, nanos]`). Raw collection elements, keys, and
-    values inherit their `schemars` formats; with `chrono04` or `url2`, strict
+    `[secs, nanos]`). Integer schemas emit `{"type": "integer"}`, which JSON
+    Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
+    decoding additionally requires an integer literal such as `5`. Raw
+    collection elements, keys, and values inherit their `schemars` formats;
+    with `chrono04` or `url2`, strict
     format checks can reject a valid `NaiveDate` in year `+10000` or a `Url`
     ending in a bare `%`, so treat `format` as an annotation in that case.
 - **Constructive property testing:** Enable `features = ["proptest"]`. The
