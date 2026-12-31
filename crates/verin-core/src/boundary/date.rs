@@ -9,7 +9,7 @@ use core::error::Error;
 use core::fmt::{self, Display, Formatter};
 
 #[cfg(feature = "chrono")]
-use chrono::NaiveDate;
+pub use chrono::NaiveDate;
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 use vstd::prelude::*;
 

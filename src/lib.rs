@@ -281,6 +281,8 @@ pub mod __private {
     pub use verin_core::algebra::schema::{
         PredicateHint, StrSampleHint, intersect_str_sample_hints,
     };
+    #[cfg(feature = "chrono")]
+    pub use verin_core::boundary::date::NaiveDate;
     #[cfg(feature = "schemars")]
     pub use verin_core::boundary::schemars::{
         SchemarsGenerator, sanitize_schema_type_name, schemars,
@@ -308,6 +310,8 @@ pub mod __private {
     };
     #[cfg(feature = "url")]
     pub use verin_core::boundary::url::Url;
+    #[cfg(feature = "uuid")]
+    pub use verin_core::boundary::uuid::Uuid;
     #[cfg(all(feature = "proptest", feature = "decimal"))]
     pub use verin_core::decimal_domain_strategy;
     #[cfg(all(feature = "proptest", feature = "url"))]
