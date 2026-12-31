@@ -140,6 +140,11 @@ tasks:
   description: 'Docs only. NH-451 listed "document JSON Schema integer-float semantics" but no doc on 01141cb says it. Integer domains emit {"type":"integer"}, which JSON Schema checks by value, so 5.0, 5e0 and -0 pass the schema, while the decoder accepts only integer literals such as 5 (observed on 01141cb; Dan, 2026-12-30: an integer should match only 5, so the decoder is right). Add a sentence beside the existing schema-superset notes in README and SKILL.md: integer schemas validate numbers by value, and decoding additionally requires an integer literal. Regenerate llms-full.txt with cargo xtask llms-full.'
   status: pending
   assignee: https://github.com/dkubb
+- id: BH-5
+  title: List the remaining decode-only constraints the JSON Schema omits
+  description: 'Docs only; the schemas are deliberate sound supersets. SKILL.md:356 lists the constraints enforced only by try_new/Deserialize (trim, NFC, relative path, non-singleton dates, distinct_by) but omits five: Duration domain ranges (duration_domain_schemars, boundary/schemars.rs:1901, emits the plain secs/nanos object-or-array shape with no range, so 250ms..=30s accepts {"secs":30,"nanos":1} in the schema), MatchesRegex (opaque unconstrained string, algebra/schema.rs:2057), bytes(...) clauses (JSON Schema counts characters, so bytes(2 | 4) emits minLength 1, maxLength 4 and accepts "a" and "abc"), #[verin::check] model invariants (enforced on every decode path, absent from the schema), and http_url, whose SKILL.md:351 text says the schema over-approximates only trailing spaces and control bytes, though it also accepts userinfo, fragments, and non-ASCII input over 2,048 bytes but under 2,048 characters. Add these to the SKILL.md list, add a matching sentence to README beside the plain-field superset note (198-205), and regenerate llms-full.txt with cargo xtask llms-full.'
+  status: pending
+  assignee: https://github.com/dkubb
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
