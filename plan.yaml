@@ -172,6 +172,11 @@ tasks:
   description: 'Regression from 01493e7a; no new functionality. src/lib.rs:298-299 re-exports verin_core::boundary::testing::lazy_total_map_strategy under #[cfg(all(feature = "proptest", not(all(feature = "verus", verus_keep_ghost))))], while verin-core defines it under #[cfg(not(all(feature = "verus", verus_keep_ghost)))] (testing.rs:2522). Under cargo verus verify, verin-core builds with verus_keep_ghost set (verify = true) while the verin facade builds without it, causing E0432 unresolved import whenever features = ["verus", "proptest"] are enabled together. Align the facade and verin-core gates so verus + proptest compiles and verifies under cargo verus verify, and graduate the reproducer (parity-search/b/vx5/run.sh, recheck.sh verus-proptest-facade) into permanent in-repo CI verification.'
   status: pending
   assignee: https://github.com/dkubb
+- id: BH-9
+  title: Make closed_set Verus wire injectivity and parser proofs linear
+  description: 'No new functionality; same specs and API. Under cargo verus verify, __verin_lemma_wire_injective (crates/verin-macros-impl/src/closed_set.rs:472-483) and verus_parse_bytes (closed_set.rs:431-455) leave Z3 to split all variant pairs or prove a set-wide forall, causing rlimit usage to swing with wire spelling and exceed Verus default 30M rlimit on 32-64 member closed sets (e.g. 32-member set ending in check_core_ensures_snapshot and 64-member shared-prefix set). Make both proofs independent of wire spelling and linear/explicit: split variants and assert the single distinguishing length or byte index per pair for injectivity, and prove None member by member from failed bytes_eq without set-wide forall for parsing. Graduate reproducers (parity-search/b/vx, b/vx2; recheck.sh closed-set-rlimit, closed-set-parse-rlimit) into tests/verus_consumer.'
+  status: pending
+  assignee: https://github.com/dkubb
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.
