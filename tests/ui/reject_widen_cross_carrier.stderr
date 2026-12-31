@@ -1,0 +1,27 @@
+error[E0277]: `widens_to` requires source and target domains to share the same integer carrier (`SourceU8` uses `u8`, `TargetU16` uses `u16`)
+ --> tests/ui/reject_widen_cross_carrier.rs:7:8
+  |
+7 | struct SourceU8(u8);
+  |        ^^^^^^^^ cannot widen `SourceU8` (`u8`) to `TargetU16` (`u16`) across different integer carriers
+  |
+help: the trait `verin::__private::SameWidenCarrier<TargetU16, u8, u16>` is not implemented for `SourceU8`
+ --> tests/ui/reject_widen_cross_carrier.rs:5:1
+  |
+5 | #[verin::domain(2..=4, widens_to(TargetU16))]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: `widens_to(...)` only supports zero-cost widening within a single integer carrier type; convert across integer widths explicitly via `try_new`
+  = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `widens_to` requires source and target domains to share the same integer carrier (`SourceI8` uses `i8`, `TargetU8` uses `u8`)
+  --> tests/ui/reject_widen_cross_carrier.rs:15:8
+   |
+15 | struct SourceI8(i8);
+   |        ^^^^^^^^ cannot widen `SourceI8` (`i8`) to `TargetU8` (`u8`) across different integer carriers
+   |
+help: the trait `verin::__private::SameWidenCarrier<TargetU8, i8, u8>` is not implemented for `SourceI8`
+  --> tests/ui/reject_widen_cross_carrier.rs:13:1
+   |
+13 | #[verin::domain(0..=5, widens_to(TargetU8))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `widens_to(...)` only supports zero-cost widening within a single integer carrier type; convert across integer widths explicitly via `try_new`
+   = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)

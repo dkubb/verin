@@ -1,0 +1,29 @@
+error: `http_url` is a `#[verin::domain(...)]` clause and is not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead (inline model fields support `len`, `len_entries`, `chars`, `bytes`, `non_empty`, integer literal ranges, and date literal ranges)
+ --> tests/ui/reject_model_domain_only_inline_clauses.rs:7:13
+  |
+7 |     #[verin(http_url)]
+  |             ^^^^^^^^
+
+error: `uuid_v4` is a `#[verin::domain(...)]` clause and is not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead (inline model fields support `len`, `len_entries`, `chars`, `bytes`, `non_empty`, integer literal ranges, and date literal ranges)
+  --> tests/ui/reject_model_domain_only_inline_clauses.rs:14:13
+   |
+14 |     #[verin(uuid_v4)]
+   |             ^^^^^^^
+
+error: float and `Decimal` ranges are not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead
+  --> tests/ui/reject_model_domain_only_inline_clauses.rs:21:13
+   |
+21 |     #[verin(0.00..=9.99, max_scale = 2)]
+   |             ^^^^
+
+error: `Duration` ranges are not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead
+  --> tests/ui/reject_model_domain_only_inline_clauses.rs:28:13
+   |
+28 |     #[verin(250ms..=30s)]
+   |             ^^^^^
+
+error: unexpected trailing tokens in `#[verin(...)]` field constraint; inline model fields accept a single constraint (`len`, `len_entries`, `chars`, `bytes`, `non_empty`, integer literal range, or date literal range) — define a `#[verin::domain(...)]` newtype for combined clauses
+  --> tests/ui/reject_model_domain_only_inline_clauses.rs:35:25
+   |
+35 |     #[verin(len(1..=5), distinct)]
+   |                         ^^^^^^^^

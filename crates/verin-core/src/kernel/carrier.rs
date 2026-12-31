@@ -550,7 +550,9 @@ impl<T, const MIN: usize, const MAX: usize> ClonePreservingFor<LenItems<MIN, MAX
 impl<T: Ord> SealedClonePreserving<Distinct> for Vec<T> {}
 impl<T: Ord> ClonePreservingFor<Distinct> for Vec<T> {}
 
+#[diagnostic::do_not_recommend]
 impl<T: Copy, C: DistinctChecker<T>> SealedClonePreserving<DistinctBy<C>> for Vec<T> {}
+#[diagnostic::do_not_recommend]
 impl<T: Copy, C: DistinctChecker<T>> ClonePreservingFor<DistinctBy<C>> for Vec<T> {}
 
 impl<T, L, R> SealedClonePreserving<And<L, R>> for Vec<T> where

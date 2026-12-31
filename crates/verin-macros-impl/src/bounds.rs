@@ -225,6 +225,14 @@ impl UsizeRange {
         }
     }
 
+    pub(crate) fn exact(bound: UsizeBound) -> Self {
+        Self { min: bound.clone(), max: bound }
+    }
+
+    pub(crate) fn into_parts(self) -> (UsizeBound, UsizeBound) {
+        (self.min, self.max)
+    }
+
     pub(crate) const fn min(&self) -> &UsizeBound {
         &self.min
     }
@@ -363,6 +371,9 @@ mod tests {
             .check_owner(&owner)
             .unwrap_err();
             assert!(usize_err.to_string().contains("hides the type of this name"));
+
+            let exact = super::super::UsizeRange::exact(UsizeBound::Lit(4));
+            assert_eq!(exact.into_parts(), (UsizeBound::Lit(4), UsizeBound::Lit(4)));
         }
     }
 }

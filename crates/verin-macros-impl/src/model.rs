@@ -130,6 +130,19 @@ fn parse_signed_i128(input: ParseStream<'_>) -> syn::Result<(i128, Option<crate:
     Ok((val, suffix.map(|suffix| crate::IntSuffixSpan { suffix, span: lit.span() })))
 }
 
+fn is_inline_duration_lit(expr: &syn::Expr) -> bool {
+    matches!(
+        crate::peel_expr_group(expr),
+        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(lit), .. })
+            if matches!(lit.suffix(), "ns" | "us" | "ms" | "s" | "m" | "h" | "d")
+    )
+}
+
+fn looks_like_inline_duration_range(range: &syn::ExprRange) -> bool {
+    range.start.as_deref().is_some_and(is_inline_duration_lit)
+        || range.end.as_deref().is_some_and(is_inline_duration_lit)
+}
+
 impl Parse for ParsedFieldConstraint {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut suffixes = crate::RangeIntSuffixes::default();
@@ -140,6 +153,34 @@ impl Parse for ParsedFieldConstraint {
                 "bytes" => FieldConstraint::Bytes(parse_usize_range(input)?),
                 "chars" => FieldConstraint::Chars(parse_usize_range(input)?),
                 "non_empty" => FieldConstraint::NonEmpty,
+                other
+                    if crate::domain_boundary::Rfc9562Version::from_clause(other).is_some()
+                        || matches!(
+                            other,
+                            "http_url"
+                                | "finite"
+                                | "printable_line"
+                                | "normalize"
+                                | "normal_relative_path"
+                                | "index_below"
+                                | "each_char"
+                                | "distinct"
+                                | "distinct_by"
+                                | "max_scale"
+                                | "predicate"
+                                | "widens_to"
+                                | "borrowed"
+                                | "const_param"
+                                | "error_copy"
+                        ) =>
+                {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!(
+                            "`{other}` is a `#[verin::domain(...)]` clause and is not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead (inline model fields support `len`, `len_entries`, `chars`, `bytes`, `non_empty`, integer literal ranges, and date literal ranges)"
+                        ),
+                    ));
+                }
                 other => {
                     return Err(syn::Error::new(
                         ident.span(),
@@ -153,36 +194,55 @@ impl Parse for ParsedFieldConstraint {
                 DateRangeConstraint::AtLeast(min_days) => FieldConstraint::DateAtLeast(min_days),
                 DateRangeConstraint::AtMost(max_days) => FieldConstraint::DateAtMost(max_days),
             }
-        } else if input.parse::<Token![..=]>().is_ok() {
-            let (max, max_suffix) = parse_signed_i128(input)?;
-            suffixes = crate::RangeIntSuffixes::new(None, max_suffix);
-            FieldConstraint::NumAtMost(max)
         } else {
-            let span = input.span();
-            let (min, min_suffix) = parse_signed_i128(input)?;
+            let range_fork = input.fork();
+            if let Ok(range) = range_fork.parse::<syn::ExprRange>() {
+                if crate::domain_boundary::looks_like_float_or_decimal_range(&range) {
+                    return Err(syn::Error::new(
+                        range.span(),
+                        "float and `Decimal` ranges are not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead",
+                    ));
+                }
+                if looks_like_inline_duration_range(&range) {
+                    return Err(syn::Error::new(
+                        range.span(),
+                        "`Duration` ranges are not supported inline on `#[verin::model]` fields; define a `#[verin::domain(...)]` newtype instead",
+                    ));
+                }
+            }
             if input.parse::<Token![..=]>().is_ok() {
                 let (max, max_suffix) = parse_signed_i128(input)?;
-                suffixes = crate::RangeIntSuffixes::new(min_suffix, max_suffix);
-                let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
-                    syn::Error::new(span, "numeric range minimum must be <= maximum")
-                })?;
-                FieldConstraint::NumWithin(ordered)
-            } else if input.parse::<Token![..]>().is_ok() {
-                if !input.is_empty() && !input.peek(Token![,]) {
-                    return Err(input.error("use inclusive `..=` numeric ranges like `0..=100`"));
-                }
-                suffixes = crate::RangeIntSuffixes::new(min_suffix, None);
-                FieldConstraint::NumAtLeast(min)
+                suffixes = crate::RangeIntSuffixes::new(None, max_suffix);
+                FieldConstraint::NumAtMost(max)
             } else {
-                return Err(input.error("expected `..=` or `..` after numeric bound"));
+                let span = input.span();
+                let (min, min_suffix) = parse_signed_i128(input)?;
+                if input.parse::<Token![..=]>().is_ok() {
+                    let (max, max_suffix) = parse_signed_i128(input)?;
+                    suffixes = crate::RangeIntSuffixes::new(min_suffix, max_suffix);
+                    let ordered = OrderedRange::try_new(min, max).ok_or_else(|| {
+                        syn::Error::new(span, "numeric range minimum must be <= maximum")
+                    })?;
+                    FieldConstraint::NumWithin(ordered)
+                } else if input.parse::<Token![..]>().is_ok() {
+                    if !input.is_empty() && !input.peek(Token![,]) {
+                        return Err(
+                            input.error("use inclusive `..=` numeric ranges like `0..=100`")
+                        );
+                    }
+                    suffixes = crate::RangeIntSuffixes::new(min_suffix, None);
+                    FieldConstraint::NumAtLeast(min)
+                } else {
+                    return Err(input.error("expected `..=` or `..` after numeric bound"));
+                }
             }
         };
 
         drop(input.parse::<Token![,]>());
         if !input.is_empty() {
-            return Err(
-                input.error("unexpected trailing tokens in `#[verin(...)]` field constraint")
-            );
+            return Err(input.error(
+                "unexpected trailing tokens in `#[verin(...)]` field constraint; inline model fields accept a single constraint (`len`, `len_entries`, `chars`, `bytes`, `non_empty`, integer literal range, or date literal range) — define a `#[verin::domain(...)]` newtype for combined clauses",
+            ));
         }
         Ok(Self { constraint, suffixes })
     }
@@ -199,7 +259,8 @@ impl Parse for FieldConstraint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DefaultDerivePolicy {
     Allow,
-    Forbid,
+    ForbidModel,
+    ForbidDomain,
 }
 
 fn is_canonical_deserialize_derive(path: &syn::Path) -> bool {
@@ -213,6 +274,35 @@ fn is_canonical_deserialize_derive(path: &syn::Path) -> bool {
             true
         }
         [root, mid, leaf] if root == "serde" && mid == "de" && leaf == "Deserialize" => true,
+        _ => false,
+    }
+}
+
+fn is_canonical_serialize_derive(path: &syn::Path) -> bool {
+    let segs: Vec<String> =
+        path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => only == "Serialize",
+        [root, leaf]
+            if matches!(root.as_str(), "serde" | "serde_derive") && leaf == "Serialize" =>
+        {
+            true
+        }
+        [root, mid, leaf] if root == "serde" && mid == "ser" && leaf == "Serialize" => true,
+        _ => false,
+    }
+}
+
+fn is_canonical_json_schema_derive(path: &syn::Path) -> bool {
+    let segs: Vec<String> =
+        path.segments.iter().map(|seg| crate::unraw_ident(&seg.ident)).collect();
+    match segs.as_slice() {
+        [only] if path.leading_colon.is_none() => only == "JsonSchema",
+        [root, leaf]
+            if matches!(root.as_str(), "schemars" | "schemars_derive") && leaf == "JsonSchema" =>
+        {
+            true
+        }
         _ => false,
     }
 }
@@ -250,21 +340,46 @@ pub(crate) fn reject_forbidden_derive(
     target_macro: &str,
 ) -> syn::Result<()> {
     visit_derive_paths(&attr.meta, &mut |path| {
-        if default_policy == DefaultDerivePolicy::Forbid
-            && crate::verus_emit::is_canonical_std_derive(path, "default", "Default")
-        {
-            return Err(syn::Error::new(
-                path.span(),
-                format!(
-                    "`#[derive(Default)]` is forbidden on `{target_macro}` because default field values can bypass model invariants; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
-                ),
-            ));
+        if crate::verus_emit::is_canonical_std_derive(path, "default", "Default") {
+            let reason = match default_policy {
+                DefaultDerivePolicy::Allow => None,
+                DefaultDerivePolicy::ForbidModel => {
+                    Some("default field values can bypass model invariants")
+                }
+                DefaultDerivePolicy::ForbidDomain => {
+                    Some("a default value can bypass domain invariants")
+                }
+            };
+            if let Some(reason) = reason {
+                return Err(syn::Error::new(
+                    path.span(),
+                    format!(
+                        "`#[derive(Default)]` is forbidden on `{target_macro}` because {reason}; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                    ),
+                ));
+            }
         }
         if is_canonical_deserialize_derive(path) {
             return Err(syn::Error::new(
                 path.span(),
                 format!(
                     "`#[derive(Deserialize)]` is forbidden on `{target_macro}` because derived deserialization bypasses invariants and size limits; enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        if is_canonical_serialize_derive(path) {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(Serialize)]` is forbidden on `{target_macro}` because `{target_macro}` already implements `Serialize` when `verin`'s `serde` feature is enabled; remove `Serialize` from `#[derive(...)]` and enable `verin`'s `serde` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
+                ),
+            ));
+        }
+        if is_canonical_json_schema_derive(path) {
+            return Err(syn::Error::new(
+                path.span(),
+                format!(
+                    "`#[derive(JsonSchema)]` is forbidden on `{target_macro}` because `{target_macro}` already implements `JsonSchema` when `verin`'s `schemars` feature is enabled; remove `JsonSchema` from `#[derive(...)]` and enable `verin`'s `schemars` feature instead; if this name is another derive, rename its import, or use a `self::` path if the import is at module level"
                 ),
             ));
         }
@@ -294,7 +409,7 @@ fn reject_self_ref_clone_copy_derive(attr: &Attribute) -> syn::Result<()> {
 }
 
 fn reject_forbidden_model_derive(attr: &Attribute) -> syn::Result<()> {
-    reject_forbidden_derive(attr, DefaultDerivePolicy::Forbid, "#[verin::model]")
+    reject_forbidden_derive(attr, DefaultDerivePolicy::ForbidModel, "#[verin::model]")
 }
 
 fn is_option_type(ty: &Type) -> bool {
@@ -1295,6 +1410,41 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 let parsed: ParsedFieldConstraint = attr.parse_args()?;
                 for entry in parsed.suffixes.iter() {
                     gates.push(crate::emit_int_suffix_guard(entry, &resolved_ty));
+                }
+                match &parsed.constraint {
+                    FieldConstraint::NumWithin(range) => {
+                        crate::domain::reject_non_numeric_model_carrier(ty, ty.span())?;
+                        crate::domain::validate_known_int_range(
+                            ty,
+                            Some(range.min()),
+                            Some(range.max()),
+                            attr.span(),
+                        )?;
+                    }
+                    FieldConstraint::NumAtLeast(min) => {
+                        crate::domain::reject_non_numeric_model_carrier(ty, ty.span())?;
+                        crate::domain::validate_known_int_range(ty, Some(*min), None, attr.span())?;
+                    }
+                    FieldConstraint::NumAtMost(max) => {
+                        crate::domain::reject_non_numeric_model_carrier(ty, ty.span())?;
+                        crate::domain::validate_known_int_range(ty, None, Some(*max), attr.span())?;
+                    }
+                    FieldConstraint::LenItems(_) => {
+                        crate::domain::reject_non_vec_carrier(ty, ty.span())?;
+                    }
+                    FieldConstraint::LenEntries(_) => {
+                        crate::domain::reject_non_map_carrier(ty, ty.span())?;
+                    }
+                    FieldConstraint::Bytes(_)
+                    | FieldConstraint::Chars(_)
+                    | FieldConstraint::NonEmpty => {
+                        crate::domain::reject_non_str_carrier(ty, ty.span())?;
+                    }
+                    FieldConstraint::DateRange(_)
+                    | FieldConstraint::DateAtLeast(_)
+                    | FieldConstraint::DateAtMost(_) => {
+                        crate::domain::reject_non_date_carrier(ty, ty.span())?;
+                    }
                 }
                 field_constraint = Some(match parsed.constraint {
                     FieldConstraint::NumWithin(range) => {
@@ -2522,6 +2672,75 @@ mod tests {
                         err.to_string().contains(expected_msg),
                         "expected `{expected_msg}` in `{err}`"
                     );
+                }
+            }
+
+            #[test]
+            fn rejects_domain_only_inline_field_constraints() {
+                for (bad, expected_msg) in [
+                    (
+                        quote!(http_url),
+                        "`http_url` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(uuid_v1),
+                        "`uuid_v1` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(uuid_v4),
+                        "`uuid_v4` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(widens_to(Wide)),
+                        "`widens_to` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(finite),
+                        "`finite` is a `#[verin::domain(...)]` clause and is not supported inline",
+                    ),
+                    (
+                        quote!(0.00..=9.99, max_scale = 2),
+                        "float and `Decimal` ranges are not supported inline",
+                    ),
+                    (quote!(0..=1.5), "float and `Decimal` ranges are not supported inline"),
+                    (quote!(..=1.5), "float and `Decimal` ranges are not supported inline"),
+                    (quote!(250ms..=30s), "`Duration` ranges are not supported inline"),
+                    (quote!(0..=30s), "`Duration` ranges are not supported inline"),
+                    (quote!(..=30s), "`Duration` ranges are not supported inline"),
+                    (
+                        quote!(len(1..=5), distinct),
+                        "unexpected trailing tokens in `#[verin(...)]` field constraint",
+                    ),
+                ] {
+                    let err = syn::parse2::<FieldConstraint>(bad).err().unwrap();
+                    assert!(
+                        err.to_string().contains(expected_msg),
+                        "expected `{expected_msg}` in `{err}`"
+                    );
+                }
+
+                for (attr, field_ty, expected_msg) in [
+                    (quote!(0..=300), quote!(u8), "exceeds carrier maximum 255"),
+                    (quote!(300..), quote!(u8), "exceeds carrier maximum 255"),
+                    (quote!(..=-1), quote!(u8), "is below carrier minimum 0"),
+                    (quote!(0..=5), quote!(core::num::NonZeroU8), "is below carrier minimum 1"),
+                    (quote!(1..=9), quote!(String), "use `chars(...)`"),
+                    (quote!(1..), quote!(String), "use `chars(...)`"),
+                    (quote!(..=9), quote!(String), "use `chars(...)`"),
+                    (quote!(len(1..=2)), quote!(BTreeMap<String, u8>), "use `len_entries(...)`"),
+                    (quote!(len_entries(1..=2)), quote!(Vec<u8>), "use `len(...)`"),
+                    (quote!(chars(1..=2)), quote!(u8), "require a string carrier"),
+                    (quote!(0..=9), quote!(f64), "floating-point model fields"),
+                    (quote!(0..=9), quote!(rust_decimal::Decimal), "for `Decimal` ranges"),
+                    (
+                        quote!(2025 - 01 - 01..=2035 - 12 - 31),
+                        quote!(String),
+                        "`chrono::NaiveDate`",
+                    ),
+                ] {
+                    let item = quote!(struct M { #[verin(#attr)] x: #field_ty });
+                    let err = super::super::super::expand(&quote!(), item).unwrap_err().to_string();
+                    assert!(err.contains(expected_msg), "expected `{expected_msg}` in `{err}`");
                 }
             }
 
@@ -4004,6 +4223,67 @@ mod tests {
         use super::super::{DefaultDerivePolicy, reject_forbidden_derive};
 
         #[test]
+        fn rejects_serialize_and_json_schema_derives() {
+            for canonical in [
+                syn::parse_quote!(#[derive(Serialize)]),
+                syn::parse_quote!(#[derive(serde::Serialize)]),
+                syn::parse_quote!(#[derive(::serde_derive::Serialize)]),
+                syn::parse_quote!(#[derive(serde::ser::Serialize)]),
+                syn::parse_quote!(#[derive(JsonSchema)]),
+                syn::parse_quote!(#[derive(schemars::JsonSchema)]),
+                syn::parse_quote!(#[derive(::schemars_derive::JsonSchema)]),
+                syn::parse_quote!(#[cfg_attr(all(), derive(Serialize))]),
+                syn::parse_quote!(#[cfg_attr(all(), derive(JsonSchema))]),
+            ] {
+                assert!(
+                    reject_forbidden_derive(
+                        &canonical,
+                        DefaultDerivePolicy::ForbidModel,
+                        "#[verin::model]"
+                    )
+                    .is_err()
+                );
+                assert!(
+                    reject_forbidden_derive(
+                        &canonical,
+                        DefaultDerivePolicy::ForbidDomain,
+                        "#[verin::domain]"
+                    )
+                    .is_err()
+                );
+                assert!(
+                    reject_forbidden_derive(
+                        &canonical,
+                        DefaultDerivePolicy::Allow,
+                        "#[verin::closed_set]"
+                    )
+                    .is_err()
+                );
+            }
+            let default_attr: Attribute = syn::parse_quote!(#[derive(Default)]);
+            assert!(
+                reject_forbidden_derive(
+                    &default_attr,
+                    DefaultDerivePolicy::ForbidDomain,
+                    "#[verin::domain]"
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("domain invariants")
+            );
+            assert!(
+                reject_forbidden_derive(
+                    &default_attr,
+                    DefaultDerivePolicy::ForbidModel,
+                    "#[verin::model]"
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("model invariants")
+            );
+        }
+
+        #[test]
         fn rejects_forbidden_derives_and_allows_safe_or_unparseable_attributes() {
             for canonical_default in [
                 syn::parse_quote!(#[derive(Debug, Default)]),
@@ -4014,7 +4294,7 @@ mod tests {
                 assert!(
                     reject_forbidden_derive(
                         &canonical_default,
-                        DefaultDerivePolicy::Forbid,
+                        DefaultDerivePolicy::ForbidModel,
                         "#[verin::model]"
                     )
                     .is_err()
@@ -4023,7 +4303,7 @@ mod tests {
                     reject_forbidden_derive(
                         &canonical_default,
                         DefaultDerivePolicy::Allow,
-                        "#[verin::domain]"
+                        "#[verin::closed_set]"
                     )
                     .is_ok()
                 );
@@ -4037,25 +4317,25 @@ mod tests {
             ] {
                 let model_err = reject_forbidden_derive(
                     &canonical_deser,
-                    DefaultDerivePolicy::Forbid,
+                    DefaultDerivePolicy::ForbidModel,
                     "#[verin::model]",
                 )
                 .unwrap_err();
                 assert!(model_err.to_string().contains("bypasses invariants and size limits"));
-                let domain_err = reject_forbidden_derive(
+                let closed_set_err = reject_forbidden_derive(
                     &canonical_deser,
                     DefaultDerivePolicy::Allow,
-                    "#[verin::domain]",
+                    "#[verin::closed_set]",
                 )
                 .unwrap_err();
-                assert!(domain_err.to_string().contains("bypasses invariants and size limits"));
+                assert!(closed_set_err.to_string().contains("bypasses invariants and size limits"));
             }
 
             let cfg_default: Attribute = syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
             assert!(
                 reject_forbidden_derive(
                     &cfg_default,
-                    DefaultDerivePolicy::Forbid,
+                    DefaultDerivePolicy::ForbidModel,
                     "#[verin::model]"
                 )
                 .is_err()
@@ -4064,7 +4344,7 @@ mod tests {
                 reject_forbidden_derive(
                     &cfg_default,
                     DefaultDerivePolicy::Allow,
-                    "#[verin::domain]"
+                    "#[verin::closed_set]"
                 )
                 .is_ok()
             );
@@ -4074,7 +4354,7 @@ mod tests {
             assert!(
                 reject_forbidden_derive(
                     &nested_cfg_deser,
-                    DefaultDerivePolicy::Forbid,
+                    DefaultDerivePolicy::ForbidModel,
                     "#[verin::model]"
                 )
                 .is_err()
@@ -4082,11 +4362,11 @@ mod tests {
 
             for ok_attr in [
                 syn::parse_quote!(#[derive(Debug, Clone)]),
-                syn::parse_quote!(#[derive(self::Default, self::Deserialize)]),
-                syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize)]),
-                syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize)]),
-                syn::parse_quote!(#[derive(::Default, ::Deserialize)]),
-                syn::parse_quote!(#[derive(serde::Serialize, other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize)]),
+                syn::parse_quote!(#[derive(self::Default, self::Deserialize, self::Serialize, self::JsonSchema)]),
+                syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize, self::serde::Serialize, self::schemars::JsonSchema)]),
+                syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize, crate::tags::Serialize, crate::tags::JsonSchema)]),
+                syn::parse_quote!(#[derive(::Default, ::Deserialize, ::Serialize, ::JsonSchema)]),
+                syn::parse_quote!(#[derive(other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize, serde::Other, other::Serialize, serde::other::Serialize, serde::ser::Other, other::ser::Serialize, other::JsonSchema, schemars::Other)]),
                 syn::parse_quote!(#[derive(1 + 2)]),
                 syn::parse_quote!(#[cfg_attr(all(), derive(Debug))]),
                 syn::parse_quote!(#[cfg_attr(1 + 2)]),
@@ -4100,7 +4380,7 @@ mod tests {
                 assert!(
                     reject_forbidden_derive(
                         &ok_attr,
-                        DefaultDerivePolicy::Forbid,
+                        DefaultDerivePolicy::ForbidModel,
                         "#[verin::model]"
                     )
                     .is_ok()
@@ -5650,32 +5930,44 @@ mod proptests {
             fn enforces_forbidden_derive_policy_for_any_macro_label(
                 policy in prop_oneof![
                     Just(DefaultDerivePolicy::Allow),
-                    Just(DefaultDerivePolicy::Forbid),
+                    Just(DefaultDerivePolicy::ForbidModel),
+                    Just(DefaultDerivePolicy::ForbidDomain),
                 ],
                 label in proptest::string::string_regex("#\\[verin::[a-z_]{1,12}\\]")
                     .expect("valid pattern"),
             ) {
-                let forbids_default = policy == DefaultDerivePolicy::Forbid;
+                let forbids_default = policy != DefaultDerivePolicy::Allow;
                 let derive_default: Attribute = syn::parse_quote!(#[derive(Debug, Default)]);
                 prop_assert_eq!(
                     reject_forbidden_derive(&derive_default, policy, &label).is_err(),
                     forbids_default
                 );
 
-                let derive_deser: Attribute = syn::parse_quote!(#[derive(serde::de::Deserialize)]);
-                let err = reject_forbidden_derive(&derive_deser, policy, &label)
-                    .unwrap_err()
-                    .to_string();
-                prop_assert!(err.contains(&label));
-                prop_assert!(err.contains("rename its import, or use a `self::` path if the import is at module level"));
-                let local: Attribute =
-                    syn::parse_quote!(#[derive(self::core::default::Default, self::serde::Deserialize)]);
-                prop_assert!(reject_forbidden_derive(&local, policy, &label).is_ok());
-                let derive_serde_deser: Attribute =
-                    syn::parse_quote!(#[derive(::serde_derive::Deserialize)]);
-                prop_assert!(
-                    reject_forbidden_derive(&derive_serde_deser, policy, &label).is_err()
+                for forbidden in [
+                    syn::parse_quote!(#[derive(serde::de::Deserialize)]),
+                    syn::parse_quote!(#[derive(::serde_derive::Deserialize)]),
+                    syn::parse_quote!(#[derive(Serialize)]),
+                    syn::parse_quote!(#[derive(serde::ser::Serialize)]),
+                    syn::parse_quote!(#[derive(::serde_derive::Serialize)]),
+                    syn::parse_quote!(#[derive(JsonSchema)]),
+                    syn::parse_quote!(#[derive(schemars::JsonSchema)]),
+                    syn::parse_quote!(#[derive(::schemars_derive::JsonSchema)]),
+                ] {
+                    let err = reject_forbidden_derive(&forbidden, policy, &label)
+                        .unwrap_err()
+                        .to_string();
+                    prop_assert!(err.contains(&label));
+                    prop_assert!(err.contains("rename its import, or use a `self::` path if the import is at module level"));
+                }
+                let local: Attribute = syn::parse_quote!(
+                    #[derive(
+                        self::core::default::Default,
+                        self::serde::Deserialize,
+                        self::serde::Serialize,
+                        self::schemars::JsonSchema
+                    )]
                 );
+                prop_assert!(reject_forbidden_derive(&local, policy, &label).is_ok());
 
                 let cfg_default: Attribute =
                     syn::parse_quote!(#[cfg_attr(all(), derive(Default))]);
@@ -5692,9 +5984,9 @@ mod proptests {
 
                 for ok_attr in [
                     syn::parse_quote!(#[derive(Debug, Clone)]),
-                    syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize)]),
-                    syn::parse_quote!(#[derive(::Default, ::Deserialize)]),
-                    syn::parse_quote!(#[derive(serde::Serialize, other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize)]),
+                    syn::parse_quote!(#[derive(crate::tags::Default, crate::tags::Deserialize, crate::tags::Serialize, crate::tags::JsonSchema)]),
+                    syn::parse_quote!(#[derive(::Default, ::Deserialize, ::Serialize, ::JsonSchema)]),
+                    syn::parse_quote!(#[derive(other::Deserialize, serde::other::Deserialize, serde::de::Other, other::de::Deserialize, serde::Other, other::Serialize, serde::other::Serialize, serde::ser::Other, other::ser::Serialize, other::JsonSchema, schemars::Other)]),
                     syn::parse_quote!(#[derive(1 + 2)]),
                     syn::parse_quote!(#[cfg_attr(all(), derive(Debug))]),
                     syn::parse_quote!(#[cfg_attr(1 + 2)]),

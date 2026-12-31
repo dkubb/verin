@@ -2,9 +2,9 @@ error[E0277]: `NaiveDate` contains a raw foreign boundary carrier (`chrono::Naiv
  --> tests/ui/reject_model_raw_carriers.rs:1:1
   |
 1 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
+  | ^^^^^^^^^^^^^^^ wrap the carrier in a `#[verin::domain(...)]` newtype (or add an inline date range for `chrono::NaiveDate`)
   |
-  = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
+  = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; `rust_decimal::Decimal`, `uuid::Uuid`, and `url::Url` require a `#[verin::domain(...)]` newtype (`chrono::NaiveDate` also accepts an inline `#[verin(YYYY-MM-DD..=YYYY-MM-DD)]` field range), or opt out with `no_proptest, no_schemars`
 help: the trait `NoRawBoundaryCarrier<NaiveDate, 1>` is not implemented for `()`
       but trait `NoRawBoundaryCarrier<NaiveDate, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
@@ -59,9 +59,9 @@ error[E0277]: `Decimal` contains a raw foreign boundary carrier (`chrono::NaiveD
  --> tests/ui/reject_model_raw_carriers.rs:7:1
   |
 7 | #[verin::model]
-  | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
+  | ^^^^^^^^^^^^^^^ wrap the carrier in a `#[verin::domain(...)]` newtype (or add an inline date range for `chrono::NaiveDate`)
   |
-  = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
+  = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; `rust_decimal::Decimal`, `uuid::Uuid`, and `url::Url` require a `#[verin::domain(...)]` newtype (`chrono::NaiveDate` also accepts an inline `#[verin(YYYY-MM-DD..=YYYY-MM-DD)]` field range), or opt out with `no_proptest, no_schemars`
 help: the trait `NoRawBoundaryCarrier<Decimal, 1>` is not implemented for `()`
       but trait `NoRawBoundaryCarrier<Decimal, 0>` is implemented for it
  --> crates/verin-core/src/kernel/value.rs
@@ -116,9 +116,9 @@ error[E0277]: `Uuid` contains a raw foreign boundary carrier (`chrono::NaiveDate
   --> tests/ui/reject_model_raw_carriers.rs:13:1
    |
 13 | #[verin::model]
-   | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
+   | ^^^^^^^^^^^^^^^ wrap the carrier in a `#[verin::domain(...)]` newtype (or add an inline date range for `chrono::NaiveDate`)
    |
-   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
+   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; `rust_decimal::Decimal`, `uuid::Uuid`, and `url::Url` require a `#[verin::domain(...)]` newtype (`chrono::NaiveDate` also accepts an inline `#[verin(YYYY-MM-DD..=YYYY-MM-DD)]` field range), or opt out with `no_proptest, no_schemars`
 help: the trait `NoRawBoundaryCarrier<Uuid, 1>` is not implemented for `()`
       but trait `NoRawBoundaryCarrier<Uuid, 0>` is implemented for it
   --> crates/verin-core/src/kernel/value.rs
@@ -173,9 +173,9 @@ error[E0277]: `Url` contains a raw foreign boundary carrier (`chrono::NaiveDate`
   --> tests/ui/reject_model_raw_carriers.rs:19:1
    |
 19 | #[verin::model]
-   | ^^^^^^^^^^^^^^^ add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype
+   | ^^^^^^^^^^^^^^^ wrap the carrier in a `#[verin::domain(...)]` newtype (or add an inline date range for `chrono::NaiveDate`)
    |
-   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`
+   = note: raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; `rust_decimal::Decimal`, `uuid::Uuid`, and `url::Url` require a `#[verin::domain(...)]` newtype (`chrono::NaiveDate` also accepts an inline `#[verin(YYYY-MM-DD..=YYYY-MM-DD)]` field range), or opt out with `no_proptest, no_schemars`
 help: the trait `NoRawBoundaryCarrier<Url, 1>` is not implemented for `()`
       but trait `NoRawBoundaryCarrier<Url, 0>` is implemented for it
   --> crates/verin-core/src/kernel/value.rs

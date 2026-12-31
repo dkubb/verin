@@ -460,6 +460,26 @@ pub fn parse_decimal_or_float_range(range: &ExprRange) -> syn::Result<(DecimalLi
     }
 }
 
+impl DecimalLit {
+    fn cmp_value(self, other: Self) -> core::cmp::Ordering {
+        let d1 = 10_i128.pow(*self.scale.as_inner());
+        let d2 = 10_i128.pow(*other.scale.as_inner());
+        let q1 = self.mantissa.div_euclid(d1);
+        let q2 = other.mantissa.div_euclid(d2);
+        q1.cmp(&q2).then_with(|| {
+            let r1 = self.mantissa.rem_euclid(d1);
+            let r2 = other.mantissa.rem_euclid(d2);
+            let s1 = *self.scale.as_inner();
+            let s2 = *other.scale.as_inner();
+            match s1.cmp(&s2) {
+                core::cmp::Ordering::Less => (r1 * 10_i128.pow(s2 - s1)).cmp(&r2),
+                core::cmp::Ordering::Equal => r1.cmp(&r2),
+                core::cmp::Ordering::Greater => r1.cmp(&(r2 * 10_i128.pow(s1 - s2))),
+            }
+        })
+    }
+}
+
 /// Returns whether `ty` is spelled as `f32` or `f64` (including `core::primitive::f64`).
 pub fn is_binary_float_type(ty: &Type) -> bool {
     crate::verus_emit::extract_primitive_ident(ty)
@@ -665,6 +685,12 @@ pub fn expand_boundary_domain_with_emit(
                     return Err(syn::Error::new(
                         bound.span,
                         "decimal bound mantissa exceeds 96-bit `Decimal` range",
+                    ));
+                }
+                if min.cmp_value(*max).is_gt() {
+                    return Err(syn::Error::new(
+                        min.span,
+                        "decimal range minimum must be <= maximum",
                     ));
                 }
                 let (spec, allowed_scale) = match max_scale {
@@ -1653,6 +1679,28 @@ fn expand_float_or_decimal_range(
     }
 }
 
+/// Emit a zero-cost compile-time identity check pinning `inner_ty` to the exact
+/// canonical carrier type `expected_ty` at `inner_ty.span()` so wrong-carrier
+/// domains fail with a single `E0308` mismatch instead of cascading trait errors.
+pub(crate) fn emit_exact_carrier_check(
+    expected_ty: &TokenStream,
+    inner_ty: &Type,
+    allow_dep: &TokenStream,
+) -> TokenStream {
+    let val_mask_ident = syn::Ident::new("__verin_val", proc_macro2::Span::call_site());
+    let val_mask = crate::emit_local_masks(&[&val_mask_ident]);
+    let identity_closure = quote::quote_spanned! { inner_ty.span() => |__verin_val| __verin_val };
+    quote! {
+        const _: () = {
+            #allow_dep
+            const _: fn(#expected_ty) -> #inner_ty = {
+                #val_mask
+                #identity_closure
+            };
+        };
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> TokenStream {
     let BoundaryHeader { vis, name, attrs, inner_ty, err_name } = header;
@@ -1668,9 +1716,14 @@ fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> To
         crate::emit_local_masks(&[&raw_var, &actual_var, &err_var, &fmt_var, &str_var]);
     let pred_ty = quote! { ::verin::HttpUrl };
     let allow_dep = crate::domain_allow(attrs);
+    let relaxed_attrs = crate::relax_deprecated_expect(attrs);
+    let canonical_ty: Type = syn::parse_quote!(::verin::__private::Url);
+    let carrier_check = emit_exact_carrier_check(&quote!(#canonical_ty), inner_ty, &allow_dep);
+    let canonical_header =
+        BoundaryHeader { attrs: &relaxed_attrs, inner_ty: &canonical_ty, ..header };
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(
-        header,
+        canonical_header,
         &pred_ty,
         &allow_dep,
         emit,
@@ -1683,9 +1736,11 @@ fn expand_http_url(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -> To
     let schema_impls =
         crate::wrap_with_attrs(&allow_dep, emit.apply_schemars(emit_http_url_json_schema(name)));
     quote! {
-        #(#attrs)*
+        #carrier_check
+
+        #(#relaxed_attrs)*
         #[repr(transparent)]
-        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+        #vis struct #name(::verin::Refined<#canonical_ty, #pred_ty>);
 
         /// Domain validation error returned when parsing or validating an HTTP/HTTPS URL.
         #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -1859,9 +1914,14 @@ fn expand_uuid_version(
     let pred_ty = quote! { ::verin::UuidVersion<#version_u8> };
     let gate_ty = quote! { ::verin::__private::UuidVersionGate<#version_u8> };
     let allow_dep = crate::domain_allow(attrs);
+    let relaxed_attrs = crate::relax_deprecated_expect(attrs);
+    let canonical_ty: Type = syn::parse_quote!(::verin::__private::Uuid);
+    let carrier_check = emit_exact_carrier_check(&quote!(#canonical_ty), inner_ty, &allow_dep);
+    let canonical_header =
+        BoundaryHeader { attrs: &relaxed_attrs, inner_ty: &canonical_ty, ..header };
     let raw_ty = raw_projection(name);
     let standard_impls = emit_domain_standard_impls(
-        header,
+        canonical_header,
         &pred_ty,
         &allow_dep,
         emit,
@@ -1869,18 +1929,19 @@ fn expand_uuid_version(
         &TokenStream::new(),
     );
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
-    let uuid_serde = emit.apply_serde(emit_uuid_serde(name, inner_ty, &pred_ty));
+    let uuid_serde = emit.apply_serde(emit_uuid_serde(name, &canonical_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #uuid_serde });
     let schema_impls = crate::wrap_with_attrs(
         &allow_dep,
         emit.apply_schemars(emit_uuid_json_schema(name, version)),
     );
     quote! {
+        #carrier_check
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
-        #(#attrs)*
+        #(#relaxed_attrs)*
         #[repr(transparent)]
-        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+        #vis struct #name(::verin::Refined<#canonical_ty, #pred_ty>);
 
         /// Domain validation error returned when parsing or validating a versioned UUID.
         #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -2102,6 +2163,7 @@ fn date_range_tokens(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn expand_date_range(
     header: BoundaryHeader<'_>,
     constraint: DateRangeConstraint,
@@ -2119,13 +2181,18 @@ fn expand_date_range(
     let str_var = crate::fresh_hygienic_ident("__verin_s", &reserved);
     let local_masks =
         crate::emit_local_masks(&[&raw_var, &refined_var, &val_var, &err_var, &fmt_var, &str_var]);
-    let DateRangeTokens { pred_ty, gate_ty, err_variants, display_arms, map_err } =
-        date_range_tokens(header, constraint, &val_var, &fmt_var, &err_var);
     let allow_dep = crate::domain_allow(attrs);
+    let relaxed_attrs = crate::relax_deprecated_expect(attrs);
+    let canonical_ty: Type = syn::parse_quote!(::verin::__private::NaiveDate);
+    let carrier_check = emit_exact_carrier_check(&quote!(#canonical_ty), inner_ty, &allow_dep);
+    let canonical_header =
+        BoundaryHeader { attrs: &relaxed_attrs, inner_ty: &canonical_ty, ..header };
+    let DateRangeTokens { pred_ty, gate_ty, err_variants, display_arms, map_err } =
+        date_range_tokens(canonical_header, constraint, &val_var, &fmt_var, &err_var);
     let raw_ty = raw_projection(name);
     let max_cardinality = constraint.max_cardinality_tokens();
     let standard_impls = emit_domain_standard_impls(
-        header,
+        canonical_header,
         &pred_ty,
         &allow_dep,
         emit,
@@ -2133,7 +2200,7 @@ fn expand_date_range(
         &max_cardinality,
     );
     let wire_impls = emit.apply_wire_injective(emit_wire_injective(name));
-    let date_serde = emit.apply_serde(emit_date_serde(name, inner_ty, &pred_ty));
+    let date_serde = emit.apply_serde(emit_date_serde(name, &canonical_ty, &pred_ty));
     let serde_impls = crate::wrap_with_attrs(&allow_dep, quote! { #wire_impls #date_serde });
     let schema_expr = constraint.schema_expr();
     let schema_impls = crate::wrap_with_attrs(
@@ -2141,11 +2208,12 @@ fn expand_date_range(
         emit.apply_schemars(emit_date_json_schema(name, &schema_expr)),
     );
     quote! {
+        #carrier_check
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
 
-        #(#attrs)*
+        #(#relaxed_attrs)*
         #[repr(transparent)]
-        #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+        #vis struct #name(::verin::Refined<#canonical_ty, #pred_ty>);
 
         /// Domain validation error returned when constructing this date domain type.
         #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -2908,6 +2976,48 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(gated_f32.contains("FloatCarrierRangeGate < f32"));
+        }
+
+        #[test]
+        fn rejects_reversed_decimal_ranges() {
+            let vis: syn::Visibility = syn::parse_quote!(pub);
+            let name = format_ident!("RevDec");
+            let dec_ty: syn::Type = syn::parse_quote!(Decimal);
+            for (min, max) in [
+                (dlit(100, 2), dlit(0, 2)),
+                (dlit(51, 2), dlit(5, 1)),
+                (dlit(5, 1), dlit(49, 2)),
+                (dlit(-10, 1), dlit(-20, 1)),
+                (dlit(-12, 1), dlit(-150, 2)),
+            ] {
+                let err = expand_boundary_domain(
+                    &vis,
+                    &name,
+                    &[],
+                    &dec_ty,
+                    &BoundaryDomainArgs::DecimalRange { min, max, max_scale: Some(dscale(2)) },
+                    false,
+                )
+                .unwrap_err();
+                assert!(err.to_string().contains("decimal range minimum must be <= maximum"));
+            }
+            for (min, max) in [
+                (dlit(50, 2), dlit(5, 1)),
+                (dlit(5, 1), dlit(50, 2)),
+                (dlit(-150, 2), dlit(-12, 1)),
+            ] {
+                assert!(
+                    expand_boundary_domain(
+                        &vis,
+                        &name,
+                        &[],
+                        &dec_ty,
+                        &BoundaryDomainArgs::DecimalRange { min, max, max_scale: Some(dscale(2)) },
+                        false,
+                    )
+                    .is_ok()
+                );
+            }
         }
 
         #[test]

@@ -5,7 +5,7 @@
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
 
-use uuid::Uuid;
+pub use uuid::Uuid;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, Value, force_gate};

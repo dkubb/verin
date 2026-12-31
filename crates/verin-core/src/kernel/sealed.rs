@@ -10,6 +10,10 @@ pub trait Sealed {}
 /// RFC 2451 orphan rules.
 pub trait SealedImplies<T: Value, W> {}
 
+/// Parameterized seal for [`crate::kernel::SameWidenCarrier`], preventing
+/// external crates from forging cross-carrier widening conversions.
+pub trait SealedSameWidenCarrier<Target, SrcRaw, TargetRaw> {}
+
 /// Parameterized seal for [`crate::kernel::ClonePreservingFor`], preventing
 /// external crates from forging infallible `Clone` proofs for predicates that
 /// may observe representation details not preserved by `Clone`.

@@ -12,6 +12,11 @@ use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Value, force_gate};
 
 /// Sealed trait for standard string carriers (`String`, `&str`, `Box<str>`, `Cow<'_, str>`).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a string carrier supported by `chars(...)`, `bytes(...)`, or `non_empty`",
+    label = "`chars(...)`, `bytes(...)`, and `non_empty` require a string carrier (`String`, `&str`, `Box<str>`, or `Cow<'_, str>`)",
+    note = "use `len(...)` for `Vec<T>`, `len_entries(...)` for `BTreeMap<K, V>`, or integer/date ranges for numeric or date fields"
+)]
 pub trait StrCarrier: Sealed + Value {
     /// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bits contributed by this
     /// carrier when wrapped in [`crate::Refined<Self, StrRule<P>>`].

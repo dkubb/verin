@@ -251,8 +251,8 @@ pub const VALUE_FLAG_NON_JSON_MAP_KEY: u8 = 1 << 7;
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{T}` contains a raw foreign boundary carrier (`chrono::NaiveDate`, `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) that is not allowed unconstrained across all Cargo feature sets",
-    label = "add an inline `#[verin(...)]` constraint or wrap the carrier in a `#[verin::domain(...)]` newtype",
-    note = "raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; add an inline `#[verin(...)]` constraint, wrap the value in a `#[verin::domain(...)]` newtype, or opt out with `no_proptest, no_schemars`"
+    label = "wrap the carrier in a `#[verin::domain(...)]` newtype (or add an inline date range for `chrono::NaiveDate`)",
+    note = "raw foreign boundary carriers lack `proptest::Arbitrary` and `schemars::JsonSchema`; `rust_decimal::Decimal`, `uuid::Uuid`, and `url::Url` require a `#[verin::domain(...)]` newtype (`chrono::NaiveDate` also accepts an inline `#[verin(YYYY-MM-DD..=YYYY-MM-DD)]` field range), or opt out with `no_proptest, no_schemars`"
 )]
 pub trait NoRawBoundaryCarrier<T: ?Sized, const FLAGS: u8> {
     /// Zero-cost compile-time assertion anchor.

@@ -17,6 +17,11 @@ use crate::kernel::{Gate, Predicate, Value, force_gate};
 /// Covers `i8..=i128`, `isize`, `u8..=u64`, `usize`, and their corresponding
 /// `core::num::NonZero` carriers (`u128` and `NonZeroU128` are excluded because
 /// they cannot widen losslessly into `i128`).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a supported integer carrier for numeric range constraints",
+    label = "numeric range constraints require an integer carrier (`i8..=i128`, `isize`, `u8..=u64`, `usize`, or `NonZero*`)",
+    note = "use `chars(...)`/`bytes(...)` for `String`, `len(...)` for `Vec<T>`, `len_entries(...)` for `BTreeMap<K, V>`, or float/decimal/date/duration ranges for those carriers"
+)]
 pub trait Numeric: Sealed + Value + Copy + Ord + Debug + Display {
     /// Minimum representable value of `Self` as `i128`.
     const MIN_I128: i128;

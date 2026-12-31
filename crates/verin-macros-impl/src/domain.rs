@@ -730,6 +730,350 @@ pub(crate) fn known_int_bounds(ty: &Type) -> (Option<i128>, Option<i128>) {
     }
 }
 
+fn type_path_last_ident(ty: &Type) -> Option<String> {
+    let Type::Path(tp) = crate::peel_type_wrappers(ty) else {
+        return None;
+    };
+    if tp.qself.is_some() {
+        return None;
+    }
+    tp.path.segments.last().map(|seg| crate::unraw_ident(&seg.ident))
+}
+
+fn is_nonzero_ident(name: &str) -> bool {
+    matches!(
+        name,
+        "NonZero"
+            | "NonZeroU8"
+            | "NonZeroU16"
+            | "NonZeroU32"
+            | "NonZeroU64"
+            | "NonZeroU128"
+            | "NonZeroUsize"
+            | "NonZeroI8"
+            | "NonZeroI16"
+            | "NonZeroI32"
+            | "NonZeroI64"
+            | "NonZeroI128"
+            | "NonZeroIsize"
+    )
+}
+
+pub(crate) fn reject_non_numeric_carrier(ty: &Type, span: Span) -> syn::Result<()> {
+    if is_qualified_decimal_type(ty) {
+        return Err(syn::Error::new(
+            span,
+            "integer range constraints require a supported integer carrier (`i8..=i128`, `isize`, `u8..=u64`, `usize`, or `NonZero*`); define a `#[verin::domain(...)]` newtype for `Decimal` ranges",
+        ));
+    }
+    match type_path_last_ident(ty).as_deref() {
+        Some("String" | "str") => Err(syn::Error::new(
+            span,
+            "integer range constraints are not supported on `String`; use `chars(...)`, `bytes(...)`, or `non_empty` instead",
+        )),
+        Some("Vec") => Err(syn::Error::new(
+            span,
+            "integer range constraints are not supported on `Vec`; use `len(...)` instead",
+        )),
+        Some("BTreeMap") => Err(syn::Error::new(
+            span,
+            "integer range constraints are not supported on `BTreeMap`; use `len_entries(...)` instead",
+        )),
+        Some(
+            "BTreeSet" | "HashMap" | "HashSet" | "VecDeque" | "Box" | "Cow" | "bool" | "char"
+            | "Duration" | "Url" | "Uuid" | "NaiveDate" | "Option" | "Result",
+        ) => Err(syn::Error::new(
+            span,
+            "integer range constraints require a supported integer carrier (`i8..=i128`, `isize`, `u8..=u64`, `usize`, or `NonZero*`)",
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn reject_non_numeric_model_carrier(ty: &Type, span: Span) -> syn::Result<()> {
+    if is_binary_float_type(ty) {
+        return Err(syn::Error::new(
+            span,
+            "integer range constraints are not supported on floating-point model fields; define a `#[verin::domain(...)]` newtype instead",
+        ));
+    }
+    reject_non_numeric_carrier(ty, span)
+}
+
+pub(crate) fn reject_non_vec_carrier(ty: &Type, span: Span) -> syn::Result<()> {
+    let peeled = crate::peel_type_wrappers(ty);
+    if matches!(peeled, Type::Array(..) | Type::Slice(..) | Type::Tuple(..) | Type::Reference(..))
+        || is_qualified_decimal_type(peeled)
+    {
+        return Err(syn::Error::new(
+            span,
+            "`len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier",
+        ));
+    }
+    match type_path_last_ident(peeled).as_deref() {
+        Some("BTreeMap") => Err(syn::Error::new(
+            span,
+            "`len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier; use `len_entries(...)` for `BTreeMap<K, V>`",
+        )),
+        Some("String" | "str") => Err(syn::Error::new(
+            span,
+            "`len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier; use `chars(...)`, `bytes(...)`, or `non_empty` for `String`",
+        )),
+        Some(other)
+            if is_nonzero_ident(other)
+                || matches!(
+                    other,
+                    "BTreeSet"
+                        | "HashMap"
+                        | "HashSet"
+                        | "VecDeque"
+                        | "Box"
+                        | "Cow"
+                        | "Option"
+                        | "Result"
+                        | "Duration"
+                        | "Url"
+                        | "Uuid"
+                        | "NaiveDate"
+                        | "bool"
+                        | "char"
+                        | "f32"
+                        | "f64"
+                        | "u8"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "u128"
+                        | "usize"
+                        | "i8"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                        | "i128"
+                        | "isize"
+                ) =>
+        {
+            Err(syn::Error::new(
+                span,
+                "`len(...)`, `distinct`, and `distinct_by(...)` require a `Vec<T>` carrier",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn reject_non_map_carrier(ty: &Type, span: Span) -> syn::Result<()> {
+    let peeled = crate::peel_type_wrappers(ty);
+    if matches!(peeled, Type::Array(..) | Type::Slice(..) | Type::Tuple(..) | Type::Reference(..))
+        || is_qualified_decimal_type(peeled)
+    {
+        return Err(syn::Error::new(
+            span,
+            "`len_entries(...)` requires a `BTreeMap<K, V>` carrier",
+        ));
+    }
+    match type_path_last_ident(peeled).as_deref() {
+        Some("Vec") => Err(syn::Error::new(
+            span,
+            "`len_entries(...)` requires a `BTreeMap<K, V>` carrier; use `len(...)` for `Vec<T>`",
+        )),
+        Some("String" | "str") => Err(syn::Error::new(
+            span,
+            "`len_entries(...)` requires a `BTreeMap<K, V>` carrier; use `chars(...)`, `bytes(...)`, or `non_empty` for `String`",
+        )),
+        Some(other)
+            if is_nonzero_ident(other)
+                || matches!(
+                    other,
+                    "BTreeSet"
+                        | "HashMap"
+                        | "HashSet"
+                        | "VecDeque"
+                        | "Box"
+                        | "Cow"
+                        | "Option"
+                        | "Result"
+                        | "Duration"
+                        | "Url"
+                        | "Uuid"
+                        | "NaiveDate"
+                        | "bool"
+                        | "char"
+                        | "f32"
+                        | "f64"
+                        | "u8"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "u128"
+                        | "usize"
+                        | "i8"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                        | "i128"
+                        | "isize"
+                ) =>
+        {
+            Err(syn::Error::new(span, "`len_entries(...)` requires a `BTreeMap<K, V>` carrier"))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn reject_non_str_carrier(ty: &Type, span: Span) -> syn::Result<()> {
+    let peeled = crate::peel_type_wrappers(ty);
+    if matches!(peeled, Type::Array(..) | Type::Tuple(..)) || is_qualified_decimal_type(peeled) {
+        return Err(syn::Error::new(
+            span,
+            "`chars(...)`, `bytes(...)`, and `non_empty` require a string carrier (`String`, `&str`, `Box<str>`, or `Cow<'_, str>`)",
+        ));
+    }
+    match type_path_last_ident(peeled).as_deref() {
+        Some("Vec") => Err(syn::Error::new(
+            span,
+            "`chars(...)`, `bytes(...)`, and `non_empty` require a string carrier (`String`, `&str`, `Box<str>`, or `Cow<'_, str>`); use `len(...)` for `Vec<T>`",
+        )),
+        Some("BTreeMap") => Err(syn::Error::new(
+            span,
+            "`chars(...)`, `bytes(...)`, and `non_empty` require a string carrier (`String`, `&str`, `Box<str>`, or `Cow<'_, str>`); use `len_entries(...)` for `BTreeMap<K, V>`",
+        )),
+        Some(other)
+            if is_nonzero_ident(other)
+                || matches!(
+                    other,
+                    "BTreeSet"
+                        | "HashMap"
+                        | "HashSet"
+                        | "VecDeque"
+                        | "Duration"
+                        | "Url"
+                        | "Uuid"
+                        | "NaiveDate"
+                        | "bool"
+                        | "char"
+                        | "u8"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "u128"
+                        | "usize"
+                        | "i8"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                        | "i128"
+                        | "isize"
+                        | "f32"
+                        | "f64"
+                ) =>
+        {
+            Err(syn::Error::new(
+                span,
+                "`chars(...)`, `bytes(...)`, and `non_empty` require a string carrier (`String`, `&str`, `Box<str>`, or `Cow<'_, str>`)",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn reject_non_date_carrier(ty: &Type, span: Span) -> syn::Result<()> {
+    let peeled = crate::peel_type_wrappers(ty);
+    if matches!(peeled, Type::Array(..) | Type::Slice(..) | Type::Tuple(..) | Type::Reference(..))
+        || is_qualified_decimal_type(peeled)
+    {
+        return Err(syn::Error::new(
+            span,
+            "date range constraints require a `chrono::NaiveDate` carrier",
+        ));
+    }
+    match type_path_last_ident(peeled).as_deref() {
+        Some(other)
+            if is_nonzero_ident(other)
+                || matches!(
+                    other,
+                    "String"
+                        | "str"
+                        | "Vec"
+                        | "BTreeMap"
+                        | "BTreeSet"
+                        | "HashMap"
+                        | "HashSet"
+                        | "VecDeque"
+                        | "Box"
+                        | "Cow"
+                        | "Option"
+                        | "Result"
+                        | "Duration"
+                        | "Url"
+                        | "Uuid"
+                        | "bool"
+                        | "char"
+                        | "f32"
+                        | "f64"
+                        | "u8"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "u128"
+                        | "usize"
+                        | "i8"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                        | "i128"
+                        | "isize"
+                ) =>
+        {
+            Err(syn::Error::new(
+                span,
+                "date range constraints require a `chrono::NaiveDate` carrier",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn validate_known_int_range(
+    ty: &Type,
+    min: Option<i128>,
+    max: Option<i128>,
+    span: Span,
+) -> syn::Result<()> {
+    let (known_min, known_max) = known_int_bounds(ty);
+    for (bound, label) in [(min, "numeric range minimum"), (max, "numeric range maximum")] {
+        let Some(value) = bound else {
+            continue;
+        };
+        if let Some(carrier_min) = known_min
+            && value < carrier_min
+        {
+            return Err(syn::Error::new(
+                span,
+                format!("{label} {value} is below carrier minimum {carrier_min}"),
+            ));
+        }
+        if let Some(carrier_max) = known_max
+            && value > carrier_max
+        {
+            return Err(syn::Error::new(
+                span,
+                format!("{label} {value} exceeds carrier maximum {carrier_max}"),
+            ));
+        }
+    }
+    if min == Some(0)
+        && max == Some(0)
+        && crate::verus_emit::extract_nonzero_primitive(ty).is_some()
+    {
+        return Err(syn::Error::new(
+            span,
+            "numeric range `0..=0` has no valid value for non-zero carrier",
+        ));
+    }
+    Ok(())
+}
+
 const KNOWN_NUMERIC_PRIMS: [&str; 11] =
     ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
 
@@ -783,7 +1127,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     for attr in &item_struct.attrs {
         crate::model::reject_forbidden_derive(
             attr,
-            crate::model::DefaultDerivePolicy::Forbid,
+            crate::model::DefaultDerivePolicy::ForbidDomain,
             "#[verin::domain]",
         )?;
     }
@@ -882,6 +1226,22 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         suffixes.iter().map(|entry| crate::emit_int_suffix_guard(entry, &carrier_tokens)).collect();
 
     let err_name = format_ident!("{}Error", crate::unraw_ident(name));
+
+    match &raw_constraint {
+        NumericConstraint::Within { min, max } => {
+            reject_non_numeric_carrier(inner_ty, inner_ty.span())?;
+            validate_known_int_range(inner_ty, min.lit_value(), max.lit_value(), name.span())?;
+        }
+        NumericConstraint::AtLeast(bound) => {
+            reject_non_numeric_carrier(inner_ty, inner_ty.span())?;
+            validate_known_int_range(inner_ty, bound.lit_value(), None, name.span())?;
+        }
+        NumericConstraint::AtMost(bound) => {
+            reject_non_numeric_carrier(inner_ty, inner_ty.span())?;
+            validate_known_int_range(inner_ty, None, bound.lit_value(), name.span())?;
+        }
+        NumericConstraint::IndexBelow(_) => {}
+    }
 
     // Auto-canonicalize ranges pinned to a known primitive carrier floor or
     // ceiling (e.g. `0..=100` or `1..=255` on `u8`, `-128..=0` on `i8`) into
@@ -986,13 +1346,33 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     ]);
 
     let allow_dep = crate::domain_allow(attrs);
+    let is_index_below = matches!(&constraint, NumericConstraint::IndexBelow(_));
+    let relaxed_attrs;
+    let struct_attrs: &[syn::Attribute] = if is_index_below {
+        relaxed_attrs = crate::relax_deprecated_expect(attrs);
+        &relaxed_attrs
+    } else {
+        attrs
+    };
+    let index_carrier_check = if is_index_below {
+        crate::domain_boundary::emit_exact_carrier_check(
+            &quote!(::core::primitive::usize),
+            inner_ty,
+            &allow_dep,
+        )
+    } else {
+        TokenStream::new()
+    };
+    let effective_carrier: Type =
+        if is_index_below { syn::parse_quote!(::core::primitive::usize) } else { inner_ty.clone() };
+    let raw_alias_ty: Type = syn::parse_quote!(<#name as ::verin::DomainType>::Raw);
     let (pred_ty, gate_ty, err_def, try_new_map, extra_methods) = match &constraint {
         NumericConstraint::Within { min, max } => {
             let min_arg = min.const_i128_arg(name);
             let max_arg = max.const_i128_arg(name);
             (
                 quote! { ::verin::Within<#min_arg, #max_arg> },
-                quote! { ::verin::__private::WithinGate<#inner_ty, #min_arg, #max_arg> },
+                quote! { ::verin::__private::WithinGate<#raw_alias, #min_arg, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
                     #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -1002,12 +1382,12 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         /// Value fell below the allowed inclusive minimum.
                         BelowMin {
                             /// Rejected value.
-                            value: #inner_ty,
+                            value: #raw_alias,
                         },
                         /// Value exceeded the allowed inclusive maximum.
                         AboveMax {
                             /// Rejected value.
-                            value: #inner_ty,
+                            value: #raw_alias,
                         },
                     }
 
@@ -1048,7 +1428,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             let min_arg = min.const_i128_arg(name);
             (
                 quote! { ::verin::AtLeast<#min_arg> },
-                quote! { ::verin::__private::AtLeastGate<#inner_ty, #min_arg> },
+                quote! { ::verin::__private::AtLeastGate<#raw_alias, #min_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
                     #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -1058,7 +1438,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         /// Value fell below the allowed inclusive minimum.
                         BelowMin {
                             /// Rejected value.
-                            value: #inner_ty,
+                            value: #raw_alias,
                         },
                     }
 
@@ -1093,7 +1473,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             let max_arg = max.const_i128_arg(name);
             (
                 quote! { ::verin::AtMost<#max_arg> },
-                quote! { ::verin::__private::AtMostGate<#inner_ty, #max_arg> },
+                quote! { ::verin::__private::AtMostGate<#raw_alias, #max_arg> },
                 quote! {
                     /// Domain validation error returned when constructing this type.
                     #[::core::derive(::core::fmt::Debug, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
@@ -1103,7 +1483,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                         /// Value exceeded the allowed inclusive maximum.
                         AboveMax {
                             /// Rejected value.
-                            value: #inner_ty,
+                            value: #raw_alias,
                         },
                     }
 
@@ -1242,7 +1622,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             quote! {
                 const _: () = ::verin::__private::force_gate::<
                     <#pred_ty as ::verin::__private::Implies<
-                        #inner_ty,
+                        #raw_alias,
                         <#target as ::verin::DomainType>::Predicate,
                     >>::EdgeGate,
                 >();
@@ -1250,7 +1630,13 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 impl ::core::convert::From<#name> for #target {
                     #[inline]
                     fn from(#val_var: #name) -> Self {
-                        <#target as ::verin::DomainType>::from_refined(::verin::Refined::weaken(#val_var.0))
+                        <#target as ::verin::DomainType>::from_refined(
+                            <#name as ::verin::__private::SameWidenCarrier<
+                                #target,
+                                #raw_alias,
+                                <#target as ::verin::DomainType>::Raw,
+                            >>::widen_refined(#val_var.0),
+                        )
                     }
                 }
             }
@@ -1316,7 +1702,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     let panic_msg = format!("constant value violates domain invariant for `{name}`");
     let wire_impls = args.emit.apply_wire_injective(emit_wire_injective(name));
-    let serde_impls = args.emit.apply_serde(emit_refined_serde(name, inner_ty, &pred_ty));
+    let serde_impls = args.emit.apply_serde(emit_refined_serde(name, &raw_alias_ty, &pred_ty));
     let manual_serde = args.emit.apply_manual_serde_check(name);
     let serde_impls = quote! { #wire_impls #serde_impls #manual_serde };
     let schema_impls = args.emit.apply_schemars(emit_domain_json_schema(name));
@@ -1362,17 +1748,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             }
         }
     };
-    let (signedness, unsigned_guard) = match known_int_bounds(inner_ty).0 {
-        Some(0 | 1) => (
-            IntSignedness::Unsigned,
-            quote! {
-                const _: () = ::core::assert!(
-                    <#inner_ty as ::verin::Numeric>::MIN_I128 >= 0,
-                    "unsigned integer carrier expected; shadowed signed type alias is not allowed"
-                );
-            },
-        ),
-        _ => (IntSignedness::Signed, TokenStream::new()),
+    let (signedness, unsigned_guard) = if is_index_below {
+        (IntSignedness::Unsigned, TokenStream::new())
+    } else {
+        match known_int_bounds(inner_ty).0 {
+            Some(0 | 1) => (
+                IntSignedness::Unsigned,
+                quote! {
+                    const _: () = ::core::assert!(
+                        <#inner_ty as ::verin::Numeric>::MIN_I128 >= 0,
+                        "unsigned integer carrier expected; shadowed signed type alias is not allowed"
+                    );
+                },
+            ),
+            _ => (IntSignedness::Signed, TokenStream::new()),
+        }
     };
     let index_n_const_def = if let NumericConstraint::IndexBelow(bound) = &constraint {
         let n = bound.const_usize_arg(name);
@@ -1380,7 +1770,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     } else {
         TokenStream::new()
     };
-    let prim_ident = const_param_ident(inner_ty, args.const_param);
+    let prim_ident = if is_index_below {
+        format_ident!("usize")
+    } else {
+        const_param_ident(inner_ty, args.const_param)
+    };
     let const_new_method = quote! {
         /// Compile-time checked constant constructor.
         ///
@@ -1422,6 +1816,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let gate_block = crate::wrap_with_attrs(
         &allow_dep,
         quote! {
+            #index_carrier_check
             #bound_guards
             #(#suffix_guards)*
             const _: () = ::verin::__private::force_gate::<#gate_ty>();
@@ -1437,9 +1832,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
         ::verin::__verin_if_not_verus! {
             #allow_dep
-            #(#attrs)*
+            #(#struct_attrs)*
             #[repr(transparent)]
-            #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
+            #vis struct #name(::verin::Refined<#effective_carrier, #pred_ty>);
         }
 
         #err_def
@@ -1496,7 +1891,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 #owner_mask
 
                 impl ::verin::DomainType for #name {
-                    type Raw = #inner_ty;
+                    type Raw = #effective_carrier;
                     type Predicate = #pred_ty;
                     type Error = #err_name;
 
@@ -2855,6 +3250,141 @@ mod tests {
             assert!(
                 nz_i16.contains("const fn const_new < const N : :: core :: primitive :: i16 >")
             );
+        }
+
+        #[test]
+        fn rejects_out_of_range_integer_literal_bounds() {
+            for (attr, carrier, expected) in [
+                (quote!(0..=300), quote!(u8), "exceeds carrier maximum 255"),
+                (quote!(-1..=5), quote!(u8), "is below carrier minimum 0"),
+                (quote!(0..=5), quote!(NonZeroU8), "is below carrier minimum 1"),
+                (quote!(0..=0), quote!(NonZeroI8), "has no valid value for non-zero carrier"),
+                (quote!(300..), quote!(u8), "exceeds carrier maximum 255"),
+                (quote!(-1..), quote!(u8), "is below carrier minimum 0"),
+                (quote!(..=300), quote!(u8), "exceeds carrier maximum 255"),
+                (quote!(..=-1), quote!(u8), "is below carrier minimum 0"),
+                (
+                    quote!(0..=18446744073709551616),
+                    quote!(u64),
+                    "exceeds carrier maximum 18446744073709551615",
+                ),
+            ] {
+                let err = expand(attr, quote!(struct Bad(#carrier);)).unwrap_err().to_string();
+                assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+            }
+            for (attr, carrier) in [
+                (quote!(0..=0), quote!(i8)),
+                (quote!(-1..=0), quote!(NonZeroI8)),
+                (quote!(0..=1), quote!(NonZeroI8)),
+                (quote!(0..=300), quote!(usize)),
+                (quote!(0..=300), quote!(MyInt)),
+            ] {
+                assert!(expand(attr, quote!(struct Good(#carrier);)).is_ok());
+            }
+        }
+
+        #[test]
+        fn rejects_wrong_std_carriers_with_clear_errors() {
+            let span = proc_macro2::Span::call_site();
+            for (ty, expected) in [
+                (quote!(String), "use `chars(...)`"),
+                (quote!(Vec<u8>), "use `len(...)`"),
+                (quote!(BTreeMap<u8, u8>), "use `len_entries(...)`"),
+                (quote!(bool), "supported integer carrier"),
+                (quote!(rust_decimal::Decimal), "for `Decimal` ranges"),
+            ] {
+                let ty: syn::Type = syn::parse2(ty).unwrap();
+                let err =
+                    super::super::reject_non_numeric_carrier(&ty, span).unwrap_err().to_string();
+                assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+            }
+            assert!(
+                super::super::reject_non_numeric_model_carrier(&syn::parse_quote!(f64), span)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("floating-point model fields")
+            );
+            for ty in [quote!(u8), quote!(<T as Trait>::Assoc), quote!(fn())] {
+                let ty: syn::Type = syn::parse2(ty).unwrap();
+                assert!(super::super::reject_non_numeric_carrier(&ty, span).is_ok());
+            }
+
+            for (ty, expected) in [
+                (quote!(BTreeMap<String, u8>), "use `len_entries(...)`"),
+                (quote!(String), "use `chars(...)`"),
+                (quote!(BTreeSet<u8>), "require a `Vec<T>` carrier"),
+                (quote!(NonZeroU8), "require a `Vec<T>` carrier"),
+                (quote!(rust_decimal::Decimal), "require a `Vec<T>` carrier"),
+                (quote!([u8; 4]), "require a `Vec<T>` carrier"),
+            ] {
+                let ty: syn::Type = syn::parse2(ty).unwrap();
+                let err = super::super::reject_non_vec_carrier(&ty, span).unwrap_err().to_string();
+                assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+            }
+            assert!(
+                super::super::reject_non_vec_carrier(&syn::parse_quote!(Vec<u8>), span).is_ok()
+            );
+
+            for (ty, expected) in [
+                (quote!(Vec<u8>), "use `len(...)`"),
+                (quote!(String), "use `chars(...)`"),
+                (quote!(HashMap<String, u8>), "requires a `BTreeMap<K, V>` carrier"),
+                (quote!(NonZeroU8), "requires a `BTreeMap<K, V>` carrier"),
+                (quote!(rust_decimal::Decimal), "requires a `BTreeMap<K, V>` carrier"),
+                (quote!((u8, u8)), "requires a `BTreeMap<K, V>` carrier"),
+            ] {
+                let ty: syn::Type = syn::parse2(ty).unwrap();
+                let err = super::super::reject_non_map_carrier(&ty, span).unwrap_err().to_string();
+                assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+            }
+            assert!(
+                super::super::reject_non_map_carrier(&syn::parse_quote!(BTreeMap<u8, u8>), span)
+                    .is_ok()
+            );
+
+            for (ty, expected) in [
+                (quote!(Vec<u8>), "use `len(...)`"),
+                (quote!(BTreeMap<u8, u8>), "use `len_entries(...)`"),
+                (quote!(u8), "require a string carrier"),
+                (quote!(NonZeroU8), "require a string carrier"),
+                (quote!(rust_decimal::Decimal), "require a string carrier"),
+                (quote!([u8; 4]), "require a string carrier"),
+            ] {
+                let ty: syn::Type = syn::parse2(ty).unwrap();
+                let err = super::super::reject_non_str_carrier(&ty, span).unwrap_err().to_string();
+                assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+            }
+            for ty in [quote!(String), quote!(&str), quote!(Box<str>)] {
+                let ty: syn::Type = syn::parse2(ty).unwrap();
+                assert!(super::super::reject_non_str_carrier(&ty, span).is_ok());
+            }
+
+            for ty in [
+                quote!(String),
+                quote!(u32),
+                quote!(NonZeroU8),
+                quote!(rust_decimal::Decimal),
+                quote!([u8; 4]),
+            ] {
+                let ty: syn::Type = syn::parse2(ty).unwrap();
+                let err = super::super::reject_non_date_carrier(&ty, span).unwrap_err().to_string();
+                assert!(err.contains("`chrono::NaiveDate` carrier"), "{err}");
+            }
+            assert!(
+                super::super::reject_non_date_carrier(&syn::parse_quote!(NaiveDate), span).is_ok()
+            );
+
+            for attr in [quote!(1..=9), quote!(1..), quote!(..=9)] {
+                let err = expand(
+                    attr,
+                    quote!(
+                        struct BadStrInt(String);
+                    ),
+                )
+                .unwrap_err()
+                .to_string();
+                assert!(err.contains("use `chars(...)`"));
+            }
         }
 
         #[test]

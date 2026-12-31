@@ -29,7 +29,8 @@ error enums, size-limited `serde`, OpenAPI `schemars` export, constructive
     `#[derive(verin::Value)]` on immutable types; never implement the hidden
     seal manually); `Cell`, `RefCell`, and `Mutex` fail to compile.
 - **Zero-cost widening:** Sealed `Implies` edges power `widens_to(Target)`
-    with compile-time gate checks and zero runtime re-validation.
+    between domains sharing the same integer carrier type with compile-time gate
+    checks and zero runtime re-validation.
 - **Size-limited `serde`:** `verin` checks borrowed string lengths before
     copying and aborts collections at the first excess item or key, while
     `#[verin::model]` rejects unknown and duplicate keys. Because parsers such
@@ -77,8 +78,10 @@ Reach for the smallest tool that expresses your invariant:
     `#[verin::domain(1024..=65535)]`, `#[verin::domain(..=100)]`,
     `#[verin::domain(1..=MAX_PLACES)]`, and `widens_to(Target)` support
     primitive integers and their `NonZero<T>` forms except `u128` and
-    `NonZeroU128`. The nonzero forms preserve `Option<Self>` niches and exclude
-    zero from signed schemas and generated values. Use
+    `NonZeroU128`; `widens_to(Target)` requires source and target domains to
+    share the same integer carrier type (convert across integer widths
+    explicitly via `try_new`). The nonzero forms preserve `Option<Self>` niches
+    and exclude zero from signed schemas and generated values. Use
     `#[verin::domain(index_below(4))]` only on `usize`. When exactly one
     endpoint of a two-sided range is a literal equal to a known carrier limit,
     the macro drops that endpoint
@@ -133,17 +136,21 @@ Reach for the smallest tool that expresses your invariant:
     asserting that equal keys stay equal and distinct keys stay distinct across
     encode/decode under every supported format and feature set.
 1. **Multi-field models:** `#[verin::model]` for composite models of existing
-    `verin` types (infallible `new`) or checked models with inline
-    `#[verin(...)]` constraints (inline constraints do not apply to `Option<T>`
-    fields — define a `#[verin::domain(...)]` type and use `Option<Domain>`),
+    `verin` types (infallible `new`) or checked models with a single inline
+    `#[verin(...)]` constraint per field (supported inline clauses: integer
+    literal ranges, `len`, `len_entries`, `chars`, `bytes`, `non_empty`, and
+    `chrono::NaiveDate` literal ranges; inline constraints do not apply to
+    `Option<T>` fields or other domain clauses — define a
+    `#[verin::domain(...)]` type instead),
     `#[verin::check(Variant, "msg", Self::method)]`
     (or `exec = ..., spec = ...` for Z3-verified `#[verifier::type_invariant]`
     models), fail-fast `try_new`, and bounded `try_new_all`. Field and
     collection-element acceptance is feature-additive across Cargo feature sets:
-    raw foreign boundary carriers (`chrono::NaiveDate`, `rust_decimal::Decimal`,
-    `uuid::Uuid`, `url::Url`) require an inline `#[verin(...)]` constraint or a
-    `#[verin::domain(...)]` newtype (unless opting out with `no_proptest,
-    no_schemars`), borrowed references (`&T` and borrowed views) require an
+    raw foreign boundary carriers (`rust_decimal::Decimal`, `uuid::Uuid`,
+    `url::Url`) require a `#[verin::domain(...)]` newtype — `chrono::NaiveDate`
+    accepts either a `#[verin::domain(...)]` newtype or an inline date-literal
+    range (unless opting out with `no_proptest, no_schemars`), borrowed
+    references (`&T` and borrowed views) require an
     owned type such as `String`, `Box<str>`, or `Cow<'static, str>` (unless
     opting out with `no_proptest, no_serde`, or adding `no_schemars` for
     borrowed domain views), `len_entries` map keys require
@@ -530,7 +537,9 @@ structural type system makes unrepresentable at zero runtime and proof cost:
         beside a literal; use one-sided syntax to omit a target-dependent
         limit or the floor beside a named bound (`..=CAP`).
     - Use `widens_to(Target)` for zero-cost `From` / `.widen()` along sealed
-        numeric and index `Implies` edges; invalid widenings fail `cargo check`
+        numeric and index `Implies` edges between domains sharing the same
+        integer carrier type (convert across integer widths explicitly via
+        `try_new`); invalid or cross-carrier widenings fail `cargo check`
         and `cargo build`. Out-of-range `const_new::<N>()` (and duration
         `const_from_*::<N>()`) checks are post-monomorphization errors reported
         by `cargo build` and `cargo test` when instantiated, whereas
@@ -585,7 +594,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     a positive named minimum, import `verin::DomainType` and call them on
     `.as_refined()`. Only a literal cap of zero or one removes the `Duplicate`
     error of `distinct` and `distinct_by` (elements then need no `Ord` for
-    `distinct`, while the key of `distinct_by` still needs it). `len_entries`
+    `distinct`, while the key of `distinct_by` still needs it). Infallible
+    `#[derive(Clone)]` on `distinct_by` requires `Copy` items so cloning cannot
+    alter key projections; for non-`Copy` items, omit `Clone` and call
+    `try_clone()`. `len_entries`
     map keys require `Ord` across all feature sets, `BTreeMap` keys in
     `serde`-emitting models and collection domains reject non-JSON-encodable
     key types (`Option`, tuples, `Vec`, arrays, sets, maps, `Result`, `()`,
@@ -596,9 +608,16 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     or `manual_serde` is set (a `manual_serde` element inside a default
     `distinct` vector needs a handwritten `WireInjective` impl).
 1. **Multi-field models:** Use `#[verin::model]` with private fields, optional
-    inline `#[verin(...)]` constraints (including `chrono` date-literal ranges
-    such as `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
-    cross-field checks. In plain Rust (without Verus
+    single-clause inline `#[verin(...)]` constraints (supported inline clauses:
+    integer literal ranges, `len`, `len_entries`, `chars`, `bytes`, `non_empty`,
+    and `chrono::NaiveDate` literal ranges such as
+    `#[verin(2025-01-01..=2035-12-31)]`), and optional struct-level
+    cross-field checks. For any other domain clause (`http_url`, `uuid_v4`,
+    `uuid_v7`, float or `Decimal` ranges, `Duration` ranges, `distinct`,
+    `distinct_by`, `normalize`, `each_char`, `finite`, `printable_line`,
+    `normal_relative_path`, `index_below`, `max_scale`, `predicate`, or
+    multi-clause stacks), define a `#[verin::domain(...)]`
+    newtype and use it as the field type. In plain Rust (without Verus
     `#[verifier::type_invariant]`), the defining module and its descendant
     modules are inside the trust boundary of a `#[verin::model]`: private
     fields prevent modules outside that subtree from mutating fields directly,
@@ -611,10 +630,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `#[verin::domain(...)]` type and use `Option<Domain>`. Unconstrained model
     fields and collection
     elements/keys/values enforce feature-additive acceptance across all Cargo
-    feature sets: wrap raw foreign boundary carriers (`chrono::NaiveDate`,
-    `rust_decimal::Decimal`, `uuid::Uuid`, `url::Url`) in a `#[verin::domain]`
-    newtype or inline `#[verin(...)]` constraint (or opt out with
-    `no_proptest, no_schemars`), and use owned types (`String`, `Box<str>`,
+    feature sets: wrap raw foreign boundary carriers (`rust_decimal::Decimal`,
+    `uuid::Uuid`, `url::Url`) in a `#[verin::domain(...)]` newtype —
+    `chrono::NaiveDate` accepts either a `#[verin::domain(...)]` newtype or an
+    inline date-literal range (or opt out with `no_proptest, no_schemars`), and
+    use owned types (`String`, `Box<str>`,
     `Cow<'static, str>`) instead of borrowed references (`&T` or borrowed
     domain views; or opt out with `no_proptest, no_serde`, adding `no_schemars`
     for borrowed domain views). Inline integer
@@ -903,11 +923,12 @@ structural type system makes unrepresentable at zero runtime and proof cost:
 ## 3. Hard Guardrails (What `verin` Rejects at Compile Time)
 
 - Public inner fields on `#[verin::domain]` or `#[verin::model]` structs.
-- Invariant-bypassing `#[derive(Default)]` or `#[derive(Deserialize)]` on
-    `#[verin::model]` (sealed with `ModelSeal`), and `#[derive(Deserialize)]`
-    on `#[verin::domain]` or `#[verin::closed_set]`. Always place
-    `#[verin::domain]`, `#[verin::closed_set]`, and `#[verin::model]` as the
-    outermost attribute above any `#[derive(...)]`.
+- Invariant-bypassing `#[derive(Default)]` on `#[verin::model]` or
+    `#[verin::domain]`, and `#[derive(Deserialize)]`, `#[derive(Serialize)]`,
+    or `#[derive(JsonSchema)]` on `#[verin::model]`, `#[verin::domain]`, or
+    `#[verin::closed_set]` (enable `verin`'s `serde` / `schemars` features
+    instead). Always place `#[verin::domain]`, `#[verin::closed_set]`, and
+    `#[verin::model]` as the outermost attribute above any `#[derive(...)]`.
 - Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) and ordinary
     hand-written `impl verin::Value` blocks (sealed behind the macro-only
     `#[doc(hidden)]` `verin::__private::ValueSeal` hook; use

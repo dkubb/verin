@@ -4,6 +4,12 @@ error: combined `each_char` clauses leave an empty character set for a non-empty
 8 | struct DisjointNonAscii(String);
   |        ^^^^^^^^^^^^^^^^
 
+error: length range minimum must be <= maximum
+  --> tests/ui/reject_disjoint_non_ascii_each_char.rs:34:55
+   |
+34 | #[verin::domain(each_char('é'), each_char('猫'), chars(1..=0))]
+   |                                                        ^
+
 error[E0080]: evaluation panicked: combined `each_char` clauses leave an empty character set for a non-empty string domain
   --> tests/ui/reject_disjoint_non_ascii_each_char.rs:10:1
    |

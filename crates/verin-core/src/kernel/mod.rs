@@ -17,7 +17,7 @@ pub use const_ctor::ConstCtor;
 pub(crate) use const_ctor::refined_truncated_chars;
 pub use traits::{
     AlwaysValidGate, ClonePreservingFor, DomainType, Gate, Implies, Normalize, Predicate,
-    force_gate,
+    SameWidenCarrier, force_gate,
 };
 pub use value::Value;
 pub(crate) use value::for_all_boundary_flag_levels;

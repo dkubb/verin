@@ -281,6 +281,8 @@ pub mod __private {
     pub use verin_core::algebra::schema::{
         PredicateHint, StrSampleHint, intersect_str_sample_hints,
     };
+    #[cfg(feature = "chrono")]
+    pub use verin_core::boundary::date::NaiveDate;
     #[cfg(feature = "schemars")]
     pub use verin_core::boundary::schemars::{
         SchemarsGenerator, sanitize_schema_type_name, schemars,
@@ -308,6 +310,8 @@ pub mod __private {
     };
     #[cfg(feature = "url")]
     pub use verin_core::boundary::url::Url;
+    #[cfg(feature = "uuid")]
+    pub use verin_core::boundary::uuid::Uuid;
     #[cfg(all(feature = "proptest", feature = "decimal"))]
     pub use verin_core::decimal_domain_strategy;
     #[cfg(all(feature = "proptest", feature = "url"))]
@@ -318,8 +322,8 @@ pub mod __private {
         AssertJsonMapKeyCarrier, AssertValue, CheckValueFields, CheckedModelSeal, ConstCtor,
         DistinctMinWithinCardinality, FieldSupportsProptest, FieldSupportsSchemars,
         FieldSupportsSerde, Gate, Implies, JsonMapKeyCarrier, ModelCheck, ModelSeal,
-        NoLossyOptionWire, NoRawBoundaryCarrier, OwnedBoundaryCarrier, SelfRefModelSeal,
-        VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST,
+        NoLossyOptionWire, NoRawBoundaryCarrier, OwnedBoundaryCarrier, SameWidenCarrier,
+        SelfRefModelSeal, VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NO_PROPTEST,
         VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_NON_JSON_MAP_KEY,
         VALUE_FLAG_NULLABLE_WIRE, VALUE_FLAG_RAW_CARRIER, ValueSeal, cardinality_limit,
         check_refined_json_map_key, distinct_min_within_cardinality, field_needs_drop, force_gate,

@@ -33,6 +33,83 @@ fn emit_opt_out_fixture_enabled(name: &str) -> bool {
     }
 }
 
+fn feature_fixture_enabled(name: &str) -> bool {
+    let requires_uuid = matches!(
+        name,
+        "uuid_valid.rs" | "reject_uuid_gate_invalid_version.rs" | "reject_uuid_wrong_carrier.rs"
+    );
+    let requires_chrono = matches!(
+        name,
+        "date_domain_valid.rs"
+            | "reject_date_domain_wrong_carrier.rs"
+            | "date_distinct_vec_within_cardinality.rs"
+            | "reject_date_distinct_vec_exceeds_cardinality.rs"
+            | "date_map_len_entries_within_cardinality.rs"
+            | "reject_date_map_len_entries_exceeds_cardinality.rs"
+            | "date_model_len_entries_within_cardinality.rs"
+            | "reject_date_model_len_entries_exceeds_cardinality.rs"
+    );
+    let requires_serde = matches!(
+        name,
+        "reject_distinct_nested_option.rs"
+            | "reject_distinct_unit_option.rs"
+            | "reject_distinct_lossy_struct.rs"
+            | "reject_distinct_socket_addr.rs"
+            | "reject_distinct_by_without_wire_key_preserving.rs"
+    );
+    let requires_decimal = matches!(
+        name,
+        "reject_non_injective_wire_markers.rs"
+            | "reject_decimal_float_bound_suffix.rs"
+            | "reject_decimal_int_bound_suffix.rs"
+            | "reject_decimal_reversed_range.rs"
+    );
+    if (requires_uuid && !cfg!(feature = "uuid"))
+        || (requires_chrono && !cfg!(feature = "chrono"))
+        || (requires_serde && !cfg!(feature = "serde"))
+        || (requires_decimal && !cfg!(feature = "decimal"))
+        || (name == "reject_non_idempotent_chain.rs" && !cfg!(feature = "unicode"))
+    {
+        return false;
+    }
+    if name == "reject_wrong_boundary_carrier.rs"
+        && !(cfg!(feature = "url") && cfg!(feature = "uuid") && cfg!(feature = "chrono"))
+    {
+        return false;
+    }
+    if name == "reject_distinct_raw_url.rs" && !(cfg!(feature = "url") && cfg!(feature = "serde")) {
+        return false;
+    }
+    if matches!(
+        name,
+        "reject_model_borrowed_str.rs"
+            | "reject_collection_borrowed_str.rs"
+            | "reject_generic_distinct_model_default.rs"
+    ) && !(cfg!(feature = "serde") && cfg!(feature = "proptest"))
+    {
+        return false;
+    }
+    if name == "reject_model_raw_carriers.rs"
+        && !(cfg!(feature = "chrono")
+            && cfg!(feature = "decimal")
+            && cfg!(feature = "uuid")
+            && cfg!(feature = "url")
+            && cfg!(feature = "proptest")
+            && cfg!(feature = "schemars"))
+    {
+        return false;
+    }
+    if name == "reject_collection_raw_carriers.rs"
+        && !(cfg!(feature = "chrono")
+            && cfg!(feature = "decimal")
+            && cfg!(feature = "proptest")
+            && cfg!(feature = "schemars"))
+    {
+        return false;
+    }
+    emit_opt_out_fixture_enabled(name)
+}
+
 #[allow(clippy::expect_used)]
 fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
@@ -44,89 +121,7 @@ fn collect_rs_fixtures(dir: &str) -> Vec<PathBuf> {
                 return None;
             }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            let requires_uuid_feature = matches!(
-                name,
-                "uuid_valid.rs"
-                    | "reject_uuid_gate_invalid_version.rs"
-                    | "reject_uuid_wrong_carrier.rs"
-            );
-            if requires_uuid_feature && !cfg!(feature = "uuid") {
-                return None;
-            }
-            let requires_chrono_feature = matches!(
-                name,
-                "date_domain_valid.rs"
-                    | "reject_date_domain_wrong_carrier.rs"
-                    | "date_distinct_vec_within_cardinality.rs"
-                    | "reject_date_distinct_vec_exceeds_cardinality.rs"
-                    | "date_map_len_entries_within_cardinality.rs"
-                    | "reject_date_map_len_entries_exceeds_cardinality.rs"
-                    | "date_model_len_entries_within_cardinality.rs"
-                    | "reject_date_model_len_entries_exceeds_cardinality.rs"
-            );
-            if requires_chrono_feature && !cfg!(feature = "chrono") {
-                return None;
-            }
-            let requires_serde_feature = matches!(
-                name,
-                "reject_distinct_nested_option.rs"
-                    | "reject_distinct_unit_option.rs"
-                    | "reject_distinct_lossy_struct.rs"
-                    | "reject_distinct_socket_addr.rs"
-                    | "reject_distinct_by_without_wire_key_preserving.rs"
-            );
-            if requires_serde_feature && !cfg!(feature = "serde") {
-                return None;
-            }
-            let requires_decimal_feature = matches!(
-                name,
-                "reject_non_injective_wire_markers.rs"
-                    | "reject_decimal_float_bound_suffix.rs"
-                    | "reject_decimal_int_bound_suffix.rs"
-            );
-            if requires_decimal_feature && !cfg!(feature = "decimal") {
-                return None;
-            }
-            if name == "reject_distinct_raw_url.rs"
-                && !(cfg!(feature = "url") && cfg!(feature = "serde"))
-            {
-                return None;
-            }
-            if matches!(
-                name,
-                "reject_model_borrowed_str.rs"
-                    | "reject_collection_borrowed_str.rs"
-                    | "reject_generic_distinct_model_default.rs"
-            ) && !(cfg!(feature = "serde") && cfg!(feature = "proptest"))
-            {
-                return None;
-            }
-            if !emit_opt_out_fixture_enabled(name) {
-                return None;
-            }
-            if name == "reject_model_raw_carriers.rs"
-                && !(cfg!(feature = "chrono")
-                    && cfg!(feature = "decimal")
-                    && cfg!(feature = "uuid")
-                    && cfg!(feature = "url")
-                    && cfg!(feature = "proptest")
-                    && cfg!(feature = "schemars"))
-            {
-                return None;
-            }
-            if name == "reject_collection_raw_carriers.rs"
-                && !(cfg!(feature = "chrono")
-                    && cfg!(feature = "decimal")
-                    && cfg!(feature = "proptest")
-                    && cfg!(feature = "schemars"))
-            {
-                return None;
-            }
-            let requires_unicode_feature = matches!(name, "reject_non_idempotent_chain.rs");
-            if requires_unicode_feature && !cfg!(feature = "unicode") {
-                return None;
-            }
-            Some(path)
+            feature_fixture_enabled(name).then_some(path)
         })
         .collect();
     paths.sort();

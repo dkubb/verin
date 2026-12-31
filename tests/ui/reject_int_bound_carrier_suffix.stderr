@@ -4,12 +4,14 @@ error: integer bound suffix `u8` cannot be used with decimal or float carrier
 39 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
    |                 ^^^
 
-error[E0277]: the trait bound `f64: Numeric` is not satisfied
+error[E0277]: `f64` is not a supported integer carrier for numeric range constraints
   --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
    |
 42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Numeric` is not implemented for `f64`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ numeric range constraints require an integer carrier (`i8..=i128`, `isize`, `u8..=u64`, `usize`, or `NonZero*`)
    |
+   = help: the trait `Numeric` is not implemented for `f64`
+   = note: use `chars(...)`/`bytes(...)` for `String`, `len(...)` for `Vec<T>`, `len_entries(...)` for `BTreeMap<K, V>`, or float/decimal/date/duration ranges for those carriers
    = help: the following other types implement trait `Numeric`:
              i128
              i16
@@ -348,12 +350,14 @@ note: required by a bound in `verin::__private::assert_int_suffix_carrier`
    |                                           ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_int_suffix_carrier`
    = note: this error originates in the macro `impl_int_suffix_carrier` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: the trait bound `f64: Numeric` is not satisfied
+error[E0277]: `f64` is not a supported integer carrier for numeric range constraints
   --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
    |
 42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Numeric` is not implemented for `f64`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ numeric range constraints require an integer carrier (`i8..=i128`, `isize`, `u8..=u64`, `usize`, or `NonZero*`)
    |
+   = help: the trait `Numeric` is not implemented for `f64`
+   = note: use `chars(...)`/`bytes(...)` for `String`, `len(...)` for `Vec<T>`, `len_entries(...)` for `BTreeMap<K, V>`, or float/decimal/date/duration ranges for those carriers
    = help: the following other types implement trait `Numeric`:
              i128
              i16
@@ -449,12 +453,14 @@ error[E0599]: no associated function or constant named `try_from_i128` found for
            and 18 more types
    = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: the trait bound `f64: Numeric` is not satisfied
+error[E0277]: `f64` is not a supported integer carrier for numeric range constraints
   --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
    |
 42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Numeric` is not implemented for `f64`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ numeric range constraints require an integer carrier (`i8..=i128`, `isize`, `u8..=u64`, `usize`, or `NonZero*`)
    |
+   = help: the trait `Numeric` is not implemented for `f64`
+   = note: use `chars(...)`/`bytes(...)` for `String`, `len(...)` for `Vec<T>`, `len_entries(...)` for `BTreeMap<K, V>`, or float/decimal/date/duration ranges for those carriers
    = help: the following other types implement trait `Numeric`:
              i128
              i16
@@ -468,12 +474,14 @@ error[E0277]: the trait bound `f64: Numeric` is not satisfied
    = note: required for `Within<1, 5>` to implement `PredicateSchema<f64>`
    = note: this error originates in the attribute macro `verin::domain` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: the trait bound `f64: Numeric` is not satisfied
+error[E0277]: `f64` is not a supported integer carrier for numeric range constraints
   --> tests/ui/reject_int_bound_carrier_suffix.rs:42:1
    |
 42 | #[verin::domain(1u8..=5, no_serde, no_schemars, no_proptest)]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Numeric` is not implemented for `f64`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ numeric range constraints require an integer carrier (`i8..=i128`, `isize`, `u8..=u64`, `usize`, or `NonZero*`)
    |
+   = help: the trait `Numeric` is not implemented for `f64`
+   = note: use `chars(...)`/`bytes(...)` for `String`, `len(...)` for `Vec<T>`, `len_entries(...)` for `BTreeMap<K, V>`, or float/decimal/date/duration ranges for those carriers
    = help: the following other types implement trait `Numeric`:
              i128
              i16
