@@ -46,6 +46,19 @@ pub struct NullableWrapper {
     pub maybe: Option<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct EmptyBraced {}
+
+#[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+pub struct DerivedUnit;
+
+#[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+pub struct DerivedUnitNewtype(pub ());
+
+#[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
+pub struct DerivedOptionNewtype(pub Option<u8>);
+
 // Nested wrappers up to and past the 8-level stratification depth limit.
 #[derive(Debug, Clone, PartialEq, Eq, verin::Value)]
 pub struct L1(pub [u8; 33]);
@@ -131,18 +144,27 @@ pub struct ModelOptOut {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelWithOptionalDerivedNullable {
     wrapped: Option<NullableWrapper>,
+    braced: Option<EmptyBraced>,
 }
 
 fn main() {
     use verin::Value;
     use verin::__private::{
         VALUE_FLAG_BORROWED, VALUE_FLAG_LOSSY_OPTION, VALUE_FLAG_NON_JSON_MAP_KEY,
-        VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE,
+        VALUE_FLAG_NO_SCHEMARS, VALUE_FLAG_NO_SERDE, VALUE_FLAG_NULLABLE_WIRE,
     };
 
     assert_eq!(<NullableWrapper as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(<EmptyBraced as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(<DerivedUnit as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NULLABLE_WIRE);
+    assert_eq!(<DerivedUnitNewtype as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NULLABLE_WIRE);
+    assert_eq!(<DerivedOptionNewtype as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NULLABLE_WIRE);
+    assert_eq!(
+        <Option<DerivedUnit> as Value>::__VERIN_BOUNDARY_FLAGS,
+        VALUE_FLAG_NULLABLE_WIRE | VALUE_FLAG_LOSSY_OPTION
+    );
     assert_eq!(<TotalMapSelf as Value>::__VERIN_BOUNDARY_FLAGS, 0);
-    assert_eq!(<RelPhantom as Value>::__VERIN_BOUNDARY_FLAGS, 0);
+    assert_eq!(<RelPhantom as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NULLABLE_WIRE);
     assert_eq!(<SelfRefined as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NO_SCHEMARS);
     assert_eq!(
         <WrappedNonJsonMap as Value>::__VERIN_BOUNDARY_FLAGS,
@@ -164,12 +186,18 @@ fn main() {
     assert_eq!(<L8 as Value>::__VERIN_BOUNDARY_FLAGS, over32);
     assert_eq!(<L9 as Value>::__VERIN_BOUNDARY_FLAGS, 0);
     assert_eq!(<R3 as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
-    assert_eq!(<Opt3 as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_LOSSY_OPTION);
+    assert_eq!(
+        <Opt3 as Value>::__VERIN_BOUNDARY_FLAGS,
+        VALUE_FLAG_NULLABLE_WIRE | VALUE_FLAG_LOSSY_OPTION
+    );
     assert_eq!(<C1 as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_BORROWED);
     assert_eq!(<ExplicitBound<u8> as Value>::__VERIN_BOUNDARY_FLAGS, over32);
     assert_eq!(<EmptyExplicitBound as Value>::__VERIN_BOUNDARY_FLAGS, over32);
     assert_eq!(<RecArray33 as Value>::__VERIN_BOUNDARY_FLAGS, over32);
-    assert_eq!(<RecLossyOption as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_LOSSY_OPTION);
+    assert_eq!(
+        <RecLossyOption as Value>::__VERIN_BOUNDARY_FLAGS,
+        VALUE_FLAG_NULLABLE_WIRE | VALUE_FLAG_LOSSY_OPTION
+    );
     assert_eq!(<RecNonJsonMap as Value>::__VERIN_BOUNDARY_FLAGS, VALUE_FLAG_NON_JSON_MAP_KEY);
 
     let names = Names::try_new(vec![String::from("a")]).unwrap();
@@ -180,6 +208,10 @@ fn main() {
         MutB { other: None },
     );
     assert_eq!(model.wrapped().0.as_inner().len(), 1);
-    let opt = ModelWithOptionalDerivedNullable::new(Some(NullableWrapper { maybe: None }));
+    let opt = ModelWithOptionalDerivedNullable::new(
+        Some(NullableWrapper { maybe: None }),
+        Some(EmptyBraced {}),
+    );
     assert!(opt.wrapped().is_some());
+    assert!(opt.braced().is_some());
 }

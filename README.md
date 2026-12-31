@@ -370,15 +370,16 @@ use a `#[verin::domain(finite)]` newtype or a
 inside `Option`.
 
 **Nullable `Option` payloads:** `Option<Option<T>>`, `Option<()>`,
-`Option<PhantomData<T>>`, and built-in transparent wrappers (`Box`, `Cow`,
-`Refined`) around them collapse `Some(...)` and `None` onto JSON `null`.
-`#[verin::model]` and concrete collection domains reject them at compile time
-across all Cargo feature sets unless `no_serde`, `manual_serde`, or an inactive
-`serde_cfg(...)` is set (generic collection domains propagate the flag to
-enclosing models unless `manual_serde` is set; derived
-`#[derive(verin::Value)]` types with `#[serde(transparent)]` are not
-inspected). Plain `()` and `PhantomData<T>` fields (not wrapped in `Option`)
-remain lossless, and a tagged enum keeps all states distinct on the wire.
+`Option<PhantomData<T>>`, derived `#[derive(verin::Value)]` unit structs
+(`struct Z;`), and built-in transparent wrappers (`Box`, `Cow`, `Refined`) or
+single-field derived tuple structs around them collapse `Some(...)` and `None`
+onto JSON `null`. `#[verin::model]` and concrete collection domains reject them
+at compile time across all Cargo feature sets unless `no_serde`,
+`manual_serde`, or an inactive `serde_cfg(...)` is set (generic collection
+domains propagate the flag to enclosing models unless `manual_serde` is set).
+Plain `()`, `PhantomData<T>`, and derived unit struct fields (not wrapped in
+`Option`), as well as braced structs (`struct Br {}`, `struct W { maybe:
+Option<u8> }`) and tagged enums, keep all states distinct on the wire.
 
 **Sets:** `BTreeSet<T>` fields in models and concrete collection domains reject
 duplicate decoded elements (`duplicate set element at index N`), matching their

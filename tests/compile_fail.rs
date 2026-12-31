@@ -51,7 +51,8 @@ fn feature_fixture_enabled(name: &str) -> bool {
     );
     let requires_serde = matches!(
         name,
-        "reject_distinct_nested_option.rs"
+        "opt_out_derive_serialize.rs"
+            | "reject_distinct_nested_option.rs"
             | "reject_distinct_unit_option.rs"
             | "reject_distinct_lossy_struct.rs"
             | "reject_distinct_socket_addr.rs"

@@ -224,17 +224,18 @@ pub const VALUE_FLAG_NO_SCHEMARS: u8 = 1 << 4;
 
 /// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for carriers whose top-level
 /// `serde` wire representation can be `null` (`()`, `PhantomData<T>`,
-/// `Option<T>`, and the built-in transparent wrappers `Box`, `Cow`, and
-/// `Refined`; derived `#[derive(verin::Value)]` types with
-/// `#[serde(transparent)]` are not inspected).
+/// `Option<T>`, built-in transparent wrappers `Box`, `Cow`, and `Refined`,
+/// derived `#[derive(verin::Value)]` unit structs, and derived single-field
+/// tuple structs wrapping a nullable payload).
 #[doc(hidden)]
 pub const VALUE_FLAG_NULLABLE_WIRE: u8 = 1 << 5;
 
 /// Internal [`Value::__VERIN_BOUNDARY_FLAGS`] bit for carriers containing an
 /// `Option<T>` whose inner payload can itself serialize as `null`
-/// (`Option<Option<T>>`, `Option<()>`, `Option<PhantomData<T>>`, and wrappers
-/// through built-in `Box`, `Cow`, `Refined`, or containers around them), which
-/// collapses `Some(...)` and `None` onto `null` on the wire.
+/// (`Option<Option<T>>`, `Option<()>`, `Option<PhantomData<T>>`, derived unit
+/// structs, and wrappers through built-in `Box`, `Cow`, `Refined`, single-field
+/// derived tuple structs, or containers around them), which collapses
+/// `Some(...)` and `None` onto `null` on the wire.
 #[doc(hidden)]
 pub const VALUE_FLAG_LOSSY_OPTION: u8 = 1 << 6;
 
@@ -332,9 +333,10 @@ impl<T: ?Sized> FieldSupportsSchemars<T, 0> for () {}
 
 /// Compile-time guard rejecting `Option<T>` payloads whose wire encoding can
 /// itself be `null` (`Option<Option<T>>`, `Option<()>`,
-/// `Option<PhantomData<T>>`, and built-in `Box`/`Cow`/`Refined` transparent
-/// wrappers around them) inside `serde`-emitting `#[verin::model]` fields and
-/// collection domains across all Cargo feature sets.
+/// `Option<PhantomData<T>>`, derived unit structs, and built-in
+/// `Box`/`Cow`/`Refined` or single-field derived tuple struct wrappers around
+/// them) inside `serde`-emitting `#[verin::model]` fields and collection
+/// domains across all Cargo feature sets.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{T}` contains an `Option` over a `null`-encoding payload (`Option<Option<_>>`, `Option<()>`, or `Option<PhantomData<_>>`) whose `Some(...)` and `None` states collapse onto `null` on the wire",

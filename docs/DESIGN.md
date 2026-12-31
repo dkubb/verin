@@ -18,9 +18,11 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     Because macros and the source checker cannot resolve imports, they reject
     these derives by their usual paths even when an import binds the name to
     another derive. All three type macros reject `Deserialize`, `Serialize`,
-    and `JsonSchema` (enable `verin`'s `serde` / `schemars` features instead);
-    models and domains also reject `Default`, while closed sets accept it with
-    a `#[default]` variant. The checker flags derives placed above a Verin
+    and `JsonSchema` (enable `verin`'s `serde` / `schemars` features instead),
+    except `#[verin::domain]` accepts a user `#[derive(Serialize)]` under
+    `no_serde`, `manual_serde`, or an inactive `serde_cfg(...)`; models and
+    domains also reject `Default`, while closed sets accept it with a
+    `#[default]` variant. The checker flags derives placed above a Verin
     attribute (`Deserialize` for all three, `Default` for models). Rename the
     import of another derive that uses such a name; for a module-level import
     outside a function, a `self::` path (`self::Default`,

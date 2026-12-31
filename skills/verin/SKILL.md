@@ -274,12 +274,14 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `http_url` domain), and arbitrary skipped-field structs at compile time
     (single-layer `Option<T>` works when `T: NonNullWire`). Models and
     concrete collection domains also reject `Option<Option<T>>`, `Option<()>`,
-    and `Option<PhantomData<T>>` (directly or nested in containers, including
-    through built-in `Box`/`Cow`/`Refined` wrappers; generic collection
-    domains propagate the flag to enclosing models) across all Cargo feature
-    sets unless `no_serde`, `manual_serde`, or an inactive `serde_cfg(...)` is
-    set; use a tagged enum instead (plain `()` and `PhantomData<T>` fields
-    remain lossless).
+    `Option<PhantomData<T>>`, and `Option` over derived
+    `#[derive(verin::Value)]` unit structs (directly or nested in containers,
+    including through built-in `Box`/`Cow`/`Refined` wrappers and single-field
+    derived tuple structs; generic collection domains propagate the flag to
+    enclosing models) across all Cargo feature sets unless `no_serde`,
+    `manual_serde`, or an inactive `serde_cfg(...)` is set; use a tagged enum
+    instead (plain `()`, `PhantomData<T>`, derived unit structs, and braced
+    structs remain lossless).
     Use `distinct_by(Item::key)` in memory even when `serde` is enabled; pass
     `distinct_by(Item::key, wire_key_preserving)` for generated codecs only
     when equal keys remain equal and distinct keys remain distinct across
@@ -474,8 +476,10 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `#[verin::domain]`, and `#[derive(Deserialize)]`, `#[derive(Serialize)]`,
     or `#[derive(JsonSchema)]` on `#[verin::model]`, `#[verin::domain]`, or
     `#[verin::closed_set]` (enable `verin`'s `serde` / `schemars` features
-    instead). Always place `#[verin::domain]`, `#[verin::closed_set]`, and
-    `#[verin::model]` as the outermost attribute above any `#[derive(...)]`.
+    instead; `#[verin::domain]` accepts a user `#[derive(Serialize)]` under
+    `no_serde`, `manual_serde`, or an inactive `serde_cfg(...)`). Always place
+    `#[verin::domain]`, `#[verin::closed_set]`, and `#[verin::model]` as the
+    outermost attribute above any `#[derive(...)]`.
 - Interior mutability carriers (`Cell`, `RefCell`, `Mutex`) and ordinary
     hand-written `impl verin::Value` blocks (sealed behind the macro-only
     `#[doc(hidden)]` `verin::__private::ValueSeal` hook; use
