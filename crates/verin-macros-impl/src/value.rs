@@ -25,9 +25,16 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let mut allow_dep = crate::parse_util::member_allow(&input.attrs);
     allow_dep.extend(crate::parse_util::type_allow(&input.attrs));
     let mut field_tys = Vec::new();
-    match &input.data {
+    let nullable_wire = match &input.data {
         Data::Struct(data) => {
             collect_field_tys(&data.fields, &mut field_tys, &mut allow_dep)?;
+            match &data.fields {
+                Fields::Unit => DeriveNullableWire::AlwaysNull,
+                Fields::Unnamed(unnamed) if unnamed.unnamed.len() == 1 => {
+                    DeriveNullableWire::PassThrough
+                }
+                Fields::Named(_) | Fields::Unnamed(_) => DeriveNullableWire::ClearNullable,
+            }
         }
         Data::Enum(data) => {
             for variant in &data.variants {
@@ -35,6 +42,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 allow_dep.extend(crate::parse_util::type_allow(&variant.attrs));
                 collect_field_tys(&variant.fields, &mut field_tys, &mut allow_dep)?;
             }
+            DeriveNullableWire::ClearNullable
         }
         Data::Union(data) => {
             return Err(syn::Error::new(
@@ -42,7 +50,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 "`#[derive(verin::Value)]` cannot be derived for unions",
             ));
         }
-    }
+    };
 
     let mut generics = input.generics.clone();
     let mut seen = BTreeSet::new();
@@ -53,7 +61,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     }
 
-    let boundary_flags = emit_boundary_flags(&field_tys);
+    let boundary_flags = emit_boundary_flags(&field_tys, nullable_wire);
 
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     let ty_generics = generic_arguments(&generics);
@@ -96,11 +104,18 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum DeriveNullableWire {
+    AlwaysNull,
+    PassThrough,
+    ClearNullable,
+}
+
 /// Emit stratified boundary-flag constants (`D0`..`D7` and top-level
 /// `__VERIN_BOUNDARY_FLAGS`) directly over every field type so boundary flags
 /// propagate through up to 8 derived wrapper or mutually recursive layers
 /// without creating const-evaluation cycles (`E0391`).
-fn emit_boundary_flags(field_tys: &[&Type]) -> TokenStream {
+fn emit_boundary_flags(field_tys: &[&Type], nullable_wire: DeriveNullableWire) -> TokenStream {
     const STEP_PAIRS: [(&str, &str); 8] = [
         ("__VERIN_BOUNDARY_FLAGS_D1", "__VERIN_BOUNDARY_FLAGS_D0"),
         ("__VERIN_BOUNDARY_FLAGS_D2", "__VERIN_BOUNDARY_FLAGS_D1"),
@@ -111,6 +126,12 @@ fn emit_boundary_flags(field_tys: &[&Type]) -> TokenStream {
         ("__VERIN_BOUNDARY_FLAGS_D7", "__VERIN_BOUNDARY_FLAGS_D6"),
         ("__VERIN_BOUNDARY_FLAGS", "__VERIN_BOUNDARY_FLAGS_D7"),
     ];
+    if matches!(nullable_wire, DeriveNullableWire::AlwaysNull) {
+        return quote! {
+            const __VERIN_BOUNDARY_FLAGS: ::core::primitive::u8 =
+                ::verin::__private::VALUE_FLAG_NULLABLE_WIRE;
+        };
+    }
     let mut unique_tys = Vec::new();
     let mut flag_seen = BTreeSet::new();
     for ty in field_tys {
@@ -121,13 +142,17 @@ fn emit_boundary_flags(field_tys: &[&Type]) -> TokenStream {
     if unique_tys.is_empty() {
         return TokenStream::new();
     }
+    let mask = if matches!(nullable_wire, DeriveNullableWire::PassThrough) {
+        TokenStream::new()
+    } else {
+        quote!(&!::verin::__private::VALUE_FLAG_NULLABLE_WIRE)
+    };
     let steps = STEP_PAIRS.iter().map(|(dst, src)| {
         let dst_ident = quote::format_ident!("{dst}");
         let src_ident = quote::format_ident!("{src}");
         let parts = unique_tys.iter().map(|ty| quote!(<#ty as ::verin::Value>::#src_ident));
         quote! {
-            const #dst_ident: ::core::primitive::u8 =
-                (#(#parts)|*) & !::verin::__private::VALUE_FLAG_NULLABLE_WIRE;
+            const #dst_ident: ::core::primitive::u8 = (#(#parts)|*) #mask;
         }
     });
     quote! {
@@ -440,7 +465,7 @@ mod tests {
                 "impl < T > :: verin :: Value for EmptyGen < T > { const __VERIN_BOUNDARY_FLAGS_D0 : :: core :: primitive :: u8 = 0 ;"
             ));
             assert!(unstored.contains(
-                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< u8 as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) & ! :: verin :: __private :: VALUE_FLAG_NULLABLE_WIRE ; }"
+                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< u8 as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) ; }"
             ));
 
             // Self-referencing field combined with type params, PhantomData, slices/refs/qself/fn,
@@ -509,8 +534,26 @@ mod tests {
             ))
             .unwrap()
             .to_string();
-            assert!(unit.contains(":: verin :: Value for Unit { }"));
+            assert!(unit.contains(
+                ":: verin :: Value for Unit { const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = :: verin :: __private :: VALUE_FLAG_NULLABLE_WIRE ; }"
+            ));
             assert!(!unit.contains("AssertValue"));
+
+            let empty_braced = expand(quote!(
+                struct EmptyBraced {}
+            ))
+            .unwrap()
+            .to_string();
+            assert!(empty_braced.contains(":: verin :: Value for EmptyBraced { }"));
+            assert!(!empty_braced.contains("AssertValue"));
+
+            let empty_tuple = expand(quote!(
+                struct EmptyTuple();
+            ))
+            .unwrap()
+            .to_string();
+            assert!(empty_tuple.contains(":: verin :: Value for EmptyTuple { }"));
+            assert!(!empty_tuple.contains("AssertValue"));
         }
 
         #[test]
@@ -521,7 +564,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(ref_rec.contains(
-                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< Option < & 'a Self > as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) & ! :: verin :: __private :: VALUE_FLAG_NULLABLE_WIRE ;"
+                "const __VERIN_BOUNDARY_FLAGS : :: core :: primitive :: u8 = (< Option < & 'a Self > as :: verin :: Value > :: __VERIN_BOUNDARY_FLAGS_D7) ;"
             ));
 
             let explicit = expand(quote!(
