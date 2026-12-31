@@ -211,7 +211,14 @@ Reach for the smallest tool that expresses your invariant:
     and emits only the object form of `Duration` (while Serde also accepts
     `[secs, nanos]`). Integer schemas emit `{"type": "integer"}`, which JSON
     Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
-    decoding additionally requires an integer literal such as `5`.
+    decoding additionally requires an integer literal such as `5`. Several
+    domain and model constraints likewise remain enforced by `try_new` /
+    `Deserialize` while JSON Schema emits a sound superset: trim, NFC, relative
+    paths, non-singleton dates, `distinct_by`, `Duration` domain ranges,
+    `MatchesRegex`, `bytes(...)` (JSON Schema counts characters rather than
+    UTF-8 bytes), `#[verin::check]` model invariants, and `http_url` (which
+    also admits userinfo, fragments, unparseable URLs, and non-ASCII strings
+    under 2,048 characters that exceed 2,048 bytes).
 1. **Quarantined boundary carriers:** `finite`, closed two-sided float
     (`f32`/`f64`) and `Decimal` ranges (`lo..=hi`; half-open ranges like
     `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains;
