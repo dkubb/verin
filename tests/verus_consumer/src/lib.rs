@@ -2064,6 +2064,108 @@ pub mod s14_scope {
         }
     }
 
+    /// Regression (BH-13): caller `struct N` alongside integer/index domains.
+    pub mod caller_struct_n {
+        /// Unrelated sibling struct named `N`.
+        pub struct N;
+
+        /// Integer domain in the same module as `struct N`.
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Band(u8);
+
+        /// Index domain in the same module as `struct N`.
+        #[verin::domain(index_below(4))]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Slot(usize);
+
+        verin::verus! {
+            /// Proves `const_new` compiles and verifies alongside `struct N`.
+            pub fn prove_struct_n() -> (out: (u8, usize))
+                ensures
+                    out.0 == 5,
+                    out.1 == 2,
+            {
+                let b = Band::const_new::<5>();
+                let s = Slot::const_new::<2>();
+                (*b.as_inner(), *s.as_inner())
+            }
+        }
+    }
+
+    /// Regression (BH-13): caller `enum N` alongside an integer domain.
+    pub mod caller_enum_n {
+        /// Unrelated sibling enum named `N`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum N {
+            /// Single variant.
+            A,
+        }
+
+        /// Integer domain in the same module as `enum N`.
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Band(u8);
+
+        verin::verus! {
+            /// Proves `const_new` compiles and verifies alongside `enum N`.
+            pub fn prove_enum_n() -> (out: u8)
+                ensures
+                    out == 7,
+            {
+                *Band::const_new::<7>().as_inner()
+            }
+        }
+    }
+
+    /// Regression (BH-13): imported type `use inner::N` alongside an integer domain.
+    pub mod caller_import_n {
+        /// Helper module exporting a type named `N`.
+        pub mod inner {
+            /// Imported type named `N`.
+            pub struct N;
+        }
+
+        pub use inner::N;
+
+        /// Integer domain in the same module as `use inner::N`.
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Band(u8);
+
+        verin::verus! {
+            /// Proves `const_new` compiles and verifies alongside `use inner::N`.
+            pub fn prove_import_n() -> (out: u8)
+                ensures
+                    out == 9,
+            {
+                *Band::const_new::<9>().as_inner()
+            }
+        }
+    }
+
+    /// Regression (BH-13): hostile `struct __VERIN_VALUE` in the same module.
+    pub mod caller_struct_verin_value {
+        /// Hostile type matching the internal const parameter name.
+        #[allow(non_camel_case_types)]
+        pub struct __VERIN_VALUE;
+
+        /// Integer domain in the same module as `struct __VERIN_VALUE`.
+        #[verin::domain(1..=10)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Band(u8);
+
+        verin::verus! {
+            /// Proves braced `{ __VERIN_VALUE }` avoids E0747 even with `struct __VERIN_VALUE`.
+            pub fn prove_struct_verin_value() -> (out: u8)
+                ensures
+                    out == 4,
+            {
+                *Band::const_new::<4>().as_inner()
+            }
+        }
+    }
+
     /// Child module shadowing `CAP` with `4` while referencing `super::CAP` (`6`).
     pub mod child {
         use super::Vec;
