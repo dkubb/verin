@@ -448,9 +448,10 @@ pub fn expand_collection_domain_with_emit(
                 syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Key);
             let verus_val_ty: Type =
                 syn::parse_quote!(<#inner_ty as ::verin::__private::MapCarrier>::Value);
-            let (struct_and_impl, verus_block) = if kv.is_some_and(|(k, v)| {
+            let map_verus_eligible = kv.is_some_and(|(k, v)| {
                 is_verus_int_key_type(k) && (is_generic || is_verus_builtin_type(v))
-            }) {
+            });
+            let (struct_and_impl, verus_block) = if map_verus_eligible {
                 let verus_tokens = emit_map_verus(
                     vis,
                     name,
@@ -465,9 +466,15 @@ pub fn expand_collection_domain_with_emit(
                 );
                 (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
             } else {
-                (plain_struct_and_impl, TokenStream::new())
+                let opaque = crate::verus_emit::emit_opaque_ex_type_spec(
+                    name,
+                    Some(generics),
+                    Some(&struct_where),
+                    &allow_dep,
+                );
+                (plain_struct_and_impl, opaque)
             };
-            let (derive_clone, err_clone) = error_clone(&err_name, !verus_block.is_empty());
+            let (derive_clone, err_clone) = error_clone(&err_name, map_verus_eligible);
             let [fmt_var, actual_var, _] = display_bindings();
             let error_impls = error_impls(
                 &err_name,
@@ -1191,7 +1198,13 @@ fn expand_vec_domain(
         );
         (quote! { ::verin::__verin_if_not_verus! { #plain_struct_and_impl } }, verus_tokens)
     } else {
-        (plain_struct_and_impl, TokenStream::new())
+        let opaque = crate::verus_emit::emit_opaque_ex_type_spec(
+            name,
+            Some(generics),
+            Some(&struct_where),
+            &allow_dep,
+        );
+        (plain_struct_and_impl, opaque)
     };
 
     let vec_field_check = if is_generic {
@@ -1542,7 +1555,8 @@ mod tests {
                 &CollectionDomainArgs { kind: CollectionKind::Map { len_entries: r(0, 8) } },
             )
             .to_string();
-            assert!(!map_bad_val_out.contains(":: verin :: __private :: verus !"));
+            assert!(!map_bad_val_out.contains("type_invariant"));
+            assert!(map_bad_val_out.contains("__VerinExOpaque"));
 
             let map_out = expand_collection_domain(
                 &vis,
@@ -1555,7 +1569,8 @@ mod tests {
             .to_string();
             assert!(map_out.contains("LenEntries < 0usize , 8usize >"));
             assert!(!map_out.contains("DistinctMinWithinCardinality"));
-            assert!(!map_out.contains(":: verin :: __private :: verus !"));
+            assert!(!map_out.contains("type_invariant"));
+            assert!(map_out.contains("__VerinExOpaque"));
 
             let no_prop_emit =
                 crate::EmitControls::parse_attr_options(&quote::quote!(no_proptest), "#[m]")
@@ -1793,7 +1808,8 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(!vec_non_builtin.contains(":: verin :: __private :: verus !"));
+            assert!(!vec_non_builtin.contains("type_invariant"));
+            assert!(vec_non_builtin.contains("__VerinExOpaque"));
 
             let str_vec_len_distinct = expand_collection_domain(
                 &vis,
@@ -1806,7 +1822,8 @@ mod tests {
                 },
             )
             .to_string();
-            assert!(!str_vec_len_distinct.contains(":: verin :: __private :: verus !"));
+            assert!(!str_vec_len_distinct.contains("type_invariant"));
+            assert!(str_vec_len_distinct.contains("__VerinExOpaque"));
 
             let str_vec_distinct_only = expand_collection_domain(
                 &vis,
@@ -1817,7 +1834,8 @@ mod tests {
                 &CollectionDomainArgs { kind: CollectionKind::VecDistinctOnly(VecDistinct::Ord) },
             )
             .to_string();
-            assert!(!str_vec_distinct_only.contains(":: verin :: __private :: verus !"));
+            assert!(!str_vec_distinct_only.contains("type_invariant"));
+            assert!(str_vec_distinct_only.contains("__VerinExOpaque"));
 
             // Generic Vec<Item>, Vec<T> + distinct/distinct_by, and BTreeMap<K, V> / BTreeMap<u32, V>.
             let gen_item: syn::Generics = syn::parse_quote!(<Item>);
@@ -1861,7 +1879,8 @@ mod tests {
             assert!(gen_vec_ord.contains("SeqCarrier > :: Elem : :: core :: cmp :: Ord"));
             assert!(gen_vec_ord.contains("SeqCarrier > :: Elem : :: verin :: WireInjective"));
             assert!(gen_vec_ord.contains("Self :: try_new"));
-            assert!(!gen_vec_ord.contains(":: verin :: __private :: verus !"));
+            assert!(!gen_vec_ord.contains("type_invariant"));
+            assert!(gen_vec_ord.contains("__VerinExOpaque"));
 
             let gen_vec_ord_collapsed = expand_collection_domain(
                 &vis,
@@ -1930,7 +1949,8 @@ mod tests {
             assert!(
                 gen_vec_distinct_only_ord.contains("SeqCarrier > :: Elem : :: core :: cmp :: Ord")
             );
-            assert!(!gen_vec_distinct_only_ord.contains(":: verin :: __private :: verus !"));
+            assert!(!gen_vec_distinct_only_ord.contains("type_invariant"));
+            assert!(gen_vec_distinct_only_ord.contains("__VerinExOpaque"));
 
             let gen_vec_distinct_by = expand_collection_domain(
                 &vis,
@@ -2183,7 +2203,8 @@ mod tests {
             )
             .to_string();
             assert!(gen_kv_map_out.contains("struct Items < K , V >"));
-            assert!(!gen_kv_map_out.contains(":: verin :: __private :: verus !"));
+            assert!(!gen_kv_map_out.contains("type_invariant"));
+            assert!(gen_kv_map_out.contains("__VerinExOpaque"));
         }
 
         #[cfg(feature = "schemars")]

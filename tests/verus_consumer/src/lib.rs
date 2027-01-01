@@ -2586,6 +2586,175 @@ pub mod s14_scope {
         }
     }
 
+    /// `BH-11` opaque Verus bridges for plain-Rust fallback domains and models
+    /// used inside enclosing `#[verin::model]` structs (`b/vx4/run.sh`).
+    pub mod opaque_domain_model_fields {
+        use alloc::collections::BTreeMap;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::time::Duration;
+
+        /// Verus-eligible element domain for `Vec<Domain>` fallback test.
+        #[verin::domain(0..=9)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct Digit(u8);
+
+        /// Plain-Rust fallback `Vec<Domain>` domain.
+        #[verin::domain(len(1..=10))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct DigitList(Vec<Digit>);
+
+        /// Plain-Rust fallback `Duration` domain.
+        #[verin::domain(1ms..=5s)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct RetryDelay(Duration);
+
+        /// Plain-Rust fallback `f64` domain.
+        #[verin::domain(0.0..=1.0)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct Ratio(f64);
+
+        /// Plain-Rust fallback Unicode `trim` string domain.
+        #[verin::domain(normalize(trim), chars(1..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct TrimmedLabel(String);
+
+        /// Plain-Rust fallback non-ASCII `each_char` string domain with borrowed view.
+        #[verin::domain(each_char('α' | 'β'), borrowed = GreekTagRef)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct GreekTag(String);
+
+        /// Plain-Rust fallback generic distinct `Vec` domain.
+        #[verin::domain(len(1..=4), distinct)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct UniqueList<T: Ord>(Vec<T>);
+
+        /// Plain-Rust fallback non-int-key `BTreeMap` domain.
+        #[verin::domain(len_entries(1..=4))]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct LabelCounts(BTreeMap<String, u8>);
+
+        /// Plain-Rust fallback generic non-int-key `BTreeMap` domain.
+        #[verin::domain(len_entries(1..=4), no_serde, no_schemars, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct GenericFallbackMap<K: Ord, V>(BTreeMap<K, V>);
+
+        /// L72 self-shadowing generic fallback `BTreeMap` domain (`Lookup<Lookup, V>`).
+        #[verin::domain(len_entries(1..=4), no_serde, no_schemars, no_proptest)]
+        pub struct Lookup<Lookup: Ord, V>(BTreeMap<Lookup, V>);
+
+        /// L73 type alias colliding with the default opaque bridge name.
+        pub type __VerinExOpaque = u8;
+
+        /// L73 generic fallback `Vec` domain referencing `__VerinExOpaque` in its default/bound.
+        #[verin::domain(len(1..=4), distinct, no_serde, no_schemars, no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct HygieneUnique<T: Ord = __VerinExOpaque>(Vec<T>);
+
+        /// Plain-Rust fallback `&self`-checked model.
+        #[verin::model]
+        #[verin::check(Ordered, "a <= b", Self::ordered)]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct SelfRefPair {
+            a: u8,
+            b: u8,
+        }
+
+        impl SelfRefPair {
+            fn ordered(&self) -> bool {
+                self.a <= self.b
+            }
+        }
+
+        /// Composite model holding `Vec<Domain>` fallback.
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ModelWithDigitList {
+            a: u8,
+            list: DigitList,
+        }
+
+        /// Composite `Copy` model holding `Duration` and `f64` domains.
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct ModelWithDurationAndRatio {
+            delay: RetryDelay,
+            ratio: Ratio,
+        }
+
+        /// Composite model holding Unicode `trim`, non-ASCII, `Option`, `Vec`,
+        /// generic distinct `Vec`, and string-keyed `BTreeMap` fallback domains.
+        #[verin::model(no_proptest)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ModelWithOpaqueContainers {
+            label: TrimmedLabel,
+            greek: GreekTag,
+            opt_delay: Option<RetryDelay>,
+            delays: Vec<RetryDelay>,
+            unique: UniqueList<u8>,
+            counts: LabelCounts,
+        }
+
+        /// Composite model nesting a `&self`-checked fallback model.
+        #[verin::model]
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct OuterWithSelfRef {
+            inner: SelfRefPair,
+            c: u8,
+        }
+
+        /// Composite model nesting another model that wraps fallback domains,
+        /// plus a generic fallback map, L73 bound fallback, and opaque tuple.
+        #[verin::model(no_serde, no_schemars, no_proptest)]
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct OuterNested {
+            timing: ModelWithDurationAndRatio,
+            digits: ModelWithDigitList,
+            lookup: GenericFallbackMap<String, u8>,
+            hygiene: HygieneUnique<u8>,
+            opaque_pair: (u8, DigitList),
+        }
+
+        /// Composite model nesting an L72 self-shadowing generic fallback map.
+        #[verin::model(no_serde, no_schemars, no_proptest)]
+        pub struct OuterSelfShadowMap {
+            lookup: Lookup<String, u8>,
+            c: u8,
+        }
+
+        verin::verus! {
+            /// Proves borrowed view of a non-Verus string domain passes through Verus.
+            pub fn pass_greek_ref<'a>(r: GreekTagRef<'a>) -> (out: GreekTagRef<'a>)
+                ensures
+                    out == r,
+            {
+                r
+            }
+
+            /// Proves a composite model over opaque domains verifies `new`, getters, and `clone`.
+            pub fn prove_opaque_model_roundtrip(
+                a: u8,
+                list: DigitList,
+            ) -> (out: u8)
+                ensures
+                    out == a,
+            {
+                let m = ModelWithDigitList::new(a, list);
+                let _cloned = m.clone();
+                *m.a()
+            }
+
+            /// Proves nested opaque fallback models preserve sibling field specs.
+            pub fn prove_outer_selfref(inner: SelfRefPair, c: u8) -> (out: u8)
+                ensures
+                    out == c,
+            {
+                let outer = OuterWithSelfRef::new(inner, c);
+                *outer.c()
+            }
+        }
+    }
+
     /// Child module shadowing `CAP` with `4` while referencing `super::CAP` (`6`).
     pub mod child {
         use super::Vec;

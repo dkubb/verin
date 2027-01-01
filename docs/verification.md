@@ -33,11 +33,11 @@ pin). If a downstream crate runs `cargo-verus` without `verin/verus`,
 `verin-core` emits an explicit `compile_error!` directing the user to enable
 the `verus` feature.
 
-## Audited TCB Site Manifest (65 Pinned Sites)
+## Audited TCB Site Manifest (67 Pinned Sites)
 
 Only the files below may contain Verus TCB bridge attributes, pinned by exact
 `(file, directive, count)` in `xtask/src/verify.rs`
-(`3 + 1 + 7 + 6 + 47 + 1 = 65` total sites):
+(`3 + 1 + 7 + 6 + 47 + 1 + 2 = 67` total sites):
 
 | File | Directive | Count | Purpose |
 | --- | --- | --- | --- |
@@ -46,11 +46,12 @@ Only the files below may contain Verus TCB bridge attributes, pinned by exact
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_body` (`ExWithinGate`, `ExAtLeastGate`, `ExAtMostGate`, `ExAnd`, `ExStrRule`, `ExEachChar`, `ExCharOr`) | 7 | Zero-sized compile-time gate/combinator markers holding `PhantomData<fn() -> T>` |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_trait_specification` (`ExSealed`, `ExSealedImplies`, `ExValue`, `ExGate`, `ExImplies`, `ExNumeric`) | 6 | Trait bridges for Layer 0–1 traits declared outside `verus!` |
 | `crates/verin-core/src/verus_proofs.rs` | `verifier::external_type_specification` (`ExIndexBelow`, `ExIndexGate`, `ExIndexOutOfRange`, `ExWithin`, `ExWithinGate`, `ExAtLeast`, `ExAtLeastGate`, `ExAtMost`, `ExAtMostGate`, `ExBelowMin`, `ExAboveMax`, `ExRangeError`, `ExPathError`, `ExEither`, `ExAnd`, `ExStrRule`, `ExLenGate`, `ExLenEitherGate`, `ExNonEmptyGate`, `ExLenBytes`, `ExLenBytesEither`, `ExLenChars`, `ExNonEmpty`, `ExNormalRelativePath`, `ExEachChar`, `ExCharOr`, `ExAsciiByte`, `ExAscii*`, `ExPrintableLineChar`, `ExByteLenError`, `ExCharLenError`, `ExEmptyError`, `ExInvalidCharError`, `ExLenItems`, `ExLenEntries`, `ExDistinct`, `ExLenError`, `ExDuplicateError`, `ExTotalMapError`) | 47 | Zero-sized predicate/gate marker and atomic error type bridges |
-| `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`emit_ex_type_spec`) | 1 | Isolated macro-emitted bridge for each domain/model type's generated plain-Rust `*Error` enum |
+| `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_body` (`emit_opaque_ex_type_spec`) | 1 | Opaque private-field marker on macro-emitted bridges for plain-Rust fallback domains and models |
+| `crates/verin-macros-impl/src/verus_emit.rs` | `verifier::external_type_specification` (`emit_ex_type_spec`, `emit_opaque_ex_type_spec`) | 2 | Isolated macro-emitted bridges for generated `*Error` enums and plain-Rust fallback domains/models |
 
 ## Non-Attribute Trust Boundaries
 
-Beyond the 65 audited Verus bridge attributes above, two code-generation and
+Beyond the 67 audited Verus bridge attributes above, two code-generation and
 compilation boundaries are part of the end-to-end trust model because plain
 Cargo builds (including `--features verus` without `cargo-verus`) compile
 different tokens from the tokens Verus verifies:

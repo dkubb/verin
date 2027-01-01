@@ -2408,7 +2408,12 @@ pub fn expand_string_domain_with_emit(
             gated_from_str,
         )
     } else {
-        (plain_struct_and_impl, TokenStream::new(), plain_from_str_impl)
+        let opaque_main = crate::verus_emit::emit_opaque_ex_type_spec(name, None, None, &allow_dep);
+        let opaque_ref = args.borrowed.as_ref().map(|ref_name| {
+            let ref_gen: syn::Generics = syn::parse_quote!(<'a>);
+            crate::verus_emit::emit_opaque_ex_type_spec(ref_name, Some(&ref_gen), None, &allow_dep)
+        });
+        (plain_struct_and_impl, quote! { #opaque_main #opaque_ref }, plain_from_str_impl)
     };
 
     #[cfg(feature = "proptest")]
@@ -4413,7 +4418,8 @@ mod tests {
             ] {
                 let rendered =
                     expand_string_domain(&vis, &name, &[], &str_ty, &ineligible_args).to_string();
-                assert!(!rendered.contains(":: verin :: __private :: verus !"));
+                assert!(!rendered.contains("type_invariant"));
+                assert!(rendered.contains("__VerinExOpaque"));
             }
         }
 
@@ -6047,7 +6053,8 @@ mod proptests {
                 ] {
                     let out =
                         expand_string_domain(&vis, &name, &[], &str_ty, &ineligible).to_string();
-                    prop_assert!(!out.contains(expected_verus_block));
+                    prop_assert!(!out.contains("type_invariant"));
+                    prop_assert!(out.contains("__VerinExOpaque"));
                 }
 
                 for bad_uninhabited in [

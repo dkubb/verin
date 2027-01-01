@@ -412,6 +412,53 @@ fn emit_ex_type_spec(target: &Ident) -> TokenStream {
     }
 }
 
+/// Emit an isolated opaque `#[verifier::external_type_specification]` +
+/// `#[verifier::external_body]` bridge for a plain-Rust fallback domain or
+/// model struct so enclosing Verus models and proofs can store, pass, and
+/// clone values of `target` without Verus rejecting it as an ignored type.
+pub(crate) fn emit_opaque_ex_type_spec(
+    target: &Ident,
+    generics: Option<&syn::Generics>,
+    where_clause: Option<&TokenStream>,
+    allow_dep: &TokenStream,
+) -> TokenStream {
+    let mut reserved = std::collections::BTreeSet::new();
+    reserved.insert(crate::unraw_ident(target));
+    if let Some(wc) = where_clause {
+        collect_token_idents(wc.clone(), &mut reserved);
+    }
+    let mut reject_recursive_attrs = Vec::new();
+    let (self_alias_def, target_ref, lt, params, gt, ty_generics) = if let Some(g) = generics {
+        crate::collect_generics_idents(g, &mut reserved);
+        for tp in g.type_params() {
+            let ident = &tp.ident;
+            reject_recursive_attrs.push(quote! { #[verifier::reject_recursive_types(#ident)] });
+        }
+        let (alias_def, target_ident) = crate::emit_generic_self_alias(target, g, &reserved);
+        reserved.insert(crate::unraw_ident(&target_ident));
+        let (_, ty_g, _) = g.split_for_impl();
+        (alias_def, target_ident, &g.lt_token, Some(&g.params), &g.gt_token, quote!(#ty_g))
+    } else {
+        (TokenStream::new(), target.clone(), &None, None, &None, TokenStream::new())
+    };
+    let ex_name = crate::fresh_hygienic_ident("__VerinExOpaque", &reserved);
+    quote! {
+        ::verin::__verin_if_verus! {
+            #allow_dep
+            const _: () = {
+                #self_alias_def
+                ::verin::__private::verus! {
+                    #[verifier::external_type_specification]
+                    #[verifier::external_body]
+                    #(#reject_recursive_attrs)*
+                    #[doc(hidden)]
+                    pub struct #ex_name #lt #params #gt (#target_ref #ty_generics) #where_clause;
+                }
+            };
+        }
+    }
+}
+
 /// Emit `Clone` for a `Copy` error enum that [`emit_ex_type_spec`] bridges.
 ///
 /// Verus ignores derives outside `verus!`, so a derived `Clone` gives callers
@@ -4839,6 +4886,61 @@ mod tests {
             assert!(tuple_out.contains("unit : ()"));
             assert!(tuple_out.contains("self . spec_pair () . 1 . 0"));
             assert!(tuple_out.contains("cloned (self . spec_unit ()"));
+        }
+    }
+
+    mod emit_opaque_ex_type_spec {
+        use quote::{format_ident, quote};
+
+        use super::super::emit_opaque_ex_type_spec;
+
+        #[test]
+        fn emits_opaque_external_type_spec_for_plain_and_generic_targets() {
+            let plain_opaque =
+                emit_opaque_ex_type_spec(&format_ident!("Dur"), None, None, &quote!()).to_string();
+            assert!(plain_opaque.contains("external_type_specification"));
+            assert!(plain_opaque.contains("external_body"));
+            assert!(plain_opaque.contains("pub struct __VerinExOpaque (Dur)"));
+
+            let generics: syn::Generics = syn::parse_quote!(<T>);
+            let wc = quote!(where T: Copy);
+            let gen_opaque = emit_opaque_ex_type_spec(
+                &format_ident!("Rows"),
+                Some(&generics),
+                Some(&wc),
+                &quote!(#[allow(deprecated)]),
+            )
+            .to_string();
+            assert!(gen_opaque.contains("reject_recursive_types (T)"));
+            assert!(
+                gen_opaque.contains("pub struct __VerinExOpaque < T > (Rows < T >) where T : Copy")
+            );
+
+            // L72: type parameter sharing the struct's name must alias the outer struct.
+            let self_gen: syn::Generics = syn::parse_quote!(<Lookup, V>);
+            let self_opaque = emit_opaque_ex_type_spec(
+                &format_ident!("Lookup"),
+                Some(&self_gen),
+                None,
+                &quote!(),
+            )
+            .to_string();
+            assert!(self_opaque.contains("type __VerinDomainOwner < __VerinP0 , __VerinP1 > = Lookup < __VerinP0 , __VerinP1 >"));
+            assert!(self_opaque.contains(
+                "pub struct __VerinExOpaque < Lookup , V > (__VerinDomainOwner < Lookup , V >)"
+            ));
+
+            // L73: outer trait/type named `__VerinExOpaque` in bounds or `where` must not be shadowed.
+            let bound_gen: syn::Generics = syn::parse_quote!(<T: __VerinExOpaque>);
+            let bound_wc = quote!(where T: __VerinExOpaque_);
+            let bound_opaque = emit_opaque_ex_type_spec(
+                &format_ident!("Rows"),
+                Some(&bound_gen),
+                Some(&bound_wc),
+                &quote!(),
+            )
+            .to_string();
+            assert!(bound_opaque.contains("pub struct __VerinExOpaque__ < T : __VerinExOpaque > (Rows < T >) where T : __VerinExOpaque_"));
         }
     }
 

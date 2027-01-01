@@ -758,7 +758,10 @@ fn emit_domain_standard_impls(
     let raw_ty = raw_projection(name);
     let value_non_json_map_key =
         emit.value_non_json_map_key_body(crate::ValueNonJsonMapKey::Delegate(raw_ty.clone()));
+    let opaque_verus = crate::verus_emit::emit_opaque_ex_type_spec(name, None, None, allow_dep);
     quote! {
+        #opaque_verus
+
         #allow_dep
         const _: () = {
             #owner_mask
