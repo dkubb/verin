@@ -1233,6 +1233,68 @@ fn strip_non_copy_clone_derive(attrs: &[Attribute]) -> (Vec<Attribute>, bool, To
     (out, true, witness)
 }
 
+/// Emit a Verus-verified clone expression for a model field place.
+///
+/// Verus does not support calling `Clone::clone` directly on tuple types
+/// (`"Verus does not currently support this built-in instance: Misc"`), so
+/// tuple fields (including nested tuples and `()`) are cloned elementwise.
+fn emit_field_clone_expr(ty: &Type, place: &TokenStream) -> TokenStream {
+    if let Type::Tuple(tuple) = crate::peel_type_wrappers(ty) {
+        let elems = tuple.elems.iter().enumerate().map(|(idx, elem_ty)| {
+            let idx = syn::Index::from(idx);
+            let elem_place = quote!(#place.#idx);
+            emit_field_clone_expr(elem_ty, &elem_place)
+        });
+        quote! { (#(#elems,)*) }
+    } else {
+        quote! { ::core::clone::Clone::clone(&#place) }
+    }
+}
+
+/// Emit Verus `ensures` clauses for cloning a model field, decomposing
+/// non-empty tuples elementwise so opaque non-`obeys_clone_eq` elements
+/// inside tuples also verify.
+fn push_field_clone_ensures(
+    ty: &Type,
+    lhs: &TokenStream,
+    rhs: &TokenStream,
+    out: &mut Vec<TokenStream>,
+) {
+    if let Type::Tuple(tuple) = crate::peel_type_wrappers(ty)
+        && !tuple.elems.is_empty()
+    {
+        for (idx, elem_ty) in tuple.elems.iter().enumerate() {
+            let idx = syn::Index::from(idx);
+            let elem_lhs = quote!(#lhs.#idx);
+            let elem_rhs = quote!(#rhs.#idx);
+            push_field_clone_ensures(elem_ty, &elem_lhs, &elem_rhs, out);
+        }
+    } else {
+        out.push(quote! { ::verin::__private::vstd::pervasive::cloned(#lhs, #rhs) });
+    }
+}
+
+/// Build the per-field clone expressions and `ensures` clauses for a model's
+/// verified `Clone` impl.
+fn model_clone_clauses(
+    field_idents: &[Ident],
+    field_tys: &[Type],
+    spec_getters: &[Ident],
+    out_ident: &Ident,
+) -> (Vec<TokenStream>, Vec<TokenStream>) {
+    let mut ensures = Vec::new();
+    let mut fields = Vec::with_capacity(field_idents.len());
+    for ((ident, ty), getter) in field_idents.iter().zip(field_tys).zip(spec_getters) {
+        let lhs = quote!(self.#getter());
+        let rhs = quote!(#out_ident.#getter());
+        push_field_clone_ensures(ty, &lhs, &rhs, &mut ensures);
+        let place = quote!(self.#ident);
+        let expr = emit_field_clone_expr(ty, &place);
+        fields.push(quote!(#ident: #expr));
+    }
+    (ensures, fields)
+}
+
 /// Build the HRTB `VerusCloneEq` trait bound and proof lemma call for `ty`.
 ///
 /// Proc macros only observe token spellings, so a type alias named like a
@@ -1834,16 +1896,15 @@ pub fn emit_model_verus(
     let verified_clone_impl = if emit_verified_clone {
         let (bounds, laws): (Vec<_>, Vec<_>) = key_tys.iter().map(|ty| clone_eq_law(ty)).unzip();
         let clone_where = crate::extend_where_clause(None, &bounds);
+        let (clone_ensures, clone_fields) =
+            model_clone_clauses(field_idents, field_tys, &spec_getters, &out_ident);
         quote! {
             impl ::core::clone::Clone for #name #clone_where {
                 #[inline]
                 #field_allow
                 fn clone(&self) -> (#out_ident: Self)
                     ensures
-                        #(::verin::__private::vstd::pervasive::cloned(
-                            self.#spec_getters(),
-                            #out_ident.#spec_getters()
-                        ),)*
+                        #(#clone_ensures,)*
                 {
                     proof {
                         broadcast use {
@@ -1854,7 +1915,7 @@ pub fn emit_model_verus(
                         ::verin::__private::vstd::prelude::use_type_invariant(self);
                     }
                     Self {
-                        #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
+                        #(#clone_fields,)*
                         #seal_ident: ::verin::__private::ModelSeal::new(),
                     }
                 }
@@ -2291,16 +2352,15 @@ pub fn emit_composite_model_verus(
     };
 
     let verified_clone_impl = if emit_verified_clone {
+        let (clone_ensures, clone_fields) =
+            model_clone_clauses(field_idents, field_tys, &spec_getters, &out_ident);
         quote! {
             impl ::core::clone::Clone for #name {
                 #[inline]
                 #field_allow
                 fn clone(&self) -> (#out_ident: Self)
                     ensures
-                        #(::verin::__private::vstd::pervasive::cloned(
-                            self.#spec_getters(),
-                            #out_ident.#spec_getters()
-                        ),)*
+                        #(#clone_ensures,)*
                 {
                     proof {
                         broadcast use {
@@ -2309,7 +2369,7 @@ pub fn emit_composite_model_verus(
                         };
                     }
                     Self {
-                        #(#field_idents: ::core::clone::Clone::clone(&self.#field_idents),)*
+                        #(#clone_fields,)*
                         #seal_ident: ::verin::__private::ModelSeal::new(),
                     }
                 }
@@ -4759,6 +4819,26 @@ mod tests {
             )
             .to_string();
             assert!(dep_field.contains("# [allow (deprecated)]"));
+
+            let tuple_copy_attrs: Vec<syn::Attribute> =
+                vec![syn::parse_quote!(#[derive(Debug, Clone, Copy)])];
+            let tuple_out = emit_composite_model_verus(
+                &vis,
+                &name,
+                &tuple_copy_attrs,
+                &[quote!(pair: (u8, (u16,))), quote!(unit: ())],
+                &[format_ident!("pair"), format_ident!("unit")],
+                &[syn::parse_quote!((u8, (u16,))), syn::parse_quote!(())],
+                &seal,
+                &quote!(((u8, (u16,)), ())),
+                &quote!((self.pair, self.unit)),
+            )
+            .to_string();
+            assert!(tuple_out.contains("Clone :: clone (& self . pair . 0)"));
+            assert!(tuple_out.contains("Clone :: clone (& self . pair . 1 . 0)"));
+            assert!(tuple_out.contains("unit : ()"));
+            assert!(tuple_out.contains("self . spec_pair () . 1 . 0"));
+            assert!(tuple_out.contains("cloned (self . spec_unit ()"));
         }
     }
 

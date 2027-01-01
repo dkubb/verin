@@ -2509,6 +2509,83 @@ pub mod s14_scope {
         }
     }
 
+    /// `BH-11` tuple-field Verus `Clone` regressions (`b/vx4/run4.sh` plus
+    /// checked, non-`Copy`, nested, and unit tuple fields).
+    pub mod tuple_field_clone {
+        use alloc::string::String;
+
+        /// Composite `Copy` model with a `(u8, u8)` tuple field.
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct CopyTupleModel {
+            d: (u8, u8),
+        }
+
+        /// Checked `Copy` model with a tuple field and cross-field Verus check.
+        #[verin::model]
+        #[verin::check(Ordered, "d.0 <= d.1", exec = Self::ordered, spec = Self::spec_ordered)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct CheckedCopyTupleModel {
+            d: (u8, u8),
+        }
+
+        /// Composite non-`Copy` model with nested and empty tuple fields.
+        #[verin::model]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct NestedTupleModel {
+            pair: (u8, String),
+            nested: ((u8, bool), (u16, i8)),
+            unit: (),
+        }
+
+        verin::verus! {
+            impl CheckedCopyTupleModel {
+                /// Specification predicate for `d.0 <= d.1`.
+                pub open spec fn spec_ordered(d: (u8, u8)) -> bool {
+                    d.0 <= d.1
+                }
+
+                /// Executable check for `d.0 <= d.1`.
+                pub fn ordered(d: &(u8, u8)) -> (ok: bool)
+                    ensures
+                        ok == Self::spec_ordered(*d),
+                {
+                    d.0 <= d.1
+                }
+            }
+
+            /// Proves `CopyTupleModel::clone` preserves both tuple components.
+            pub fn prove_copy_tuple_clone(m: CopyTupleModel) -> (out: (u8, u8))
+                ensures
+                    out == m.spec_d(),
+            {
+                let c = m.clone();
+                *c.d()
+            }
+
+            /// Proves `CheckedCopyTupleModel::clone` preserves its invariant and fields.
+            pub fn prove_checked_copy_tuple_clone(m: CheckedCopyTupleModel) -> (out: (u8, u8))
+                ensures
+                    out == m.spec_d(),
+                    out.0 <= out.1,
+            {
+                let c = m.clone();
+                *c.d()
+            }
+
+            /// Proves `NestedTupleModel::clone` preserves nested tuple values.
+            pub fn prove_nested_tuple_clone(
+                m: &NestedTupleModel,
+            ) -> (out: ((u8, bool), (u16, i8)))
+                ensures
+                    out == m.spec_nested(),
+            {
+                let c = m.clone();
+                *c.nested()
+            }
+        }
+    }
+
     /// Child module shadowing `CAP` with `4` while referencing `super::CAP` (`6`).
     pub mod child {
         use super::Vec;
