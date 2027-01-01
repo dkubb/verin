@@ -202,7 +202,9 @@ fn soundness_token_messages() -> TotalMap<ForbiddenSoundnessToken, &'static str>
 const fn pinned_tcb_count(file: TcbFile, directive: TcbDirective) -> Option<PinnedSiteCount> {
     match (file, directive) {
         (TcbFile::KernelCarrier, TcbDirective::Body) => Some(PinnedSiteCount::const_new::<3>()),
-        (TcbFile::KernelTraits, TcbDirective::Body) => Some(PinnedSiteCount::const_new::<1>()),
+        (TcbFile::KernelTraits | TcbFile::VerusEmit, TcbDirective::Body) => {
+            Some(PinnedSiteCount::const_new::<1>())
+        }
         (TcbFile::VerusProofs, TcbDirective::Body) => Some(PinnedSiteCount::const_new::<7>()),
         (TcbFile::VerusProofs, TcbDirective::TraitSpecification) => {
             Some(PinnedSiteCount::const_new::<6>())
@@ -211,7 +213,7 @@ const fn pinned_tcb_count(file: TcbFile, directive: TcbDirective) -> Option<Pinn
             Some(PinnedSiteCount::const_new::<47>())
         }
         (TcbFile::VerusEmit, TcbDirective::TypeSpecification) => {
-            Some(PinnedSiteCount::const_new::<1>())
+            Some(PinnedSiteCount::const_new::<2>())
         }
         _ => None,
     }

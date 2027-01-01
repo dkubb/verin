@@ -128,8 +128,9 @@ tasks:
 - id: BH-10
   title: Make checked-model Verus try_new and try_new_all_capped proofs linear
   description: 'No new functionality; same ensures and API. Under cargo verus verify, generated try_new_all_capped (crates/verin-macros-impl/src/verus_emit.rs:2050-2110) and try_new proofs grow exponentially with the number of #[verin::check] rules (5x-9x per two checks), exceeding Verus default 30M rlimit at 11 checks. Structure the generated proof bodies so Z3 verifies each check step linearly (asserting collector and ghost-tag state after each check instead of case-splitting all outcome combinations at the end). Graduate the 11-check reproducer (parity-search/b/vx3; recheck.sh model-checks-rlimit) into tests/verus_consumer.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  evidence: 'PR #52 (c39d4bbf, commit 486aebb3): added spec_push_if and broadcast lemma_spec_push_if in verin-core, hid spec_push_if in generated try_new/try_new_all_capped, and lowered try_new_all_capped to straight-line push_step/field-step helpers; graduated Chain12 and InlineFields12 into tests/verus_consumer (78k-246k rlimit); 12/12 CI green; recheck.sh model-checks-rlimit verified GONE and pruned.'
 - id: BH-11
   title: Fix Verus fallback for models with non-eligible fields or Copy tuples
   description: 'Restore DESIGN.md:89-108 contract; no new functionality. Under cargo verus verify, a #[verin::model] containing a non-Verus-eligible domain field (Duration, f64, Unicode trim, non-ASCII each_char, Vec<Domain>, Option<NonVerusDomain>, nested model over one, or &Self-checked model) still emits spec_<field> accessors and fails verification ("cannot use type D which is ignored") instead of falling back cleanly to plain Rust. Separately, a model with a tuple field (u8, u8) and #[derive(Debug, Clone, Copy)] fails Verus ("Verus does not currently support this built-in instance: Misc") while plain verin::verus! verifies it. Fix both model fallback/derivation paths under verus and graduate reproducers (parity-search/b/vx4/run.sh, run4.sh; recheck.sh model-ineligible-field, model-tuple-clone) into tests/verus_consumer.'
@@ -204,8 +205,9 @@ tasks:
 - id: BH-9
   title: Make closed_set Verus wire injectivity and parser proofs linear
   description: 'No new functionality; same specs and API. Under cargo verus verify, __verin_lemma_wire_injective (crates/verin-macros-impl/src/closed_set.rs:472-483) and verus_parse_bytes (closed_set.rs:431-455) leave Z3 to split all variant pairs or prove a set-wide forall, causing rlimit usage to swing with wire spelling and exceed Verus default 30M rlimit on 32-64 member closed sets (e.g. 32-member set ending in check_core_ensures_snapshot and 64-member shared-prefix set). Make both proofs independent of wire spelling and linear/explicit: split variants and assert the single distinguishing length or byte index per pair for injectivity, and prove None member by member from failed bytes_eq without set-wide forall for parsing. Graduate reproducers (parity-search/b/vx, b/vx2; recheck.sh closed-set-rlimit, closed-set-parse-rlimit) into tests/verus_consumer.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  evidence: 'PR #52 (c39d4bbf, commit fb7eca30): replaced closed_set Verus wire injectivity with O(N) compressed byte-trie left inverse (8-variant chunked proofs, O(1) 479 rlimit injectivity) and Self::verus_as_bytes parser comparison; graduated CheckSuite32 and SharedPrefix64 into tests/verus_consumer; 12/12 CI green; recheck.sh closed-set-rlimit and closed-set-parse-rlimit verified GONE and pruned.'
 - id: NH-463
   title: Fix fuzz-verin-to-rust crash and deterministic coverage flakes
   description: Fix the fuzz-verin-to-rust panic at skills/verin-to-rust/tests/src/lib.rs:1825 (CI run 52292161820) and add deterministic unit tests exercising the probabilistically missed branches in crates/verin-macros-impl/src/closed_set.rs and crates/verin-core/src/kernel/value.rs so the 100% 4-axis coverage gate stays deterministic with zero weakening.

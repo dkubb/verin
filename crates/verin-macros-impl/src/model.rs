@@ -2189,6 +2189,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 })
             }
         };
+        let opaque_verus =
+            crate::verus_emit::emit_opaque_ex_type_spec(name, None, None, &allow_dep);
         let core = quote! {
             #(#struct_attrs)*
             #vis struct #name {
@@ -2198,6 +2200,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 #type_allow
                 #seal_ident: #seal_ty,
             }
+
+            #opaque_verus
 
             #checks_impl
 
@@ -3773,7 +3777,8 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(!non_path.contains(":: verin :: __private :: verus !"));
+            assert!(!non_path.contains("type_invariant"));
+            assert!(non_path.contains("__VerinExOpaque"));
 
             let mixed_unconstrained = expand(
                 &quote!(no_proptest),
@@ -3787,7 +3792,8 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(!mixed_unconstrained.contains(":: verin :: __private :: verus !"));
+            assert!(!mixed_unconstrained.contains("type_invariant"));
+            assert!(mixed_unconstrained.contains("__VerinExOpaque"));
 
             let explicit_spec_custom_field = expand(
                 &quote!(no_proptest),
@@ -5593,7 +5599,8 @@ mod proptests {
                 .unwrap()
                 .to_string();
                 let expected_verus_block = ":: verin :: __private :: verus !";
-                prop_assert!(!ok_non_path.contains(expected_verus_block));
+                prop_assert!(!ok_non_path.contains("type_invariant"));
+                prop_assert!(ok_non_path.contains("__VerinExOpaque"));
 
                 let ok_mixed_unconstrained = expand(
                     &quote!(no_proptest),
@@ -5607,7 +5614,8 @@ mod proptests {
                 )
                 .unwrap()
                 .to_string();
-                prop_assert!(!ok_mixed_unconstrained.contains(expected_verus_block));
+                prop_assert!(!ok_mixed_unconstrained.contains("type_invariant"));
+                prop_assert!(ok_mixed_unconstrained.contains("__VerinExOpaque"));
 
                 let ok_explicit_custom = expand(
                     &quote!(no_proptest),

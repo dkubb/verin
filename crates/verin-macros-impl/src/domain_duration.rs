@@ -378,6 +378,8 @@ pub fn expand_duration_domain_with_emit(
         };
     };
 
+    let opaque_verus = crate::verus_emit::emit_opaque_ex_type_spec(name, None, None, &allow_dep);
+
     quote! {
         #carrier_check
         const _: () = ::verin::__private::force_gate::<#gate_ty>();
@@ -385,6 +387,8 @@ pub fn expand_duration_domain_with_emit(
         #(#attrs)*
         #[repr(transparent)]
         #vis struct #name(::verin::Refined<::core::time::Duration, #pred_ty>);
+
+        #opaque_verus
 
         #err_def
 
