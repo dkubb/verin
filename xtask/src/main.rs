@@ -912,7 +912,7 @@ mod tests {
 
             let mut vc_r = FakeRunner::default();
             assert_eq!(call(&manifest_dir, &["verus-core"], &mut vc_r).0, ExitCode::SUCCESS);
-            assert_eq!(vc_r.output_calls.len(), 2);
+            assert_eq!(vc_r.output_calls.len(), 3);
 
             let mut vcon_r = FakeRunner::default();
             assert_eq!(call(&manifest_dir, &["verus-consumer"], &mut vcon_r).0, ExitCode::SUCCESS);
@@ -920,7 +920,7 @@ mod tests {
 
             let mut verus_all_r = FakeRunner::default();
             assert_eq!(call(&manifest_dir, &["verus"], &mut verus_all_r).0, ExitCode::SUCCESS);
-            assert_eq!(verus_all_r.output_calls.len(), 3);
+            assert_eq!(verus_all_r.output_calls.len(), 4);
 
             let mut pc_r = FakeRunner::default();
             assert_eq!(call(&manifest_dir, &["plain-consumers"], &mut pc_r).0, ExitCode::SUCCESS);
@@ -928,7 +928,7 @@ mod tests {
 
             let mut con_r = FakeRunner::default();
             assert_eq!(call(&manifest_dir, &["consumers"], &mut con_r).0, ExitCode::SUCCESS);
-            assert_eq!(con_r.output_calls.len(), 5);
+            assert_eq!(con_r.output_calls.len(), 6);
 
             // In-process commands: verify, shell-lint, coverage, llms-full, llms-full --check, llms-full-check, ci.
             let mut vr = FakeRunner::default();
@@ -1310,7 +1310,7 @@ mod proptests {
 
                 let mut vc = FakeRunner::default();
                 prop_assert_eq!(call(&manifest_dir, &["verus-core".to_owned()], &mut vc).0, ExitCode::SUCCESS);
-                prop_assert_eq!(vc.output_calls.len(), 2);
+                prop_assert_eq!(vc.output_calls.len(), 3);
 
                 let mut vcon = FakeRunner::default();
                 prop_assert_eq!(call(&manifest_dir, &["verus-consumer".to_owned()], &mut vcon).0, ExitCode::SUCCESS);
@@ -1318,7 +1318,7 @@ mod proptests {
 
                 let mut v = FakeRunner::default();
                 prop_assert_eq!(call(&manifest_dir, &["verus".to_owned()], &mut v).0, ExitCode::SUCCESS);
-                prop_assert_eq!(v.output_calls.len(), 3);
+                prop_assert_eq!(v.output_calls.len(), 4);
 
                 let mut pc = FakeRunner::default();
                 prop_assert_eq!(call(&manifest_dir, &["plain-consumers".to_owned()], &mut pc).0, ExitCode::SUCCESS);
@@ -1326,7 +1326,7 @@ mod proptests {
 
                 let mut con = FakeRunner::default();
                 prop_assert_eq!(call(&manifest_dir, &["consumers".to_owned()], &mut con).0, ExitCode::SUCCESS);
-                prop_assert_eq!(con.output_calls.len(), 5);
+                prop_assert_eq!(con.output_calls.len(), 6);
 
                 let mut vr = FakeRunner::default();
                 prop_assert_eq!(call(&manifest_dir, &["verify".to_owned()], &mut vr).0, ExitCode::SUCCESS);
