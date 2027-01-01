@@ -67,8 +67,9 @@ tasks:
     (coordinate with the worker's feature-additivity tasks). Gates: cargo
     xtask ci, coverage (zero misses on all four axes), consumers (runs
     verus), kani, deny, msrv, skill-diff.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  evidence: 'Merged in PR #54 (a13b58ab, commit 3487ad9f). Added excluded downstream fixture crate tests/feature_matrix, checked-in tests/feature_matrix/inventory.toml, and self-hosted xtask/src/feature_matrix.rs runner wired into cargo xtask feature-matrix, cargo xtask verify (AuditRoot::FeatureMatrix, 7 roots / 163 files), and CI Feature Matrix (Powerset Depth 2) caching. Covers f64 alias, url/decimal/uuid/chrono carrier+serde transitions (inline, nested, Day, Option<Day>) with separate decl and unconditional capability-use bins, manual_serde refusal, Cargo feature implication closure, required transitions, fail-closed opt_out_capabilities, and all required failure-kind + reclassification control tests. Audited by independent subagent e93d6403; 100.00% 4-axis coverage (xtask/src/feature_matrix.rs 993/993 lines, 63/63 functions, 88/88 branches) and 12/12 CI checks green (run 53120093972).'
 - id: AR-1b
   title: Add the refined, array, wrapper and opt-out feature cells
   description: |-
@@ -121,10 +122,11 @@ tasks:
     known-failure to expected diagnostic fails the gate. Mark only
     failures still present when the fixtures land (coordinate with the
     worker's feature-additivity tasks). Gates as AR-1.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - AR-1
+  evidence: 'Merged in PR #54 (a13b58ab, commit acadcf7d). Added 75 downstream fixture bins (92 total bins, 171 downstream cells) in tests/feature_matrix and inventory.toml covering Wrapped(Names) and Option<Names> distinct_by wrappers, refined-index BTreeMap, [u8; 33] distinct_by array, all 15 raw Refined<C, P> model fields across []/serde/schemars/proptest, both opt-out reproducers (optout_static_str and optout_dur_at_most), and generic Rows<Slot> vs concrete Vec<TotalMap<Slot, u8>>, plus the refined-index map reclassification control test. Verified all 171 downstream cells via cargo xtask feature-matrix, audited by independent subagent e93d6403, 100.00% 4-axis coverage, and 12/12 CI checks green (run 53120093972).'
 - id: BH-10
   title: Make checked-model Verus try_new and try_new_all_capped proofs linear
   description: 'No new functionality; same ensures and API. Under cargo verus verify, generated try_new_all_capped (crates/verin-macros-impl/src/verus_emit.rs:2050-2110) and try_new proofs grow exponentially with the number of #[verin::check] rules (5x-9x per two checks), exceeding Verus default 30M rlimit at 11 checks. Structure the generated proof bodies so Z3 verifies each check step linearly (asserting collector and ghost-tag state after each check instead of case-splitting all outcome combinations at the end). Graduate the 11-check reproducer (parity-search/b/vx3; recheck.sh model-checks-rlimit) into tests/verus_consumer.'
