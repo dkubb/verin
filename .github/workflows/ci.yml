@@ -101,6 +101,8 @@ jobs:
         run: cargo xtask llms-full-check
       - name: Run AST hygiene & TCB verifier
         run: cargo xtask verify
+      - name: Check plan.yaml integrity
+        run: cargo xtask plan-check
       - name: Check justfile and workflows (shebang parity, shellcheck, shfmt)
         run: cargo xtask shell-lint
       - name: Pin vstd
