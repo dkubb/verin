@@ -1046,7 +1046,10 @@ fn verus_field_spec(
     err_name: &Ident,
     collector_ident: &Ident,
     tags_ident: &Ident,
+    matches_fn: &Ident,
     push_step_fn: &Ident,
+    step_fn_ident: &Ident,
+    out_ident: &Ident,
     tag_idx: usize,
     err_ident: &Ident,
     actual_ident: &Ident,
@@ -1061,30 +1064,74 @@ fn verus_field_spec(
     let self_field = quote! { self.#ident };
     let self_getter = quote! { self.#spec_getter() };
     let arg_ident = quote! { #verus_arg_ident };
+    let deref_arg = quote! { (*#verus_arg_ident) };
 
-    let mk_from_check =
-        |spec_fn: &dyn Fn(&TokenStream) -> TokenStream, check_expr: TokenStream| ModelVerusField {
+    let mk_from_check = |spec_fn: &dyn Fn(&TokenStream) -> TokenStream,
+                         check_fast_expr: TokenStream,
+                         check_ref_expr: TokenStream| {
+        let spec_on_deref = spec_fn(&deref_arg);
+        ModelVerusField {
             variant: variant.clone(),
             spec_on_self: spec_fn(&self_field),
             spec_on_getter: spec_fn(&self_getter),
             spec_on_arg: spec_fn(&arg_ident),
             exec_fast: quote! {
-                if let ::core::result::Result::Err(#err_ident) = #check_expr {
+                if let ::core::result::Result::Err(#err_ident) = #check_fast_expr {
                     return ::core::result::Result::Err(#err_name::#variant(#err_ident));
                 }
             },
             exec_all: quote! {
-                if let ::core::result::Result::Err(#err_ident) = #check_expr {
-                    #tags_ident = #push_step_fn(
-                        &mut #collector_ident,
-                        #err_name::#variant(#err_ident),
-                        #tags_ident,
-                        #tag_idx,
-                    );
-                }
+                #tags_ident = #step_fn_ident(
+                    &#verus_arg_ident,
+                    &mut #collector_ident,
+                    #tags_ident,
+                );
             },
+            step_helper: Some(quote! {
+                #[inline]
+                fn #step_fn_ident(
+                    #verus_arg_ident: &#field_ty,
+                    #collector_ident: &mut ::verin::ValidationCollector<#err_name>,
+                    #tags_ident: ::verin::__private::vstd::prelude::Ghost<::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int>>,
+                ) -> (#out_ident: ::verin::__private::vstd::prelude::Ghost<::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int>>)
+                    requires
+                        ::verin::__private::vstd::prelude::old(#collector_ident).spec_wf(),
+                        #matches_fn(
+                            ::verin::__private::vstd::prelude::old(#collector_ident)@,
+                            ::verin::__private::vstd::prelude::old(#collector_ident).spec_truncated(),
+                            ::verin::__private::vstd::prelude::old(#collector_ident).spec_limit(),
+                            #tags_ident@,
+                        ),
+                    ensures
+                        final(#collector_ident).spec_wf(),
+                        final(#collector_ident).spec_limit() == ::verin::__private::vstd::prelude::old(#collector_ident).spec_limit(),
+                        #out_ident@ == ::verin::__private::__verus_internal::spec_push_if(
+                            #tags_ident@,
+                            !(#spec_on_deref),
+                            #tag_idx as ::verin::__private::vstd::prelude::int,
+                        ),
+                        #matches_fn(
+                            final(#collector_ident)@,
+                            final(#collector_ident).spec_truncated(),
+                            final(#collector_ident).spec_limit(),
+                            #out_ident@,
+                        ),
+                {
+                    match #check_ref_expr {
+                        ::core::result::Result::Err(#err_ident) => #push_step_fn(
+                            false,
+                            #collector_ident,
+                            #err_name::#variant(#err_ident),
+                            #tags_ident,
+                            #tag_idx,
+                        ),
+                        ::core::result::Result::Ok(_) => #tags_ident,
+                    }
+                }
+            }),
             key_ty: None,
-        };
+        }
+    };
 
     let mk_len_bounds = |min: usize, max: usize, len_expr: TokenStream, key_ty: Option<Type>| {
         let spec_fn = |expr: &TokenStream| {
@@ -1109,16 +1156,16 @@ fn verus_field_spec(
             exec_all: quote! {
                 {
                     let #actual_ident = #len_expr;
-                    if #actual_ident < #min || #actual_ident > #max {
-                        #tags_ident = #push_step_fn(
-                            &mut #collector_ident,
-                            #err_name::#variant(::verin::LenError { actual: #actual_ident }),
-                            #tags_ident,
-                            #tag_idx,
-                        );
-                    }
+                    #tags_ident = #push_step_fn(
+                        !(#actual_ident < #min || #actual_ident > #max),
+                        &mut #collector_ident,
+                        #err_name::#variant(::verin::LenError { actual: #actual_ident }),
+                        #tags_ident,
+                        #tag_idx,
+                    );
                 }
             },
+            step_helper: None,
             key_ty,
         }
     };
@@ -1144,6 +1191,7 @@ fn verus_field_spec(
                     }
                 },
                 quote! { ::verin::Refined::<#field_ty, ::verin::Within<#min, #max>>::const_try_new(#verus_arg_ident) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::Within<#min, #max>>::const_try_new(*#verus_arg_ident) },
             ),
             IntBound::AtLeast(min) => mk_from_check(
                 &|expr| {
@@ -1153,6 +1201,7 @@ fn verus_field_spec(
                     }
                 },
                 quote! { ::verin::Refined::<#field_ty, ::verin::AtLeast<#min>>::const_try_new(#verus_arg_ident) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::AtLeast<#min>>::const_try_new(*#verus_arg_ident) },
             ),
             IntBound::AtMost(max) => mk_from_check(
                 &|expr| {
@@ -1162,6 +1211,7 @@ fn verus_field_spec(
                     }
                 },
                 quote! { ::verin::Refined::<#field_ty, ::verin::AtMost<#max>>::const_try_new(#verus_arg_ident) },
+                quote! { ::verin::Refined::<#field_ty, ::verin::AtMost<#max>>::const_try_new(*#verus_arg_ident) },
             ),
         });
     }
@@ -1187,6 +1237,7 @@ fn verus_field_spec(
                     quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::spec_str_holds((#expr)@) }
                 },
                 quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::verus_check_str(::verin::__private::String::as_str(&#verus_arg_ident)) },
+                quote! { <#str_pred as ::verin::__private::__verus_internal::VerusStrPred>::verus_check_str(::verin::__private::String::as_str(#verus_arg_ident)) },
             ))
         }
         FieldConstraint::LenItems(range)
@@ -1339,7 +1390,9 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         crate::verus_emit::allocate_model_spec_getters(&all_field_idents, &verus_method_reserved);
     let verus_collector_ident = crate::fresh_hygienic_ident("__verin_collector", &verus_reserved);
     let verus_tags_ident = crate::fresh_hygienic_ident("__verin_tags", &verus_reserved);
+    let verus_matches_fn = crate::fresh_hygienic_ident("__verin_matches", &verus_reserved);
     let verus_push_step_fn = crate::fresh_hygienic_ident("__verin_push_step", &verus_reserved);
+    let verus_out_ident = crate::fresh_hygienic_ident("__verin_out", &verus_reserved);
     let verus_err_ident = crate::fresh_hygienic_ident("__verin_err", &verus_reserved);
     let verus_actual_ident = crate::fresh_hygienic_ident("__verin_actual", &verus_reserved);
     let collector_ident = crate::fresh_hygienic_ident("__verin_collector", &plain_reserved);
@@ -1542,6 +1595,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             }
             let verus_arg_ident =
                 crate::fresh_hygienic_ident(&format!("__verin_arg_{idx}"), &verus_reserved);
+            let verus_step_fn =
+                crate::fresh_hygienic_ident(&format!("__verin_field_step_{idx}"), &verus_reserved);
             let verus_spec_getter = &verus_spec_getters[idx];
             if let Some(vf) = verus_field_spec(
                 ident,
@@ -1552,7 +1607,10 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                 &err_name,
                 &verus_collector_ident,
                 &verus_tags_ident,
+                &verus_matches_fn,
                 &verus_push_step_fn,
+                &verus_step_fn,
+                &verus_out_ident,
                 verus_field_checks.len(),
                 &verus_err_ident,
                 &verus_actual_ident,

@@ -2166,6 +2166,108 @@ pub mod s14_scope {
         }
     }
 
+    /// Regression (BH-10): 12-field, 11-check model and 12-field inline-constrained model
+    /// verifying `try_new`, `try_new_all`, and `try_new_all_capped` in linear Z3 rlimit.
+    pub mod linear_model_checks {
+        /// 12-field monotonically ordered model with 11 cross-field `#[verin::check]` rules.
+        #[verin::model]
+        #[verin::check(O1, "a1 <= a2", exec = Self::c1, spec = Self::s1)]
+        #[verin::check(O2, "a2 <= a3", exec = Self::c2, spec = Self::s2)]
+        #[verin::check(O3, "a3 <= a4", exec = Self::c3, spec = Self::s3)]
+        #[verin::check(O4, "a4 <= a5", exec = Self::c4, spec = Self::s4)]
+        #[verin::check(O5, "a5 <= a6", exec = Self::c5, spec = Self::s5)]
+        #[verin::check(O6, "a6 <= a7", exec = Self::c6, spec = Self::s6)]
+        #[verin::check(O7, "a7 <= a8", exec = Self::c7, spec = Self::s7)]
+        #[verin::check(O8, "a8 <= a9", exec = Self::c8, spec = Self::s8)]
+        #[verin::check(O9, "a9 <= a10", exec = Self::c9, spec = Self::s9)]
+        #[verin::check(O10, "a10 <= a11", exec = Self::c10, spec = Self::s10)]
+        #[verin::check(O11, "a11 <= a12", exec = Self::c11, spec = Self::s11)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Chain12 {
+            a1: u8,
+            a2: u8,
+            a3: u8,
+            a4: u8,
+            a5: u8,
+            a6: u8,
+            a7: u8,
+            a8: u8,
+            a9: u8,
+            a10: u8,
+            a11: u8,
+            a12: u8,
+        }
+
+        verin::verus! {
+            impl Chain12 {
+                /// Spec check 1.
+                pub closed spec fn s1(a1: u8, a2: u8, _a3: u8, _a4: u8, _a5: u8, _a6: u8, _a7: u8, _a8: u8, _a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a1 <= a2 }
+                /// Spec check 2.
+                pub closed spec fn s2(_a1: u8, a2: u8, a3: u8, _a4: u8, _a5: u8, _a6: u8, _a7: u8, _a8: u8, _a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a2 <= a3 }
+                /// Spec check 3.
+                pub closed spec fn s3(_a1: u8, _a2: u8, a3: u8, a4: u8, _a5: u8, _a6: u8, _a7: u8, _a8: u8, _a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a3 <= a4 }
+                /// Spec check 4.
+                pub closed spec fn s4(_a1: u8, _a2: u8, _a3: u8, a4: u8, a5: u8, _a6: u8, _a7: u8, _a8: u8, _a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a4 <= a5 }
+                /// Spec check 5.
+                pub closed spec fn s5(_a1: u8, _a2: u8, _a3: u8, _a4: u8, a5: u8, a6: u8, _a7: u8, _a8: u8, _a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a5 <= a6 }
+                /// Spec check 6.
+                pub closed spec fn s6(_a1: u8, _a2: u8, _a3: u8, _a4: u8, _a5: u8, a6: u8, a7: u8, _a8: u8, _a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a6 <= a7 }
+                /// Spec check 7.
+                pub closed spec fn s7(_a1: u8, _a2: u8, _a3: u8, _a4: u8, _a5: u8, _a6: u8, a7: u8, a8: u8, _a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a7 <= a8 }
+                /// Spec check 8.
+                pub closed spec fn s8(_a1: u8, _a2: u8, _a3: u8, _a4: u8, _a5: u8, _a6: u8, _a7: u8, a8: u8, a9: u8, _a10: u8, _a11: u8, _a12: u8) -> bool { a8 <= a9 }
+                /// Spec check 9.
+                pub closed spec fn s9(_a1: u8, _a2: u8, _a3: u8, _a4: u8, _a5: u8, _a6: u8, _a7: u8, _a8: u8, a9: u8, a10: u8, _a11: u8, _a12: u8) -> bool { a9 <= a10 }
+                /// Spec check 10.
+                pub closed spec fn s10(_a1: u8, _a2: u8, _a3: u8, _a4: u8, _a5: u8, _a6: u8, _a7: u8, _a8: u8, _a9: u8, a10: u8, a11: u8, _a12: u8) -> bool { a10 <= a11 }
+                /// Spec check 11.
+                pub closed spec fn s11(_a1: u8, _a2: u8, _a3: u8, _a4: u8, _a5: u8, _a6: u8, _a7: u8, _a8: u8, _a9: u8, _a10: u8, a11: u8, a12: u8) -> bool { a11 <= a12 }
+
+                fn c1(a1: &u8, a2: &u8, _a3: &u8, _a4: &u8, _a5: &u8, _a6: &u8, _a7: &u8, _a8: &u8, _a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s1(*a1, *a2, *_a3, *_a4, *_a5, *_a6, *_a7, *_a8, *_a9, *_a10, *_a11, *_a12) { *a1 <= *a2 }
+                fn c2(_a1: &u8, a2: &u8, a3: &u8, _a4: &u8, _a5: &u8, _a6: &u8, _a7: &u8, _a8: &u8, _a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s2(*_a1, *a2, *a3, *_a4, *_a5, *_a6, *_a7, *_a8, *_a9, *_a10, *_a11, *_a12) { *a2 <= *a3 }
+                fn c3(_a1: &u8, _a2: &u8, a3: &u8, a4: &u8, _a5: &u8, _a6: &u8, _a7: &u8, _a8: &u8, _a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s3(*_a1, *_a2, *a3, *a4, *_a5, *_a6, *_a7, *_a8, *_a9, *_a10, *_a11, *_a12) { *a3 <= *a4 }
+                fn c4(_a1: &u8, _a2: &u8, _a3: &u8, a4: &u8, a5: &u8, _a6: &u8, _a7: &u8, _a8: &u8, _a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s4(*_a1, *_a2, *_a3, *a4, *a5, *_a6, *_a7, *_a8, *_a9, *_a10, *_a11, *_a12) { *a4 <= *a5 }
+                fn c5(_a1: &u8, _a2: &u8, _a3: &u8, _a4: &u8, a5: &u8, a6: &u8, _a7: &u8, _a8: &u8, _a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s5(*_a1, *_a2, *_a3, *_a4, *a5, *a6, *_a7, *_a8, *_a9, *_a10, *_a11, *_a12) { *a5 <= *a6 }
+                fn c6(_a1: &u8, _a2: &u8, _a3: &u8, _a4: &u8, _a5: &u8, a6: &u8, a7: &u8, _a8: &u8, _a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s6(*_a1, *_a2, *_a3, *_a4, *_a5, *a6, *a7, *_a8, *_a9, *_a10, *_a11, *_a12) { *a6 <= *a7 }
+                fn c7(_a1: &u8, _a2: &u8, _a3: &u8, _a4: &u8, _a5: &u8, _a6: &u8, a7: &u8, a8: &u8, _a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s7(*_a1, *_a2, *_a3, *_a4, *_a5, *_a6, *a7, *a8, *_a9, *_a10, *_a11, *_a12) { *a7 <= *a8 }
+                fn c8(_a1: &u8, _a2: &u8, _a3: &u8, _a4: &u8, _a5: &u8, _a6: &u8, _a7: &u8, a8: &u8, a9: &u8, _a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s8(*_a1, *_a2, *_a3, *_a4, *_a5, *_a6, *_a7, *a8, *a9, *_a10, *_a11, *_a12) { *a8 <= *a9 }
+                fn c9(_a1: &u8, _a2: &u8, _a3: &u8, _a4: &u8, _a5: &u8, _a6: &u8, _a7: &u8, _a8: &u8, a9: &u8, a10: &u8, _a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s9(*_a1, *_a2, *_a3, *_a4, *_a5, *_a6, *_a7, *_a8, *a9, *a10, *_a11, *_a12) { *a9 <= *a10 }
+                fn c10(_a1: &u8, _a2: &u8, _a3: &u8, _a4: &u8, _a5: &u8, _a6: &u8, _a7: &u8, _a8: &u8, _a9: &u8, a10: &u8, a11: &u8, _a12: &u8) -> (out: bool) ensures out == Self::s10(*_a1, *_a2, *_a3, *_a4, *_a5, *_a6, *_a7, *_a8, *_a9, *a10, *a11, *_a12) { *a10 <= *a11 }
+                fn c11(_a1: &u8, _a2: &u8, _a3: &u8, _a4: &u8, _a5: &u8, _a6: &u8, _a7: &u8, _a8: &u8, _a9: &u8, _a10: &u8, a11: &u8, a12: &u8) -> (out: bool) ensures out == Self::s11(*_a1, *_a2, *_a3, *_a4, *_a5, *_a6, *_a7, *_a8, *_a9, *_a10, *a11, *a12) { *a11 <= *a12 }
+            }
+        }
+
+        /// 12-field model with 12 inline field bounds verifying linear field-check proofs.
+        #[verin::model]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct InlineFields12 {
+            #[verin(1..=10)]
+            f1: u8,
+            #[verin(1..=10)]
+            f2: u8,
+            #[verin(1..=10)]
+            f3: u8,
+            #[verin(1..=10)]
+            f4: u8,
+            #[verin(1..=10)]
+            f5: u8,
+            #[verin(1..=10)]
+            f6: u8,
+            #[verin(1..=10)]
+            f7: u8,
+            #[verin(1..=10)]
+            f8: u8,
+            #[verin(1..=10)]
+            f9: u8,
+            #[verin(1..=10)]
+            f10: u8,
+            #[verin(1..=10)]
+            f11: u8,
+            #[verin(1..=10)]
+            f12: u8,
+        }
+    }
+
     /// Child module shadowing `CAP` with `4` while referencing `super::CAP` (`6`).
     pub mod child {
         use super::Vec;

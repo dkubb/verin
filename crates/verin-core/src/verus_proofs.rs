@@ -2061,6 +2061,31 @@ pub fn proof_real_schema_interval_meet(a1: i128, b1: i128, a2: i128, b2: i128) -
     res
 }
 
+/// Conditional tag-append step used by verified `#[verin::model]` error-tag
+/// specifications so `try_new` and `try_new_all_capped` verify linearly in the
+/// number of checks.
+pub open spec fn spec_push_if(s: Seq<int>, failed: bool, tag: int) -> Seq<int> {
+    if failed { s.push(tag) } else { s }
+}
+
+/// Linear step properties of [`spec_push_if`] when hidden inside generated
+/// model constructors.
+pub broadcast proof fn lemma_spec_push_if(s: Seq<int>, failed: bool, tag: int)
+    ensures
+        #![trigger spec_push_if(s, failed, tag)]
+        (spec_push_if(s, failed, tag).len() == 0)
+            == (s.len() == 0 && !failed),
+        s.len() > 0 ==> (
+            spec_push_if(s, failed, tag).len() > 0
+                && spec_push_if(s, failed, tag)[0] == s[0]
+        ),
+        (s.len() == 0 && failed) ==> (
+            spec_push_if(s, failed, tag).len() > 0
+                && spec_push_if(s, failed, tag)[0] == tag
+        ),
+{
+}
+
 } // verus!
 
 impl<const N: usize> Refined<usize, IndexBelow<N>> {

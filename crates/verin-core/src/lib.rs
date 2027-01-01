@@ -206,6 +206,6 @@ pub mod __verus_internal {
     #[cfg(verus_keep_ghost)]
     pub use crate::verus_proofs::{
         VerusAsciiCharPred, VerusCloneEq, VerusDistinctEq, VerusStrImpliesPost, VerusStrPred,
-        spec_distinct,
+        lemma_spec_push_if, spec_distinct, spec_push_if,
     };
 }
