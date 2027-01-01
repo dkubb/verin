@@ -4,6 +4,7 @@ mod cmd;
 mod coverage;
 mod examples;
 mod llms_full;
+mod plan_check;
 mod shell_lint;
 mod tasks;
 mod verify;
@@ -68,6 +69,8 @@ enum XtaskCommand {
     DocBuild,
     #[verin(wire = "verify")]
     Verify,
+    #[verin(wire = "plan-check")]
+    PlanCheck,
     #[verin(wire = "shell-lint")]
     ShellLint,
     #[verin(wire = "coverage")]
@@ -167,6 +170,9 @@ fn command_docs() -> TotalMap<XtaskCommand, CommandDoc> {
         C::Docs => D::core("docs", "Check markdown formatting with mado"),
         C::DocBuild => D::core("doc-build", "Verify rustdoc builds cleanly without warnings"),
         C::Verify => D::core("verify", "Run AST hygiene and Verus TCB manifest verifier"),
+        C::PlanCheck => {
+            D::core("plan-check", "Validate plan.yaml schema, acyclicity, and task evidence")
+        }
         C::ShellLint => {
             D::core("shell-lint", "Run shellcheck, shfmt, and strict-shell parity checks")
         }
@@ -360,6 +366,7 @@ enum CliRequest {
     Docs,
     DocBuild,
     Verify,
+    PlanCheck,
     ShellLint,
     Coverage,
     LlmsFull(LlmsFullMode),
@@ -447,6 +454,10 @@ fn parse_cli(args: &[String]) -> Result<CliRequest, CliError> {
         XtaskCommand::Verify => {
             ensure_no_args(cmd, rest)?;
             Ok(CliRequest::Verify)
+        }
+        XtaskCommand::PlanCheck => {
+            ensure_no_args(cmd, rest)?;
+            Ok(CliRequest::PlanCheck)
         }
         XtaskCommand::ShellLint => {
             ensure_no_args(cmd, rest)?;
@@ -571,6 +582,7 @@ fn dispatch(
         CliRequest::Docs => tasks::docs(root, runner),
         CliRequest::DocBuild => tasks::doc_build(root, runner),
         CliRequest::Verify => verify::run(root),
+        CliRequest::PlanCheck => plan_check::run(root, runner),
         CliRequest::ShellLint => shell_lint::run(root, runner),
         CliRequest::Coverage => tasks::run_coverage(root, runner),
         CliRequest::LlmsFull(mode) => llms_full::run(root, mode),
@@ -808,6 +820,7 @@ mod tests {
                 "docs",
                 "doc-build",
                 "verify",
+                "plan-check",
                 "shell-lint",
                 "coverage",
                 "llms-full-check",
@@ -930,16 +943,20 @@ mod tests {
             assert_eq!(call(&manifest_dir, &["consumers"], &mut con_r).0, ExitCode::SUCCESS);
             assert_eq!(con_r.output_calls.len(), 6);
 
-            // In-process commands: verify, shell-lint, coverage, llms-full, llms-full --check, llms-full-check, ci.
+            // In-process commands: verify, plan-check, shell-lint, coverage, llms-full, llms-full --check, llms-full-check, ci.
+            let missing = || {
+                Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() })
+            };
             let mut vr = FakeRunner::default();
             assert_eq!(call(&manifest_dir, &["verify"], &mut vr).0, ExitCode::SUCCESS);
 
+            let mut plan_r = FakeRunner::default();
+            plan_r.push_output(missing());
+            assert_eq!(call(&manifest_dir, &["plan-check"], &mut plan_r).0, ExitCode::SUCCESS);
+            assert_eq!(plan_r.output_calls.len(), 1);
+
             let mut slr = FakeRunner::default();
-            slr.push_output(Ok(CommandOutput {
-                success: false,
-                stdout: String::new(),
-                stderr: String::new(),
-            }));
+            slr.push_output(missing());
             assert_eq!(call(&manifest_dir, &["shell-lint"], &mut slr).0, ExitCode::SUCCESS);
             assert_ne!(slr.stdin_calls.len(), 0);
 
@@ -958,11 +975,8 @@ mod tests {
             assert_eq!(call(&manifest_dir, &["llms-full-check"], &mut lr).0, ExitCode::SUCCESS);
 
             let mut cir = FakeRunner::default();
-            cir.push_output(Ok(CommandOutput {
-                success: false,
-                stdout: String::new(),
-                stderr: String::new(),
-            }));
+            cir.push_output(missing());
+            cir.push_output(missing());
             cir.push_output(Ok(CommandOutput {
                 success: true,
                 stdout: "README.md\0".to_owned(),
@@ -1212,7 +1226,7 @@ mod proptests {
                 // Every no-arg command rejects extra args without printing usage.
                 let no_arg = [
                     "check", "fmt-check", "lint", "feature-matrix", "ui-tests", "examples", "docs", "doc-build",
-                    "verify", "shell-lint", "coverage", "llms-full-check", "ci", "verus-core",
+                    "verify", "plan-check", "shell-lint", "coverage", "llms-full-check", "ci", "verus-core",
                     "verus-consumer", "verus", "plain-consumers", "consumers", "deny", "msrv",
                     "kani", "skill-diff",
                 ];
@@ -1331,6 +1345,11 @@ mod proptests {
                 let mut vr = FakeRunner::default();
                 prop_assert_eq!(call(&manifest_dir, &["verify".to_owned()], &mut vr).0, ExitCode::SUCCESS);
 
+                let mut pcr = FakeRunner::default();
+                pcr.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
+                prop_assert_eq!(call(&manifest_dir, &["plan-check".to_owned()], &mut pcr).0, ExitCode::SUCCESS);
+                prop_assert_eq!(pcr.output_calls.len(), 1);
+
                 let mut slr = FakeRunner::default();
                 slr.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["shell-lint".to_owned()], &mut slr).0, ExitCode::SUCCESS);
@@ -1346,6 +1365,7 @@ mod proptests {
                 prop_assert_eq!(call(&manifest_dir, &["llms-full-check".to_owned()], &mut lr).0, ExitCode::SUCCESS);
 
                 let mut cir = FakeRunner::default();
+                cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));
                 prop_assert_eq!(call(&manifest_dir, &["ci".to_owned()], &mut cir).0, ExitCode::SUCCESS);

@@ -43,6 +43,10 @@ doc-build:
 verify:
     cargo xtask verify
 
+# Validate plan.yaml schema, acyclicity, and task evidence
+plan-check:
+    cargo xtask plan-check
+
 # Run shellcheck, shfmt, and strict-shell parity checks
 shell-lint:
     cargo xtask shell-lint

@@ -82,6 +82,8 @@ pub enum Tool {
     CargoVerus,
     #[verin(wire = "cargo-verus-mutants")]
     CargoVerusMutants,
+    #[verin(wire = "dag-chart")]
+    DagChart,
     #[verin(wire = "git")]
     Git,
     #[verin(wire = "mado")]
@@ -618,6 +620,17 @@ pub(crate) mod test_support {
         );
 
         write_file(r, "justfile", &crate::valid_justfile_text());
+        write_file(
+            r,
+            "plan.yaml",
+            concat!(
+                "tasks:\n",
+                "- id: T-1\n",
+                "  title: Fixture task\n",
+                "  status: completed\n",
+                "  evidence: Verified in fixture\n",
+            ),
+        );
         write_file(
             r,
             ".github/workflows/ci.yml",
