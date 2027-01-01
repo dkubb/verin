@@ -104,3 +104,303 @@ path = "src/bin/chrono_option_day_serde.rs"
 [[bin]]
 name = "manual_serde_refusal_decl"
 path = "src/bin/manual_serde_refusal_decl.rs"
+
+[[bin]]
+name = "array33_distinct_by_decl"
+path = "src/bin/array33_distinct_by_decl.rs"
+
+[[bin]]
+name = "array33_distinct_by_schemars"
+path = "src/bin/array33_distinct_by_schemars.rs"
+
+[[bin]]
+name = "array33_distinct_by_serde"
+path = "src/bin/array33_distinct_by_serde.rs"
+
+[[bin]]
+name = "concrete_total_map_decl"
+path = "src/bin/concrete_total_map_decl.rs"
+
+[[bin]]
+name = "concrete_total_map_schemars"
+path = "src/bin/concrete_total_map_schemars.rs"
+
+[[bin]]
+name = "generic_total_map_decl"
+path = "src/bin/generic_total_map_decl.rs"
+
+[[bin]]
+name = "generic_total_map_schemars"
+path = "src/bin/generic_total_map_schemars.rs"
+
+[[bin]]
+name = "option_distinct_by_decl"
+path = "src/bin/option_distinct_by_decl.rs"
+
+[[bin]]
+name = "optout_dur_at_most_decl"
+path = "src/bin/optout_dur_at_most_decl.rs"
+
+[[bin]]
+name = "optout_dur_at_most_proptest"
+path = "src/bin/optout_dur_at_most_proptest.rs"
+
+[[bin]]
+name = "optout_static_str_decl"
+path = "src/bin/optout_static_str_decl.rs"
+
+[[bin]]
+name = "optout_static_str_schemars"
+path = "src/bin/optout_static_str_schemars.rs"
+
+[[bin]]
+name = "refined_dur_at_least_decl"
+path = "src/bin/refined_dur_at_least_decl.rs"
+
+[[bin]]
+name = "refined_dur_at_least_proptest"
+path = "src/bin/refined_dur_at_least_proptest.rs"
+
+[[bin]]
+name = "refined_dur_at_least_schemars"
+path = "src/bin/refined_dur_at_least_schemars.rs"
+
+[[bin]]
+name = "refined_dur_at_least_serde"
+path = "src/bin/refined_dur_at_least_serde.rs"
+
+[[bin]]
+name = "refined_dur_in_range_decl"
+path = "src/bin/refined_dur_in_range_decl.rs"
+
+[[bin]]
+name = "refined_dur_in_range_proptest"
+path = "src/bin/refined_dur_in_range_proptest.rs"
+
+[[bin]]
+name = "refined_dur_in_range_schemars"
+path = "src/bin/refined_dur_in_range_schemars.rs"
+
+[[bin]]
+name = "refined_dur_in_range_serde"
+path = "src/bin/refined_dur_in_range_serde.rs"
+
+[[bin]]
+name = "refined_f64_finite_decl"
+path = "src/bin/refined_f64_finite_decl.rs"
+
+[[bin]]
+name = "refined_f64_finite_proptest"
+path = "src/bin/refined_f64_finite_proptest.rs"
+
+[[bin]]
+name = "refined_f64_finite_schemars"
+path = "src/bin/refined_f64_finite_schemars.rs"
+
+[[bin]]
+name = "refined_f64_finite_serde"
+path = "src/bin/refined_f64_finite_serde.rs"
+
+[[bin]]
+name = "refined_i32_at_least_decl"
+path = "src/bin/refined_i32_at_least_decl.rs"
+
+[[bin]]
+name = "refined_i32_at_least_proptest"
+path = "src/bin/refined_i32_at_least_proptest.rs"
+
+[[bin]]
+name = "refined_i32_at_least_schemars"
+path = "src/bin/refined_i32_at_least_schemars.rs"
+
+[[bin]]
+name = "refined_i32_at_least_serde"
+path = "src/bin/refined_i32_at_least_serde.rs"
+
+[[bin]]
+name = "refined_index_map_decl"
+path = "src/bin/refined_index_map_decl.rs"
+
+[[bin]]
+name = "refined_index_map_schemars"
+path = "src/bin/refined_index_map_schemars.rs"
+
+[[bin]]
+name = "refined_map_len_entries_decl"
+path = "src/bin/refined_map_len_entries_decl.rs"
+
+[[bin]]
+name = "refined_map_len_entries_proptest"
+path = "src/bin/refined_map_len_entries_proptest.rs"
+
+[[bin]]
+name = "refined_map_len_entries_schemars"
+path = "src/bin/refined_map_len_entries_schemars.rs"
+
+[[bin]]
+name = "refined_map_len_entries_serde"
+path = "src/bin/refined_map_len_entries_serde.rs"
+
+[[bin]]
+name = "refined_str_is_ascii_lowercase_decl"
+path = "src/bin/refined_str_is_ascii_lowercase_decl.rs"
+
+[[bin]]
+name = "refined_str_is_ascii_lowercase_proptest"
+path = "src/bin/refined_str_is_ascii_lowercase_proptest.rs"
+
+[[bin]]
+name = "refined_str_is_ascii_lowercase_schemars"
+path = "src/bin/refined_str_is_ascii_lowercase_schemars.rs"
+
+[[bin]]
+name = "refined_str_is_ascii_lowercase_serde"
+path = "src/bin/refined_str_is_ascii_lowercase_serde.rs"
+
+[[bin]]
+name = "refined_str_is_trimmed_decl"
+path = "src/bin/refined_str_is_trimmed_decl.rs"
+
+[[bin]]
+name = "refined_str_is_trimmed_proptest"
+path = "src/bin/refined_str_is_trimmed_proptest.rs"
+
+[[bin]]
+name = "refined_str_is_trimmed_schemars"
+path = "src/bin/refined_str_is_trimmed_schemars.rs"
+
+[[bin]]
+name = "refined_str_is_trimmed_serde"
+path = "src/bin/refined_str_is_trimmed_serde.rs"
+
+[[bin]]
+name = "refined_str_len_bytes_decl"
+path = "src/bin/refined_str_len_bytes_decl.rs"
+
+[[bin]]
+name = "refined_str_len_bytes_proptest"
+path = "src/bin/refined_str_len_bytes_proptest.rs"
+
+[[bin]]
+name = "refined_str_len_bytes_schemars"
+path = "src/bin/refined_str_len_bytes_schemars.rs"
+
+[[bin]]
+name = "refined_str_len_bytes_serde"
+path = "src/bin/refined_str_len_bytes_serde.rs"
+
+[[bin]]
+name = "refined_str_len_chars_decl"
+path = "src/bin/refined_str_len_chars_decl.rs"
+
+[[bin]]
+name = "refined_str_len_chars_proptest"
+path = "src/bin/refined_str_len_chars_proptest.rs"
+
+[[bin]]
+name = "refined_str_len_chars_schemars"
+path = "src/bin/refined_str_len_chars_schemars.rs"
+
+[[bin]]
+name = "refined_str_len_chars_serde"
+path = "src/bin/refined_str_len_chars_serde.rs"
+
+[[bin]]
+name = "refined_str_non_empty_decl"
+path = "src/bin/refined_str_non_empty_decl.rs"
+
+[[bin]]
+name = "refined_str_non_empty_proptest"
+path = "src/bin/refined_str_non_empty_proptest.rs"
+
+[[bin]]
+name = "refined_str_non_empty_schemars"
+path = "src/bin/refined_str_non_empty_schemars.rs"
+
+[[bin]]
+name = "refined_str_non_empty_serde"
+path = "src/bin/refined_str_non_empty_serde.rs"
+
+[[bin]]
+name = "refined_str_normal_relative_path_decl"
+path = "src/bin/refined_str_normal_relative_path_decl.rs"
+
+[[bin]]
+name = "refined_str_normal_relative_path_proptest"
+path = "src/bin/refined_str_normal_relative_path_proptest.rs"
+
+[[bin]]
+name = "refined_str_normal_relative_path_schemars"
+path = "src/bin/refined_str_normal_relative_path_schemars.rs"
+
+[[bin]]
+name = "refined_str_normal_relative_path_serde"
+path = "src/bin/refined_str_normal_relative_path_serde.rs"
+
+[[bin]]
+name = "refined_u16_at_most_decl"
+path = "src/bin/refined_u16_at_most_decl.rs"
+
+[[bin]]
+name = "refined_u16_at_most_proptest"
+path = "src/bin/refined_u16_at_most_proptest.rs"
+
+[[bin]]
+name = "refined_u16_at_most_schemars"
+path = "src/bin/refined_u16_at_most_schemars.rs"
+
+[[bin]]
+name = "refined_u16_at_most_serde"
+path = "src/bin/refined_u16_at_most_serde.rs"
+
+[[bin]]
+name = "refined_u8_within_decl"
+path = "src/bin/refined_u8_within_decl.rs"
+
+[[bin]]
+name = "refined_u8_within_proptest"
+path = "src/bin/refined_u8_within_proptest.rs"
+
+[[bin]]
+name = "refined_u8_within_schemars"
+path = "src/bin/refined_u8_within_schemars.rs"
+
+[[bin]]
+name = "refined_u8_within_serde"
+path = "src/bin/refined_u8_within_serde.rs"
+
+[[bin]]
+name = "refined_usize_index_below_decl"
+path = "src/bin/refined_usize_index_below_decl.rs"
+
+[[bin]]
+name = "refined_usize_index_below_proptest"
+path = "src/bin/refined_usize_index_below_proptest.rs"
+
+[[bin]]
+name = "refined_usize_index_below_schemars"
+path = "src/bin/refined_usize_index_below_schemars.rs"
+
+[[bin]]
+name = "refined_usize_index_below_serde"
+path = "src/bin/refined_usize_index_below_serde.rs"
+
+[[bin]]
+name = "refined_vec_len_items_decl"
+path = "src/bin/refined_vec_len_items_decl.rs"
+
+[[bin]]
+name = "refined_vec_len_items_proptest"
+path = "src/bin/refined_vec_len_items_proptest.rs"
+
+[[bin]]
+name = "refined_vec_len_items_schemars"
+path = "src/bin/refined_vec_len_items_schemars.rs"
+
+[[bin]]
+name = "refined_vec_len_items_serde"
+path = "src/bin/refined_vec_len_items_serde.rs"
+
+[[bin]]
+name = "wrapper_distinct_by_decl"
+path = "src/bin/wrapper_distinct_by_decl.rs"
