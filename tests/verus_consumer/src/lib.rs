@@ -2268,6 +2268,247 @@ pub mod s14_scope {
         }
     }
 
+    /// Regression (BH-9): 32-member spelling-sensitive closed set (`vx::m2`) and
+    /// 64-member shared-prefix closed set (`vx2::pref64`) verifying in linear rlimit.
+    pub mod linear_closed_set_proofs {
+        /// 32-member closed set ending in `check_core_ensures_snapshot`.
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum CheckSuite32 {
+            /// Variant 1.
+            #[verin(wire = "check_fmt")]
+            V1,
+            /// Variant 2.
+            #[verin(wire = "check_clippy")]
+            V2,
+            /// Variant 3.
+            #[verin(wire = "check_doc")]
+            V3,
+            /// Variant 4.
+            #[verin(wire = "check_tests")]
+            V4,
+            /// Variant 5.
+            #[verin(wire = "check_coverage")]
+            V5,
+            /// Variant 6.
+            #[verin(wire = "check_mutants")]
+            V6,
+            /// Variant 7.
+            #[verin(wire = "check_deny")]
+            V7,
+            /// Variant 8.
+            #[verin(wire = "check_audit")]
+            V8,
+            /// Variant 9.
+            #[verin(wire = "check_machete")]
+            V9,
+            /// Variant 10.
+            #[verin(wire = "check_msrv")]
+            V10,
+            /// Variant 11.
+            #[verin(wire = "check_examples")]
+            V11,
+            /// Variant 12.
+            #[verin(wire = "check_readme")]
+            V12,
+            /// Variant 13.
+            #[verin(wire = "check_spelling")]
+            V13,
+            /// Variant 14.
+            #[verin(wire = "check_links")]
+            V14,
+            /// Variant 15.
+            #[verin(wire = "check_schema")]
+            V15,
+            /// Variant 16.
+            #[verin(wire = "check_golden")]
+            V16,
+            /// Variant 17.
+            #[verin(wire = "check_snapshot")]
+            V17,
+            /// Variant 18.
+            #[verin(wire = "check_verus_core")]
+            V18,
+            /// Variant 19.
+            #[verin(wire = "check_verus_consumer")]
+            V19,
+            /// Variant 20.
+            #[verin(wire = "check_no_std")]
+            V20,
+            /// Variant 21.
+            #[verin(wire = "check_features")]
+            V21,
+            /// Variant 22.
+            #[verin(wire = "check_hack")]
+            V22,
+            /// Variant 23.
+            #[verin(wire = "check_udeps")]
+            V23,
+            /// Variant 24.
+            #[verin(wire = "check_semver")]
+            V24,
+            /// Variant 25.
+            #[verin(wire = "check_license")]
+            V25,
+            /// Variant 26.
+            #[verin(wire = "check_typos")]
+            V26,
+            /// Variant 27.
+            #[verin(wire = "check_taplo")]
+            V27,
+            /// Variant 28.
+            #[verin(wire = "check_yaml")]
+            V28,
+            /// Variant 29.
+            #[verin(wire = "check_actionlint")]
+            V29,
+            /// Variant 30.
+            #[verin(wire = "check_shellcheck")]
+            V30,
+            /// Variant 31.
+            #[verin(wire = "check_markdown")]
+            V31,
+            /// Variant 32.
+            #[verin(wire = "check_core_ensures_snapshot")]
+            V32,
+        }
+
+        /// 64-member closed set sharing a 25-byte wire prefix.
+        #[verin::closed_set]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[allow(missing_docs)]
+        pub enum SharedPrefix64 {
+            #[verin(wire = "check_long_shared_prefix_01")]
+            V1,
+            #[verin(wire = "check_long_shared_prefix_02")]
+            V2,
+            #[verin(wire = "check_long_shared_prefix_03")]
+            V3,
+            #[verin(wire = "check_long_shared_prefix_04")]
+            V4,
+            #[verin(wire = "check_long_shared_prefix_05")]
+            V5,
+            #[verin(wire = "check_long_shared_prefix_06")]
+            V6,
+            #[verin(wire = "check_long_shared_prefix_07")]
+            V7,
+            #[verin(wire = "check_long_shared_prefix_08")]
+            V8,
+            #[verin(wire = "check_long_shared_prefix_09")]
+            V9,
+            #[verin(wire = "check_long_shared_prefix_10")]
+            V10,
+            #[verin(wire = "check_long_shared_prefix_11")]
+            V11,
+            #[verin(wire = "check_long_shared_prefix_12")]
+            V12,
+            #[verin(wire = "check_long_shared_prefix_13")]
+            V13,
+            #[verin(wire = "check_long_shared_prefix_14")]
+            V14,
+            #[verin(wire = "check_long_shared_prefix_15")]
+            V15,
+            #[verin(wire = "check_long_shared_prefix_16")]
+            V16,
+            #[verin(wire = "check_long_shared_prefix_17")]
+            V17,
+            #[verin(wire = "check_long_shared_prefix_18")]
+            V18,
+            #[verin(wire = "check_long_shared_prefix_19")]
+            V19,
+            #[verin(wire = "check_long_shared_prefix_20")]
+            V20,
+            #[verin(wire = "check_long_shared_prefix_21")]
+            V21,
+            #[verin(wire = "check_long_shared_prefix_22")]
+            V22,
+            #[verin(wire = "check_long_shared_prefix_23")]
+            V23,
+            #[verin(wire = "check_long_shared_prefix_24")]
+            V24,
+            #[verin(wire = "check_long_shared_prefix_25")]
+            V25,
+            #[verin(wire = "check_long_shared_prefix_26")]
+            V26,
+            #[verin(wire = "check_long_shared_prefix_27")]
+            V27,
+            #[verin(wire = "check_long_shared_prefix_28")]
+            V28,
+            #[verin(wire = "check_long_shared_prefix_29")]
+            V29,
+            #[verin(wire = "check_long_shared_prefix_30")]
+            V30,
+            #[verin(wire = "check_long_shared_prefix_31")]
+            V31,
+            #[verin(wire = "check_long_shared_prefix_32")]
+            V32,
+            #[verin(wire = "check_long_shared_prefix_33")]
+            V33,
+            #[verin(wire = "check_long_shared_prefix_34")]
+            V34,
+            #[verin(wire = "check_long_shared_prefix_35")]
+            V35,
+            #[verin(wire = "check_long_shared_prefix_36")]
+            V36,
+            #[verin(wire = "check_long_shared_prefix_37")]
+            V37,
+            #[verin(wire = "check_long_shared_prefix_38")]
+            V38,
+            #[verin(wire = "check_long_shared_prefix_39")]
+            V39,
+            #[verin(wire = "check_long_shared_prefix_40")]
+            V40,
+            #[verin(wire = "check_long_shared_prefix_41")]
+            V41,
+            #[verin(wire = "check_long_shared_prefix_42")]
+            V42,
+            #[verin(wire = "check_long_shared_prefix_43")]
+            V43,
+            #[verin(wire = "check_long_shared_prefix_44")]
+            V44,
+            #[verin(wire = "check_long_shared_prefix_45")]
+            V45,
+            #[verin(wire = "check_long_shared_prefix_46")]
+            V46,
+            #[verin(wire = "check_long_shared_prefix_47")]
+            V47,
+            #[verin(wire = "check_long_shared_prefix_48")]
+            V48,
+            #[verin(wire = "check_long_shared_prefix_49")]
+            V49,
+            #[verin(wire = "check_long_shared_prefix_50")]
+            V50,
+            #[verin(wire = "check_long_shared_prefix_51")]
+            V51,
+            #[verin(wire = "check_long_shared_prefix_52")]
+            V52,
+            #[verin(wire = "check_long_shared_prefix_53")]
+            V53,
+            #[verin(wire = "check_long_shared_prefix_54")]
+            V54,
+            #[verin(wire = "check_long_shared_prefix_55")]
+            V55,
+            #[verin(wire = "check_long_shared_prefix_56")]
+            V56,
+            #[verin(wire = "check_long_shared_prefix_57")]
+            V57,
+            #[verin(wire = "check_long_shared_prefix_58")]
+            V58,
+            #[verin(wire = "check_long_shared_prefix_59")]
+            V59,
+            #[verin(wire = "check_long_shared_prefix_60")]
+            V60,
+            #[verin(wire = "check_long_shared_prefix_61")]
+            V61,
+            #[verin(wire = "check_long_shared_prefix_62")]
+            V62,
+            #[verin(wire = "check_long_shared_prefix_63")]
+            V63,
+            #[verin(wire = "check_long_shared_prefix_64")]
+            V64,
+        }
+    }
+
     /// Child module shadowing `CAP` with `4` while referencing `super::CAP` (`6`).
     pub mod child {
         use super::Vec;

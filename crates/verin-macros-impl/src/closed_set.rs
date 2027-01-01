@@ -1,12 +1,12 @@
 //! Implementation of `#[verin::closed_set]` for unit-variant enums.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
 use syn::visit_mut::VisitMut;
-use syn::{Expr, ExprLit, Fields, ItemEnum, Lit, Meta, Token};
+use syn::{Expr, ExprLit, Fields, Ident, ItemEnum, Lit, Meta, Token};
 
 use crate::schema_emit::{emit_closed_set_arbitrary, emit_closed_set_json_schema};
 use crate::serde_emit::{emit_closed_set_serde, emit_wire_injective};
@@ -174,16 +174,8 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
             quote!((&[#(#bytes),*])@)
         })
         .collect();
-    let mut wire_diff_indices = std::collections::BTreeSet::new();
-    // Within each length, wires with the same prefix are contiguous.
-    // Each first difference occurs at a boundary between adjacent runs.
-    for ((n, a), (m, b)) in seen_wires.iter().zip(seen_wires.iter().skip(1)) {
-        #[cfg(test)]
-        WIRE_PAIRS.with(|count| count.set(count.get() + 1));
-        if n == m {
-            wire_diff_indices.extend(a.bytes().zip(b.bytes()).position(|(x, y)| x != y));
-        }
-    }
+    let wire_entries: Vec<(&Ident, &[u8])> =
+        entries.iter().map(|(id, w)| (id, w.as_bytes())).collect();
     let mut reserved = std::collections::BTreeSet::new();
     reserved.insert(crate::unraw_ident(name));
     for id in &idents {
@@ -197,7 +189,6 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
     let a_var = crate::fresh_hygienic_ident("__verin_a", &reserved);
     let b_var = crate::fresh_hygienic_ident("__verin_b", &reserved);
     let lhs_bytes_var = crate::fresh_hygienic_ident("__verin_sa", &reserved);
-    let rhs_bytes_var = crate::fresh_hygienic_ident("__verin_sb", &reserved);
     let parsed_var = crate::fresh_hygienic_ident("__verin_parsed", &reserved);
     let w_var = crate::fresh_hygienic_ident("__verin_w", &reserved);
     let local_masks = crate::emit_local_masks(&[&raw_var, &idx_var, &val_var, &fmt_var]);
@@ -210,21 +201,58 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
         &a_var,
         &b_var,
         &lhs_bytes_var,
-        &rhs_bytes_var,
         &parsed_var,
         &w_var,
         &eq_var,
     ]);
-    let wire_diff_asserts: Vec<TokenStream> = wire_diff_indices
-        .into_iter()
-        .map(|pos| {
+    let decode_tree_expr = emit_wire_decode_tree(name, &lhs_bytes_var, first_ident, &wire_entries);
+    let (left_inverse_helpers, left_inverse_body) = if idents.len() <= 8 {
+        (
+            quote! {},
             quote! {
-                if (#pos as ::verin::__private::vstd::prelude::int) < #lhs_bytes_var.len() {
-                    assert(#lhs_bytes_var[#pos as ::verin::__private::vstd::prelude::int] == #rhs_bytes_var[#pos as ::verin::__private::vstd::prelude::int]);
+                match #val_var {
+                    #(#name::#idents => {})*
                 }
-            }
-        })
-        .collect();
+            },
+        )
+    } else {
+        let mut helpers = Vec::new();
+        let mut dispatch_arms = Vec::new();
+        for (chunk_idx, chunk) in idents.chunks(8).enumerate() {
+            let helper_fn = crate::fresh_hygienic_ident(
+                &format!("__verin_lemma_wire_left_inverse_{chunk_idx}"),
+                &reserved,
+            );
+            helpers.push(quote! {
+                pub proof fn #helper_fn(#val_var: #name)
+                    requires
+                        #(#val_var == #name::#chunk)||*,
+                    ensures
+                        __verin_decode_wire(
+                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var)
+                        ) == #val_var,
+                {
+                    match #val_var {
+                        #(#name::#chunk => {})*
+                        _ => {}
+                    }
+                }
+            });
+            dispatch_arms.push(quote! {
+                #(#name::#chunk)|* => #helper_fn(#val_var),
+            });
+        }
+        (
+            quote! { #(#helpers)* },
+            quote! {
+                hide(<#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes);
+                hide(__verin_decode_wire);
+                match #val_var {
+                    #(#dispatch_arms)*
+                }
+            },
+        )
+    };
     let indices: Vec<usize> = (0..count).collect();
     let spec_member_body = idents.iter().zip(indices.iter()).rev().fold(
         quote!(Self::#first_ident),
@@ -437,18 +465,16 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                                 #out_var matches ::core::option::Option::Some(#val_var) #imp #raw_var@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var),
                                 #out_var.is_none() #imp forall|#val_var: Self| #raw_var@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var),
                         {
+                            hide(<#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes);
                             #(
-                                if ::verin::bytes_eq(#raw_var, #wire_byte_lits) {
+                                if ::verin::bytes_eq(#raw_var, Self::verus_as_bytes(&Self::#idents)) {
                                     return ::core::option::Option::Some(Self::#idents);
                                 }
                             )*
                             proof {
                                 assert forall|#val_var: Self| #raw_var@ != <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var) by {
                                     match #val_var {
-                                        #(Self::#idents => {
-                                            assert(#raw_var@ != (#wire_byte_lits)@);
-                                            assert((#wire_byte_lits)@ #ext_eq <Self as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(Self::#idents));
-                                        })*
+                                        #(Self::#idents => {})*
                                     }
                                 };
                             }
@@ -469,6 +495,25 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                     {
                     }
 
+                    /// Auto-generated O(N) decision tree inverting `spec_wire_bytes`.
+                    pub closed spec fn __verin_decode_wire(
+                        #lhs_bytes_var: ::verin::__private::vstd::seq::Seq<::core::primitive::u8>,
+                    ) -> #name {
+                        #decode_tree_expr
+                    }
+
+                    #left_inverse_helpers
+
+                    /// Auto-generated linear left-inverse proof for `__verin_decode_wire`.
+                    pub proof fn __verin_lemma_wire_left_inverse(#val_var: #name)
+                        ensures
+                            __verin_decode_wire(
+                                <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#val_var)
+                            ) == #val_var,
+                    {
+                        #left_inverse_body
+                    }
+
                     /// Auto-generated injectivity proof: distinct variants have distinct wire bytes.
                     pub proof fn __verin_lemma_wire_injective(#a_var: #name, #b_var: #name)
                         requires
@@ -477,10 +522,12 @@ pub fn expand(attr: &TokenStream, item: TokenStream) -> syn::Result<TokenStream>
                         ensures
                             #a_var == #b_var,
                     {
-                        let #lhs_bytes_var = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#a_var);
-                        let #rhs_bytes_var = <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#b_var);
-                        assert(#lhs_bytes_var.len() == #rhs_bytes_var.len());
-                        #(#wire_diff_asserts)*
+                        __verin_lemma_wire_left_inverse(#a_var);
+                        __verin_lemma_wire_left_inverse(#b_var);
+                        assert(
+                            <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#a_var)
+                                == <#name as ::verin::__private::__verus_internal::VerusClosedSet>::spec_wire_bytes(#b_var)
+                        );
                     }
 
                     /// Auto-generated round-trip proof: `verus_parse_bytes(v.verus_as_bytes()) == Some(v)`.
@@ -721,6 +768,67 @@ fn parse_wire_attr(attr: &syn::Attribute) -> syn::Result<String> {
     wire.ok_or_else(|| syn::Error::new(attr.span(), "expected `#[verin(wire = \"...\")]`"))
 }
 
+type WireEntry<'a> = (&'a Ident, &'a [u8]);
+
+fn emit_same_len_decode_tree(
+    name: &Ident,
+    s_var: &Ident,
+    fallback: &Ident,
+    group: &[WireEntry<'_>],
+) -> TokenStream {
+    if let [(id, _)] = group {
+        return quote!(#name::#id);
+    }
+    #[cfg(test)]
+    WIRE_PAIRS.with(|count| count.set(count.get() + 1));
+    let first = group[0].1;
+    let last = group[group.len() - 1].1;
+    let pos = first.iter().zip(last.iter()).take_while(|(x, y)| x == y).count();
+    let mut buckets: BTreeMap<u8, Vec<WireEntry<'_>>> = BTreeMap::new();
+    for &(id, bytes) in group {
+        buckets.entry(bytes[pos]).or_default().push((id, bytes));
+    }
+    let arms = buckets.into_iter().map(|(byte, sub)| {
+        let body = emit_same_len_decode_tree(name, s_var, fallback, &sub);
+        quote!(#byte => #body,)
+    });
+    quote! {
+        match #s_var[#pos as ::verin::__private::vstd::prelude::int] {
+            #(#arms)*
+            _ => #name::#fallback,
+        }
+    }
+}
+
+fn emit_wire_decode_tree(
+    name: &Ident,
+    s_var: &Ident,
+    fallback: &Ident,
+    entries: &[WireEntry<'_>],
+) -> TokenStream {
+    let mut by_len: BTreeMap<usize, Vec<WireEntry<'_>>> = BTreeMap::new();
+    for &(id, bytes) in entries {
+        by_len.entry(bytes.len()).or_default().push((id, bytes));
+    }
+    for group in by_len.values_mut() {
+        group.sort_by_key(|&(_, bytes)| bytes);
+    }
+    let groups: Vec<(usize, Vec<WireEntry<'_>>)> = by_len.into_iter().collect();
+    if let [(_, group)] = groups.as_slice() {
+        return emit_same_len_decode_tree(name, s_var, fallback, group);
+    }
+    groups.into_iter().rev().fold(quote!(#name::#fallback), |acc, (len, group)| {
+        let body = emit_same_len_decode_tree(name, s_var, fallback, &group);
+        quote! {
+            if #s_var.len() == (#len as ::verin::__private::vstd::prelude::nat) {
+                #body
+            } else {
+                #acc
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 std::thread_local! {
     static WIRE_PAIRS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
@@ -735,7 +843,7 @@ fn check_wire_pairs(labels: &[&str]) {
     });
     WIRE_PAIRS.with(|n| n.set(0));
     let out = expand(&quote!(), quote!(enum Code { #(#variants),* })).unwrap().to_string();
-    assert_eq!(WIRE_PAIRS.with(core::cell::Cell::get), labels.len() - 1);
+    assert!(WIRE_PAIRS.with(core::cell::Cell::get) < labels.len());
     let mut expected = BTreeSet::new();
     for (i, a) in labels.iter().enumerate() {
         for b in &labels[..i] {
@@ -744,15 +852,15 @@ fn check_wire_pairs(labels: &[&str]) {
             }
         }
     }
-    let offsets: Vec<_> = out
-        .split("if (")
+    let offsets: BTreeSet<_> = out
+        .split("match __verin_sa [")
         .skip(1)
         .filter_map(|tail| {
-            tail.split_once("usize as :: verin :: __private :: vstd :: prelude :: int) < ")
+            tail.split_once("usize as :: verin :: __private :: vstd :: prelude :: int]")
                 .and_then(|(n, _)| n.parse::<usize>().ok())
         })
         .collect();
-    assert_eq!(offsets, expected.into_iter().collect::<Vec<_>>());
+    assert_eq!(offsets, expected);
 }
 
 #[cfg(test)]
@@ -865,7 +973,7 @@ mod tests {
             assert!(pub_out.contains("\"Blue\""));
             assert!(pub_out.contains("open spec fn view"));
             assert!(!pub_out.contains("pub open spec fn spec_wire_bytes"));
-            assert_eq!(pub_out.matches("pub proof fn __verin_lemma_").count(), 2);
+            assert_eq!(pub_out.matches("pub proof fn __verin_lemma_").count(), 3);
             assert!(pub_out.contains("pub const fn refined_index"));
 
             let cond_dep = expand(
@@ -1025,7 +1133,7 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(utf8_out.contains("\"🦀\""));
-            assert!(!utf8_out.contains("assert (__verin_sa ["));
+            assert!(!utf8_out.contains("match __verin_sa ["));
             #[cfg(feature = "serde")]
             assert!(utf8_out.contains("4usize"));
 
@@ -1171,7 +1279,7 @@ mod tests {
                 .to_string();
                 for idx in 0..len {
                     let needle = format!(
-                        "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                        "match __verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int]"
                     );
                     assert_eq!(rendered.contains(&needle), idx == expected_idx);
                 }
@@ -1674,13 +1782,13 @@ mod proptests {
                                 .unwrap();
                             for idx in 0..left.len() {
                                 let needle = format!(
-                                    "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                                    "match __verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int]"
                                 );
                                 prop_assert_eq!(rendered.contains(&needle), idx == first_diff);
                             }
-                            prop_assert_eq!(rendered.matches("assert (__verin_sa [").count(), 1);
+                            prop_assert_eq!(rendered.matches("match __verin_sa [").count(), 1);
                         } else {
-                            prop_assert!(!rendered.contains("assert (__verin_sa ["));
+                            prop_assert!(!rendered.contains("match __verin_sa ["));
                         }
                     }
                 }
@@ -1711,12 +1819,12 @@ mod proptests {
                     .unwrap();
                 for idx in 0..wire_left.len() {
                     let needle = format!(
-                        "assert (__verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int] == __verin_sb [{idx}usize as :: verin :: __private :: vstd :: prelude :: int])"
+                        "match __verin_sa [{idx}usize as :: verin :: __private :: vstd :: prelude :: int]"
                     );
                     prop_assert_eq!(same_len_out.contains(&needle), idx == first_diff_byte);
                 }
-                prop_assert_eq!(same_len_out.matches("assert (__verin_sa [").count(), 1);
-                prop_assert_eq!(same_len_out.matches("pub proof fn __verin_lemma_").count(), 2);
+                prop_assert_eq!(same_len_out.matches("match __verin_sa [").count(), 1);
+                prop_assert_eq!(same_len_out.matches("pub proof fn __verin_lemma_").count(), 3);
                 prop_assert!(!same_len_out.contains("mod __verin_verus_"));
 
                 // Variant literally named `spec_wire_bytes` keeps trait impl and omits inherent impl.
