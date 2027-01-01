@@ -1,0 +1,106 @@
+[workspace]
+
+[package]
+name         = "feature_matrix"
+version      = "0.0.0"
+edition      = "2024"
+rust-version = "1.100.1"
+publish      = false
+description  = "Downstream feature-transition and capability-use fixture matrix for verin."
+autobins     = false
+
+[features]
+default       = []
+chrono        = ["verin/chrono", "dep:chrono"]
+chrono-serde  = ["chrono", "serde", "verin/chrono-serde"]
+decimal       = ["verin/decimal", "dep:rust_decimal"]
+decimal-serde = ["decimal", "serde", "verin/decimal-serde"]
+proptest      = ["verin/proptest", "dep:proptest"]
+schemars      = ["verin/schemars", "dep:schemars"]
+serde         = ["verin/serde", "dep:serde"]
+url           = ["verin/url", "dep:url"]
+url-serde     = ["url", "serde", "verin/url-serde"]
+uuid          = ["verin/uuid", "dep:uuid"]
+uuid-serde    = ["uuid", "serde", "verin/uuid-serde"]
+
+[dependencies]
+chrono       = { version = "0.4", default-features = false, optional = true }
+proptest     = { version = "1.6", default-features = false, features = ["std"], optional = true }
+rust_decimal = { version = "1.37", default-features = false, optional = true }
+schemars     = { version = "1.2", default-features = false, optional = true }
+serde        = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
+url          = { version = "2.5", default-features = false, optional = true }
+uuid         = { version = "1.16", default-features = false, optional = true }
+verin        = { path = "../.." }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings    = "deny"
+
+[[bin]]
+name = "f64_alias_decl"
+path = "src/bin/f64_alias_decl.rs"
+
+[[bin]]
+name = "f64_alias_serde"
+path = "src/bin/f64_alias_serde.rs"
+
+[[bin]]
+name = "url_domain_decl"
+path = "src/bin/url_domain_decl.rs"
+
+[[bin]]
+name = "url_domain_serde"
+path = "src/bin/url_domain_serde.rs"
+
+[[bin]]
+name = "decimal_domain_decl"
+path = "src/bin/decimal_domain_decl.rs"
+
+[[bin]]
+name = "decimal_domain_serde"
+path = "src/bin/decimal_domain_serde.rs"
+
+[[bin]]
+name = "uuid_domain_decl"
+path = "src/bin/uuid_domain_decl.rs"
+
+[[bin]]
+name = "uuid_domain_serde"
+path = "src/bin/uuid_domain_serde.rs"
+
+[[bin]]
+name = "chrono_inline_decl"
+path = "src/bin/chrono_inline_decl.rs"
+
+[[bin]]
+name = "chrono_inline_serde"
+path = "src/bin/chrono_inline_serde.rs"
+
+[[bin]]
+name = "chrono_nested_decl"
+path = "src/bin/chrono_nested_decl.rs"
+
+[[bin]]
+name = "chrono_nested_serde"
+path = "src/bin/chrono_nested_serde.rs"
+
+[[bin]]
+name = "chrono_day_decl"
+path = "src/bin/chrono_day_decl.rs"
+
+[[bin]]
+name = "chrono_day_serde"
+path = "src/bin/chrono_day_serde.rs"
+
+[[bin]]
+name = "chrono_option_day_decl"
+path = "src/bin/chrono_option_day_decl.rs"
+
+[[bin]]
+name = "chrono_option_day_serde"
+path = "src/bin/chrono_option_day_serde.rs"
+
+[[bin]]
+name = "manual_serde_refusal_decl"
+path = "src/bin/manual_serde_refusal_decl.rs"

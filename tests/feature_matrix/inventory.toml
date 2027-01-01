@@ -1,0 +1,403 @@
+# Downstream feature-transition and capability-use inventory for `verin`.
+# Validated and executed by `cargo xtask feature-matrix`.
+
+[[bins]]
+bin = "f64_alias_decl"
+role = "declaration"
+
+[[bins]]
+bin = "f64_alias_serde"
+role = "capability_use"
+declaration_bin = "f64_alias_decl"
+capability = "serde"
+
+[[bins]]
+bin = "url_domain_decl"
+role = "declaration"
+
+[[bins]]
+bin = "url_domain_serde"
+role = "capability_use"
+declaration_bin = "url_domain_decl"
+capability = "serde"
+
+[[bins]]
+bin = "decimal_domain_decl"
+role = "declaration"
+
+[[bins]]
+bin = "decimal_domain_serde"
+role = "capability_use"
+declaration_bin = "decimal_domain_decl"
+capability = "serde"
+
+[[bins]]
+bin = "uuid_domain_decl"
+role = "declaration"
+
+[[bins]]
+bin = "uuid_domain_serde"
+role = "capability_use"
+declaration_bin = "uuid_domain_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_inline_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_inline_serde"
+role = "capability_use"
+declaration_bin = "chrono_inline_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_nested_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_nested_serde"
+role = "capability_use"
+declaration_bin = "chrono_nested_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_day_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_day_serde"
+role = "capability_use"
+declaration_bin = "chrono_day_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_option_day_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_option_day_serde"
+role = "capability_use"
+declaration_bin = "chrono_option_day_decl"
+capability = "serde"
+
+[[bins]]
+bin = "manual_serde_refusal_decl"
+role = "declaration"
+manual_refusal = true
+
+# Required feature transitions
+
+[[transitions]]
+bin = "f64_alias_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "f64_alias_decl"
+from = ["serde"]
+to = ["decimal", "serde"]
+
+[[transitions]]
+bin = "url_domain_decl"
+from = ["url"]
+to = ["url", "serde"]
+
+[[transitions]]
+bin = "url_domain_decl"
+from = ["url"]
+to = ["url", "url-serde"]
+
+[[transitions]]
+bin = "decimal_domain_decl"
+from = ["decimal"]
+to = ["decimal", "serde"]
+
+[[transitions]]
+bin = "decimal_domain_decl"
+from = ["decimal"]
+to = ["decimal", "decimal-serde"]
+
+[[transitions]]
+bin = "uuid_domain_decl"
+from = ["uuid"]
+to = ["uuid", "serde"]
+
+[[transitions]]
+bin = "uuid_domain_decl"
+from = ["uuid"]
+to = ["uuid", "uuid-serde"]
+
+[[transitions]]
+bin = "chrono_inline_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_inline_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "chrono_nested_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_nested_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "chrono_day_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_day_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "chrono_option_day_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_option_day_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "manual_serde_refusal_decl"
+from = []
+to = ["serde"]
+
+# Cells: f64 alias across [], serde, decimal+serde
+
+[[cells]]
+bin = "f64_alias_decl"
+features = []
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_decl"
+features = ["serde"]
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_serde"
+features = ["serde"]
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_decl"
+features = ["decimal", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_serde"
+features = ["decimal", "serde"]
+expect = "ok"
+
+# Cells: url domain across url, url+serde, url+url-serde
+
+[[cells]]
+bin = "url_domain_decl"
+features = ["url"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_decl"
+features = ["url", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_serde"
+features = ["url", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_decl"
+features = ["url", "url-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_serde"
+features = ["url", "url-serde"]
+expect = "ok"
+
+# Cells: decimal domain across decimal, decimal+serde, decimal+decimal-serde
+
+[[cells]]
+bin = "decimal_domain_decl"
+features = ["decimal"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_decl"
+features = ["decimal", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_serde"
+features = ["decimal", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_decl"
+features = ["decimal", "decimal-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_serde"
+features = ["decimal", "decimal-serde"]
+expect = "ok"
+
+# Cells: uuid domain across uuid, uuid+serde, uuid+uuid-serde
+
+[[cells]]
+bin = "uuid_domain_decl"
+features = ["uuid"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_decl"
+features = ["uuid", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_serde"
+features = ["uuid", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_decl"
+features = ["uuid", "uuid-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_serde"
+features = ["uuid", "uuid-serde"]
+expect = "ok"
+
+# Cells: chrono inline date model across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_inline_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: chrono nested inline date model across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_nested_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: NH-443 Day domain across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_day_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: ungated Option<Day> model across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_option_day_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: intentional manual_serde refusal (separate from regressions)
+
+[[cells]]
+bin = "manual_serde_refusal_decl"
+features = []
+expect = "ok"
+
+[[cells]]
+bin = "manual_serde_refusal_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "__verin_assert_manual_serde"

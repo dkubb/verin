@@ -3,6 +3,7 @@
 mod cmd;
 mod coverage;
 mod examples;
+mod feature_matrix;
 mod llms_full;
 mod plan_check;
 mod shell_lint;
@@ -975,6 +976,11 @@ mod tests {
             assert_eq!(call(&manifest_dir, &["llms-full-check"], &mut lr).0, ExitCode::SUCCESS);
 
             let mut cir = FakeRunner::default();
+            cir.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
             cir.push_output(missing());
             cir.push_output(missing());
             cir.push_output(Ok(CommandOutput {
@@ -1365,6 +1371,7 @@ mod proptests {
                 prop_assert_eq!(call(&manifest_dir, &["llms-full-check".to_owned()], &mut lr).0, ExitCode::SUCCESS);
 
                 let mut cir = FakeRunner::default();
+                cir.push_output(Ok(CommandOutput { success: true, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 cir.push_output(Ok(CommandOutput { success: true, stdout: "README.md\0".to_owned(), stderr: String::new() }));

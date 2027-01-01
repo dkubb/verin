@@ -362,8 +362,10 @@ impl FeatureSlice {
 }
 
 /// Check the workspace feature matrix, compile `schema_and_proptest`
-/// with only its declared `schemars` and `proptest` features, and test
-/// carrier+`serde` feature additivity without legacy `*-serde` aliases.
+/// with only its declared `schemars` and `proptest` features, test
+/// carrier+`serde` feature additivity without legacy `*-serde` aliases,
+/// and verify the downstream feature-transition inventory under
+/// `tests/feature_matrix/`.
 pub fn feature_matrix(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let cargo = Program::Tool(Tool::Cargo);
     for &slice in FeatureSlice::members() {
@@ -376,7 +378,7 @@ pub fn feature_matrix(repo_root: &Path, runner: &mut impl CommandRunner) -> Resu
             Some(repo_root),
         )?;
     }
-    Ok(())
+    crate::feature_matrix::run(repo_root, runner)
 }
 
 /// Runs unit, integration, and doc tests across all-features, no-default-features, and `xtask`.
@@ -1542,16 +1544,22 @@ mod tests {
     }
 
     mod feature_matrix {
-        use std::path::Path;
-
         use super::super::feature_matrix;
-        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
 
         #[test]
         fn checks_each_feature_slice_and_stops_at_the_first_error() {
+            let dir = create_valid_fixture_repo("tasks_fm");
             let mut r = FakeRunner::default();
-            feature_matrix(Path::new("/repo"), &mut r).unwrap();
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            feature_matrix(dir.path(), &mut r).unwrap();
             assert_eq!(r.status_calls.len(), 11);
+            assert_eq!(r.output_calls.len(), 1);
             assert!(r.status_calls[0].args.contains(&"--no-default-features".to_owned()));
             assert_eq!(
                 r.status_calls[1].args,
@@ -1600,7 +1608,7 @@ mod tests {
                     fail.push_status(Ok(()));
                 }
                 fail.push_status(Err("fm".to_owned()));
-                assert_eq!(feature_matrix(Path::new("/repo"), &mut fail).unwrap_err(), "fm");
+                assert_eq!(feature_matrix(dir.path(), &mut fail).unwrap_err(), "fm");
                 assert_eq!(fail.status_calls, r.status_calls[..=step]);
             }
         }
@@ -1890,6 +1898,11 @@ mod tests {
             let root = repo.path();
             let mut r = FakeRunner::default();
             r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            r.push_output(Ok(CommandOutput {
                 success: false,
                 stdout: String::new(),
                 stderr: String::new(),
@@ -1915,6 +1928,11 @@ mod tests {
             ];
             for fail_status in 0..25 {
                 let mut f = FakeRunner::default();
+                f.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
                 f.push_output(Ok(CommandOutput {
                     success: false,
                     stdout: String::new(),
@@ -2595,12 +2613,11 @@ mod proptests {
     }
 
     mod feature_matrix {
-        use std::path::PathBuf;
-
         use proptest::prelude::*;
 
         use super::super::feature_matrix;
-        use crate::cmd::test_support::FakeRunner;
+        use crate::cmd::CommandOutput;
+        use crate::cmd::test_support::{FakeRunner, create_valid_fixture_repo};
 
         proptest! {
             #![proptest_config(proptest::test_runner::Config {
@@ -2611,16 +2628,23 @@ mod proptests {
 
             #[test]
             fn checks_all_feature_slices(seg in super::path_segment()) {
-                let root = PathBuf::from(format!("/{seg}"));
+                let dir = create_valid_fixture_repo(&format!("fm_prop_{seg}"));
+                let root = dir.path();
                 let mut r = FakeRunner::default();
-                feature_matrix(&root, &mut r).unwrap();
+                r.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
+                feature_matrix(root, &mut r).unwrap();
                 prop_assert_eq!(r.status_calls.len(), 11);
+                prop_assert_eq!(r.output_calls.len(), 1);
                 for call in &r.status_calls {
-                    prop_assert_eq!(call.cwd.as_deref(), Some(root.as_path()));
+                    prop_assert_eq!(call.cwd.as_deref(), Some(root));
                 }
                 let mut fail = FakeRunner::default();
                 fail.push_status(Err("e".to_owned()));
-                prop_assert!(feature_matrix(&root, &mut fail).is_err());
+                prop_assert!(feature_matrix(root, &mut fail).is_err());
             }
         }
     }
@@ -2922,6 +2946,11 @@ mod proptests {
             })
             .run(&(0usize..25, 0u16..=u16::MAX), |(index, id)| {
                 let mut runner = FakeRunner::default();
+                runner.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
                 runner.push_output(Ok(CommandOutput {
                     success: false,
                     stdout: String::new(),
