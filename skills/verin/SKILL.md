@@ -456,7 +456,11 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     implement `vstd::std_specs::cmp::PartialEqSpecImpl` under
     `#[cfg(verus_keep_ghost)]`). For string and `Vec` domains compare
     `as_inner()`; for `Vec` this needs an element type whose `==` has such a
-    specification. Verus states nothing about `==` on `BTreeMap`. Non-eligible
+    specification. Verus states nothing about `==` on `BTreeMap`. Because Verus
+    does not assume 64-bit `usize`, Verus-verified `usize` length and index
+    bounds (`index_below`, `len`, `len_entries`, `chars`, and `bytes`) must stay
+    strictly below `2^32`; bounds `>= 2^32` or `usize::MAX` const paths fail
+    Verus verification while bounds `< 2^32` verify. Non-eligible
     shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
     `predicate(..)`) fall back cleanly to plain Rust outside `verus!`, so
     referencing them inside `verin::verus!` causes Verus to report them as

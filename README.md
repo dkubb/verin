@@ -252,8 +252,12 @@ Reach for the smallest tool that expresses your invariant:
 1. **Formal proofs:** `verin::verus! { ... }` (supporting `fn`, `impl`,
     `struct`, `enum`, `const`, `type`, `ghost struct`, and loop specification
     clauses) with carried `#[verifier::type_invariant]` bounds and zero `vstd`
-    dependencies without the `verus` feature. Non-eligible domain shapes
-    (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
+    dependencies without the `verus` feature. Under `cargo verus verify`, Verus
+    does not assume 64-bit `usize`, so Verus-verified `usize` length and index
+    bounds (`index_below`, `len`, `len_entries`, `chars`, and `bytes`) must stay
+    strictly below `2^32` (bounds `>= 2^32` or `usize::MAX` const paths fail
+    Verus verification, while bounds `< 2^32` verify). Non-eligible domain
+    shapes (floats, durations, UUIDs, Unicode `trim`, `distinct_by`, and
     `predicate(Custom)`) emit plain Rust outside `verus!`, so referencing them
     inside `verin::verus!` causes Verus to report them as
     `"declared outside the verus! macro"` / ignored; for a custom rule that
