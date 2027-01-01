@@ -138,13 +138,15 @@ tasks:
 - id: BH-12
   title: Document Verus < 2^32 limit for usize length and index bounds
   description: Docs only (Dan scope decision, 2026-12-31); no new code machinery. Under cargo verus verify, Verus does not assume 64-bit usize, so index_below, len, len_entries, chars, and bytes bounds >= 2^32 (or usize::MAX const paths) fail Verus verification while bounds < 2^32 verify. Document this < 2^32 limit for Verus-verified length and index bounds in README.md, skills/verin/SKILL.md, and docs/DESIGN.md, and regenerate llms-full.txt via cargo xtask llms-full (resolves recheck.sh index-below-usize-literal and usize-max-bound-proof).
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  evidence: 'Merged in PR #50 (a7841cfe, commit ed525879): documented < 2^32 Verus usize length and index bound limit (index_below, len, len_entries, chars, bytes) in README.md, skills/verin/SKILL.md, and docs/DESIGN.md and regenerated llms-full.txt per Dan''s docs-only scope decision. Verified 12/12 CI green, mado <= 80 chars, and independent audit 853e4af2.'
 - id: BH-13
   title: Avoid Verus const_new parameter clash with caller type named N
   description: 'No new functionality; same const_new::<V>() API. Integer and index domains emit const fn const_new<const N: ...>() using fresh_hygienic_ident("N", ...) (crates/verin-macros-impl/src/domain.rs:1321,1787). In plain Rust this is hygienic, but under cargo verus verify any caller type, enum, model, closed_set, or use import named N in the same module triggers E0747 ("type provided when a constant was expected") at #[verin::domain]. Rename the generated const parameter to a verin-prefixed hygienic name (e.g. __VERIN_CONST_N) so caller items named N cannot clash under Verus, and graduate reproducer (parity-search/b/vx4/run5.sh; recheck.sh const-new-param-name) into tests/verus_consumer.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  evidence: 'Merged in PR #50 (a7841cfe, commit 5461794d): changed const_new const parameter to __VERIN_VALUE in verus_emit.rs and domain.rs, braced { __VERIN_VALUE } in const_value_gate, and added Verus consumer regressions (struct N, enum N, use inner::N, hostile struct __VERIN_VALUE). Verified 12/12 CI green, 3494 verified/0 errors, 100.00% 4-axis coverage, independent sibling-sweep audit 853e4af2, and parity-search/b/vx4/run5.sh (all 4 cases ok).'
 - id: BH-14
   title: Add plan.yaml validation gate to xtask and CI
   description: Enforce plan.yaml integrity in CI so invalid YAML, over-4096-byte task descriptions, broken dependencies/cycles, or completed tasks missing evidence cannot merge. Because dkubb/dag-chart is a private repository with no public release artifact, implement a self-hosted plan-check in xtask (run in CI Hygiene job) that validates plan.yaml syntax, unique IDs, nonblank titles, 4096-byte editable field limits, depends_on references/acyclicity, and nonblank evidence/evidence_waived on every completed task, and additionally invokes dag-chart --file plan.yaml validate --require-evidence when dag-chart is available locally.
@@ -195,8 +197,9 @@ tasks:
 - id: BH-8
   title: Fix verus+proptest facade build under cargo verus verify
   description: 'Regression from 01493e7a; no new functionality. src/lib.rs:298-299 re-exports verin_core::boundary::testing::lazy_total_map_strategy under #[cfg(all(feature = "proptest", not(all(feature = "verus", verus_keep_ghost))))], while verin-core defines it under #[cfg(not(all(feature = "verus", verus_keep_ghost)))] (testing.rs:2522). Under cargo verus verify, verin-core builds with verus_keep_ghost set (verify = true) while the verin facade builds without it, causing E0432 unresolved import whenever features = ["verus", "proptest"] are enabled together. Align the facade and verin-core gates so verus + proptest compiles and verifies under cargo verus verify, and graduate the reproducer (parity-search/b/vx5/run.sh, recheck.sh verus-proptest-facade) into permanent in-repo CI verification.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  evidence: 'Merged in PR #50 (a7841cfe, commit 624b19e2): removed dead lazy_total_map_strategy re-export from src/lib.rs and added VerusTarget::FacadeAllFeatures (cargo-verus verify --all-features --package verin) to xtask verus-core. Verified 12/12 CI green, 100.00% 4-axis coverage, independent sibling-sweep audit 853e4af2, and parity-search/b/vx5/run.sh (all 3 cases ok).'
 - id: BH-9
   title: Make closed_set Verus wire injectivity and parser proofs linear
   description: 'No new functionality; same specs and API. Under cargo verus verify, __verin_lemma_wire_injective (crates/verin-macros-impl/src/closed_set.rs:472-483) and verus_parse_bytes (closed_set.rs:431-455) leave Z3 to split all variant pairs or prove a set-wide forall, causing rlimit usage to swing with wire spelling and exceed Verus default 30M rlimit on 32-64 member closed sets (e.g. 32-member set ending in check_core_ensures_snapshot and 64-member shared-prefix set). Make both proofs independent of wire spelling and linear/explicit: split variants and assert the single distinguishing length or byte index per pair for injectivity, and prove None member by member from failed bytes_eq without set-wide forall for parsing. Graduate reproducers (parity-search/b/vx, b/vx2; recheck.sh closed-set-rlimit, closed-set-parse-rlimit) into tests/verus_consumer.'

@@ -6,7 +6,7 @@ use crate::cmd::{
     CommandRunner, EnvArg, EnvVar, ExecutablePath, ExtraArgs, Program, RepoRelPath, StaticEnvValue,
     StdinMode, TempDirGuard, TempDirPrefix, Tool, verus_env,
 };
-use crate::{coverage, examples, llms_full, shell_lint, verify};
+use crate::{coverage, examples, llms_full, plan_check, shell_lint, verify};
 
 /// Bounded fuzz run duration in seconds (`1..=86_400`, i.e., 1 second to 24 hours).
 #[verin::domain(1..=86_400)]
@@ -839,6 +839,7 @@ pub fn ci(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), Strin
     lint(repo_root, runner)?;
     feature_matrix(repo_root, runner)?;
     verify::run(repo_root)?;
+    plan_check::run(repo_root, runner)?;
     shell_lint::run(repo_root, runner)?;
     test(repo_root, TestScope::Full, runner)?;
     examples::run(repo_root, runner)?;
@@ -1894,6 +1895,11 @@ mod tests {
                 stderr: String::new(),
             }));
             r.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            r.push_output(Ok(CommandOutput {
                 success: true,
                 stdout: "README.md\0".to_owned(),
                 stderr: String::new(),
@@ -1915,6 +1921,11 @@ mod tests {
                     stderr: String::new(),
                 }));
                 f.push_output(Ok(CommandOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
+                f.push_output(Ok(CommandOutput {
                     success: true,
                     stdout: "README.md\0".to_owned(),
                     stderr: String::new(),
@@ -1928,11 +1939,16 @@ mod tests {
                     f.status_calls.iter().map(|call| call.args[0].as_str()).collect();
                 assert_eq!(attempted, commands[..=fail_status]);
             }
-            // Also propagates verify, shell_lint, and llms_full failures.
+            // Also propagates verify, plan_check, shell_lint, and llms_full failures.
             let mut bad = FakeRunner::default();
             assert!(ci(Path::new("/nonexistent/verin-ci-root"), &mut bad).is_err());
 
             let mut sl_fail = FakeRunner::default();
+            sl_fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
             sl_fail.push_output(Ok(CommandOutput {
                 success: false,
                 stdout: String::new(),
@@ -1949,11 +1965,20 @@ mod tests {
                 stderr: String::new(),
             }));
             llms_fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            llms_fail.push_output(Ok(CommandOutput {
                 success: true,
                 stdout: "README.md\0".to_owned(),
                 stderr: String::new(),
             }));
             assert!(ci(root, &mut llms_fail).is_err());
+
+            fs::write(root.join("plan.yaml"), "tasks: []\n").unwrap();
+            let mut plan_fail = FakeRunner::default();
+            assert!(ci(root, &mut plan_fail).is_err());
         }
     }
 
@@ -2897,6 +2922,11 @@ mod proptests {
             })
             .run(&(0usize..25, 0u16..=u16::MAX), |(index, id)| {
                 let mut runner = FakeRunner::default();
+                runner.push_output(Ok(CommandOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
                 runner.push_output(Ok(CommandOutput {
                     success: false,
                     stdout: String::new(),
