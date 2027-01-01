@@ -1339,7 +1339,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             })
         }
     };
-    let const_param = crate::fresh_hygienic_ident("N", &reserved);
+    let const_param = crate::fresh_hygienic_ident("__VERIN_VALUE", &reserved);
     // Only the `DomainType` impl repeats the caller's tokens; other blocks read
     // them via associated-type projections so masks cannot hide caller macros.
     let raw_alias = quote!(<#name as ::verin::DomainType>::Raw);
@@ -2042,14 +2042,17 @@ mod test_support {
             super::expand(quote!(1..=4, const_param(#ty)), item.clone()).unwrap().to_string();
         assert_eq!(
             tokens
-                .matches(&format!("const_new < const N : :: core :: primitive :: {prim} >"))
+                .matches(&format!(
+                    "const_new < const __VERIN_VALUE : :: core :: primitive :: {prim} >"
+                ))
                 .count(),
             2
         );
         let ctor = quote!(::verin::__private::ConstCtor::<Alias>);
-        let domain = quote!(const_value_gate::#ty<N, 1i128, 4i128>);
-        let carrier =
-            quote!(const_value_gate::#ty<N, {#ctor::MIN}, {#ctor::MAX}, {#ctor::ALLOWS_ZERO}>);
+        let domain = quote!(const_value_gate::#ty<{ __VERIN_VALUE }, 1i128, 4i128>);
+        let carrier = quote!(
+            const_value_gate::#ty<{ __VERIN_VALUE }, {#ctor::MIN}, {#ctor::MAX}, {#ctor::ALLOWS_ZERO}>
+        );
         assert!(tokens.contains(&domain.to_string()));
         assert!(tokens.contains(&carrier.to_string()));
         let error = super::expand(
@@ -3080,7 +3083,9 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(nz_dom.contains("const_new < const N : :: core :: primitive :: u8 >"));
+            assert!(
+                nz_dom.contains("const_new < const __VERIN_VALUE : :: core :: primitive :: u8 >")
+            );
             assert!(nz_dom.contains("post-monomorphization error"));
             assert!(nz_dom.contains("ConstCtor"));
             assert!(nz_dom.contains("MIN_I128 >= 0"));
@@ -3093,7 +3098,10 @@ mod tests {
             )
             .unwrap()
             .to_string();
-            assert!(alias_nz_dom.contains("const_new < const N : :: core :: primitive :: i128 >"));
+            assert!(
+                alias_nz_dom
+                    .contains("const_new < const __VERIN_VALUE : :: core :: primitive :: i128 >")
+            );
             assert!(alias_nz_dom.contains("ConstCtor"));
 
             let vec_dom = expand(
@@ -3256,7 +3264,9 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(nz_u8.contains(":: verin :: AtMost < 100i128 >"));
-            assert!(nz_u8.contains("const fn const_new < const N : :: core :: primitive :: u8 >"));
+            assert!(nz_u8.contains(
+                "const fn const_new < const __VERIN_VALUE : :: core :: primitive :: u8 >"
+            ));
             assert!(nz_u8.contains("MIN_I128 == 1i128"));
 
             let nz_i16 = expand(
@@ -3268,9 +3278,9 @@ mod tests {
             .unwrap()
             .to_string();
             assert!(nz_i16.contains(":: verin :: Within < - 5i128 , 5i128 >"));
-            assert!(
-                nz_i16.contains("const fn const_new < const N : :: core :: primitive :: i16 >")
-            );
+            assert!(nz_i16.contains(
+                "const fn const_new < const __VERIN_VALUE : :: core :: primitive :: i16 >"
+            ));
         }
 
         #[test]
@@ -4849,7 +4859,9 @@ mod proptests {
                         .to_string();
                 prop_assert!(nz_pct.contains(":: verin :: AtMost < 100i128 >"));
                 prop_assert!(
-                    nz_pct.contains("const fn const_new < const N : :: core :: primitive :: u8 >")
+                    nz_pct.contains(
+                        "const fn const_new < const __VERIN_VALUE : :: core :: primitive :: u8 >"
+                    )
                 );
 
                 let nz_delta =
@@ -4858,7 +4870,9 @@ mod proptests {
                         .to_string();
                 prop_assert!(nz_delta.contains(":: verin :: Within < - 5i128 , 5i128 >"));
                 prop_assert!(
-                    nz_delta.contains("const fn const_new < const N : :: core :: primitive :: i16 >")
+                    nz_delta.contains(
+                        "const fn const_new < const __VERIN_VALUE : :: core :: primitive :: i16 >"
+                    )
                 );
 
                 let one_widen = expand(quote!(1..=5, widens_to(A)), quote!(pub struct #name(u16);))
@@ -4915,7 +4929,8 @@ mod proptests {
                     .unwrap()
                     .to_string();
                 prop_assert!(
-                    nz_dom.contains("const_new < const N : :: core :: primitive :: u8 >")
+                    nz_dom
+                        .contains("const_new < const __VERIN_VALUE : :: core :: primitive :: u8 >")
                 );
                 prop_assert!(nz_dom.contains("ConstCtor"));
                 prop_assert!(nz_dom.contains("MIN_I128 >= 0"));
@@ -4925,7 +4940,7 @@ mod proptests {
                     .to_string();
                 prop_assert!(
                     alias_nz_dom
-                        .contains("const_new < const N : :: core :: primitive :: i128 >")
+                        .contains("const_new < const __VERIN_VALUE : :: core :: primitive :: i128 >")
                 );
                 prop_assert!(alias_nz_dom.contains("ConstCtor"));
 

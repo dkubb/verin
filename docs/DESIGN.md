@@ -104,7 +104,11 @@ declarations listed below also carry it as a `#[verifier::type_invariant]`.
     that take `self` and return `Result<Self, _>`, rather than mutating fields
     via `&mut self` or constructing a struct literal directly). In contrast,
     `#[verin::closed_set]` emits `View` (`@`),
-    `VerusClosedSet`, and index/wire bijection proofs. Non-eligible shapes
+    `VerusClosedSet`, and index/wire bijection proofs. Because Verus does not
+    assume 64-bit `usize`, Verus-verified `usize` length and index bounds
+    (`index_below`, `len`, `len_entries`, `chars`, and `bytes`) must stay
+    strictly below `2^32`; bounds `>= 2^32` or `usize::MAX` const paths fail
+    Verus verification while bounds `< 2^32` verify. Non-eligible shapes
     (e.g., Unicode trim, `distinct_by`, `predicate(..)`, floats, durations,
     external boundary carriers) fall back to plain Rust. Without the `verus`
     feature, `verin` does not depend on `vstd`. Models with any `&self`

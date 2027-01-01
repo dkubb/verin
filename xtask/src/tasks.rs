@@ -131,6 +131,8 @@ enum VerusTarget {
     CoreVerusOnly,
     #[verin(wire = "verin-core (--all-features)")]
     CoreAllFeatures,
+    #[verin(wire = "verin (--all-features)")]
+    FacadeAllFeatures,
     #[verin(wire = "verus_consumer")]
     Consumer,
 }
@@ -147,6 +149,7 @@ impl VerusTarget {
                 "verin-core",
             ],
             Self::CoreAllFeatures => &["verify", "--all-features", "--package", "verin-core"],
+            Self::FacadeAllFeatures => &["verify", "--all-features", "--package", "verin"],
             Self::Consumer => {
                 const { &["verify", "--manifest-path", SubManifest::VerusConsumer.as_str()] }
             }
@@ -525,11 +528,13 @@ fn run_verus_checked(
     Ok(())
 }
 
-/// Runs Verus formal verification on `verin-core` (`verus`-only and `--all-features`).
+/// Runs Verus formal verification on `verin-core` (`verus`-only and
+/// `--all-features`) and checks the `verin` facade crate with `--all-features`.
 pub fn verus_core(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
     let envs = verus_env(repo_root, runner)?;
     run_verus_checked(repo_root, VerusTarget::CoreVerusOnly, &envs, runner)?;
-    run_verus_checked(repo_root, VerusTarget::CoreAllFeatures, &envs, runner)
+    run_verus_checked(repo_root, VerusTarget::CoreAllFeatures, &envs, runner)?;
+    run_verus_checked(repo_root, VerusTarget::FacadeAllFeatures, &envs, runner)
 }
 
 fn prove_verus_consumer(repo_root: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
@@ -1193,7 +1198,7 @@ mod tests {
         use crate::cmd::{CommandOutput, EnvVar, TempDirGuard, TempEntryName};
 
         #[test]
-        fn runs_both_verus_core_targets_and_rejects_failures_and_auto_triggers() {
+        fn runs_all_verus_core_targets_and_rejects_failures_and_auto_triggers() {
             let mut r = FakeRunner::default();
             r.push_output(Ok(CommandOutput {
                 success: true,
@@ -1205,9 +1210,15 @@ mod tests {
                 stdout: String::new(),
                 stderr: String::new(),
             }));
+            r.push_output(Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
             verus_core(Path::new("/repo"), &mut r).unwrap();
-            assert_eq!(r.output_calls.len(), 2);
+            assert_eq!(r.output_calls.len(), 3);
             assert_eq!(r.output_calls[0].program, "cargo-verus");
+            assert_eq!(r.output_calls[2].args, ["verify", "--all-features", "--package", "verin"]);
 
             // Propagates verus_env error.
             let name = TempEntryName::try_new(format!("verin_vc_{}", std::process::id())).unwrap();
@@ -1217,7 +1228,7 @@ mod tests {
             env_fail.set_env_err(EnvVar::Path, "env");
             assert_eq!(verus_core(dir.path(), &mut env_fail).unwrap_err(), "env");
 
-            // Spawn err, non-zero exit, trigger in stdout, trigger in stderr, second target fail.
+            // Spawn err, non-zero exit, trigger in stdout, trigger in stderr, second/third target fail.
             let mut spawn_err = FakeRunner::default();
             spawn_err.push_output(Err("spawn".to_owned()));
             assert_eq!(verus_core(Path::new("/repo"), &mut spawn_err).unwrap_err(), "spawn");
@@ -1254,6 +1265,25 @@ mod tests {
                 stderr: "automatically chose triggers".to_owned(),
             }));
             assert!(verus_core(Path::new("/repo"), &mut trig_err).unwrap_err().contains("trigger"));
+
+            let mut facade_fail = FakeRunner::default();
+            for _ in 0..2 {
+                facade_fail.push_output(Ok(CommandOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }));
+            }
+            facade_fail.push_output(Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+            assert!(
+                verus_core(Path::new("/repo"), &mut facade_fail)
+                    .unwrap_err()
+                    .contains("verin (--all-features)")
+            );
         }
     }
 
@@ -1324,7 +1354,7 @@ mod tests {
         fn verifies_core_then_consumer_and_propagates_errors() {
             let mut r = FakeRunner::default();
             verus(Path::new("/repo"), &mut r).unwrap();
-            assert_eq!(r.output_calls.len(), 3);
+            assert_eq!(r.output_calls.len(), 4);
 
             let mut fail = FakeRunner::default();
             fail.push_output(Ok(CommandOutput {
@@ -1421,7 +1451,7 @@ mod tests {
         fn runs_verus_plain_consumers_and_dual_mode_check() {
             let mut r = FakeRunner::default();
             consumers(Path::new("/repo"), &mut r).unwrap();
-            assert_eq!(r.output_calls.len(), 5);
+            assert_eq!(r.output_calls.len(), 6);
             assert_eq!(r.status_calls.len(), 8);
             assert_eq!(
                 r.status_calls[6].args,
@@ -2266,12 +2296,13 @@ mod proptests {
             })]
 
             #[test]
-            fn checks_both_targets_and_enforces_zero_auto_triggers(id in 0u32..100_000u32) {
+            fn checks_all_targets_and_enforces_zero_auto_triggers(id in 0u32..100_000u32) {
                 let mut r = FakeRunner::default();
                 r.push_output(Ok(CommandOutput { success: true, stdout: "ok".to_owned(), stderr: "w".to_owned() }));
                 r.push_output(Ok(CommandOutput { success: true, stdout: String::new(), stderr: String::new() }));
+                r.push_output(Ok(CommandOutput { success: true, stdout: String::new(), stderr: String::new() }));
                 verus_core(Path::new("/repo"), &mut r).unwrap();
-                prop_assert_eq!(r.output_calls.len(), 2);
+                prop_assert_eq!(r.output_calls.len(), 3);
 
                 let name = TempEntryName::try_new(format!("verin_pvc_{}_{id}", std::process::id())).unwrap();
                 let dir = TempDirGuard::create_under(&std::env::temp_dir(), &name).unwrap();
@@ -2359,11 +2390,11 @@ mod proptests {
             })]
 
             #[test]
-            fn runs_all_three_verus_invocations(seg in super::path_segment()) {
+            fn runs_all_four_verus_invocations(seg in super::path_segment()) {
                 let root = PathBuf::from(format!("/{seg}"));
                 let mut r = FakeRunner::default();
                 verus(&root, &mut r).unwrap();
-                prop_assert_eq!(r.output_calls.len(), 3);
+                prop_assert_eq!(r.output_calls.len(), 4);
                 let mut fail = FakeRunner::default();
                 fail.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));
                 prop_assert!(verus(&root, &mut fail).is_err());
@@ -2460,7 +2491,7 @@ mod proptests {
                 consumers(&root, &mut r).unwrap();
                 prop_assert_eq!(r.status_calls.len(), 8);
                 prop_assert!(r.status_calls.iter().all(|call| call.cwd.as_ref() == Some(&root)));
-                prop_assert_eq!(r.output_calls.len(), 5);
+                prop_assert_eq!(r.output_calls.len(), 6);
 
                 let mut fv = FakeRunner::default();
                 fv.push_output(Ok(CommandOutput { success: false, stdout: String::new(), stderr: String::new() }));

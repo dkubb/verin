@@ -346,10 +346,10 @@ fn const_value_gate_stmt(
     };
     quote! {
         ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<
-            #const_param, #min, #max
+            { #const_param }, #min, #max
         >>();
         ::verin::__private::force_gate::<::verin::__private::const_value_gate::#ident<
-            #const_param, { #ctor::MIN }, { #ctor::MAX }, { #ctor::ALLOWS_ZERO }
+            { #const_param }, { #ctor::MIN }, { #ctor::MAX }, { #ctor::ALLOWS_ZERO }
         >>();
     }
 }
@@ -508,8 +508,7 @@ pub fn emit_numeric_verus(
     }
     let hidden = crate::model::has_macro_call(quote!(#inner_ty #pred_ty));
     let binding = bindings(hidden, &reserved);
-    let const_param =
-        crate::fresh_hygienic_ident(if hidden { "__VERIN_VALUE" } else { "N" }, &reserved);
+    let const_param = crate::fresh_hygienic_ident("__VERIN_VALUE", &reserved);
     let raw_var = binding("raw");
     let refined_var = binding("refined");
     let val_var = binding("val");
@@ -4373,16 +4372,17 @@ mod tests {
                 std::slice::from_ref(&target_a),
             )
             .to_string();
+            let ok_arm =
+                "__verin_out matches :: core :: result :: Result :: Ok (__verin_res) ==> (";
+            let gate = "const_value_gate :: u8 < { __VERIN_VALUE } , 1i128 , 100i128 >";
             assert!(within_out.contains("impl :: core :: clone :: Clone for Rate"));
             assert!(within_out.contains("pub fn widen"));
             assert!(!within_out.contains("pub fn widen < __VerinElem"));
             assert!(within_out.contains("derive (Debug)"));
             assert!(!within_out.contains("derive (Debug , Clone)"));
             assert!(within_out.contains("doc = \"doc comment\""));
-            assert!(within_out.contains(
-                "__verin_out matches :: core :: result :: Result :: Ok (__verin_res) ==> ("
-            ));
-            assert!(within_out.contains("const_value_gate :: u8 < N , 1i128 , 100i128 >"));
+            assert!(within_out.contains(ok_arm));
+            assert!(within_out.contains(gate));
             assert!(!within_out.contains("allow (unused_imports"));
             assert!(!within_out.contains("allow (missing_docs"));
             assert!(within_out.contains("pub struct __VerinExErr (RateError)"));
@@ -4479,11 +4479,11 @@ mod tests {
                 )
                 .to_string();
                 assert!(q_out.contains(&format!(
-                    "const fn const_new < const N : :: core :: primitive :: {width} >"
+                    "const fn const_new < const __VERIN_VALUE : :: core :: primitive :: {width} >"
                 )));
-                assert!(
-                    q_out.contains(&format!("const_value_gate :: {width} < N , 1i128 , 100i128 >"))
-                );
+                assert!(q_out.contains(&format!(
+                    "const_value_gate :: {width} < {{ __VERIN_VALUE }} , 1i128 , 100i128 >"
+                )));
                 let bridge = quote!(::verin::__private::ConstCtor::<#qual_ty>).to_string();
                 assert!(q_out.contains(&format!("{bridge} :: try_from_i128")));
                 assert!(q_out.contains(&format!("{bridge} :: accepts (0)")));
@@ -4516,7 +4516,9 @@ mod tests {
                 )
                 .to_string();
                 assert!(fb.contains("const_value_gate :: i128"));
-                assert!(fb.contains("const fn const_new < const N : :: core :: primitive :: i128"));
+                assert!(fb.contains(
+                    "const fn const_new < const __VERIN_VALUE : :: core :: primitive :: i128"
+                ));
             }
         }
 
@@ -4605,7 +4607,9 @@ mod tests {
             assert!(
                 idx_out.contains("__verin_out matches :: core :: option :: Option :: None ==> (")
             );
-            assert!(idx_out.contains("const_value_gate :: usize < N , 0i128 , 3i128 >"));
+            assert!(
+                idx_out.contains("const_value_gate :: usize < { __VERIN_VALUE } , 0i128 , 3i128 >")
+            );
 
             let const_idx_out = emit_numeric_verus(
                 &vis,
