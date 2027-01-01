@@ -1,0 +1,1862 @@
+# Downstream feature-transition and capability-use inventory for `verin`.
+# Validated and executed by `cargo xtask feature-matrix`.
+
+[[bins]]
+bin = "f64_alias_decl"
+role = "declaration"
+
+[[bins]]
+bin = "f64_alias_serde"
+role = "capability_use"
+declaration_bin = "f64_alias_decl"
+capability = "serde"
+
+[[bins]]
+bin = "url_domain_decl"
+role = "declaration"
+
+[[bins]]
+bin = "url_domain_serde"
+role = "capability_use"
+declaration_bin = "url_domain_decl"
+capability = "serde"
+
+[[bins]]
+bin = "decimal_domain_decl"
+role = "declaration"
+
+[[bins]]
+bin = "decimal_domain_serde"
+role = "capability_use"
+declaration_bin = "decimal_domain_decl"
+capability = "serde"
+
+[[bins]]
+bin = "uuid_domain_decl"
+role = "declaration"
+
+[[bins]]
+bin = "uuid_domain_serde"
+role = "capability_use"
+declaration_bin = "uuid_domain_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_inline_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_inline_serde"
+role = "capability_use"
+declaration_bin = "chrono_inline_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_nested_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_nested_serde"
+role = "capability_use"
+declaration_bin = "chrono_nested_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_day_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_day_serde"
+role = "capability_use"
+declaration_bin = "chrono_day_decl"
+capability = "serde"
+
+[[bins]]
+bin = "chrono_option_day_decl"
+role = "declaration"
+
+[[bins]]
+bin = "chrono_option_day_serde"
+role = "capability_use"
+declaration_bin = "chrono_option_day_decl"
+capability = "serde"
+
+[[bins]]
+bin = "manual_serde_refusal_decl"
+role = "declaration"
+manual_refusal = true
+
+# Required feature transitions
+
+[[transitions]]
+bin = "f64_alias_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "f64_alias_decl"
+from = ["serde"]
+to = ["decimal", "serde"]
+
+[[transitions]]
+bin = "url_domain_decl"
+from = ["url"]
+to = ["url", "serde"]
+
+[[transitions]]
+bin = "url_domain_decl"
+from = ["url"]
+to = ["url", "url-serde"]
+
+[[transitions]]
+bin = "decimal_domain_decl"
+from = ["decimal"]
+to = ["decimal", "serde"]
+
+[[transitions]]
+bin = "decimal_domain_decl"
+from = ["decimal"]
+to = ["decimal", "decimal-serde"]
+
+[[transitions]]
+bin = "uuid_domain_decl"
+from = ["uuid"]
+to = ["uuid", "serde"]
+
+[[transitions]]
+bin = "uuid_domain_decl"
+from = ["uuid"]
+to = ["uuid", "uuid-serde"]
+
+[[transitions]]
+bin = "chrono_inline_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_inline_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "chrono_nested_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_nested_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "chrono_day_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_day_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "chrono_option_day_decl"
+from = ["chrono"]
+to = ["chrono", "serde"]
+
+[[transitions]]
+bin = "chrono_option_day_decl"
+from = ["chrono"]
+to = ["chrono", "chrono-serde"]
+
+[[transitions]]
+bin = "manual_serde_refusal_decl"
+from = []
+to = ["serde"]
+
+# Cells: f64 alias across [], serde, decimal+serde
+
+[[cells]]
+bin = "f64_alias_decl"
+features = []
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_decl"
+features = ["serde"]
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_serde"
+features = ["serde"]
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_decl"
+features = ["decimal", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "f64_alias_serde"
+features = ["decimal", "serde"]
+expect = "ok"
+
+# Cells: url domain across url, url+serde, url+url-serde
+
+[[cells]]
+bin = "url_domain_decl"
+features = ["url"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_decl"
+features = ["url", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_serde"
+features = ["url", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_decl"
+features = ["url", "url-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "url_domain_serde"
+features = ["url", "url-serde"]
+expect = "ok"
+
+# Cells: decimal domain across decimal, decimal+serde, decimal+decimal-serde
+
+[[cells]]
+bin = "decimal_domain_decl"
+features = ["decimal"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_decl"
+features = ["decimal", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_serde"
+features = ["decimal", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_decl"
+features = ["decimal", "decimal-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "decimal_domain_serde"
+features = ["decimal", "decimal-serde"]
+expect = "ok"
+
+# Cells: uuid domain across uuid, uuid+serde, uuid+uuid-serde
+
+[[cells]]
+bin = "uuid_domain_decl"
+features = ["uuid"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_decl"
+features = ["uuid", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_serde"
+features = ["uuid", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_decl"
+features = ["uuid", "uuid-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "uuid_domain_serde"
+features = ["uuid", "uuid-serde"]
+expect = "ok"
+
+# Cells: chrono inline date model across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_inline_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_inline_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: chrono nested inline date model across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_nested_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_nested_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: NH-443 Day domain across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_day_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_day_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: ungated Option<Day> model across chrono, chrono+serde, chrono+chrono-serde
+
+[[cells]]
+bin = "chrono_option_day_decl"
+features = ["chrono"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_decl"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_serde"
+features = ["chrono", "serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_decl"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+[[cells]]
+bin = "chrono_option_day_serde"
+features = ["chrono", "chrono-serde"]
+expect = "ok"
+
+# Cells: intentional manual_serde refusal (separate from regressions)
+
+[[cells]]
+bin = "manual_serde_refusal_decl"
+features = []
+expect = "ok"
+
+[[cells]]
+bin = "manual_serde_refusal_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "__verin_assert_manual_serde"
+
+# ==============================================================================
+# AR-1b: wrapper, option, refined-index map, [u8; 33], opt-outs, TotalMap,
+# and all 15 raw Refined<C, P> model-field combinations.
+# ==============================================================================
+
+[[bins]]
+bin = "wrapper_distinct_by_decl"
+role = "declaration"
+
+[[bins]]
+bin = "option_distinct_by_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_index_map_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_index_map_schemars"
+role = "capability_use"
+declaration_bin = "refined_index_map_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "array33_distinct_by_decl"
+role = "declaration"
+
+[[bins]]
+bin = "array33_distinct_by_serde"
+role = "capability_use"
+declaration_bin = "array33_distinct_by_decl"
+capability = "serde"
+
+[[bins]]
+bin = "array33_distinct_by_schemars"
+role = "capability_use"
+declaration_bin = "array33_distinct_by_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "optout_static_str_decl"
+role = "declaration"
+opt_out_capabilities = ["proptest", "serde"]
+
+[[bins]]
+bin = "optout_static_str_schemars"
+role = "capability_use"
+declaration_bin = "optout_static_str_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "optout_dur_at_most_decl"
+role = "declaration"
+opt_out_capabilities = ["schemars"]
+
+[[bins]]
+bin = "optout_dur_at_most_proptest"
+role = "capability_use"
+declaration_bin = "optout_dur_at_most_decl"
+capability = "proptest"
+
+[[bins]]
+bin = "generic_total_map_decl"
+role = "declaration"
+
+[[bins]]
+bin = "generic_total_map_schemars"
+role = "capability_use"
+declaration_bin = "generic_total_map_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "concrete_total_map_decl"
+role = "declaration"
+
+[[bins]]
+bin = "concrete_total_map_schemars"
+role = "capability_use"
+declaration_bin = "concrete_total_map_decl"
+capability = "schemars"
+
+[[transitions]]
+bin = "wrapper_distinct_by_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "option_distinct_by_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_index_map_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "array33_distinct_by_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "array33_distinct_by_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "optout_static_str_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "optout_dur_at_most_decl"
+from = []
+to = ["proptest"]
+
+[[transitions]]
+bin = "generic_total_map_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "concrete_total_map_decl"
+from = []
+to = ["schemars"]
+
+# Wrapper & Option over distinct_by without wire_key_preserving: uniformly refused
+
+[[cells]]
+bin = "wrapper_distinct_by_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+[[cells]]
+bin = "wrapper_distinct_by_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+[[cells]]
+bin = "option_distinct_by_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+[[cells]]
+bin = "option_distinct_by_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+# Refined-index map: uniformly refused across [] and [schemars]
+
+[[cells]]
+bin = "refined_index_map_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_index_map_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_index_map_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+# [u8; 33] distinct_by domain: uniformly refused across [], [serde], [schemars]
+
+[[cells]]
+bin = "array33_distinct_by_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+[[cells]]
+bin = "array33_distinct_by_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+[[cells]]
+bin = "array33_distinct_by_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+[[cells]]
+bin = "array33_distinct_by_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+[[cells]]
+bin = "array33_distinct_by_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `serde` impls"
+
+# Opt-out reproducers: uniformly refused across [] and enabled capability feature
+
+[[cells]]
+bin = "optout_static_str_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "optout_static_str_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "optout_static_str_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "optout_dur_at_most_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "optout_dur_at_most_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "optout_dur_at_most_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+# Generic Rows<Slot> and concrete Vec<TotalMap<Slot, u8>> under schemars
+
+[[cells]]
+bin = "generic_total_map_decl"
+features = []
+expect = "ok"
+
+[[cells]]
+bin = "generic_total_map_decl"
+features = ["schemars"]
+expect = "ok"
+
+[[cells]]
+bin = "generic_total_map_schemars"
+features = ["schemars"]
+expect = "ok"
+
+[[cells]]
+bin = "concrete_total_map_decl"
+features = []
+expect = "ok"
+
+[[cells]]
+bin = "concrete_total_map_decl"
+features = ["schemars"]
+expect = "ok"
+
+[[cells]]
+bin = "concrete_total_map_schemars"
+features = ["schemars"]
+expect = "ok"
+
+[[bins]]
+bin = "refined_u8_within_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_u8_within_serde"
+role = "capability_use"
+declaration_bin = "refined_u8_within_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_u8_within_schemars"
+role = "capability_use"
+declaration_bin = "refined_u8_within_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_u8_within_proptest"
+role = "capability_use"
+declaration_bin = "refined_u8_within_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_u8_within_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_u8_within_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_u8_within_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_u8_within_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u8_within_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u8_within_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u8_within_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u8_within_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u8_within_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u8_within_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_i32_at_least_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_i32_at_least_serde"
+role = "capability_use"
+declaration_bin = "refined_i32_at_least_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_i32_at_least_schemars"
+role = "capability_use"
+declaration_bin = "refined_i32_at_least_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_i32_at_least_proptest"
+role = "capability_use"
+declaration_bin = "refined_i32_at_least_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_i32_at_least_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_i32_at_least_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_i32_at_least_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_i32_at_least_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_i32_at_least_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_i32_at_least_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_i32_at_least_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_i32_at_least_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_i32_at_least_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_i32_at_least_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_u16_at_most_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_u16_at_most_serde"
+role = "capability_use"
+declaration_bin = "refined_u16_at_most_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_u16_at_most_schemars"
+role = "capability_use"
+declaration_bin = "refined_u16_at_most_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_u16_at_most_proptest"
+role = "capability_use"
+declaration_bin = "refined_u16_at_most_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_u16_at_most_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_u16_at_most_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_u16_at_most_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_u16_at_most_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u16_at_most_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u16_at_most_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u16_at_most_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u16_at_most_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u16_at_most_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_u16_at_most_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_usize_index_below_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_usize_index_below_serde"
+role = "capability_use"
+declaration_bin = "refined_usize_index_below_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_usize_index_below_schemars"
+role = "capability_use"
+declaration_bin = "refined_usize_index_below_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_usize_index_below_proptest"
+role = "capability_use"
+declaration_bin = "refined_usize_index_below_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_usize_index_below_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_usize_index_below_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_usize_index_below_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_usize_index_below_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_usize_index_below_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_usize_index_below_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_usize_index_below_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_usize_index_below_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_usize_index_below_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_usize_index_below_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_f64_finite_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_f64_finite_serde"
+role = "capability_use"
+declaration_bin = "refined_f64_finite_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_f64_finite_schemars"
+role = "capability_use"
+declaration_bin = "refined_f64_finite_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_f64_finite_proptest"
+role = "capability_use"
+declaration_bin = "refined_f64_finite_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_f64_finite_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_f64_finite_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_f64_finite_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_f64_finite_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_f64_finite_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_f64_finite_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_f64_finite_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_f64_finite_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_f64_finite_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_f64_finite_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_vec_len_items_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_vec_len_items_serde"
+role = "capability_use"
+declaration_bin = "refined_vec_len_items_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_vec_len_items_schemars"
+role = "capability_use"
+declaration_bin = "refined_vec_len_items_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_vec_len_items_proptest"
+role = "capability_use"
+declaration_bin = "refined_vec_len_items_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_vec_len_items_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_vec_len_items_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_vec_len_items_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_vec_len_items_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_vec_len_items_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_vec_len_items_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_vec_len_items_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_vec_len_items_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_vec_len_items_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_vec_len_items_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_map_len_entries_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_map_len_entries_serde"
+role = "capability_use"
+declaration_bin = "refined_map_len_entries_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_map_len_entries_schemars"
+role = "capability_use"
+declaration_bin = "refined_map_len_entries_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_map_len_entries_proptest"
+role = "capability_use"
+declaration_bin = "refined_map_len_entries_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_map_len_entries_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_map_len_entries_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_map_len_entries_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_map_len_entries_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_map_len_entries_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_map_len_entries_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_map_len_entries_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_map_len_entries_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_map_len_entries_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_map_len_entries_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_str_len_chars_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_str_len_chars_serde"
+role = "capability_use"
+declaration_bin = "refined_str_len_chars_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_str_len_chars_schemars"
+role = "capability_use"
+declaration_bin = "refined_str_len_chars_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_str_len_chars_proptest"
+role = "capability_use"
+declaration_bin = "refined_str_len_chars_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_str_len_chars_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_str_len_chars_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_str_len_chars_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_str_len_chars_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_chars_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_chars_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_chars_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_chars_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_chars_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_chars_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_str_len_bytes_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_str_len_bytes_serde"
+role = "capability_use"
+declaration_bin = "refined_str_len_bytes_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_str_len_bytes_schemars"
+role = "capability_use"
+declaration_bin = "refined_str_len_bytes_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_str_len_bytes_proptest"
+role = "capability_use"
+declaration_bin = "refined_str_len_bytes_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_str_len_bytes_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_str_len_bytes_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_str_len_bytes_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_str_len_bytes_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_bytes_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_bytes_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_bytes_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_bytes_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_bytes_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_len_bytes_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_str_non_empty_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_str_non_empty_serde"
+role = "capability_use"
+declaration_bin = "refined_str_non_empty_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_str_non_empty_schemars"
+role = "capability_use"
+declaration_bin = "refined_str_non_empty_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_str_non_empty_proptest"
+role = "capability_use"
+declaration_bin = "refined_str_non_empty_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_str_non_empty_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_str_non_empty_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_str_non_empty_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_str_non_empty_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_non_empty_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_non_empty_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_non_empty_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_non_empty_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_non_empty_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_non_empty_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_str_is_trimmed_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_str_is_trimmed_serde"
+role = "capability_use"
+declaration_bin = "refined_str_is_trimmed_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_str_is_trimmed_schemars"
+role = "capability_use"
+declaration_bin = "refined_str_is_trimmed_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_str_is_trimmed_proptest"
+role = "capability_use"
+declaration_bin = "refined_str_is_trimmed_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_str_is_trimmed_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_str_is_trimmed_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_str_is_trimmed_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_str_is_trimmed_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_trimmed_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_trimmed_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_trimmed_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_trimmed_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_trimmed_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_trimmed_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_str_is_ascii_lowercase_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_str_is_ascii_lowercase_serde"
+role = "capability_use"
+declaration_bin = "refined_str_is_ascii_lowercase_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_str_is_ascii_lowercase_schemars"
+role = "capability_use"
+declaration_bin = "refined_str_is_ascii_lowercase_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_str_is_ascii_lowercase_proptest"
+role = "capability_use"
+declaration_bin = "refined_str_is_ascii_lowercase_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_str_is_ascii_lowercase_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_str_is_ascii_lowercase_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_str_is_ascii_lowercase_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_str_is_ascii_lowercase_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_ascii_lowercase_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_ascii_lowercase_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_ascii_lowercase_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_ascii_lowercase_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_ascii_lowercase_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_is_ascii_lowercase_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_str_normal_relative_path_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_str_normal_relative_path_serde"
+role = "capability_use"
+declaration_bin = "refined_str_normal_relative_path_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_str_normal_relative_path_schemars"
+role = "capability_use"
+declaration_bin = "refined_str_normal_relative_path_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_str_normal_relative_path_proptest"
+role = "capability_use"
+declaration_bin = "refined_str_normal_relative_path_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_str_normal_relative_path_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_str_normal_relative_path_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_str_normal_relative_path_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_str_normal_relative_path_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_normal_relative_path_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_normal_relative_path_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_normal_relative_path_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_normal_relative_path_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_normal_relative_path_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[cells]]
+bin = "refined_str_normal_relative_path_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `schemars::JsonSchema`"
+
+[[bins]]
+bin = "refined_dur_in_range_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_dur_in_range_serde"
+role = "capability_use"
+declaration_bin = "refined_dur_in_range_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_dur_in_range_schemars"
+role = "capability_use"
+declaration_bin = "refined_dur_in_range_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_dur_in_range_proptest"
+role = "capability_use"
+declaration_bin = "refined_dur_in_range_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_dur_in_range_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_dur_in_range_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_dur_in_range_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_dur_in_range_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_in_range_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_in_range_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_in_range_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_in_range_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_in_range_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_in_range_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[bins]]
+bin = "refined_dur_at_least_decl"
+role = "declaration"
+
+[[bins]]
+bin = "refined_dur_at_least_serde"
+role = "capability_use"
+declaration_bin = "refined_dur_at_least_decl"
+capability = "serde"
+
+[[bins]]
+bin = "refined_dur_at_least_schemars"
+role = "capability_use"
+declaration_bin = "refined_dur_at_least_decl"
+capability = "schemars"
+
+[[bins]]
+bin = "refined_dur_at_least_proptest"
+role = "capability_use"
+declaration_bin = "refined_dur_at_least_decl"
+capability = "proptest"
+
+[[transitions]]
+bin = "refined_dur_at_least_decl"
+from = []
+to = ["serde"]
+
+[[transitions]]
+bin = "refined_dur_at_least_decl"
+from = []
+to = ["schemars"]
+
+[[transitions]]
+bin = "refined_dur_at_least_decl"
+from = []
+to = ["proptest"]
+
+[[cells]]
+bin = "refined_dur_at_least_decl"
+features = []
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_at_least_decl"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_at_least_serde"
+features = ["serde"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_at_least_decl"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_at_least_schemars"
+features = ["schemars"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_at_least_decl"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"
+
+[[cells]]
+bin = "refined_dur_at_least_proptest"
+features = ["proptest"]
+expect = "expected_diagnostic"
+diagnostic = "omits generated `proptest::Arbitrary`"

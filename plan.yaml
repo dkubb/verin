@@ -134,8 +134,9 @@ tasks:
 - id: BH-11
   title: Fix Verus fallback for models with non-eligible fields or Copy tuples
   description: 'Restore DESIGN.md:89-108 contract; no new functionality. Under cargo verus verify, a #[verin::model] containing a non-Verus-eligible domain field (Duration, f64, Unicode trim, non-ASCII each_char, Vec<Domain>, Option<NonVerusDomain>, nested model over one, or &Self-checked model) still emits spec_<field> accessors and fails verification ("cannot use type D which is ignored") instead of falling back cleanly to plain Rust. Separately, a model with a tuple field (u8, u8) and #[derive(Debug, Clone, Copy)] fails Verus ("Verus does not currently support this built-in instance: Misc") while plain verin::verus! verifies it. Fix both model fallback/derivation paths under verus and graduate reproducers (parity-search/b/vx4/run.sh, run4.sh; recheck.sh model-ineligible-field, model-tuple-clone) into tests/verus_consumer.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
+  evidence: 'PR #53 (94e65851, commits 3cae6fe3 and b5fc2f01): cloned tuple fields elementwise in Verus model Clone impls and added emit_opaque_ex_type_spec (TCB manifest 65 -> 67) for plain-Rust fallback domains/models with L72/L73 hygiene; graduated all b/vx4/run.sh and run4.sh cases into tests/verus_consumer (3783 verified, 0 errors); 12/12 CI green; recheck.sh model-ineligible-field and model-tuple-clone verified GONE and recheck.sh retired.'
 - id: BH-12
   title: Document Verus < 2^32 limit for usize length and index bounds
   description: Docs only (Dan scope decision, 2026-12-31); no new code machinery. Under cargo verus verify, Verus does not assume 64-bit usize, so index_below, len, len_entries, chars, and bytes bounds >= 2^32 (or usize::MAX const paths) fail Verus verification while bounds < 2^32 verify. Document this < 2^32 limit for Verus-verified length and index bounds in README.md, skills/verin/SKILL.md, and docs/DESIGN.md, and regenerate llms-full.txt via cargo xtask llms-full (resolves recheck.sh index-below-usize-literal and usize-max-bound-proof).

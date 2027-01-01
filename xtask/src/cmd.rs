@@ -600,6 +600,7 @@ pub(crate) mod test_support {
         write_file(r, "tests/verus_consumer/src/lib.rs", "pub fn ok() {}\n");
         write_file(r, "tests/plain_consumer/src/lib.rs", "pub fn ok() {}\n");
         write_file(r, "tests/no_std_consumer/src/lib.rs", "pub fn ok() {}\n");
+        write_file(r, "tests/feature_matrix/src/bin/sample.rs", "pub fn ok() {}\n");
         write_file(r, "xtask/src/lib.rs", "pub fn ok() {}\n");
 
         write_file(
@@ -630,6 +631,32 @@ pub(crate) mod test_support {
                 "  title: Fixture task\n",
                 "  status: completed\n",
                 "  evidence: Verified in fixture\n",
+            ),
+        );
+        write_file(
+            r,
+            "tests/feature_matrix/Cargo.toml",
+            concat!(
+                "[package]\n",
+                "name = \"feature_matrix\"\n",
+                "version = \"0.0.0\"\n",
+                "[[bin]]\n",
+                "name = \"sample\"\n",
+                "path = \"src/bin/sample.rs\"\n",
+            ),
+        );
+        write_file(
+            r,
+            "tests/feature_matrix/inventory.toml",
+            concat!(
+                "transitions = []\n",
+                "[[bins]]\n",
+                "bin = \"sample\"\n",
+                "role = \"declaration\"\n",
+                "[[cells]]\n",
+                "bin = \"sample\"\n",
+                "features = []\n",
+                "expect = \"ok\"\n",
             ),
         );
         write_file(

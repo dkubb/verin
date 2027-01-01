@@ -150,6 +150,7 @@ jobs:
           workspaces: |
             . -> target
             xtask -> target
+            tests/feature_matrix -> target
       - name: Pin vstd
         uses: $/.github/actions/pin-vstd
       - name: Install cargo-hack

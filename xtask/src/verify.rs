@@ -93,6 +93,8 @@ enum AuditRoot {
     PlainConsumer,
     #[verin(wire = "tests/no_std_consumer/src")]
     NoStdConsumer,
+    #[verin(wire = "tests/feature_matrix/src")]
+    FeatureMatrix,
     #[verin(wire = "xtask/src")]
     Xtask,
 }
@@ -1868,6 +1870,7 @@ fn audit_coverage_targets(repo_root: &Path, errors: &mut Vec<String>) {
         repo_root.join("tests/verus_consumer/src"),
         repo_root.join("tests/plain_consumer/src"),
         repo_root.join("tests/no_std_consumer/src"),
+        repo_root.join("tests/feature_matrix/src"),
     ];
     for root_str in ["tests", "examples"] {
         let root_path = repo_root.join(root_str);
