@@ -1275,6 +1275,9 @@ pub struct ModelVerusField {
     pub spec_on_arg: TokenStream,
     pub exec_fast: TokenStream,
     pub exec_all: TokenStream,
+    /// Optional straight-line helper emitted inside the anonymous Verus const
+    /// so `try_new_all_capped` contains zero per-field CFG branches.
+    pub step_helper: Option<TokenStream>,
     /// Key type for a bounded `BTreeMap` field, used for Verus cmp/clone laws.
     pub key_ty: Option<Type>,
 }
@@ -1643,11 +1646,11 @@ pub fn emit_model_verus(
         .enumerate()
         .map(|(idx, inv)| {
             quote! {
-                let #tags_ident = if !(#inv) {
-                    #tags_ident.push(#idx as ::verin::__private::vstd::prelude::int)
-                } else {
-                    #tags_ident
-                };
+                let #tags_ident = ::verin::__private::__verus_internal::spec_push_if(
+                    #tags_ident,
+                    !(#inv),
+                    #idx as ::verin::__private::vstd::prelude::int,
+                );
             }
         })
         .collect();
@@ -1655,11 +1658,11 @@ pub fn emit_model_verus(
         .zip(check_inv_on_args.iter())
         .map(|(tag, inv)| {
             quote! {
-                let #tags_ident = if !(#inv) {
-                    #tags_ident.push(#tag as ::verin::__private::vstd::prelude::int)
-                } else {
-                    #tags_ident
-                };
+                let #tags_ident = ::verin::__private::__verus_internal::spec_push_if(
+                    #tags_ident,
+                    !(#inv),
+                    #tag as ::verin::__private::vstd::prelude::int,
+                );
             }
         })
         .collect();
@@ -1694,6 +1697,8 @@ pub fn emit_model_verus(
 
     let field_exec_fast: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_fast).collect();
     let field_exec_all: Vec<&TokenStream> = field_checks.iter().map(|f| &f.exec_all).collect();
+    let field_step_helpers: Vec<&TokenStream> =
+        field_checks.iter().filter_map(|f| f.step_helper.as_ref()).collect();
 
     let exec_checks: Vec<TokenStream> = checks
         .iter()
@@ -1713,14 +1718,13 @@ pub fn emit_model_verus(
         .map(|(tag, (c, exec))| {
             let variant = c.variant;
             quote! {
-                if !(#exec)(#(&#arg_idents),*) {
-                    #tags_ident = #push_step_fn(
-                        &mut #collector_ident,
-                        #err_name::#variant,
-                        #tags_ident,
-                        #tag,
-                    );
-                }
+                #tags_ident = #push_step_fn(
+                    (#exec)(#(&#arg_idents),*),
+                    &mut #collector_ident,
+                    #err_name::#variant,
+                    #tags_ident,
+                    #tag,
+                );
             }
         })
         .collect();
@@ -1728,6 +1732,11 @@ pub fn emit_model_verus(
     let all_checks_body = match (field_exec_all.is_empty(), exec_checks_all.is_empty()) {
         (false, false) => quote! {
             #(#field_exec_all)*
+            proof {
+                assert((#collector_ident@.len() == 0) == (#tags_ident@.len() == 0)) by {
+                    reveal(#matches_fn);
+                }
+            }
             if ::verin::ValidationCollector::is_empty(&#collector_ident) {
                 #(#exec_checks_all)*
             }
@@ -1903,6 +1912,7 @@ pub fn emit_model_verus(
 
                     #[inline]
                     fn #push_step_fn(
+                        #actual_ident: ::core::primitive::bool,
                         #collector_ident: &mut ::verin::ValidationCollector<#err_name>,
                         #err_item_ident: #err_name,
                         #tags_ident: ::verin::__private::vstd::prelude::Ghost<::verin::__private::vstd::seq::Seq<::verin::__private::vstd::prelude::int>>,
@@ -1920,7 +1930,11 @@ pub fn emit_model_verus(
                         ensures
                             final(#collector_ident).spec_wf(),
                             final(#collector_ident).spec_limit() == ::verin::__private::vstd::prelude::old(#collector_ident).spec_limit(),
-                            #out_ident@ == #tags_ident@.push(#err_code_ident as ::verin::__private::vstd::prelude::int),
+                            #out_ident@ == ::verin::__private::__verus_internal::spec_push_if(
+                                #tags_ident@,
+                                !#actual_ident,
+                                #err_code_ident as ::verin::__private::vstd::prelude::int,
+                            ),
                             #matches_fn(
                                 final(#collector_ident)@,
                                 final(#collector_ident).spec_truncated(),
@@ -1928,15 +1942,21 @@ pub fn emit_model_verus(
                                 #out_ident@,
                             ),
                     {
-                        ::verin::ValidationCollector::push(#collector_ident, #err_item_ident);
-                        proof {
-                            reveal(#matches_fn);
-                        }
-                        {
-                            use ::verin::__private::vstd::prelude::Ghost;
-                            Ghost(#tags_ident@.push(#err_code_ident as ::verin::__private::vstd::prelude::int))
+                        if !#actual_ident {
+                            ::verin::ValidationCollector::push(#collector_ident, #err_item_ident);
+                            proof {
+                                reveal(#matches_fn);
+                            }
+                            {
+                                use ::verin::__private::vstd::prelude::Ghost;
+                                Ghost(#tags_ident@.push(#err_code_ident as ::verin::__private::vstd::prelude::int))
+                            }
+                        } else {
+                            #tags_ident
                         }
                     }
+
+                    #(#field_step_helpers)*
 
                     #err_spec_impl
 
@@ -1993,6 +2013,10 @@ pub fn emit_model_verus(
                                         == Self::#expected_tags_fn(#(#arg_idents),*)[0]
                                 ),
                         {
+                            hide(::verin::__private::__verus_internal::spec_push_if);
+                            proof {
+                                broadcast use ::verin::__private::__verus_internal::lemma_spec_push_if;
+                            }
                             #btree_broadcast
                             #(#field_exec_fast)*
                             #(#exec_checks)*
@@ -2101,6 +2125,10 @@ pub fn emit_model_verus(
                                     )
                                 ),
                         {
+                            hide(::verin::__private::__verus_internal::spec_push_if);
+                            proof {
+                                broadcast use ::verin::__private::__verus_internal::lemma_spec_push_if;
+                            }
                             #btree_broadcast
                             let mut #collector_ident = ::verin::ValidationCollector::<#err_name>::with_limit(
                                 #max_errors_ident,
@@ -2121,6 +2149,7 @@ pub fn emit_model_verus(
                             }
                             #all_checks_body
                             proof {
+                                assert(#tags_ident@ == Self::#expected_tags_fn(#(#arg_idents),*));
                                 reveal(#matches_fn);
                             }
                             match ::verin::ValidationCollector::into_report(#collector_ident) {
@@ -4763,6 +4792,9 @@ mod tests {
                 exec_all: quote!(if start < 1 {
                     ::verin::ValidationCollector::push(&mut __verin_collector, SpanError::Empty);
                 }),
+                step_helper: Some(quote!(
+                    fn __verin_step_stub() {}
+                )),
                 key_ty: None,
             }];
             let field_checks_with_req = [ModelVerusField {
@@ -4772,6 +4804,7 @@ mod tests {
                 spec_on_arg: quote!((start@ as int) >= 1),
                 exec_fast: quote!(),
                 exec_all: quote!(),
+                step_helper: None,
                 key_ty: Some(syn::parse_quote!(u8)),
             }];
             let usize_ty: syn::Type = syn::parse_quote!(usize);
@@ -4916,8 +4949,9 @@ mod tests {
             assert!(multi_out.contains(
                 "SpanError :: Empty => 1usize as :: verin :: __private :: vstd :: prelude :: int"
             ));
-            assert!(multi_out.contains("__verin_push_step (& mut __verin_collector ,"));
-            assert!(multi_out.contains("1usize ,"));
+            assert!(multi_out.contains("__verin_push_step ("));
+            assert!(multi_out.contains("& mut __verin_collector ,"));
+            assert!(multi_out.contains("spec_push_if"));
 
             let copy_out = emit_model_verus(
                 &vis,
@@ -5024,7 +5058,8 @@ mod tests {
             assert!(colliding_out.contains("spec fn __verin_spec_err_tag"));
             assert!(colliding_out.contains("spec fn __verin_spec_expected_err_tags"));
             assert!(!colliding_out.contains("Self :: __verin_push_step"));
-            assert!(colliding_out.contains("__verin_push_step (& mut __verin_collector_ ,"));
+            assert!(colliding_out.contains("__verin_push_step ("));
+            assert!(colliding_out.contains("& mut __verin_collector_ ,"));
 
             // Enumerate all 4 collision combinations across all 6 visibilities for both
             // variant names and `SpanError::...` callbacks so each forwarding shim is emitted
@@ -5196,6 +5231,7 @@ mod tests {
                         return Err(SpanError::SpecErrTag(()));
                     }),
                     exec_all: quote!(if __verin_arg_0 < 1 {}),
+                    step_helper: None,
                     key_ty: None,
                 }],
                 &[],
@@ -5318,6 +5354,7 @@ mod tests {
                             spec_on_arg: quote!(1 <= (#arg@ as int) && (#arg@ as int) <= 10),
                             exec_fast: quote!(),
                             exec_all: quote!(),
+                            step_helper: None,
                             key_ty: None,
                         }
                     })
@@ -6551,6 +6588,7 @@ mod proptests {
                     spec_on_arg: quote!((#f1@ as int) >= 1),
                     exec_fast: quote!(if #f1 < 1 { return ::core::result::Result::Err(#err_name::#variant); }),
                     exec_all: quote!(if #f1 < 1 { ::verin::ValidationCollector::push(&mut __verin_collector, #err_name::#variant); }),
+                    step_helper: None,
                     key_ty: Some(syn::parse_quote!(u8)),
                 }];
                 let clean1 = [quote!(#f1: usize)];
@@ -6769,7 +6807,8 @@ mod proptests {
                 prop_assert!(self_tag_out.contains("pub open spec fn spec_err_tag"));
                 prop_assert!(self_tag_out.contains("pub open spec fn spec_expected_err_tags"));
                 prop_assert!(s_out.contains("__VerinCloneWitness"));
-                prop_assert!(s_out.contains("__verin_push_step (& mut __verin_collector ,"));
+                prop_assert!(s_out.contains("__verin_push_step ("));
+                prop_assert!(s_out.contains("spec_push_if"));
                 prop_assert!(s_out.contains("DEFAULT_MAX_REPORT_ERRORS"));
                 prop_assert!(s_out.contains("spec_is_truncated"));
                 prop_assert!(s_out.contains("fn try_new (__verin_arg_0_ : usize)"));
@@ -6806,7 +6845,8 @@ mod proptests {
                 prop_assert!(
                     m_out.contains("=> 1usize as :: verin :: __private :: vstd :: prelude :: int")
                 );
-                prop_assert!(m_out.contains("__verin_push_step (& mut __verin_collector ,"));
+                prop_assert!(m_out.contains("__verin_push_step ("));
+                prop_assert!(m_out.contains("& mut __verin_collector ,"));
 
                 let c_out = emit_model_verus(
                     &vis,
