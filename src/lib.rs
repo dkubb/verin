@@ -57,7 +57,9 @@ pub use verin_core::{
     check_distinct_by, check_distinct_last_by,
 };
 #[cfg(feature = "decimal")]
-pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
+pub use verin_core::{
+    DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalRangeError, DecimalScaleError,
+};
 #[cfg(feature = "chrono")]
 pub use verin_core::{
     DateAtLeast, DateAtMost, DateInRange, DateParseError, NAIVE_DATE_MAX_WIRE_LEN,
@@ -348,6 +350,11 @@ pub mod __private {
     /// builds without the `verus` feature.
     #[cfg(not(feature = "verus"))]
     pub struct FnSpec<Args, Output>(core::marker::PhantomData<(Args, Output)>);
+    pub use verin_core::{
+        CanonicalFromStr, FloatCarrierRangeGate, FloatOrDecimalRange, FloatOrDecimalRangeKind,
+        FloatRangeGate, FloatSuffixCarrier, IntOrDecimalRange, IntOrDecimalRangeKind, MapCarrier,
+        SeqCarrier, assert_float_suffix_carrier,
+    };
     #[cfg(feature = "serde")]
     pub use verin_core::{
         CapPolicy, DeserializeLabeled, FieldLabel, Labeled, LabeledRefinedFieldSeed, LabeledSeed,
@@ -364,11 +371,6 @@ pub mod __private {
     pub use verin_core::{DateBoundGate, DateRangeGate};
     #[cfg(feature = "decimal")]
     pub use verin_core::{DecimalRangeGate, DecimalRangeScaleGate, DecimalScaleGate};
-    pub use verin_core::{
-        FloatCarrierRangeGate, FloatOrDecimalRange, FloatOrDecimalRangeKind, FloatRangeGate,
-        FloatSuffixCarrier, IntOrDecimalRange, IntOrDecimalRangeKind, MapCarrier, SeqCarrier,
-        assert_float_suffix_carrier,
-    };
     #[cfg(feature = "schemars")]
     pub use verin_core::{
         StrSchemaCase, StrSchemaTrim, date_field_schemars, decimal_domain_schemars,

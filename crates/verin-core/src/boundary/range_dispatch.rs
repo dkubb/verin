@@ -18,7 +18,7 @@ use crate::boundary::float::{FloatCarrier, FloatCarrierRangeGate, FloatInRange};
 use crate::kernel::DomainType;
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate};
-use crate::primitive::{Numeric, RangeError, Within, WithinGate};
+use crate::primitive::{Numeric, Within, WithinGate};
 
 /// Marker selecting integer-carrier range dispatch.
 pub struct IntRangeKind;
@@ -97,7 +97,7 @@ impl<const MIN: i128, const MAX: i128> IntOrDecimalRangeKind<Decimal, MIN, MAX>
 /// (`type Decimal = u8;`) or `rust_decimal::Decimal`.
 pub trait IntOrDecimalRange<const MIN: i128, const MAX: i128>: Sized + Sealed {
     /// Resolved range predicate (`Within<MIN, MAX>` or `DecimalInRange<MIN, 0, MAX, 0>`).
-    type Predicate: Predicate<Self, Error = RangeError<Self>> + PredicateSchema<Self>;
+    type Predicate: Predicate<Self> + PredicateSchema<Self>;
     /// Compile-time range validity gate.
     type Gate: Gate;
     /// Carrier-specific schema and generator dispatcher.

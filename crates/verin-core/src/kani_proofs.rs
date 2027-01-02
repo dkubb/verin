@@ -27,9 +27,11 @@ fn kani_finite_f32_all_bit_patterns() {
             assert!(x.is_finite());
             assert!(!x.is_nan());
             assert!(!x.is_infinite());
+            assert!(x.to_bits() != (-0.0_f32).to_bits());
         }
         Err(FiniteError::IsNan) => assert!(x.is_nan()),
         Err(FiniteError::IsInfinite) => assert!(x.is_infinite()),
+        Err(FiniteError::IsNegZero) => assert!(x.to_bits() == (-0.0_f32).to_bits()),
     }
 }
 
@@ -41,9 +43,11 @@ fn kani_finite_f64_all_bit_patterns() {
             assert!(x.is_finite());
             assert!(!x.is_nan());
             assert!(!x.is_infinite());
+            assert!(x.to_bits() != (-0.0_f64).to_bits());
         }
         Err(FiniteError::IsNan) => assert!(x.is_nan()),
         Err(FiniteError::IsInfinite) => assert!(x.is_infinite()),
+        Err(FiniteError::IsNegZero) => assert!(x.to_bits() == (-0.0_f64).to_bits()),
     }
 }
 
@@ -54,10 +58,12 @@ fn kani_float_in_range_f32_unit_interval_all_bit_patterns() {
     match UnitF32::check(&x) {
         Ok(()) => {
             assert!(x.is_finite());
+            assert!(x.to_bits() != (-0.0_f32).to_bits());
             assert!(x >= 0.0_f32 && x <= 1.0_f32);
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
+        Err(FloatRangeError::IsNegZero) => assert!(x.to_bits() == (-0.0_f32).to_bits()),
         Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
             assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && value < 0.0_f32);
@@ -71,8 +77,8 @@ fn kani_float_in_range_f32_unit_interval_all_bit_patterns() {
             assert!(effective_f32.is_none());
         }
     }
-    // Verify `-0.0` is accepted cleanly as `== 0.0`.
-    assert!(UnitF32::check(&-0.0_f32).is_ok());
+    // Verify `-0.0` is strictly rejected.
+    assert_eq!(UnitF32::check(&-0.0_f32), Err(FloatRangeError::IsNegZero));
 }
 
 #[kani::proof]
@@ -83,10 +89,12 @@ fn kani_float_in_range_f32_non_dyadic_all_bit_patterns() {
     match ZeroToTenth::check(&x) {
         Ok(()) => {
             assert!(x.is_finite());
+            assert!(x.to_bits() != (-0.0_f32).to_bits());
             assert!(f64::from(x) >= 0.0_f64 && f64::from(x) <= hi_tenth);
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
+        Err(FloatRangeError::IsNegZero) => assert!(x.to_bits() == (-0.0_f32).to_bits()),
         Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
             assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && f64::from(value) < 0.0_f64);
@@ -107,10 +115,12 @@ fn kani_float_in_range_f32_non_dyadic_all_bit_patterns() {
     match TenthToThreeTenths::check(&x) {
         Ok(()) => {
             assert!(x.is_finite());
+            assert!(x.to_bits() != (-0.0_f32).to_bits());
             assert!(f64::from(x) >= lo_tenth && f64::from(x) <= hi_three_tenths);
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
+        Err(FloatRangeError::IsNegZero) => assert!(x.to_bits() == (-0.0_f32).to_bits()),
         Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
             assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && f64::from(value) < lo_tenth);
@@ -134,10 +144,12 @@ fn kani_float_in_range_f64_signed_rational_all_bit_patterns() {
     match SignedF64::check(&x) {
         Ok(()) => {
             assert!(x.is_finite());
+            assert!(x.to_bits() != (-0.0_f64).to_bits());
             assert!(x >= -1.5_f64 && x <= 2.25_f64);
         }
         Err(FloatRangeError::IsNan) => assert!(x.is_nan()),
         Err(FloatRangeError::IsInfinite) => assert!(x.is_infinite()),
+        Err(FloatRangeError::IsNegZero) => assert!(x.to_bits() == (-0.0_f64).to_bits()),
         Err(FloatRangeError::BelowMin { value, bound, effective_f32 }) => {
             assert!(value.to_bits() == x.to_bits());
             assert!(value.is_finite() && value < -1.5_f64);

@@ -192,6 +192,82 @@ impl<P: Error + 'static, D: Error + 'static> Error for ParseError<P, D> {
     }
 }
 
+/// Returns `true` iff `s` is a canonical non-negative base-10 integer spelling:
+/// either `"0"` or `[1-9][0-9]*`.
+#[must_use]
+pub(crate) fn is_canonical_unsigned_int_str(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes == b"0"
+        || (bytes.first().is_some_and(|b| matches!(b, b'1'..=b'9'))
+            && bytes[1..].iter().all(u8::is_ascii_digit))
+}
+
+/// Returns `true` iff `s` is a canonical base-10 integer spelling:
+/// either `"0"` or an optional `'-'` followed by `[1-9][0-9]*`
+/// (rejecting leading `'+'`, leading zeros, `"-0"`, underscores, and whitespace).
+#[must_use]
+pub fn is_canonical_int_str(s: &str) -> bool {
+    if let Some(rest) = s.strip_prefix('-') {
+        rest != "0" && is_canonical_unsigned_int_str(rest)
+    } else {
+        is_canonical_unsigned_int_str(s)
+    }
+}
+
+/// Sealed canonical text parser used by macro-generated numeric, float, and
+/// `Decimal` domain `FromStr` implementations.
+pub trait CanonicalFromStr: core::str::FromStr + Sized + Sealed {
+    /// Parse `s` after validating its canonical lexical spelling.
+    ///
+    /// # Errors
+    ///
+    /// Returns `<Self as core::str::FromStr>::Err` when `s` is non-canonical
+    /// or fails carrier parsing.
+    fn canonical_from_str(s: &str) -> Result<Self, Self::Err>;
+}
+
+macro_rules! impl_canonical_int_from_str {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl CanonicalFromStr for $ty {
+                #[inline]
+                fn canonical_from_str(s: &str) -> Result<Self, Self::Err> {
+                    if is_canonical_int_str(s) {
+                        <Self as core::str::FromStr>::from_str(s)
+                    } else {
+                        <Self as core::str::FromStr>::from_str("!")
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_canonical_int_from_str!(
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    usize,
+    NonZeroI8,
+    NonZeroI16,
+    NonZeroI32,
+    NonZeroI64,
+    NonZeroI128,
+    NonZeroIsize,
+    NonZeroU8,
+    NonZeroU16,
+    NonZeroU32,
+    NonZeroU64,
+    NonZeroUsize,
+);
+
 /// Compile-time gate validating `T::MIN <= MIN <= MAX <= T::MAX`.
 pub struct WithinGate<T: Numeric, const MIN: i128, const MAX: i128>(PhantomData<fn() -> T>);
 
@@ -570,6 +646,80 @@ mod tests {
     }
 
     impl Error for DomainErr {}
+
+    mod canonical_from_str {
+        use core::num::{
+            NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
+            NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize,
+        };
+
+        use super::{CanonicalFromStr, is_canonical_int_str};
+
+        #[test]
+        fn validates_canonical_integer_grammar_and_parses_all_integer_carriers() {
+            for good in ["0", "5", "-5", "42", "-128", "100"] {
+                assert!(is_canonical_int_str(good), "expected {good:?} to be valid");
+            }
+            for bad in
+                ["", "-", "+5", "05", "005", "00", "+0", "-05", "-0", " 5", "5 ", "1_0", "0x5"]
+            {
+                assert!(!is_canonical_int_str(bad), "expected {bad:?} to be invalid");
+            }
+            macro_rules! check_signed {
+                ($($ty:ty),+ $(,)?) => {
+                    $(
+                        assert_eq!(<$ty as CanonicalFromStr>::canonical_from_str("0"), Ok(0));
+                        assert_eq!(<$ty as CanonicalFromStr>::canonical_from_str("-5"), Ok(-5));
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("+5").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("-0").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("05").is_err());
+                    )+
+                };
+            }
+            macro_rules! check_unsigned {
+                ($($ty:ty),+ $(,)?) => {
+                    $(
+                        assert_eq!(<$ty as CanonicalFromStr>::canonical_from_str("0"), Ok(0));
+                        assert_eq!(<$ty as CanonicalFromStr>::canonical_from_str("5"), Ok(5));
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("+5").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("05").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("-5").is_err());
+                    )+
+                };
+            }
+            macro_rules! check_nz_signed {
+                ($($ty:ty),+ $(,)?) => {
+                    $(
+                        assert_eq!(<$ty as CanonicalFromStr>::canonical_from_str("-5").unwrap().get(), -5);
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("0").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("+5").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("-05").is_err());
+                    )+
+                };
+            }
+            macro_rules! check_nz_unsigned {
+                ($($ty:ty),+ $(,)?) => {
+                    $(
+                        assert_eq!(<$ty as CanonicalFromStr>::canonical_from_str("5").unwrap().get(), 5);
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("0").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("+5").is_err());
+                        assert!(<$ty as CanonicalFromStr>::canonical_from_str("05").is_err());
+                    )+
+                };
+            }
+            check_signed!(i8, i16, i32, i64, i128, isize);
+            check_unsigned!(u8, u16, u32, u64, usize);
+            check_nz_signed!(
+                NonZeroI8,
+                NonZeroI16,
+                NonZeroI32,
+                NonZeroI64,
+                NonZeroI128,
+                NonZeroIsize
+            );
+            check_nz_unsigned!(NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize);
+        }
+    }
 
     mod above_max {
         mod display {
@@ -1096,6 +1246,41 @@ mod proptests {
                 prop_assert_eq!(numeric_range_cardinality::<NonZeroI8>(-2, 2), Some(4));
                 prop_assert_eq!(numeric_range_cardinality::<NonZeroI8>(-3, -1), Some(3));
                 prop_assert_eq!(numeric_range_cardinality::<NonZeroI8>(1, 3), Some(3));
+            }
+        }
+    }
+
+    mod canonical_from_str {
+        use alloc::format;
+
+        use proptest::prelude::*;
+
+        use super::super::{CanonicalFromStr, is_canonical_int_str};
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_display_and_rejects_non_canonical_prefixes(x in any::<i64>()) {
+                let text = format!("{x}");
+                prop_assert!(is_canonical_int_str(&text));
+                prop_assert_eq!(i64::canonical_from_str(&text), Ok(x));
+                let plus = format!("+{text}");
+                prop_assert!(!is_canonical_int_str(&plus));
+                prop_assert!(i64::canonical_from_str(&plus).is_err());
+                if x >= 0 {
+                    let padded = format!("0{text}");
+                    prop_assert!(!is_canonical_int_str(&padded));
+                    prop_assert!(i64::canonical_from_str(&padded).is_err());
+                } else {
+                    let padded = format!("-0{}", &text[1..]);
+                    prop_assert!(!is_canonical_int_str(&padded));
+                    prop_assert!(i64::canonical_from_str(&padded).is_err());
+                }
             }
         }
     }

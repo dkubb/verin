@@ -12,7 +12,7 @@ use vstd::prelude::*;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, force_gate};
-use crate::primitive::AtMost;
+use crate::primitive::{AtMost, CanonicalFromStr};
 
 const fn f32_next_up(x: f32) -> f32 {
     let bits = x.to_bits();
@@ -575,6 +575,46 @@ impl FloatSuffixCarrier<f64> for f64 {}
 #[inline]
 pub const fn assert_float_suffix_carrier<T: FloatSuffixCarrier<S>, S>() {}
 
+/// Returns `true` iff `s` is a canonical finite non-negative-zero float
+/// spelling: either a canonical integer (`"0"`, `"1"`, `"-42"`), or an
+/// optional `'-'`, a canonical non-negative integer part (`"0"` or
+/// `[1-9][0-9]*`), `'.'`, and one or more ASCII digits ending in `'1'..='9'`
+/// (rejecting leading `'+'`, leading zeros, `.2`, `1.`, exponents, trailing
+/// fractional zeros like `"0.20"`/`"0.0"`/`"1.0"`, and `"-0"`/`"-0.0"`).
+#[must_use]
+pub fn is_canonical_float_str(s: &str) -> bool {
+    let Some((int_part, frac_part)) = s.split_once('.') else {
+        return crate::primitive::is_canonical_int_str(s);
+    };
+    let int_digits = int_part.strip_prefix('-').unwrap_or(int_part);
+    let frac_bytes = frac_part.as_bytes();
+    crate::primitive::numeric::is_canonical_unsigned_int_str(int_digits)
+        && frac_bytes.last().is_some_and(|b| matches!(b, b'1'..=b'9'))
+        && frac_bytes.iter().all(u8::is_ascii_digit)
+}
+
+impl CanonicalFromStr for f32 {
+    #[inline]
+    fn canonical_from_str(s: &str) -> Result<Self, Self::Err> {
+        if is_canonical_float_str(s) {
+            <Self as core::str::FromStr>::from_str(s)
+        } else {
+            <Self as core::str::FromStr>::from_str("!")
+        }
+    }
+}
+
+impl CanonicalFromStr for f64 {
+    #[inline]
+    fn canonical_from_str(s: &str) -> Result<Self, Self::Err> {
+        if is_canonical_float_str(s) {
+            <Self as core::str::FromStr>::from_str(s)
+        } else {
+            <Self as core::str::FromStr>::from_str("!")
+        }
+    }
+}
+
 /// Sealed helper trait exposing finite checks and `f64` widening for `f32`/`f64`.
 pub trait FloatCarrier: Sealed + Copy + Debug + Display {
     /// Whether `Self` is `f32` (used by compile-time range inhabitedness gates).
@@ -591,6 +631,9 @@ pub trait FloatCarrier: Sealed + Copy + Debug + Display {
 
     /// Returns `true` if `self` is positive or negative infinity.
     fn is_infinite(self) -> bool;
+
+    /// Returns `true` if `self` is IEEE-754 negative zero (`-0.0`).
+    fn is_neg_zero(self) -> bool;
 
     /// Convert to `f64` without precision loss.
     fn to_f64(self) -> f64;
@@ -618,6 +661,11 @@ impl FloatCarrier for f32 {
     #[inline]
     fn is_infinite(self) -> bool {
         f32::is_infinite(self)
+    }
+
+    #[inline]
+    fn is_neg_zero(self) -> bool {
+        self.to_bits() == (-0.0_f32).to_bits()
     }
 
     #[inline]
@@ -651,6 +699,11 @@ impl FloatCarrier for f64 {
     }
 
     #[inline]
+    fn is_neg_zero(self) -> bool {
+        self.to_bits() == (-0.0_f64).to_bits()
+    }
+
+    #[inline]
     fn to_f64(self) -> f64 {
         self
     }
@@ -668,6 +721,8 @@ pub enum FiniteError {
     IsNan,
     /// Value was positive or negative infinity.
     IsInfinite,
+    /// Value was IEEE-754 negative zero (`-0.0`).
+    IsNegZero,
 }
 
 impl Display for FiniteError {
@@ -675,13 +730,14 @@ impl Display for FiniteError {
         match self {
             Self::IsNan => f.write_str("floating-point value must not be NaN"),
             Self::IsInfinite => f.write_str("floating-point value must be finite"),
+            Self::IsNegZero => f.write_str("floating-point value must not be negative zero"),
         }
     }
 }
 
 impl Error for FiniteError {}
 
-/// Predicate requiring a finite floating-point value (neither `NaN` nor `±inf`).
+/// Predicate requiring a finite floating-point value (neither `NaN`, `±inf`, nor `-0.0`).
 pub struct Finite;
 
 impl<T: FloatCarrier> Predicate<T> for Finite {
@@ -696,6 +752,9 @@ impl<T: FloatCarrier> Predicate<T> for Finite {
         if value.is_infinite() {
             return Err(FiniteError::IsInfinite);
         }
+        if value.is_neg_zero() {
+            return Err(FiniteError::IsNegZero);
+        }
         Ok(())
     }
 }
@@ -707,6 +766,8 @@ pub enum FloatRangeError<T> {
     IsNan,
     /// Value was positive or negative infinity.
     IsInfinite,
+    /// Value was IEEE-754 negative zero (`-0.0`).
+    IsNegZero,
     /// Finite value fell below the allowed inclusive minimum.
     BelowMin {
         /// Rejected value.
@@ -732,6 +793,7 @@ impl<T: Display> Display for FloatRangeError<T> {
         match self {
             Self::IsNan => f.write_str("floating-point value must not be NaN"),
             Self::IsInfinite => f.write_str("floating-point value must be finite"),
+            Self::IsNegZero => f.write_str("floating-point value must not be negative zero"),
             Self::BelowMin { value, bound, effective_f32: Some(effective) } => write!(
                 f,
                 "value {value} is below the allowed minimum {bound} \
@@ -923,6 +985,9 @@ impl<
         if value.is_infinite() {
             return Err(FloatRangeError::IsInfinite);
         }
+        if value.is_neg_zero() {
+            return Err(FloatRangeError::IsNegZero);
+        }
         let v = value.to_f64();
         let min = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MIN_F64;
         let max = FloatRangeGate::<MIN_NUM, MIN_DEN, MAX_NUM, MAX_DEN>::MAX_F64;
@@ -947,6 +1012,28 @@ impl<
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod canonical_from_str {
+        use crate::boundary::float::is_canonical_float_str;
+        use crate::primitive::CanonicalFromStr;
+
+        #[test]
+        fn accepts_canonical_floats_and_rejects_non_canonical_spellings() {
+            for good in ["0", "1", "-1", "0.2", "-0.2", "1.5", "10.05", "42"] {
+                assert!(is_canonical_float_str(good), "expected {good:?} valid");
+                assert!(f32::canonical_from_str(good).is_ok());
+                assert!(f64::canonical_from_str(good).is_ok());
+            }
+            for bad in [
+                "", "-", "+0.2", ".2", "1.", "+.2", "00.2", "01.5", "2e-1", "2E-1", "1e0", "0.20",
+                "0.0", "1.0", "-0", "-0.0", "0.2.3", " 0.2", "0.2 ", "NaN", "inf",
+            ] {
+                assert!(!is_canonical_float_str(bad), "expected {bad:?} invalid");
+                assert!(f32::canonical_from_str(bad).is_err());
+                assert!(f64::canonical_from_str(bad).is_err());
+            }
+        }
+    }
+
     mod clamp_range_inward {
         use crate::{FloatCarrier, FloatCarrierRangeGate, force_gate};
 
@@ -1209,6 +1296,18 @@ mod tests {
                 }
             }
 
+            pub(super) mod is_neg_zero {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn distinguishes_negative_zero_f32() {
+                    assert!(FloatCarrier::is_neg_zero(-0.0_f32));
+                    assert!(!FloatCarrier::is_neg_zero(0.0_f32));
+                    assert!(!FloatCarrier::is_neg_zero(-1.0_f32));
+                    assert!(!FloatCarrier::is_neg_zero(core::primitive::f32::NAN));
+                }
+            }
+
             pub(super) mod to_f64 {
                 use crate::boundary::float::FloatCarrier;
 
@@ -1261,6 +1360,18 @@ mod tests {
                 }
             }
 
+            pub(super) mod is_neg_zero {
+                use crate::boundary::float::FloatCarrier;
+
+                #[test]
+                fn distinguishes_negative_zero_f64() {
+                    assert!(FloatCarrier::is_neg_zero(-0.0_f64));
+                    assert!(!FloatCarrier::is_neg_zero(0.0_f64));
+                    assert!(!FloatCarrier::is_neg_zero(-1.0_f64));
+                    assert!(!FloatCarrier::is_neg_zero(core::primitive::f64::NAN));
+                }
+            }
+
             pub(super) mod to_f64 {
                 use crate::boundary::float::FloatCarrier;
 
@@ -1303,6 +1414,10 @@ mod tests {
                         format!("{}", FiniteError::IsInfinite),
                         "floating-point value must be finite"
                     );
+                    assert_eq!(
+                        format!("{}", FiniteError::IsNegZero),
+                        "floating-point value must not be negative zero"
+                    );
                 }
             }
         }
@@ -1316,9 +1431,11 @@ mod tests {
                     use crate::kernel::Predicate;
 
                     #[test]
-                    fn accepts_finite_and_rejects_nan_and_infinities() {
+                    fn accepts_finite_and_rejects_nan_infinities_and_neg_zero() {
                         assert!(Finite::check(&0.5_f32).is_ok());
-                        assert!(Finite::check(&-0.0_f64).is_ok());
+                        assert!(Finite::check(&0.0_f64).is_ok());
+                        assert_eq!(Finite::check(&-0.0_f32), Err(FiniteError::IsNegZero));
+                        assert_eq!(Finite::check(&-0.0_f64), Err(FiniteError::IsNegZero));
                         assert_eq!(
                             Finite::check(&core::primitive::f32::NAN),
                             Err(FiniteError::IsNan)
@@ -1359,12 +1476,20 @@ mod tests {
                         "floating-point value must be finite"
                     );
                     assert_eq!(
+                        format!("{}", FloatRangeError::<core::primitive::f64>::IsNegZero),
+                        "floating-point value must not be negative zero"
+                    );
+                    assert_eq!(
                         format!("{}", FloatRangeError::<core::primitive::f32>::IsNan),
                         "floating-point value must not be NaN"
                     );
                     assert_eq!(
                         format!("{}", FloatRangeError::<core::primitive::f32>::IsInfinite),
                         "floating-point value must be finite"
+                    );
+                    assert_eq!(
+                        format!("{}", FloatRangeError::<core::primitive::f32>::IsNegZero),
+                        "floating-point value must not be negative zero"
                     );
                     assert_eq!(
                         format!(
@@ -1955,6 +2080,30 @@ mod proptests {
                 }
             }
 
+            pub(super) mod is_neg_zero {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_f32_neg_zero_bits(x in any::<core::primitive::f32>()) {
+                        prop_assert_eq!(
+                            FloatCarrier::is_neg_zero(x),
+                            x.to_bits() == (-0.0_f32).to_bits()
+                        );
+                        prop_assert!(FloatCarrier::is_neg_zero(-0.0_f32));
+                        prop_assert!(!FloatCarrier::is_neg_zero(0.0_f32));
+                    }
+                }
+            }
+
             pub(super) mod to_f64 {
                 use proptest::prelude::*;
 
@@ -2053,6 +2202,30 @@ mod proptests {
                 }
             }
 
+            pub(super) mod is_neg_zero {
+                use proptest::prelude::*;
+
+                use crate::boundary::float::FloatCarrier;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn agrees_with_f64_neg_zero_bits(x in any::<core::primitive::f64>()) {
+                        prop_assert_eq!(
+                            FloatCarrier::is_neg_zero(x),
+                            x.to_bits() == (-0.0_f64).to_bits()
+                        );
+                        prop_assert!(FloatCarrier::is_neg_zero(-0.0_f64));
+                        prop_assert!(!FloatCarrier::is_neg_zero(0.0_f64));
+                    }
+                }
+            }
+
             pub(super) mod to_f64 {
                 use proptest::prelude::*;
 
@@ -2099,6 +2272,40 @@ mod proptests {
         }
     }
 
+    mod canonical_from_str {
+        use alloc::format;
+
+        use proptest::prelude::*;
+
+        use crate::boundary::float::is_canonical_float_str;
+        use crate::primitive::CanonicalFromStr;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_display_for_canonical_f32_and_f64(
+                x32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::finite_strategy(),
+                x64 in <core::primitive::f64 as crate::boundary::testing::FloatSample>::finite_strategy(),
+            ) {
+                let s32 = format!("{x32}");
+                prop_assert!(is_canonical_float_str(&s32));
+                prop_assert_eq!(f32::canonical_from_str(&s32).unwrap().to_bits(), x32.to_bits());
+                let s64 = format!("{x64}");
+                prop_assert!(is_canonical_float_str(&s64));
+                prop_assert_eq!(f64::canonical_from_str(&s64).unwrap().to_bits(), x64.to_bits());
+                let plus = format!("+{s64}");
+                let exp = format!("{s64}e0");
+                prop_assert!(!is_canonical_float_str(&plus));
+                prop_assert!(!is_canonical_float_str(&exp));
+            }
+        }
+    }
+
     mod finite_error {
         pub(super) mod display {
             pub(super) mod fmt {
@@ -2126,6 +2333,10 @@ mod proptests {
                             format!("{}", FiniteError::IsInfinite),
                             "floating-point value must be finite"
                         );
+                        prop_assert_eq!(
+                            format!("{}", FiniteError::IsNegZero),
+                            "floating-point value must not be negative zero"
+                        );
                     }
                 }
             }
@@ -2149,12 +2360,14 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn classifies_finite_nan_and_infinities_for_f32_and_f64(
+                        fn classifies_finite_nan_infinities_and_neg_zero_for_f32_and_f64(
                             x32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::finite_strategy(),
                             x64 in <core::primitive::f64 as crate::boundary::testing::FloatSample>::finite_strategy(),
                         ) {
                             prop_assert!(Finite::check(&x32).is_ok());
                             prop_assert!(Finite::check(&x64).is_ok());
+                            prop_assert_eq!(Finite::check(&-0.0_f32), Err(FiniteError::IsNegZero));
+                            prop_assert_eq!(Finite::check(&-0.0_f64), Err(FiniteError::IsNegZero));
                             prop_assert_eq!(
                                 Finite::check(&core::primitive::f32::NAN),
                                 Err(FiniteError::IsNan)
@@ -2210,12 +2423,20 @@ mod proptests {
                             "floating-point value must be finite"
                         );
                         prop_assert_eq!(
+                            format!("{}", FloatRangeError::<core::primitive::f64>::IsNegZero),
+                            "floating-point value must not be negative zero"
+                        );
+                        prop_assert_eq!(
                             format!("{}", FloatRangeError::<core::primitive::f32>::IsNan),
                             "floating-point value must not be NaN"
                         );
                         prop_assert_eq!(
                             format!("{}", FloatRangeError::<core::primitive::f32>::IsInfinite),
                             "floating-point value must be finite"
+                        );
+                        prop_assert_eq!(
+                            format!("{}", FloatRangeError::<core::primitive::f32>::IsNegZero),
+                            "floating-point value must not be negative zero"
                         );
                         prop_assert_eq!(
                             format!(
@@ -2340,6 +2561,10 @@ mod proptests {
                                 Err(FloatRangeError::IsInfinite)
                             );
                             prop_assert_eq!(
+                                UnitInterval::check(&-0.0_f64),
+                                Err(FloatRangeError::IsNegZero)
+                            );
+                            prop_assert_eq!(
                                 UnitInterval::check(&low64),
                                 Err(FloatRangeError::BelowMin {
                                     value: low64,
@@ -2364,6 +2589,10 @@ mod proptests {
                             prop_assert_eq!(
                                 UnitInterval::check(&core::primitive::f32::NEG_INFINITY),
                                 Err(FloatRangeError::IsInfinite)
+                            );
+                            prop_assert_eq!(
+                                UnitInterval::check(&-0.0_f32),
+                                Err(FloatRangeError::IsNegZero)
                             );
                             prop_assert_eq!(
                                 UnitInterval::check(&low32),

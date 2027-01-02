@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, Value, force_gate};
-use crate::primitive::numeric::{AtMost, RangeError};
+use crate::primitive::numeric::{AtMost, CanonicalFromStr};
 
 /// Verified decimal fractional scale in `0..=28`.
 pub(crate) type DecimalScale = Refined<u32, AtMost<28>>;
@@ -704,7 +704,82 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
     };
 }
 
-/// Predicate requiring `min <= decimal <= max` using exact fixed-point bounds.
+/// Returns `true` iff `s` is a canonical non-negative-zero `Decimal` spelling:
+/// optional `'-'`, a canonical non-negative integer part (`"0"` or
+/// `[1-9][0-9]*`), and an optional `'.'` followed by one or more ASCII digits,
+/// rejecting negative zero (`"-0"`, `"-0.0"`, `"-0.00"`), leading `'+'`,
+/// leading zeros (`"00.5"`), missing integer/fractional digits (`".5"`, `"5."`),
+/// and scientific notation (`"5e-1"`), while preserving positive trailing-zero
+/// fractional scales (`"0.50"`, `"0.00"`).
+#[must_use]
+pub fn is_canonical_decimal_str(s: &str) -> bool {
+    let (negative, body) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let (int_part, frac_ok, frac_nonzero) = match body.split_once('.') {
+        Some((int_part, frac_part)) => {
+            let bytes = frac_part.as_bytes();
+            let ok = !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit);
+            let nonzero = bytes.iter().any(|&b| b != b'0');
+            (int_part, ok, nonzero)
+        }
+        None => (body, true, false),
+    };
+    let int_ok = crate::primitive::numeric::is_canonical_unsigned_int_str(int_part);
+    let non_neg_zero = !negative || int_part != "0" || frac_nonzero;
+    int_ok && frac_ok && non_neg_zero
+}
+
+impl CanonicalFromStr for Decimal {
+    #[inline]
+    fn canonical_from_str(s: &str) -> Result<Self, Self::Err> {
+        if !is_canonical_decimal_str(s) {
+            return <Self as core::str::FromStr>::from_str("!");
+        }
+        let parsed = <Self as core::str::FromStr>::from_str(s)?;
+        if parsed.is_zero() && s.starts_with('-') {
+            return <Self as core::str::FromStr>::from_str("!");
+        }
+        Ok(parsed)
+    }
+}
+
+/// Error returned by [`DecimalInRange`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecimalRangeError {
+    /// Value was negative zero (`-0`, `-0.00`, etc.).
+    IsNegZero,
+    /// Value fell below the allowed inclusive minimum.
+    BelowMin {
+        /// Rejected value.
+        value: Decimal,
+    },
+    /// Value exceeded the allowed inclusive maximum.
+    AboveMax {
+        /// Rejected value.
+        value: Decimal,
+    },
+}
+
+impl Display for DecimalRangeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IsNegZero => f.write_str("decimal value must not be negative zero"),
+            Self::BelowMin { value } => {
+                write!(f, "value {value} is below the allowed minimum")
+            }
+            Self::AboveMax { value } => {
+                write!(f, "value {value} exceeds the allowed maximum")
+            }
+        }
+    }
+}
+
+impl Error for DecimalRangeError {}
+
+/// Predicate requiring `min <= decimal <= max` using exact fixed-point bounds
+/// and excluding negative zero.
 pub struct DecimalInRange<
     const MIN_MANT: i128,
     const MIN_SCALE: u32,
@@ -715,35 +790,49 @@ pub struct DecimalInRange<
 impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX_SCALE: u32>
     Predicate<Decimal> for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
 {
-    type Error = RangeError<Decimal>;
+    type Error = DecimalRangeError;
     const __VERIN_REFINED_BOUNDARY_FLAGS: u8 =
         crate::kernel::VALUE_FLAG_NO_PROPTEST | crate::kernel::VALUE_FLAG_NO_SCHEMARS;
 
     #[inline]
     fn check(value: &Decimal) -> Result<(), Self::Error> {
         force_gate::<DecimalRangeGate<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>>();
+        if value.is_zero() && value.is_sign_negative() {
+            return Err(DecimalRangeError::IsNegZero);
+        }
         let min = Decimal::from_i128_with_scale(MIN_MANT, MIN_SCALE);
         let max = Decimal::from_i128_with_scale(MAX_MANT, MAX_SCALE);
         if *value < min {
-            return Err(RangeError::BelowMin { value: *value });
+            return Err(DecimalRangeError::BelowMin { value: *value });
         }
         if *value > max {
-            return Err(RangeError::AboveMax { value: *value });
+            return Err(DecimalRangeError::AboveMax { value: *value });
         }
         Ok(())
     }
 }
 
-/// Error returned when a [`Decimal`] exceeds the allowed fractional scale.
+/// Error returned when a [`Decimal`] is negative zero or exceeds the allowed
+/// fractional scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DecimalScaleError {
-    /// Observed normalized decimal scale (fractional digits without trailing zeros).
-    pub actual: u32,
+pub enum DecimalScaleError {
+    /// Value was negative zero (`-0`, `-0.00`, etc.).
+    IsNegZero,
+    /// Value had more fractional decimal digits than allowed.
+    ScaleExceedsMax {
+        /// Observed normalized decimal scale (fractional digits without trailing zeros).
+        actual: u32,
+    },
 }
 
 impl Display for DecimalScaleError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "decimal scale {} exceeds allowed maximum", self.actual)
+        match self {
+            Self::IsNegZero => f.write_str("decimal value must not be negative zero"),
+            Self::ScaleExceedsMax { actual } => {
+                write!(f, "decimal scale {actual} exceeds allowed maximum")
+            }
+        }
     }
 }
 
@@ -760,7 +849,8 @@ impl<const MAX_SCALE: u32> Gate for DecimalScaleGate<MAX_SCALE> {
     };
 }
 
-/// Predicate requiring `value.normalize().scale() <= MAX_SCALE`.
+/// Predicate requiring a non-negative-zero `Decimal` with
+/// `value.normalize().scale() <= MAX_SCALE`.
 pub struct DecimalMaxScale<const MAX_SCALE: u32>;
 
 impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
@@ -771,9 +861,12 @@ impl<const MAX_SCALE: u32> Predicate<Decimal> for DecimalMaxScale<MAX_SCALE> {
     #[inline]
     fn check(value: &Decimal) -> Result<(), Self::Error> {
         force_gate::<DecimalScaleGate<MAX_SCALE>>();
+        if value.is_zero() && value.is_sign_negative() {
+            return Err(DecimalScaleError::IsNegZero);
+        }
         let actual = value.normalize().scale();
         if actual > MAX_SCALE {
-            return Err(DecimalScaleError { actual });
+            return Err(DecimalScaleError::ScaleExceedsMax { actual });
         }
         Ok(())
     }
@@ -891,15 +984,66 @@ mod tests {
         }
     }
 
+    mod canonical_from_str {
+        use rust_decimal::Decimal;
+
+        use crate::boundary::decimal::is_canonical_decimal_str;
+        use crate::primitive::CanonicalFromStr;
+
+        #[test]
+        fn accepts_canonical_decimals_with_scale_and_rejects_non_canonical_text() {
+            for good in ["0", "0.0", "0.00", "0.50", "5", "-5", "-0.01", "100.00"] {
+                assert!(is_canonical_decimal_str(good), "expected {good:?} valid");
+                assert!(Decimal::canonical_from_str(good).is_ok());
+            }
+            for bad in [
+                "", "-", "00.5", "+0.5", ".5", "5.", "+00.50", "5e-1", "5E-1", "-0", "-0.0",
+                "-0.00", "-00.5", "05", " 0.5", "0.5 ", "1_0.5",
+            ] {
+                assert!(!is_canonical_decimal_str(bad), "expected {bad:?} invalid");
+                assert!(Decimal::canonical_from_str(bad).is_err());
+            }
+            assert!(Decimal::canonical_from_str("-0.00000000000000000000000000001").is_err());
+            assert!(Decimal::canonical_from_str("999999999999999999999999999999999").is_err());
+        }
+    }
+
+    mod decimal_range_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use rust_decimal::Decimal;
+
+                use crate::boundary::decimal::DecimalRangeError;
+
+                #[test]
+                fn formats_all_variants() {
+                    assert_eq!(
+                        format!("{}", DecimalRangeError::IsNegZero),
+                        "decimal value must not be negative zero"
+                    );
+                    assert_eq!(
+                        format!("{}", DecimalRangeError::BelowMin { value: Decimal::ZERO }),
+                        "value 0 is below the allowed minimum"
+                    );
+                    assert_eq!(
+                        format!("{}", DecimalRangeError::AboveMax { value: Decimal::ONE }),
+                        "value 1 exceeds the allowed maximum"
+                    );
+                }
+            }
+        }
+    }
+
     mod decimal_in_range {
         pub(super) mod predicate {
             pub(super) mod check {
                 pub(super) mod decimal {
                     use rust_decimal::Decimal;
 
-                    use crate::boundary::decimal::DecimalInRange;
+                    use crate::boundary::decimal::{DecimalInRange, DecimalRangeError};
                     use crate::kernel::Predicate;
-                    use crate::primitive::numeric::RangeError;
 
                     type PriceRange = DecimalInRange<1, 2, 99_999_999, 2>;
                     type Full96BitRange = DecimalInRange<
@@ -910,7 +1054,15 @@ mod tests {
                     >;
 
                     #[test]
-                    fn accepts_bounds_and_interior_and_rejects_outside() {
+                    fn accepts_bounds_and_interior_and_rejects_outside_and_neg_zero() {
+                        let mut neg_zero = Decimal::new(0, 2);
+                        neg_zero.set_sign_negative(true);
+                        assert_eq!(
+                            Full96BitRange::check(&neg_zero),
+                            Err(DecimalRangeError::IsNegZero)
+                        );
+                        assert_eq!(PriceRange::check(&neg_zero), Err(DecimalRangeError::IsNegZero));
+                        assert!(Full96BitRange::check(&Decimal::ZERO).is_ok());
                         assert!(Full96BitRange::check(&Decimal::MIN).is_ok());
                         assert!(Full96BitRange::check(&Decimal::MAX).is_ok());
                         assert!(PriceRange::check(&Decimal::new(1, 2)).is_ok());
@@ -918,12 +1070,12 @@ mod tests {
                         assert!(PriceRange::check(&Decimal::new(99_999_999, 2)).is_ok());
                         assert_eq!(
                             PriceRange::check(&Decimal::ZERO),
-                            Err(RangeError::BelowMin { value: Decimal::ZERO })
+                            Err(DecimalRangeError::BelowMin { value: Decimal::ZERO })
                         );
                         let too_big = Decimal::new(100_000_000, 2);
                         assert_eq!(
                             PriceRange::check(&too_big),
-                            Err(RangeError::AboveMax { value: too_big })
+                            Err(DecimalRangeError::AboveMax { value: too_big })
                         );
                     }
                 }
@@ -939,8 +1091,12 @@ mod tests {
                 use crate::boundary::decimal::DecimalScaleError;
 
                 #[test]
-                fn formats_actual_scale_message() {
-                    let err = DecimalScaleError { actual: 3 };
+                fn formats_all_variants() {
+                    assert_eq!(
+                        format!("{}", DecimalScaleError::IsNegZero),
+                        "decimal value must not be negative zero"
+                    );
+                    let err = DecimalScaleError::ScaleExceedsMax { actual: 3 };
                     assert_eq!(format!("{err}"), "decimal scale 3 exceeds allowed maximum");
                 }
             }
@@ -957,7 +1113,7 @@ mod tests {
                     use crate::kernel::Predicate;
 
                     #[test]
-                    fn accepts_scale_within_limit_and_rejects_excess() {
+                    fn accepts_scale_within_limit_and_rejects_excess_and_neg_zero() {
                         let mut neg_zero = Decimal::new(0, 3);
                         neg_zero.set_sign_negative(true);
                         let padded_one_28 = Decimal::from_i128_with_scale(10_i128.pow(28), 28);
@@ -968,14 +1124,17 @@ mod tests {
                         assert!(DecimalMaxScale::<0>::check(&Decimal::MAX).is_ok());
                         assert!(DecimalMaxScale::<0>::check(&Decimal::MIN).is_ok());
                         assert!(DecimalMaxScale::<0>::check(&Decimal::new(0, 4)).is_ok());
-                        assert!(DecimalMaxScale::<0>::check(&neg_zero).is_ok());
+                        assert_eq!(
+                            DecimalMaxScale::<0>::check(&neg_zero),
+                            Err(DecimalScaleError::IsNegZero)
+                        );
                         assert_eq!(
                             DecimalMaxScale::<0>::check(&Decimal::new(15, 1)),
-                            Err(DecimalScaleError { actual: 1 })
+                            Err(DecimalScaleError::ScaleExceedsMax { actual: 1 })
                         );
                         assert_eq!(
                             DecimalMaxScale::<0>::check(&Decimal::new(150, 2)),
-                            Err(DecimalScaleError { actual: 1 })
+                            Err(DecimalScaleError::ScaleExceedsMax { actual: 1 })
                         );
 
                         assert!(DecimalMaxScale::<2>::check(&Decimal::new(19, 0)).is_ok());
@@ -983,14 +1142,17 @@ mod tests {
                         assert!(DecimalMaxScale::<2>::check(&Decimal::new(1_230, 3)).is_ok());
                         assert!(DecimalMaxScale::<2>::check(&Decimal::new(1_000, 3)).is_ok());
                         assert!(DecimalMaxScale::<2>::check(&Decimal::new(0, 4)).is_ok());
-                        assert!(DecimalMaxScale::<2>::check(&neg_zero).is_ok());
+                        assert_eq!(
+                            DecimalMaxScale::<2>::check(&neg_zero),
+                            Err(DecimalScaleError::IsNegZero)
+                        );
                         assert_eq!(
                             DecimalMaxScale::<2>::check(&Decimal::new(19_995, 3)),
-                            Err(DecimalScaleError { actual: 3 })
+                            Err(DecimalScaleError::ScaleExceedsMax { actual: 3 })
                         );
                         assert_eq!(
                             DecimalMaxScale::<2>::check(&Decimal::new(12_340, 4)),
-                            Err(DecimalScaleError { actual: 3 })
+                            Err(DecimalScaleError::ScaleExceedsMax { actual: 3 })
                         );
                     }
                 }
@@ -1209,6 +1371,79 @@ mod proptests {
         }
     }
 
+    mod canonical_from_str {
+        use alloc::format;
+
+        use proptest::prelude::*;
+        use rust_decimal::Decimal;
+
+        use crate::boundary::decimal::is_canonical_decimal_str;
+        use crate::primitive::CanonicalFromStr;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_display_for_non_negative_zero_decimals(
+                mant in -1_000_000_i64..=1_000_000_i64,
+                scale in 0_u32..=6_u32,
+            ) {
+                let d = Decimal::new(mant, scale);
+                let text = format!("{d}");
+                prop_assert!(is_canonical_decimal_str(&text));
+                let parsed = Decimal::canonical_from_str(&text).unwrap();
+                prop_assert_eq!(parsed, d);
+                prop_assert_eq!(parsed.scale(), d.scale());
+                let plus = format!("+{text}");
+                let exp = format!("{text}e0");
+                prop_assert!(!is_canonical_decimal_str(&plus));
+                prop_assert!(!is_canonical_decimal_str(&exp));
+            }
+        }
+    }
+
+    mod decimal_range_error {
+        pub(super) mod display {
+            pub(super) mod fmt {
+                use alloc::format;
+
+                use proptest::prelude::*;
+                use rust_decimal::Decimal;
+
+                use crate::boundary::decimal::DecimalRangeError;
+
+                proptest! {
+                    #![proptest_config(proptest::test_runner::Config {
+                        cases: 32,
+                        failure_persistence: None,
+                        ..proptest::test_runner::Config::default()
+                    })]
+
+                    #[test]
+                    fn embeds_rejected_decimal_in_display_output(cents in -10_000_i64..=10_000_i64) {
+                        let d = Decimal::new(cents, 2);
+                        prop_assert_eq!(
+                            format!("{}", DecimalRangeError::IsNegZero),
+                            "decimal value must not be negative zero"
+                        );
+                        prop_assert_eq!(
+                            format!("{}", DecimalRangeError::BelowMin { value: d }),
+                            format!("value {d} is below the allowed minimum")
+                        );
+                        prop_assert_eq!(
+                            format!("{}", DecimalRangeError::AboveMax { value: d }),
+                            format!("value {d} exceeds the allowed maximum")
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     mod decimal_in_range {
         pub(super) mod predicate {
             pub(super) mod check {
@@ -1216,9 +1451,8 @@ mod proptests {
                     use proptest::prelude::*;
                     use rust_decimal::Decimal;
 
-                    use crate::boundary::decimal::DecimalInRange;
+                    use crate::boundary::decimal::{DecimalInRange, DecimalRangeError};
                     use crate::kernel::Predicate;
-                    use crate::primitive::numeric::RangeError;
 
                     type PriceRange = DecimalInRange<100, 2, 10_000, 2>;
 
@@ -1230,25 +1464,32 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn classifies_below_inside_and_above_fixed_point_bounds(
+                        fn classifies_below_inside_above_and_neg_zero_fixed_point_bounds(
                             below_cents in -10_000_i64..=99_i64,
                             in_cents in 100_i64..=10_000_i64,
                             above_cents in 10_001_i64..=100_000_i64,
+                            neg_zero_scale in 0_u32..=28_u32,
                         ) {
                             let low = Decimal::new(below_cents, 2);
                             let mid = Decimal::new(in_cents, 2);
                             let high = Decimal::new(above_cents, 2);
+                            let mut neg_zero = Decimal::new(0, neg_zero_scale);
+                            neg_zero.set_sign_negative(true);
 
                             prop_assert!(PriceRange::check(&Decimal::new(100, 2)).is_ok());
                             prop_assert!(PriceRange::check(&Decimal::new(10_000, 2)).is_ok());
                             prop_assert_eq!(
+                                PriceRange::check(&neg_zero),
+                                Err(DecimalRangeError::IsNegZero)
+                            );
+                            prop_assert_eq!(
                                 PriceRange::check(&low),
-                                Err(RangeError::BelowMin { value: low })
+                                Err(DecimalRangeError::BelowMin { value: low })
                             );
                             prop_assert!(PriceRange::check(&mid).is_ok());
                             prop_assert_eq!(
                                 PriceRange::check(&high),
-                                Err(RangeError::AboveMax { value: high })
+                                Err(DecimalRangeError::AboveMax { value: high })
                             );
                         }
                     }
@@ -1275,7 +1516,11 @@ mod proptests {
 
                     #[test]
                     fn embeds_actual_scale_in_display_output(actual in 0_u32..=100_u32) {
-                        let rendered = format!("{}", DecimalScaleError { actual });
+                        prop_assert_eq!(
+                            format!("{}", DecimalScaleError::IsNegZero),
+                            "decimal value must not be negative zero"
+                        );
+                        let rendered = format!("{}", DecimalScaleError::ScaleExceedsMax { actual });
                         prop_assert_eq!(
                             rendered,
                             format!("decimal scale {actual} exceeds allowed maximum")
@@ -1319,7 +1564,7 @@ mod proptests {
                         })]
 
                         #[test]
-                        fn accepts_scales_up_to_limit_and_rejects_above(
+                        fn accepts_scales_up_to_limit_and_rejects_above_and_neg_zero(
                             small_mant in -10_000_i64..=10_000_i64,
                             wide_mant in prop_oneof![
                                 1 => Just(0_i128),
@@ -1334,6 +1579,13 @@ mod proptests {
                             any_scale in 0_u32..=DECIMAL_MAX_SCALE,
                             bad_scale in 3_u32..=DECIMAL_MAX_SCALE,
                         ) {
+                            let mut neg_zero = Decimal::new(0, any_scale);
+                            neg_zero.set_sign_negative(true);
+                            prop_assert_eq!(
+                                DecimalMaxScale::<2>::check(&neg_zero),
+                                Err(DecimalScaleError::IsNegZero)
+                            );
+
                             let ok_val = Decimal::new(small_mant, ok_scale);
                             let padded_ok =
                                 Decimal::new(small_mant * 10_i64.pow(pad), ok_scale + pad);
@@ -1353,7 +1605,7 @@ mod proptests {
                             let arbitrary = Decimal::from_i128_with_scale(wide_mant, any_scale);
                             let expected_scale = independent_normalized_scale(wide_mant, any_scale);
                             let expected = if expected_scale > 2 {
-                                Err(DecimalScaleError { actual: expected_scale })
+                                Err(DecimalScaleError::ScaleExceedsMax { actual: expected_scale })
                             } else {
                                 Ok(())
                             };
@@ -1365,13 +1617,13 @@ mod proptests {
                             let bad_val = Decimal::new(non_zero_tail, bad_scale);
                             prop_assert_eq!(
                                 DecimalMaxScale::<2>::check(&bad_val),
-                                Err(DecimalScaleError { actual: bad_scale })
+                                Err(DecimalScaleError::ScaleExceedsMax { actual: bad_scale })
                             );
                             if bad_scale < DECIMAL_MAX_SCALE {
                                 let padded_bad = Decimal::new(non_zero_tail * 10, bad_scale + 1);
                                 prop_assert_eq!(
                                     DecimalMaxScale::<2>::check(&padded_bad),
-                                    Err(DecimalScaleError { actual: bad_scale })
+                                    Err(DecimalScaleError::ScaleExceedsMax { actual: bad_scale })
                                 );
                             }
                         }

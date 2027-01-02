@@ -19,13 +19,11 @@ fn float_domain_macros() {
     assert_eq!(f.to_string(), "3.5");
     assert_eq!("3.5".parse::<FiniteF64>().unwrap(), f);
     assert!(matches!("not-a-float".parse::<FiniteF64>(), Err(verin::ParseError::Parse(_))));
-    assert_eq!("NaN".parse::<FiniteF64>(), Err(verin::ParseError::Domain(FiniteF64Error::IsNan)));
-    assert_eq!(
-        "inf".parse::<FiniteF64>(),
-        Err(verin::ParseError::Domain(FiniteF64Error::IsInfinite))
-    );
+    assert!(matches!("NaN".parse::<FiniteF64>(), Err(verin::ParseError::Parse(_))));
+    assert!(matches!("inf".parse::<FiniteF64>(), Err(verin::ParseError::Parse(_))));
     assert_eq!(FiniteF64::try_new(f64::NAN), Err(FiniteF64Error::IsNan));
     assert_eq!(FiniteF64::try_new(f64::INFINITY), Err(FiniteF64Error::IsInfinite));
+    assert_eq!(FiniteF64::try_new(-0.0), Err(FiniteF64Error::IsNegZero));
 
     let u = UnitFloat::try_new(0.25).unwrap();
     assert_eq!(*u.as_inner(), 0.25);
@@ -242,10 +240,7 @@ fn decimal_max_scale_ignores_trailing_zeros() {
     assert_eq!(zero_trailing.as_inner().scale(), 4);
     let mut neg_zero = Decimal::new(0, 3);
     neg_zero.set_sign_negative(true);
-    let accepted_neg_zero = CentsDecimal::try_new(neg_zero).unwrap();
-    assert!(accepted_neg_zero.as_inner().is_sign_negative());
-    assert_eq!(*accepted_neg_zero.as_inner(), Decimal::ZERO);
-    assert_eq!(accepted_neg_zero.as_inner().scale(), 3);
+    assert_eq!(CentsDecimal::try_new(neg_zero), Err(CentsDecimalError::IsNegZero));
     assert_eq!(
         CentsDecimal::try_new("1.234".parse().unwrap()),
         Err(CentsDecimalError::ScaleExceedsMax { actual: 3 })
@@ -304,13 +299,11 @@ fn decimal_max_scale_serde_and_schema_ignore_trailing_zeros() {
         assert_eq!(serde_json::to_string(&one_str).unwrap(), r#""1.000""#);
 
         let zero_str: CentsDecimal = serde_json::from_str(r#""0.0000""#).unwrap();
-        let neg_zero_str: CentsDecimal = serde_json::from_str(r#""-0.000""#).unwrap();
         assert_eq!(*zero_str.as_inner(), Decimal::ZERO);
         assert_eq!(zero_str.as_inner().scale(), 4);
         assert_eq!(serde_json::to_string(&zero_str).unwrap(), r#""0.0000""#);
-        assert_eq!(*neg_zero_str.as_inner(), Decimal::ZERO);
-        assert_eq!(neg_zero_str.as_inner().scale(), 3);
-        assert_eq!(serde_json::to_string(&neg_zero_str).unwrap(), r#""0.000""#);
+        assert!(serde_json::from_str::<CentsDecimal>(r#""-0.000""#).is_err());
+        assert!(serde_json::from_str::<CentsDecimal>("-0.0").is_err());
 
         assert_eq!(
             serde_json::from_str::<CentsDecimal>(r#""1.234""#).unwrap_err().to_string(),
@@ -620,6 +613,143 @@ fn decimal_ranges_with_integer_endpoints() {
     let (below, above) = (Decimal::new(-501, 2), Decimal::new(-99, 2));
     assert_eq!(Debt::try_new(below), Err(DebtError::BelowMin { value: below }));
     assert_eq!(Debt::try_new(above), Err(DebtError::AboveMax { value: above }));
+}
+
+#[test]
+fn canonical_numeric_from_str_rejects_non_canonical_text() {
+    use core::num::NonZeroU8;
+    use core::str::FromStr;
+
+    #[verin::domain(0..=200)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ByteDom(u8);
+
+    #[verin::domain(-100..=100)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SignedDom(i32);
+
+    #[verin::domain(1..=200)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NzByteDom(NonZeroU8);
+
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct UnitF64Dom(f64);
+
+    #[verin::domain(finite)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct FiniteF32Dom(f32);
+
+    type FloatAlias = f64;
+    #[verin::domain(0.0..=1.0)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct AliasedFloatDom(FloatAlias);
+
+    assert_eq!(ByteDom::from_str("0").unwrap().into_inner(), 0);
+    assert_eq!(ByteDom::from_str("5").unwrap().into_inner(), 5);
+    assert_eq!(SignedDom::from_str("-5").unwrap().into_inner(), -5);
+    assert_eq!(NzByteDom::from_str("5").unwrap().into_inner().get(), 5);
+    for bad in ["+5", "05", "005", "00", "+0", "-05", "-0", " 5", "5 ", "1_0", "0x5"] {
+        assert!(ByteDom::from_str(bad).is_err(), "u8 accepted {bad:?}");
+        assert!(SignedDom::from_str(bad).is_err(), "i32 accepted {bad:?}");
+        assert!(NzByteDom::from_str(bad).is_err(), "NonZeroU8 accepted {bad:?}");
+    }
+
+    assert_eq!(UnitF64Dom::from_str("0").unwrap().into_inner(), 0.0);
+    assert_eq!(UnitF64Dom::from_str("0.2").unwrap().into_inner(), 0.2);
+    assert_eq!(UnitF64Dom::from_str("1").unwrap().into_inner(), 1.0);
+    assert_eq!(AliasedFloatDom::from_str("0.2").unwrap().into_inner(), 0.2);
+    assert_eq!(FiniteF32Dom::from_str("-0.25").unwrap().into_inner(), -0.25);
+    for bad in [
+        "+0.2", ".2", "1.", "+.2", "00.2", "01.5", "2e-1", "2E-1", "1e0", "0.20", "0.0", "1.0",
+        "-0", "-0.0",
+    ] {
+        assert!(UnitF64Dom::from_str(bad).is_err(), "f64 accepted {bad:?}");
+        assert!(AliasedFloatDom::from_str(bad).is_err(), "alias f64 accepted {bad:?}");
+        assert!(FiniteF32Dom::from_str(bad).is_err(), "f32 accepted {bad:?}");
+    }
+    assert!(UnitF64Dom::try_new(-0.0).is_err());
+    assert!(FiniteF32Dom::try_new(-0.0).is_err());
+    #[cfg(feature = "serde")]
+    {
+        assert!(serde_json::from_str::<UnitF64Dom>("-0.0").is_err());
+        assert!(serde_json::from_str::<FiniteF32Dom>("-0.0").is_err());
+    }
+}
+
+#[cfg(feature = "decimal")]
+#[test]
+fn canonical_decimal_from_str_and_wire_reject_non_canonical_text() {
+    use core::str::FromStr;
+    use rust_decimal::Decimal;
+
+    #[verin::domain(0.00..=100.00, max_scale = 2, no_schemars, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct DecDom(Decimal);
+
+    #[verin::domain(0..=100, no_schemars, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct WholeDecDom(Decimal);
+
+    type DecAlias = Decimal;
+    #[verin::domain(0.0..=100.0, no_schemars, no_proptest)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct AliasedDecDom(DecAlias);
+
+    #[verin::model(no_schemars, no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct DecHolder {
+        d: DecDom,
+    }
+
+    #[verin::model(no_schemars, no_proptest)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct PlainDecHolder {
+        d: Decimal,
+    }
+
+    assert_eq!(DecDom::from_str("0.50").unwrap().as_inner().scale(), 2);
+    assert_eq!(DecDom::from_str("0.00").unwrap().as_inner().scale(), 2);
+    assert_eq!(DecDom::from_str("5").unwrap().into_inner(), Decimal::from(5));
+    assert_eq!(WholeDecDom::from_str("0.50").unwrap().as_inner().scale(), 2);
+    assert_eq!(AliasedDecDom::from_str("0.50").unwrap().as_inner().scale(), 2);
+
+    for bad in [
+        "00.5",
+        "+0.5",
+        ".5",
+        "5.",
+        "+00.50",
+        "5e-1",
+        "-0",
+        "-0.00",
+        "-0.00000000000000000000000000001",
+    ] {
+        assert!(DecDom::from_str(bad).is_err(), "Decimal FromStr accepted {bad:?}");
+        assert!(WholeDecDom::from_str(bad).is_err(), "int-bounds Decimal accepted {bad:?}");
+        assert!(AliasedDecDom::from_str(bad).is_err(), "alias Decimal accepted {bad:?}");
+        #[cfg(feature = "serde")]
+        {
+            let payload = format!(r#"{{"d":"{bad}"}}"#);
+            assert!(
+                serde_json::from_str::<DecHolder>(&payload).is_err(),
+                "Decimal JSON accepted {payload}"
+            );
+            assert!(
+                serde_json::from_str::<PlainDecHolder>(&payload).is_err(),
+                "plain Decimal JSON accepted {payload}"
+            );
+        }
+    }
+    #[cfg(feature = "serde")]
+    {
+        let ok: DecHolder = serde_json::from_str(r#"{"d":"0.50"}"#).unwrap();
+        assert_eq!(ok.d().as_inner().scale(), 2);
+        assert!(serde_json::from_str::<DecHolder>(r#"{"d":-0.0}"#).is_err());
+        assert!(serde_json::from_str::<DecHolder>(r#"{"d":-1e-29}"#).is_err());
+        assert!(serde_json::from_str::<PlainDecHolder>(r#"{"d":-0.0}"#).is_err());
+        assert!(serde_json::from_str::<PlainDecHolder>(r#"{"d":-1e-29}"#).is_err());
+    }
 }
 
 #[cfg(feature = "url")]
@@ -1051,7 +1181,7 @@ fn seeded_numeric_runner() -> proptest::test_runner::TestRunner {
 
 #[cfg(feature = "proptest")]
 #[test]
-fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero() {
+fn numeric_strategies_cover_i128_min_singleton_near_zero_and_subnormals() {
     use proptest::arbitrary::any;
     use proptest::strategy::{Strategy, ValueTree};
     use verin::testing::FloatSample;
@@ -1076,14 +1206,17 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct UnitF32(f32);
 
-    fn assert_float_bits<B: Ord + core::fmt::Debug, const N: usize>(
+    fn assert_float_bits<B: Ord + Copy + core::fmt::Debug, const N: usize>(
         strategy: impl Strategy<Value = B>,
+        forbidden: B,
         expected: [B; N],
     ) {
         let mut runner = seeded_numeric_runner();
         let mut missing = std::collections::BTreeSet::from(expected);
         for _ in 0..512 {
-            missing.remove(&strategy.new_tree(&mut runner).unwrap().current());
+            let bits = strategy.new_tree(&mut runner).unwrap().current();
+            assert_ne!(bits, forbidden, "unexpected forbidden float bits {forbidden:x?}");
+            missing.remove(&bits);
             if missing.is_empty() {
                 break;
             }
@@ -1112,37 +1245,44 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
     }
     assert!(saw_neg1 && saw_zero && saw_pos1);
 
-    // 3. Asymmetric -1..=2 keeps midpoint (0.5) distinct from both zeros and subnormals.
+    // 3. Asymmetric -1..=2 keeps midpoint (0.5) distinct from positive zero and subnormals,
+    // while never emitting negative zero.
     let tiny32 = f32::from_bits(1);
+    let neg_zero32 = (-0.0_f32).to_bits();
     assert_float_bits(
         any::<SignedF32>().prop_map(|v| v.as_inner().to_bits()),
-        [-1.0, 2.0, 0.5, 0.0, -0.0, tiny32, -tiny32].map(f32::to_bits),
+        neg_zero32,
+        [-1.0, 2.0, 0.5, 0.0, tiny32, -tiny32].map(f32::to_bits),
     );
     let tiny64 = f64::from_bits(1);
+    let neg_zero64 = (-0.0_f64).to_bits();
     assert_float_bits(
         any::<SignedF64>().prop_map(|v| v.as_inner().to_bits()),
-        [-1.0, 2.0, 0.5, 0.0, -0.0, tiny64, -tiny64].map(f64::to_bits),
+        neg_zero64,
+        [-1.0, 2.0, 0.5, 0.0, tiny64, -tiny64].map(f64::to_bits),
     );
-
-    // Ranges starting or ending at +0.0 still sample -0.0 and the in-range subnormal.
     assert_float_bits(
         any::<UnitF32>().prop_map(|v| v.as_inner().to_bits()),
-        [-0.0, tiny32].map(f32::to_bits),
+        neg_zero32,
+        [0.0, tiny32].map(f32::to_bits),
     );
     assert_float_bits(
         any::<UnitFloat>().prop_map(|v| v.as_inner().to_bits()),
-        [-0.0, tiny64].map(f64::to_bits),
+        neg_zero64,
+        [0.0, tiny64].map(f64::to_bits),
     );
     assert_float_bits(
         f32::range_strategy(-1.0, 0.0).prop_map(f32::to_bits),
-        [-0.0, -tiny32].map(f32::to_bits),
+        neg_zero32,
+        [0.0, -tiny32].map(f32::to_bits),
     );
     assert_float_bits(
         f64::range_strategy(-1.0, 0.0).prop_map(f64::to_bits),
-        [-0.0, -tiny64].map(f64::to_bits),
+        neg_zero64,
+        [0.0, -tiny64].map(f64::to_bits),
     );
 
-    // 4. Decimal zero-only range reaches both +0 and -0.
+    // 4. Decimal zero-only range emits only non-negative zero.
     #[cfg(feature = "decimal")]
     {
         use rust_decimal::Decimal;
@@ -1151,18 +1291,12 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         struct ZeroDec(Decimal);
 
-        let (mut saw_pos, mut saw_neg) = (false, false);
         for _ in 0..128 {
             let v = *any::<ZeroDec>().new_tree(&mut runner).unwrap().current().as_inner();
             assert!(v.is_zero());
+            assert!(!v.is_sign_negative());
             assert!(v.normalize().scale() <= 2);
-            if v.is_sign_negative() {
-                saw_neg = true;
-            } else {
-                saw_pos = true;
-            }
         }
-        assert!(saw_pos && saw_neg);
     }
 }
 

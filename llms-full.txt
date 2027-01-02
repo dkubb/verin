@@ -212,9 +212,13 @@ Reach for the smallest tool that expresses your invariant:
     JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
     cannot serialize to JSON) but can accept payloads decoding refuses
     (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
-    keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
-    and emits only the object form of `Duration` (while Serde also accepts
-    `[secs, nanos]`). Integer schemas emit `{"type": "integer"}`, which JSON
+    keys on `Result` variants and plain `Duration` fields, `Duration`
+    `nanos >= 1_000_000_000` on plain fields, and unannotated `BTreeMap` key
+    length bounds); `Duration` decoding (both domains and plain model fields)
+    and `Duration` domain schemas accept only canonical
+    `{"secs": S, "nanos": N}` objects with `N < 1_000_000_000` (rejecting
+    overflow `nanos` and `[secs, nanos]` arrays). Integer schemas emit
+    `{"type": "integer"}`, which JSON
     Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
     decoding additionally requires an integer literal such as `5`. Several
     domain and model constraints likewise remain enforced by `try_new` /
@@ -425,12 +429,11 @@ Skipping a field used by `Ord` can produce repeated names. When reading text,
 keep the last value. Going through `serde_json::Value` merges repeated names
 before Verin sees them.
 
-**Decimal signed zero:** `try_new` preserves a negative zero, which compares
-and hashes equal to positive zero. With `rust_decimal`'s default string codec,
-`-0.00` displays and serializes with the minus sign, but parsing or decoding
-yields `0.00`. Treat both zeros identically in model checks and `distinct_by`
-keys, or store the sign separately, so models never reject their own output and
-sign keys never violate `wire_key_preserving`.
+**Signed zero (`-0.0` / `-0.00`):** Float (`f32`/`f64`) and `Decimal` domains
+strictly reject negative zero across `try_new`, `FromStr`, `serde`, and
+`proptest` generators (`IsNegZero`). Only canonical non-negative zero (`0`,
+`0.0`, `0.00`, etc.) is admitted, keeping construction, formatting, parsing,
+and wire round-tripping coherent.
 
 **Required `Option` fields and TOML:** `#[verin::model]` requires every field
 key to appear on the wire, including `Option<T>` fields, so an omitted key
@@ -703,19 +706,25 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     `0.00..=1000000.00, max_scale = 2`; `max_scale` checks
     `value.normalize().scale()` so trailing zeros such as `1.230` or `1.0`
     are ignored while preserving the stored `Decimal`; half-open ranges such as
-    `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains —
-    note validation runs on the
-    parsed `Decimal` carrier — `serde_json` passes unquoted `i64`/`u64`
-    integers exactly, while unquoted fractions, exponents, and out-of-range
-    integers pass through `f64`, and quoted JSON strings bypass `f64`;
+    `0.5..` or `..=10.0` are rejected, unlike integer and `Duration` domains;
+    both float and `Decimal` domains strictly reject negative zero `-0.0` /
+    `-0.00` via `IsNegZero` across `try_new`, `FromStr`, `serde`, and
+    `proptest` generators; generated numeric `FromStr` and `Decimal` wire
+    string decoding require canonical lexical text—rejecting leading `+`,
+    leading zeros such as `05`/`00.5`, missing digits `.2`/`1.`, scientific
+    notation `2e-1`/`5e-1`, float trailing zeros `0.20`/`0.0`/`1.0`, and
+    negative zero `-0`/`-0.0`/`-0.00` while preserving positive `Decimal`
+    trailing-zero scale like `0.50` — note `serde_json` passes unquoted
+    `i64`/`u64` integers to `Decimal` exactly, while unquoted fractions,
+    exponents, and out-of-range integers pass through `f64`, and quoted JSON
+    strings bypass `f64`;
     `Decimal` uses a 96-bit signed mantissa (28–29 decimal digits depending on
     magnitude; some 29-digit integers are exact while larger integers overflow)
-    with maximum scale 28 where fractional coefficients over 28 decimal places
-    round including scientific notation before applying the exponent (and even
-    one fractional digit can round when the coefficient exceeds 96 bits), so
-    validate a canonical fixed-point lexical format and require exact
-    representability with `Decimal::from_str_exact` before calling `try_new`
-    when strict exact monetary ingress is required), `http_url` (`Url`),
+    with maximum scale 28 where fixed-point strings with more than 28
+    fractional digits or coefficients exceeding 96 bits still round in
+    `Decimal::from_str`, so require exact representability with
+    `Decimal::from_str_exact` before calling `try_new` when strict exact
+    monetary ingress is required), `http_url` (`Url`),
     `uuid_v1` / `uuid_v3` / `uuid_v4` / `uuid_v5` / `uuid_v6` / `uuid_v7` /
     `uuid_v8` (`uuid::Uuid`), `DateInRange` / `DateAtLeast` / `DateAtMost`
     (`chrono::NaiveDate`, or ISO date ranges `lo..=hi`, `lo..`, `..=hi` in
@@ -872,9 +881,13 @@ structural type system makes unrepresentable at zero runtime and proof cost:
     JSON-representable (finite) outputs (plain `f32`/`f64` non-finite values
     cannot serialize to JSON) but can accept payloads decoding refuses
     (integers 32 bits or wider without `maximum`, `f32` overflow values, extra
-    keys on `Result` variants, and unannotated `BTreeMap` key length bounds)
-    and emits only the object form of `Duration` (while Serde also accepts
-    `[secs, nanos]`). Integer schemas emit `{"type": "integer"}`, which JSON
+    keys on `Result` variants and plain `Duration` fields, `Duration`
+    `nanos >= 1_000_000_000` on plain fields, and unannotated `BTreeMap` key
+    length bounds); `Duration` decoding (both domains and plain model fields)
+    and `Duration` domain schemas accept only canonical
+    `{"secs": S, "nanos": N}` objects with `N < 1_000_000_000` (rejecting
+    overflow `nanos` and `[secs, nanos]` arrays). Integer schemas emit
+    `{"type": "integer"}`, which JSON
     Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
     decoding additionally requires an integer literal such as `5`. Raw
     collection elements, keys, and values inherit their `schemars` formats;

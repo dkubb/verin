@@ -2002,7 +2002,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     #[inline]
                     fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                         let #raw_var = ::core::result::Result::map_err(
-                            <#raw_alias as ::core::str::FromStr>::from_str(#str_var),
+                            <#raw_alias as ::verin::__private::CanonicalFromStr>::canonical_from_str(#str_var),
                             ::verin::ParseError::Parse,
                         )?;
                         ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
