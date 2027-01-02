@@ -25,9 +25,9 @@ pub use duration::{
 pub use index::{IndexBelow, IndexGate, IndexOutOfRange};
 pub use normalize::{NormalizedPostcondition, ToAsciiLowercase, ToAsciiUppercase, Trim, TrimAscii};
 pub use numeric::{
-    AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, IntBoundScalar, IntSuffixCarrier,
-    Numeric, ParseError, RangeError, Within, WithinGate, assert_int_bound,
-    assert_int_suffix_carrier, const_value_gate, numeric_range_cardinality,
+    AboveMax, AtLeast, AtLeastGate, AtMost, AtMostGate, BelowMin, CanonicalFromStr, IntBoundScalar,
+    IntSuffixCarrier, Numeric, ParseError, RangeError, Within, WithinGate, assert_int_bound,
+    assert_int_suffix_carrier, const_value_gate, is_canonical_int_str, numeric_range_cardinality,
 };
 pub use path::{NormalRelativePath, PathError};
 pub use report::{DEFAULT_MAX_REPORT_ERRORS, ValidationCollector, ValidationReport};

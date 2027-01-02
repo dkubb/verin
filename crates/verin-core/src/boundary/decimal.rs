@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, Value, force_gate};
-use crate::primitive::numeric::AtMost;
+use crate::primitive::numeric::{AtMost, CanonicalFromStr};
 
 /// Verified decimal fractional scale in `0..=28`.
 pub(crate) type DecimalScale = Refined<u32, AtMost<28>>;
@@ -704,6 +704,47 @@ impl<const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX
     };
 }
 
+/// Returns `true` iff `s` is a canonical non-negative-zero `Decimal` spelling:
+/// optional `'-'`, a canonical non-negative integer part (`"0"` or
+/// `[1-9][0-9]*`), and an optional `'.'` followed by one or more ASCII digits,
+/// rejecting negative zero (`"-0"`, `"-0.0"`, `"-0.00"`), leading `'+'`,
+/// leading zeros (`"00.5"`), missing integer/fractional digits (`".5"`, `"5."`),
+/// and scientific notation (`"5e-1"`), while preserving positive trailing-zero
+/// fractional scales (`"0.50"`, `"0.00"`).
+#[must_use]
+pub fn is_canonical_decimal_str(s: &str) -> bool {
+    let (negative, body) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let (int_part, frac_ok, frac_nonzero) = match body.split_once('.') {
+        Some((int_part, frac_part)) => {
+            let bytes = frac_part.as_bytes();
+            let ok = !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit);
+            let nonzero = bytes.iter().any(|&b| b != b'0');
+            (int_part, ok, nonzero)
+        }
+        None => (body, true, false),
+    };
+    let int_ok = crate::primitive::numeric::is_canonical_unsigned_int_str(int_part);
+    let non_neg_zero = !negative || int_part != "0" || frac_nonzero;
+    int_ok && frac_ok && non_neg_zero
+}
+
+impl CanonicalFromStr for Decimal {
+    #[inline]
+    fn canonical_from_str(s: &str) -> Result<Self, Self::Err> {
+        if !is_canonical_decimal_str(s) {
+            return <Self as core::str::FromStr>::from_str("!");
+        }
+        let parsed = <Self as core::str::FromStr>::from_str(s)?;
+        if parsed.is_zero() && s.starts_with('-') {
+            return <Self as core::str::FromStr>::from_str("!");
+        }
+        Ok(parsed)
+    }
+}
+
 /// Error returned by [`DecimalInRange`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DecimalRangeError {
@@ -940,6 +981,30 @@ mod tests {
             // Compile-time gate accepts valid inhabited combinations.
             force_gate::<DecimalRangeScaleGate<1, 3, 10, 3, 2>>();
             force_gate::<DecimalRangeScaleGate<-1, 3, 1, 3, 0>>();
+        }
+    }
+
+    mod canonical_from_str {
+        use rust_decimal::Decimal;
+
+        use crate::boundary::decimal::is_canonical_decimal_str;
+        use crate::primitive::CanonicalFromStr;
+
+        #[test]
+        fn accepts_canonical_decimals_with_scale_and_rejects_non_canonical_text() {
+            for good in ["0", "0.0", "0.00", "0.50", "5", "-5", "-0.01", "100.00"] {
+                assert!(is_canonical_decimal_str(good), "expected {good:?} valid");
+                assert!(Decimal::canonical_from_str(good).is_ok());
+            }
+            for bad in [
+                "", "-", "00.5", "+0.5", ".5", "5.", "+00.50", "5e-1", "5E-1", "-0", "-0.0",
+                "-0.00", "-00.5", "05", " 0.5", "0.5 ", "1_0.5",
+            ] {
+                assert!(!is_canonical_decimal_str(bad), "expected {bad:?} invalid");
+                assert!(Decimal::canonical_from_str(bad).is_err());
+            }
+            assert!(Decimal::canonical_from_str("-0.00000000000000000000000000001").is_err());
+            assert!(Decimal::canonical_from_str("999999999999999999999999999999999").is_err());
         }
     }
 
@@ -1302,6 +1367,41 @@ mod proptests {
                 prop_assert!(decimal_range_has_scale_witness(1, scale(3), 10, scale(3), scale(2)));
                 prop_assert!(!decimal_range_has_scale_witness(-2, scale(3), -1, scale(3), scale(2)));
                 prop_assert!(decimal_range_has_scale_witness(-10, scale(3), -1, scale(3), scale(2)));
+            }
+        }
+    }
+
+    mod canonical_from_str {
+        use alloc::format;
+
+        use proptest::prelude::*;
+        use rust_decimal::Decimal;
+
+        use crate::boundary::decimal::is_canonical_decimal_str;
+        use crate::primitive::CanonicalFromStr;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_display_for_non_negative_zero_decimals(
+                mant in -1_000_000_i64..=1_000_000_i64,
+                scale in 0_u32..=6_u32,
+            ) {
+                let d = Decimal::new(mant, scale);
+                let text = format!("{d}");
+                prop_assert!(is_canonical_decimal_str(&text));
+                let parsed = Decimal::canonical_from_str(&text).unwrap();
+                prop_assert_eq!(parsed, d);
+                prop_assert_eq!(parsed.scale(), d.scale());
+                let plus = format!("+{text}");
+                let exp = format!("{text}e0");
+                prop_assert!(!is_canonical_decimal_str(&plus));
+                prop_assert!(!is_canonical_decimal_str(&exp));
             }
         }
     }

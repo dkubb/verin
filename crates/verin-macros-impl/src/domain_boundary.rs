@@ -1012,7 +1012,7 @@ fn expand_float_range(
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::verin::__private::CanonicalFromStr>::canonical_from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
@@ -1140,7 +1140,7 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::verin::__private::CanonicalFromStr>::canonical_from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
@@ -1404,7 +1404,7 @@ fn expand_decimal(
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::verin::__private::CanonicalFromStr>::canonical_from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
@@ -1540,7 +1540,7 @@ fn expand_int_or_decimal_range(
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::verin::__private::CanonicalFromStr>::canonical_from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)
@@ -1657,7 +1657,7 @@ fn expand_float_or_decimal_range(
                 #[inline]
                 fn from_str(#str_var: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                     let #raw_var = ::core::result::Result::map_err(
-                        <#raw_ty as ::core::str::FromStr>::from_str(#str_var),
+                        <#raw_ty as ::verin::__private::CanonicalFromStr>::canonical_from_str(#str_var),
                         ::verin::ParseError::Parse,
                     )?;
                     ::core::result::Result::map_err(Self::try_new(#raw_var), ::verin::ParseError::Domain)

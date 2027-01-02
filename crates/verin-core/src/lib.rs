@@ -75,7 +75,7 @@ pub use boundary::date::{
 #[cfg(feature = "decimal")]
 pub use boundary::decimal::{
     DecimalInRange, DecimalMaxScale, DecimalRangeError, DecimalRangeGate, DecimalRangeScaleGate,
-    DecimalScaleError, DecimalScaleGate,
+    DecimalScaleError, DecimalScaleGate, is_canonical_decimal_str,
 };
 /// Maximum unsigned 96-bit mantissa supported by `rust_decimal::Decimal` (`2^96 - 1`).
 pub const DECIMAL_MAX_MANTISSA: u128 = (1_u128 << 96) - 1;
@@ -87,7 +87,7 @@ pub const HTTP_URL_MAX_LEN: usize = 2_048;
 pub use boundary::float::{
     DecimalRationalError, Finite, FiniteError, FloatCarrier, FloatCarrierRangeGate, FloatInRange,
     FloatRangeError, FloatRangeGate, FloatSuffixCarrier, assert_float_suffix_carrier,
-    f32_inward_bounds, rational_to_f64_exact, reduce_decimal_to_rational,
+    f32_inward_bounds, is_canonical_float_str, rational_to_f64_exact, reduce_decimal_to_rational,
 };
 #[cfg(feature = "serde")]
 pub use boundary::labeled_de::deserialize_labeled_struct;
@@ -165,18 +165,18 @@ pub use primitive::total_map::VerusClosedSet;
 pub use primitive::{
     AboveMax, AsciiAlphabetic, AsciiAlphanumeric, AsciiByte, AsciiByteGate, AsciiDigit,
     AsciiHexDigit, AsciiHexLower, AsciiHexUpper, AsciiLowercase, AsciiUppercase, AtLeast, AtMost,
-    BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, CharLenError, CharLiteral, CharOr,
-    CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS, DURATION_MAX_NANOS,
-    Distinct, DistinctBy, DistinctChecker, DuplicateError, DurationAboveMax, DurationAtLeast,
-    DurationAtMost, DurationBelowMin, DurationInRange, DurationRangeError, EachChar, EmptyError,
-    IndexBelow, IndexOutOfRange, InvalidCharError, IsAsciiLowercase, IsAsciiTrimmed,
-    IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEitherGate, LenEntries,
-    LenError, LenItems, MapCarrier, NonEmpty, NonEmptyGate, NonEmptyVec, NormalRelativePath,
-    NormalizedPostcondition, NotNormalizedError, Numeric, ParseError, PathError, PrintableLine,
-    PrintableLineChar, RangeError, SeqCarrier, StrCarrier, StrRule, ToAsciiLowercase,
-    ToAsciiUppercase, TotalMap, TotalMapError, Trim, TrimAscii, ValidationCollector,
-    ValidationReport, Within, bytes_eq, check_distinct_by, check_distinct_last_by,
-    str_lengths_satisfiable,
+    BelowMin, ByteLenError, CLOSED_SET_ERROR_MAX_CHARS, CanonicalFromStr, CharLenError,
+    CharLiteral, CharOr, CharPredicate, ClosedSet, ClosedSetError, DEFAULT_MAX_REPORT_ERRORS,
+    DURATION_MAX_NANOS, Distinct, DistinctBy, DistinctChecker, DuplicateError, DurationAboveMax,
+    DurationAtLeast, DurationAtMost, DurationBelowMin, DurationInRange, DurationRangeError,
+    EachChar, EmptyError, IndexBelow, IndexOutOfRange, InvalidCharError, IsAsciiLowercase,
+    IsAsciiTrimmed, IsAsciiUppercase, IsTrimmed, LenBytes, LenBytesEither, LenChars, LenEitherGate,
+    LenEntries, LenError, LenItems, MapCarrier, NonEmpty, NonEmptyGate, NonEmptyVec,
+    NormalRelativePath, NormalizedPostcondition, NotNormalizedError, Numeric, ParseError,
+    PathError, PrintableLine, PrintableLineChar, RangeError, SeqCarrier, StrCarrier, StrRule,
+    ToAsciiLowercase, ToAsciiUppercase, TotalMap, TotalMapError, Trim, TrimAscii,
+    ValidationCollector, ValidationReport, Within, bytes_eq, check_distinct_by,
+    check_distinct_last_by, is_canonical_int_str, str_lengths_satisfiable,
 };
 #[cfg(all(feature = "verus", verus_keep_ghost))]
 pub use verus_proofs::{VerusAsciiCharPred, VerusStrPred, spec_distinct};

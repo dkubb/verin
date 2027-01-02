@@ -2254,6 +2254,71 @@ impl<'de, const MAX_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateA
 }
 
 #[cfg(feature = "decimal")]
+fn deserialize_canonical_decimal<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+) -> Result<rust_decimal::Decimal, D::Error> {
+    struct CanonicalDecimalVisitor<'a>(FieldLabel<'a>);
+
+    impl Visitor<'_> for CanonicalDecimalVisitor<'_> {
+        type Value = rust_decimal::Decimal;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a canonical decimal string or finite number")
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            if !crate::boundary::decimal::is_canonical_decimal_str(v) {
+                return Err(self.0.format_err("invalid canonical decimal text"));
+            }
+            let parsed = <rust_decimal::Decimal as core::str::FromStr>::from_str(v)
+                .map_err(|err| self.0.format_err(err))?;
+            if parsed.is_zero() && v.starts_with('-') {
+                return Err(self
+                    .0
+                    .format_err(crate::boundary::decimal::DecimalRangeError::IsNegZero));
+            }
+            Ok(parsed)
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(rust_decimal::Decimal::from(v))
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(rust_decimal::Decimal::from(v))
+        }
+
+        fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+            let parsed = <rust_decimal::Decimal as Deserialize>::deserialize(
+                serde::de::IntoDeserializer::<E>::into_deserializer(v),
+            )
+            .map_err(|err| self.0.format_err(err))?;
+            if parsed.is_zero() && v.is_sign_negative() {
+                return Err(self
+                    .0
+                    .format_err(crate::boundary::decimal::DecimalRangeError::IsNegZero));
+            }
+            Ok(parsed)
+        }
+    }
+
+    impl<'de> DeserializeSeed<'de> for CanonicalDecimalVisitor<'_> {
+        type Value = rust_decimal::Decimal;
+
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<rust_decimal::Decimal, D::Error> {
+            deserializer.deserialize_any(self)
+        }
+    }
+
+    deserialize_seed_prefixing_structural(deserializer, CanonicalDecimalVisitor(label), label)
+}
+
+#[cfg(feature = "decimal")]
 impl<'de, const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, const MAX_SCALE: u32>
     DeserializeRule<'de, rust_decimal::Decimal>
     for DecimalInRange<MIN_MANT, MIN_SCALE, MAX_MANT, MAX_SCALE>
@@ -2264,7 +2329,23 @@ impl<'de, const MIN_MANT: i128, const MIN_SCALE: u32, const MAX_MANT: i128, cons
     fn deserialize_raw<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<rust_decimal::Decimal, D::Error> {
-        <rust_decimal::Decimal as Deserialize>::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<rust_decimal::Decimal, D::Error> {
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<rust_decimal::Decimal, D::Error> {
+        deserialize_canonical_decimal(deserializer, label)
     }
 }
 
@@ -2278,7 +2359,23 @@ impl<'de, const MAX_SCALE: u32> DeserializeRule<'de, rust_decimal::Decimal>
     fn deserialize_raw<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<rust_decimal::Decimal, D::Error> {
-        <rust_decimal::Decimal as Deserialize>::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
+    }
+
+    #[inline]
+    fn deserialize_raw_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: Option<&'static str>,
+    ) -> Result<rust_decimal::Decimal, D::Error> {
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
+    }
+
+    #[inline]
+    fn deserialize_raw_field_label<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<rust_decimal::Decimal, D::Error> {
+        deserialize_canonical_decimal(deserializer, label)
     }
 }
 
@@ -2938,7 +3035,15 @@ impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
 }
 
 #[cfg(feature = "decimal")]
-impl_deserialize_labeled_wrapped!(rust_decimal::Decimal);
+impl<'de> DeserializeLabeled<'de> for rust_decimal::Decimal {
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        deserialize_canonical_decimal(deserializer, label)
+    }
+}
 #[cfg(feature = "url")]
 impl_deserialize_labeled_wrapped!(url::Url);
 #[cfg(feature = "uuid")]
@@ -8878,9 +8983,87 @@ mod tests {
                             )
                             .unwrap();
                             assert_eq!(d, Decimal::new(1234, 2));
+                            assert_eq!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw_labeled(
+                                    IntoDeserializer::<TestErr>::into_deserializer(-7_i64),
+                                    Some("price"),
+                                )
+                                .unwrap(),
+                                Decimal::from(-7)
+                            );
+                            assert_eq!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(42_u64),
+                                )
+                                .unwrap(),
+                                Decimal::from(42)
+                            );
+                            assert_eq!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(1.25_f64),
+                                )
+                                .unwrap(),
+                                Decimal::new(125, 2)
+                            );
+                            assert_eq!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer("0.00"),
+                                )
+                                .unwrap(),
+                                Decimal::ZERO
+                            );
+                            assert_eq!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(0.0_f64),
+                                )
+                                .unwrap(),
+                                Decimal::ZERO
+                            );
+                            for bad in [
+                                "bad-dec",
+                                "00.5",
+                                "+0.5",
+                                ".5",
+                                "5.",
+                                "+00.50",
+                                "5e-1",
+                                "-0",
+                                "-0.00",
+                                "-0.00000000000000000000000000001",
+                                "999999999999999999999999999999999",
+                            ] {
+                                assert!(
+                                    <DecimalInRange<1, 2, 100, 0> as DeserializeRule<
+                                        '_,
+                                        Decimal,
+                                    >>::deserialize_raw(
+                                        IntoDeserializer::<TestErr>::into_deserializer(bad)
+                                    )
+                                    .is_err(),
+                                    "expected {bad:?} to fail"
+                                );
+                            }
                             assert!(
                                 <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer("bad-dec")
+                                    IntoDeserializer::<TestErr>::into_deserializer(-0.0_f64)
+                                )
+                                .is_err()
+                            );
+                            assert!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(-1e-29_f64)
+                                )
+                                .is_err()
+                            );
+                            assert!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(f64::INFINITY)
+                                )
+                                .is_err()
+                            );
+                            assert!(
+                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    IntoDeserializer::<TestErr>::into_deserializer(true)
                                 )
                                 .is_err()
                             );
@@ -8911,9 +9094,17 @@ mod tests {
                             )
                             .unwrap();
                             assert_eq!(d, Decimal::new(1234, 2));
+                            assert_eq!(
+                                <DecimalMaxScale<2> as DeserializeRule<'_, Decimal>>::deserialize_raw_labeled(
+                                    IntoDeserializer::<TestErr>::into_deserializer("0.50"),
+                                    Some("amount"),
+                                )
+                                .unwrap(),
+                                Decimal::new(50, 2)
+                            );
                             assert!(
                                 <DecimalMaxScale<2> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer("bad-dec")
+                                    IntoDeserializer::<TestErr>::into_deserializer("00.5")
                                 )
                                 .is_err()
                             );

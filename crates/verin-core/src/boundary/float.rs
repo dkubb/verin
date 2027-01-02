@@ -12,7 +12,7 @@ use vstd::prelude::*;
 
 use crate::kernel::sealed::Sealed;
 use crate::kernel::{Gate, Predicate, Refined, force_gate};
-use crate::primitive::AtMost;
+use crate::primitive::{AtMost, CanonicalFromStr};
 
 const fn f32_next_up(x: f32) -> f32 {
     let bits = x.to_bits();
@@ -575,6 +575,46 @@ impl FloatSuffixCarrier<f64> for f64 {}
 #[inline]
 pub const fn assert_float_suffix_carrier<T: FloatSuffixCarrier<S>, S>() {}
 
+/// Returns `true` iff `s` is a canonical finite non-negative-zero float
+/// spelling: either a canonical integer (`"0"`, `"1"`, `"-42"`), or an
+/// optional `'-'`, a canonical non-negative integer part (`"0"` or
+/// `[1-9][0-9]*`), `'.'`, and one or more ASCII digits ending in `'1'..='9'`
+/// (rejecting leading `'+'`, leading zeros, `.2`, `1.`, exponents, trailing
+/// fractional zeros like `"0.20"`/`"0.0"`/`"1.0"`, and `"-0"`/`"-0.0"`).
+#[must_use]
+pub fn is_canonical_float_str(s: &str) -> bool {
+    let Some((int_part, frac_part)) = s.split_once('.') else {
+        return crate::primitive::is_canonical_int_str(s);
+    };
+    let int_digits = int_part.strip_prefix('-').unwrap_or(int_part);
+    let frac_bytes = frac_part.as_bytes();
+    crate::primitive::numeric::is_canonical_unsigned_int_str(int_digits)
+        && frac_bytes.last().is_some_and(|b| matches!(b, b'1'..=b'9'))
+        && frac_bytes.iter().all(u8::is_ascii_digit)
+}
+
+impl CanonicalFromStr for f32 {
+    #[inline]
+    fn canonical_from_str(s: &str) -> Result<Self, Self::Err> {
+        if is_canonical_float_str(s) {
+            <Self as core::str::FromStr>::from_str(s)
+        } else {
+            <Self as core::str::FromStr>::from_str("!")
+        }
+    }
+}
+
+impl CanonicalFromStr for f64 {
+    #[inline]
+    fn canonical_from_str(s: &str) -> Result<Self, Self::Err> {
+        if is_canonical_float_str(s) {
+            <Self as core::str::FromStr>::from_str(s)
+        } else {
+            <Self as core::str::FromStr>::from_str("!")
+        }
+    }
+}
+
 /// Sealed helper trait exposing finite checks and `f64` widening for `f32`/`f64`.
 pub trait FloatCarrier: Sealed + Copy + Debug + Display {
     /// Whether `Self` is `f32` (used by compile-time range inhabitedness gates).
@@ -972,6 +1012,28 @@ impl<
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod canonical_from_str {
+        use crate::boundary::float::is_canonical_float_str;
+        use crate::primitive::CanonicalFromStr;
+
+        #[test]
+        fn accepts_canonical_floats_and_rejects_non_canonical_spellings() {
+            for good in ["0", "1", "-1", "0.2", "-0.2", "1.5", "10.05", "42"] {
+                assert!(is_canonical_float_str(good), "expected {good:?} valid");
+                assert!(f32::canonical_from_str(good).is_ok());
+                assert!(f64::canonical_from_str(good).is_ok());
+            }
+            for bad in [
+                "", "-", "+0.2", ".2", "1.", "+.2", "00.2", "01.5", "2e-1", "2E-1", "1e0", "0.20",
+                "0.0", "1.0", "-0", "-0.0", "0.2.3", " 0.2", "0.2 ", "NaN", "inf",
+            ] {
+                assert!(!is_canonical_float_str(bad), "expected {bad:?} invalid");
+                assert!(f32::canonical_from_str(bad).is_err());
+                assert!(f64::canonical_from_str(bad).is_err());
+            }
+        }
+    }
+
     mod clamp_range_inward {
         use crate::{FloatCarrier, FloatCarrierRangeGate, force_gate};
 
@@ -2206,6 +2268,40 @@ mod proptests {
                         prop_assert_eq!(hi.to_bits(), max.to_bits());
                     }
                 }
+            }
+        }
+    }
+
+    mod canonical_from_str {
+        use alloc::format;
+
+        use proptest::prelude::*;
+
+        use crate::boundary::float::is_canonical_float_str;
+        use crate::primitive::CanonicalFromStr;
+
+        proptest! {
+            #![proptest_config(proptest::test_runner::Config {
+                cases: 64,
+                failure_persistence: None,
+                ..proptest::test_runner::Config::default()
+            })]
+
+            #[test]
+            fn round_trips_display_for_canonical_f32_and_f64(
+                x32 in <core::primitive::f32 as crate::boundary::testing::FloatSample>::finite_strategy(),
+                x64 in <core::primitive::f64 as crate::boundary::testing::FloatSample>::finite_strategy(),
+            ) {
+                let s32 = format!("{x32}");
+                prop_assert!(is_canonical_float_str(&s32));
+                prop_assert_eq!(f32::canonical_from_str(&s32).unwrap().to_bits(), x32.to_bits());
+                let s64 = format!("{x64}");
+                prop_assert!(is_canonical_float_str(&s64));
+                prop_assert_eq!(f64::canonical_from_str(&s64).unwrap().to_bits(), x64.to_bits());
+                let plus = format!("+{s64}");
+                let exp = format!("{s64}e0");
+                prop_assert!(!is_canonical_float_str(&plus));
+                prop_assert!(!is_canonical_float_str(&exp));
             }
         }
     }
