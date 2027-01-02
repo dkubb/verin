@@ -2061,13 +2061,32 @@ fn deserialize_canonical_duration<'de, D: Deserializer<'de>>(
         }
     }
 
-    struct CanonicalDurationVisitor;
+    struct CanonicalDurationVisitor {
+        human_readable: bool,
+    }
 
     impl<'de> Visitor<'de> for CanonicalDurationVisitor {
         type Value = Duration;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_str("a canonical duration object with `secs` and `nanos` (< 1_000_000_000)")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            if self.human_readable {
+                return Err(de::Error::invalid_type(de::Unexpected::Seq, &self));
+            }
+            let secs: u64 =
+                seq.next_element()?.ok_or_else(|| de::Error::invalid_length(0, &self))?;
+            let nanos: u32 =
+                seq.next_element()?.ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::invalid_length(3, &self));
+            }
+            if nanos >= 1_000_000_000 {
+                return Err(de::Error::custom("duration nanos must be < 1_000_000_000"));
+            }
+            Ok(Duration::new(secs, nanos))
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -2106,8 +2125,13 @@ fn deserialize_canonical_duration<'de, D: Deserializer<'de>>(
     impl<'de> Deserialize<'de> for CanonicalDuration {
         #[inline]
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let human_readable = deserializer.is_human_readable();
             deserializer
-                .deserialize_struct("Duration", &["secs", "nanos"], CanonicalDurationVisitor)
+                .deserialize_struct(
+                    "Duration",
+                    &["secs", "nanos"],
+                    CanonicalDurationVisitor { human_readable },
+                )
                 .map(Self)
         }
     }
@@ -2341,68 +2365,217 @@ impl<'de, const MAX_DAYS: i32> DeserializeRule<'de, chrono::NaiveDate> for DateA
 }
 
 #[cfg(feature = "decimal")]
+struct NegSignStrVisitor<'a, V> {
+    inner: V,
+    saw_neg_input: &'a mut bool,
+}
+
+#[cfg(feature = "decimal")]
+impl<'de, V: Visitor<'de>> Visitor<'de> for NegSignStrVisitor<'_, V> {
+    type Value = V::Value;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.inner.expecting(f)
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        if v.starts_with('-') {
+            *self.saw_neg_input = true;
+        }
+        self.inner.visit_str(v)
+    }
+}
+
+#[cfg(feature = "decimal")]
+struct NegSignStrDeserializer<'a, D> {
+    inner: D,
+    saw_neg_input: &'a mut bool,
+}
+
+#[cfg(feature = "decimal")]
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for NegSignStrDeserializer<'_, D> {
+    type Error = D::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_any(NegSignStrVisitor {
+            inner: visitor,
+            saw_neg_input: self.saw_neg_input,
+        })
+    }
+
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_str(NegSignStrVisitor {
+            inner: visitor,
+            saw_neg_input: self.saw_neg_input,
+        })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[cfg(feature = "decimal")]
+struct NegSignValueSeed<'a, T> {
+    seed: T,
+    saw_neg_input: &'a mut bool,
+}
+
+#[cfg(feature = "decimal")]
+impl<'de, T: DeserializeSeed<'de>> DeserializeSeed<'de> for NegSignValueSeed<'_, T> {
+    type Value = T::Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        self.seed.deserialize(NegSignStrDeserializer {
+            inner: deserializer,
+            saw_neg_input: self.saw_neg_input,
+        })
+    }
+}
+
+#[cfg(feature = "decimal")]
+struct ArbitraryPrecisionMapAccess<'a, A> {
+    inner: A,
+    saw_neg_input: &'a mut bool,
+}
+
+#[cfg(feature = "decimal")]
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for ArbitraryPrecisionMapAccess<'_, A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        self.inner.next_key_seed(seed)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.inner.next_value_seed(NegSignValueSeed { seed, saw_neg_input: self.saw_neg_input })
+    }
+}
+
+#[cfg(feature = "decimal")]
+struct CanonicalDecimalVisitorGuard<'a, V> {
+    inner: V,
+    saw_neg_input: &'a mut bool,
+}
+
+#[cfg(feature = "decimal")]
+impl<'de, V: Visitor<'de>> Visitor<'de> for CanonicalDecimalVisitorGuard<'_, V> {
+    type Value = V::Value;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.inner.expecting(f)
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        if !crate::boundary::decimal::is_canonical_decimal_str(v) {
+            return Err(E::custom("invalid canonical decimal text"));
+        }
+        if v.starts_with('-') {
+            *self.saw_neg_input = true;
+        }
+        self.inner.visit_str(v)
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        self.inner.visit_i64(v)
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        self.inner.visit_u64(v)
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        if v.is_sign_negative() {
+            *self.saw_neg_input = true;
+        }
+        self.inner.visit_f64(v)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        self.inner.visit_map(ArbitraryPrecisionMapAccess {
+            inner: map,
+            saw_neg_input: self.saw_neg_input,
+        })
+    }
+}
+
+#[cfg(feature = "decimal")]
+struct CanonicalDecimalDeserializer<'a, D> {
+    inner: D,
+    saw_neg_input: &'a mut bool,
+}
+
+#[cfg(feature = "decimal")]
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for CanonicalDecimalDeserializer<'_, D> {
+    type Error = D::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_any(CanonicalDecimalVisitorGuard {
+            inner: visitor,
+            saw_neg_input: self.saw_neg_input,
+        })
+    }
+
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_str(CanonicalDecimalVisitorGuard {
+            inner: visitor,
+            saw_neg_input: self.saw_neg_input,
+        })
+    }
+
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.inner.deserialize_f64(CanonicalDecimalVisitorGuard {
+            inner: visitor,
+            saw_neg_input: self.saw_neg_input,
+        })
+    }
+
+    fn is_human_readable(&self) -> bool {
+        self.inner.is_human_readable()
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 char string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[cfg(feature = "decimal")]
 fn deserialize_canonical_decimal<'de, D: Deserializer<'de>>(
     deserializer: D,
     label: FieldLabel<'_>,
 ) -> Result<rust_decimal::Decimal, D::Error> {
-    struct CanonicalDecimalVisitor<'a>(FieldLabel<'a>);
+    struct CanonicalDecimal(rust_decimal::Decimal);
 
-    impl Visitor<'_> for CanonicalDecimalVisitor<'_> {
-        type Value = rust_decimal::Decimal;
-
-        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
-            f.write_str("a canonical decimal string or finite number")
-        }
-
-        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-            if !crate::boundary::decimal::is_canonical_decimal_str(v) {
-                return Err(self.0.format_err("invalid canonical decimal text"));
-            }
-            let parsed = <rust_decimal::Decimal as core::str::FromStr>::from_str(v)
-                .map_err(|err| self.0.format_err(err))?;
-            if parsed.is_zero() && v.starts_with('-') {
-                return Err(self
-                    .0
-                    .format_err(crate::boundary::decimal::DecimalRangeError::IsNegZero));
-            }
-            Ok(parsed)
-        }
-
-        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(rust_decimal::Decimal::from(v))
-        }
-
-        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(rust_decimal::Decimal::from(v))
-        }
-
-        fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-            let parsed = <rust_decimal::Decimal as Deserialize>::deserialize(
-                serde::de::IntoDeserializer::<E>::into_deserializer(v),
-            )
-            .map_err(|err| self.0.format_err(err))?;
-            if parsed.is_zero() && v.is_sign_negative() {
-                return Err(self
-                    .0
-                    .format_err(crate::boundary::decimal::DecimalRangeError::IsNegZero));
-            }
-            Ok(parsed)
-        }
-    }
-
-    impl<'de> DeserializeSeed<'de> for CanonicalDecimalVisitor<'_> {
-        type Value = rust_decimal::Decimal;
-
+    impl<'de> Deserialize<'de> for CanonicalDecimal {
         #[inline]
-        fn deserialize<D: Deserializer<'de>>(
-            self,
-            deserializer: D,
-        ) -> Result<rust_decimal::Decimal, D::Error> {
-            deserializer.deserialize_any(self)
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let mut saw_neg_input = false;
+            let parsed = <rust_decimal::Decimal as Deserialize>::deserialize(
+                CanonicalDecimalDeserializer {
+                    inner: deserializer,
+                    saw_neg_input: &mut saw_neg_input,
+                },
+            )?;
+            if parsed.is_zero() && saw_neg_input {
+                return Err(de::Error::custom(
+                    crate::boundary::decimal::DecimalRangeError::IsNegZero,
+                ));
+            }
+            Ok(Self(parsed))
         }
     }
 
-    deserialize_seed_prefixing_structural(deserializer, CanonicalDecimalVisitor(label), label)
+    deserialize_with_label::<CanonicalDecimal, D>(deserializer, label).map(|d| d.0)
 }
 
 #[cfg(feature = "decimal")]
@@ -8717,6 +8890,67 @@ mod tests {
                             .is_err()
                         );
                     }
+
+                    #[test]
+                    fn deserializes_compact_duration_sequences_only_when_non_human_readable() {
+                        type Rule = DurationInRange<1, 5_000_000_000>;
+
+                        struct NonHumanReadable<D>(D);
+
+                        impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for NonHumanReadable<D> {
+                            type Error = D::Error;
+
+                            fn is_human_readable(&self) -> bool {
+                                false
+                            }
+
+                            serde::forward_to_deserialize_any! {
+                                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
+                                string bytes byte_buf option unit unit_struct newtype_struct seq
+                                tuple tuple_struct map struct enum identifier ignored_any
+                            }
+
+                            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                                self,
+                                visitor: V,
+                            ) -> Result<V::Value, Self::Error> {
+                                self.0.deserialize_any(visitor)
+                            }
+                        }
+
+                        assert!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                &mut serde_json::Deserializer::from_str("[1,0]")
+                            )
+                            .is_err()
+                        );
+                        assert_eq!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                NonHumanReadable(&mut serde_json::Deserializer::from_str(
+                                    "[1,999999999]"
+                                ))
+                            )
+                            .unwrap(),
+                            Duration::new(1, 999_999_999)
+                        );
+                        for bad in [
+                            "[]",
+                            r#"["bad",0]"#,
+                            "[1]",
+                            r#"[1,"bad"]"#,
+                            "[1,0,2]",
+                            "[1,0,",
+                            "[0,1000000000]",
+                        ] {
+                            assert!(
+                                <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                    NonHumanReadable(&mut serde_json::Deserializer::from_str(bad))
+                                )
+                                .is_err(),
+                                "compact Duration accepted {bad}"
+                            );
+                        }
+                    }
                 }
             }
 
@@ -9157,16 +9391,23 @@ mod tests {
 
                         #[test]
                         fn deserializes_raw_decimal() {
-                            let d = <DecimalInRange<1, 2, 100, 0> as DeserializeRule<
-                                '_,
-                                Decimal,
-                            >>::deserialize_raw(
-                                IntoDeserializer::<TestErr>::into_deserializer("12.34"),
-                            )
-                            .unwrap();
-                            assert_eq!(d, Decimal::new(1234, 2));
+                            type Rule = DecimalInRange<1, 2, 100, 0>;
+
+                            for (input, expected) in [
+                                ("12.34", Decimal::new(1234, 2)),
+                                ("0.00", Decimal::ZERO),
+                                ("-0.50", Decimal::new(-50, 2)),
+                            ] {
+                                assert_eq!(
+                                    <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                        IntoDeserializer::<TestErr>::into_deserializer(input),
+                                    )
+                                    .unwrap(),
+                                    expected
+                                );
+                            }
                             assert_eq!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw_labeled(
+                                <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw_labeled(
                                     IntoDeserializer::<TestErr>::into_deserializer(-7_i64),
                                     Some("price"),
                                 )
@@ -9174,33 +9415,25 @@ mod tests {
                                 Decimal::from(-7)
                             );
                             assert_eq!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw(
                                     IntoDeserializer::<TestErr>::into_deserializer(42_u64),
                                 )
                                 .unwrap(),
                                 Decimal::from(42)
                             );
-                            assert_eq!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(1.25_f64),
-                                )
-                                .unwrap(),
-                                Decimal::new(125, 2)
-                            );
-                            assert_eq!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer("0.00"),
-                                )
-                                .unwrap(),
-                                Decimal::ZERO
-                            );
-                            assert_eq!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(0.0_f64),
-                                )
-                                .unwrap(),
-                                Decimal::ZERO
-                            );
+                            for (input, expected) in [
+                                (1.25_f64, Decimal::new(125, 2)),
+                                (0.0_f64, Decimal::ZERO),
+                                (-0.5_f64, Decimal::new(-5, 1)),
+                            ] {
+                                assert_eq!(
+                                    <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                        IntoDeserializer::<TestErr>::into_deserializer(input),
+                                    )
+                                    .unwrap(),
+                                    expected
+                                );
+                            }
                             for bad in [
                                 "bad-dec",
                                 "00.5",
@@ -9215,40 +9448,303 @@ mod tests {
                                 "999999999999999999999999999999999",
                             ] {
                                 assert!(
-                                    <DecimalInRange<1, 2, 100, 0> as DeserializeRule<
-                                        '_,
-                                        Decimal,
-                                    >>::deserialize_raw(
+                                    <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw(
                                         IntoDeserializer::<TestErr>::into_deserializer(bad)
                                     )
                                     .is_err(),
                                     "expected {bad:?} to fail"
                                 );
                             }
+                            for bad in [-0.0_f64, -1e-29_f64, f64::INFINITY] {
+                                assert!(
+                                    <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                        IntoDeserializer::<TestErr>::into_deserializer(bad)
+                                    )
+                                    .is_err()
+                                );
+                            }
                             assert!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(-0.0_f64)
-                                )
-                                .is_err()
-                            );
-                            assert!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(-1e-29_f64)
-                                )
-                                .is_err()
-                            );
-                            assert!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
-                                    IntoDeserializer::<TestErr>::into_deserializer(f64::INFINITY)
-                                )
-                                .is_err()
-                            );
-                            assert!(
-                                <DecimalInRange<1, 2, 100, 0> as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw(
                                     IntoDeserializer::<TestErr>::into_deserializer(true)
                                 )
                                 .is_err()
                             );
+                            assert!(
+                                <Rule as DeserializeRule<'_, Decimal>>::deserialize_raw(
+                                    &mut serde_json::Deserializer::from_str(r#"{"a":1}"#)
+                                )
+                                .is_err()
+                            );
+                        }
+
+                        struct NonSelfDescribingStrDe<'a>(&'a str);
+
+                        impl<'de> serde::Deserializer<'de> for NonSelfDescribingStrDe<'de> {
+                            type Error = TestErr;
+
+                            fn is_human_readable(&self) -> bool {
+                                false
+                            }
+
+                            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                                self,
+                                _visitor: V,
+                            ) -> Result<V::Value, Self::Error> {
+                                Err(serde::de::Error::custom(
+                                    "bincode does not support deserialize_any",
+                                ))
+                            }
+
+                            fn deserialize_str<V: serde::de::Visitor<'de>>(
+                                self,
+                                visitor: V,
+                            ) -> Result<V::Value, Self::Error> {
+                                visitor.visit_str(self.0)
+                            }
+
+                            serde::forward_to_deserialize_any! {
+                                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char
+                                string bytes byte_buf option unit unit_struct newtype_struct
+                                seq tuple tuple_struct map struct enum identifier ignored_any
+                            }
+                        }
+
+                        struct NonSelfDescribingF64De(f64);
+
+                        impl<'de> serde::Deserializer<'de> for NonSelfDescribingF64De {
+                            type Error = TestErr;
+
+                            fn is_human_readable(&self) -> bool {
+                                false
+                            }
+
+                            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                                self,
+                                _visitor: V,
+                            ) -> Result<V::Value, Self::Error> {
+                                Err(serde::de::Error::custom(
+                                    "bincode does not support deserialize_any",
+                                ))
+                            }
+
+                            fn deserialize_f64<V: serde::de::Visitor<'de>>(
+                                self,
+                                visitor: V,
+                            ) -> Result<V::Value, Self::Error> {
+                                visitor.visit_f64(self.0)
+                            }
+
+                            serde::forward_to_deserialize_any! {
+                                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 char str
+                                string bytes byte_buf option unit unit_struct newtype_struct
+                                seq tuple tuple_struct map struct enum identifier ignored_any
+                            }
+                        }
+
+                        struct StrF64MapVisitor;
+
+                        impl<'de> serde::de::Visitor<'de> for StrF64MapVisitor {
+                            type Value = Decimal;
+
+                            fn expecting(
+                                &self,
+                                f: &mut core::fmt::Formatter<'_>,
+                            ) -> core::fmt::Result {
+                                f.write_str("a decimal")
+                            }
+
+                            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Decimal, E> {
+                                <Decimal as core::str::FromStr>::from_str(v).map_err(E::custom)
+                            }
+
+                            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Decimal, E> {
+                                Decimal::try_from(v).map_err(E::custom)
+                            }
+
+                            fn visit_map<A: serde::de::MapAccess<'de>>(
+                                self,
+                                mut map: A,
+                            ) -> Result<Decimal, A::Error> {
+                                struct StrOnly(alloc::string::String);
+                                impl<'de> serde::Deserialize<'de> for StrOnly {
+                                    fn deserialize<D: serde::Deserializer<'de>>(
+                                        d: D,
+                                    ) -> Result<Self, D::Error>
+                                    {
+                                        struct V;
+                                        impl serde::de::Visitor<'_> for V {
+                                            type Value = alloc::string::String;
+                                            fn expecting(
+                                                &self,
+                                                f: &mut core::fmt::Formatter<'_>,
+                                            ) -> core::fmt::Result
+                                            {
+                                                f.write_str("a decimal number string")
+                                            }
+                                            fn visit_str<E: serde::de::Error>(
+                                                self,
+                                                v: &str,
+                                            ) -> Result<alloc::string::String, E>
+                                            {
+                                                Ok(alloc::string::String::from(v))
+                                            }
+                                        }
+                                        d.deserialize_str(V).map(Self)
+                                    }
+                                }
+                                let _k: Option<alloc::string::String> = map.next_key()?;
+                                let val: StrOnly = map.next_value()?;
+                                <Decimal as core::str::FromStr>::from_str(&val.0)
+                                    .map_err(serde::de::Error::custom)
+                            }
+                        }
+
+                        #[test]
+                        fn delegates_str_and_f64_without_deserialize_any() {
+                            use serde::Deserializer as _;
+
+                            use super::super::super::super::super::super::CanonicalDecimalDeserializer;
+
+                            assert!(
+                                NonSelfDescribingStrDe("0.5")
+                                    .deserialize_any(StrF64MapVisitor)
+                                    .is_err()
+                            );
+                            assert!(
+                                NonSelfDescribingF64De(0.5)
+                                    .deserialize_any(StrF64MapVisitor)
+                                    .is_err()
+                            );
+                            assert!(
+                                IntoDeserializer::<TestErr>::into_deserializer(true)
+                                    .deserialize_any(StrF64MapVisitor)
+                                    .is_err()
+                            );
+
+                            let mut saw_neg = false;
+                            let de = CanonicalDecimalDeserializer {
+                                inner: NonSelfDescribingStrDe("0.50"),
+                                saw_neg_input: &mut saw_neg,
+                            };
+                            assert!(!de.is_human_readable());
+                            assert_eq!(
+                                de.deserialize_str(StrF64MapVisitor).unwrap(),
+                                Decimal::new(50, 2)
+                            );
+                            assert!(!saw_neg);
+
+                            let mut saw_neg = false;
+                            assert_eq!(
+                                CanonicalDecimalDeserializer {
+                                    inner: NonSelfDescribingStrDe("-0.50"),
+                                    saw_neg_input: &mut saw_neg,
+                                }
+                                .deserialize_str(StrF64MapVisitor)
+                                .unwrap(),
+                                Decimal::new(-50, 2)
+                            );
+                            assert!(saw_neg);
+
+                            let mut saw_neg = false;
+                            assert!(
+                                CanonicalDecimalDeserializer {
+                                    inner: NonSelfDescribingStrDe("00.5"),
+                                    saw_neg_input: &mut saw_neg,
+                                }
+                                .deserialize_str(StrF64MapVisitor)
+                                .is_err()
+                            );
+
+                            let mut saw_neg = false;
+                            let fde = CanonicalDecimalDeserializer {
+                                inner: NonSelfDescribingF64De(1.25),
+                                saw_neg_input: &mut saw_neg,
+                            };
+                            assert!(!fde.is_human_readable());
+                            assert_eq!(
+                                fde.deserialize_f64(StrF64MapVisitor).unwrap(),
+                                Decimal::new(125, 2)
+                            );
+                            assert!(!saw_neg);
+
+                            let mut saw_neg = false;
+                            assert_eq!(
+                                CanonicalDecimalDeserializer {
+                                    inner: NonSelfDescribingF64De(-0.0),
+                                    saw_neg_input: &mut saw_neg,
+                                }
+                                .deserialize_f64(StrF64MapVisitor)
+                                .unwrap(),
+                                Decimal::ZERO
+                            );
+                            assert!(saw_neg);
+                        }
+
+                        #[test]
+                        fn observes_negative_sign_in_arbitrary_precision_number_maps() {
+                            use serde::Deserializer as _;
+
+                            use super::super::super::super::super::super::{
+                                CanonicalDecimalDeserializer, NegSignStrDeserializer,
+                            };
+
+                            let mut saw_neg = false;
+                            let d = NegSignStrDeserializer {
+                                inner: IntoDeserializer::<TestErr>::into_deserializer("-0.25"),
+                                saw_neg_input: &mut saw_neg,
+                            }
+                            .deserialize_any(StrF64MapVisitor)
+                            .unwrap();
+                            assert_eq!(d, Decimal::new(-25, 2));
+                            assert!(saw_neg);
+
+                            let mut saw_neg = false;
+                            let d = CanonicalDecimalDeserializer {
+                                inner: &mut serde_json::Deserializer::from_str(
+                                    r#"{"$serde_json::private::Number":"1.25"}"#,
+                                ),
+                                saw_neg_input: &mut saw_neg,
+                            }
+                            .deserialize_any(StrF64MapVisitor)
+                            .unwrap();
+                            assert_eq!(d, Decimal::new(125, 2));
+                            assert!(!saw_neg);
+
+                            let mut saw_neg = false;
+                            let d = CanonicalDecimalDeserializer {
+                                inner: &mut serde_json::Deserializer::from_str(
+                                    r#"{"$serde_json::private::Number":"-0.00000000000000000000000000001"}"#,
+                                ),
+                                saw_neg_input: &mut saw_neg,
+                            }
+                            .deserialize_any(StrF64MapVisitor)
+                            .unwrap();
+                            assert!(d.is_zero());
+                            assert!(saw_neg);
+
+                            let mut saw_neg = false;
+                            let d = CanonicalDecimalDeserializer {
+                                inner: &mut serde_json::Deserializer::from_str(
+                                    r#"{"$serde_json::private::Number":"-5e-1"}"#,
+                                ),
+                                saw_neg_input: &mut saw_neg,
+                            }
+                            .deserialize_any(StrF64MapVisitor)
+                            .unwrap();
+                            assert_eq!(d, Decimal::new(-5, 1));
+                            assert!(saw_neg);
+
+                            for bad in [r#"{"$serde_json::private::Number":123}"#, "{bad}"] {
+                                let mut saw_neg = false;
+                                assert!(
+                                    CanonicalDecimalDeserializer {
+                                        inner: &mut serde_json::Deserializer::from_str(bad),
+                                        saw_neg_input: &mut saw_neg,
+                                    }
+                                    .deserialize_any(StrF64MapVisitor)
+                                    .is_err()
+                                );
+                            }
                         }
                     }
                 }

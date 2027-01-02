@@ -210,10 +210,13 @@ Reach for the smallest tool that expresses your invariant:
     keys on `Result` variants and plain `Duration` fields, `Duration`
     `nanos >= 1_000_000_000` on plain fields, and unannotated `BTreeMap` key
     length bounds); `Duration` decoding (both domains and plain model fields)
-    and `Duration` domain schemas accept only canonical
-    `{"secs": S, "nanos": N}` objects with `N < 1_000_000_000` (rejecting
-    overflow `nanos` and `[secs, nanos]` arrays). Integer schemas emit
-    `{"type": "integer"}`, which JSON
+    accepts only canonical `{"secs": S, "nanos": N}` objects with
+    `N < 1_000_000_000` in human-readable formats (rejecting overflow `nanos`
+    and `[secs, nanos]` arrays) and 2-element `(secs, nanos)` sequences with
+    `nanos < 1_000_000_000` in compact non-human-readable codecs (matching
+    `#[verin::model]`); `Duration` domain schemas accept only canonical
+    `{"secs": S, "nanos": N}` objects with `N < 1_000_000_000`. Integer schemas
+    emit `{"type": "integer"}`, which JSON
     Schema validates by numeric value (accepting `5.0`, `5e0`, and `-0`), while
     decoding additionally requires an integer literal such as `5`. Several
     domain and model constraints likewise remain enforced by `try_new` /
