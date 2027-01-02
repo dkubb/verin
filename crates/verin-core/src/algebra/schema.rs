@@ -1153,8 +1153,8 @@ fn intersect_float64_bounds(a1: f64, b1: f64, a2: f64, b2: f64) -> Schema {
     if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
         Schema::Empty
     } else {
-        let min = a1.max(a2).max(f64::MIN);
-        let max = b1.min(b2).min(f64::MAX);
+        let min = a1.max(a2).max(f64::MIN) + 0.0;
+        let max = b1.min(b2).min(f64::MAX) + 0.0;
         if min > max { Schema::Empty } else { Schema::FloatInterval { min, max } }
     }
 }
@@ -1163,8 +1163,8 @@ fn intersect_float32_bounds(a1: f32, b1: f32, a2: f32, b2: f32) -> Schema {
     if a1.is_nan() || b1.is_nan() || a2.is_nan() || b2.is_nan() {
         Schema::Empty
     } else {
-        let min = a1.max(a2).max(f32::MIN);
-        let max = b1.min(b2).min(f32::MAX);
+        let min = a1.max(a2).max(f32::MIN) + 0.0;
+        let max = b1.min(b2).min(f32::MAX) + 0.0;
         if min > max { Schema::Empty } else { Schema::Float32Interval { min, max } }
     }
 }
@@ -1321,6 +1321,7 @@ impl Schema {
     #[must_use]
     pub fn denotes_f64(&self, value: f64) -> bool {
         value.is_finite()
+            && value.to_bits() != (-0.0_f64).to_bits()
             && match self {
                 Self::FloatInterval { min, max } => value >= *min && value <= *max,
                 Self::Float32Interval { min, max } => {
@@ -2948,6 +2949,8 @@ mod tests {
                 assert!(!s.denotes_f64(f64::NAN));
                 assert!(!s.denotes_f64(f64::INFINITY));
                 assert!(!s.denotes_f64(f64::NEG_INFINITY));
+                assert!(!Schema::FloatInterval { min: -1.0, max: 1.0 }.denotes_f64(-0.0));
+                assert!(Schema::FloatInterval { min: -1.0, max: 1.0 }.denotes_f64(0.0));
 
                 let s32 = Schema::Float32Interval { min: 0.25, max: 0.75 };
                 assert!(!s32.denotes_f64(0.24));
@@ -5132,16 +5135,20 @@ mod proptests {
                     let lo = a.min(b);
                     let hi = a.max(b);
                     let s = Schema::FloatInterval { min: lo, max: hi };
-                    proptest::prop_assert_eq!(s.denotes_f64(probe), probe >= lo && probe <= hi);
-                    proptest::prop_assert!(s.denotes_f64(lo));
-                    proptest::prop_assert!(s.denotes_f64(hi));
+                    proptest::prop_assert_eq!(
+                        s.denotes_f64(probe),
+                        probe >= lo && probe <= hi && probe.to_bits() != (-0.0_f64).to_bits()
+                    );
+                    proptest::prop_assert!(!s.denotes_f64(-0.0));
+                    proptest::prop_assert!(s.denotes_f64(lo + 0.0));
+                    proptest::prop_assert!(s.denotes_f64(hi + 0.0));
                     proptest::prop_assert!(!s.denotes_f64(lo - 1.0));
                     proptest::prop_assert!(!s.denotes_f64(hi + 1.0));
                     proptest::prop_assert!(!s.denotes_f64(f64::NAN));
                     proptest::prop_assert!(!s.denotes_f64(f64::INFINITY));
                     proptest::prop_assert!(!s.denotes_f64(f64::NEG_INFINITY));
-                    proptest::prop_assert!(!Schema::Empty.denotes_f64(lo));
-                    proptest::prop_assert!(!Schema::Opaque.denotes_f64(lo));
+                    proptest::prop_assert!(!Schema::Empty.denotes_f64(lo + 0.0));
+                    proptest::prop_assert!(!Schema::Opaque.denotes_f64(lo + 0.0));
 
                     #[allow(clippy::cast_possible_truncation)]
                     let lo32 = lo as f32;
@@ -5150,10 +5157,12 @@ mod proptests {
                     let s32 = Schema::Float32Interval { min: lo32, max: hi32 };
                     proptest::prop_assert_eq!(
                         s32.denotes_f64(probe),
-                        probe >= f64::from(lo32) && probe <= f64::from(hi32)
+                        probe >= f64::from(lo32)
+                            && probe <= f64::from(hi32)
+                            && probe.to_bits() != (-0.0_f64).to_bits()
                     );
-                    proptest::prop_assert!(s32.denotes_f64(f64::from(lo32)));
-                    proptest::prop_assert!(s32.denotes_f64(f64::from(hi32)));
+                    proptest::prop_assert!(s32.denotes_f64(f64::from(lo32) + 0.0));
+                    proptest::prop_assert!(s32.denotes_f64(f64::from(hi32) + 0.0));
                     proptest::prop_assert!(!s32.denotes_f64(f64::from(lo32) - 1.0));
                     proptest::prop_assert!(!s32.denotes_f64(f64::from(hi32) + 1.0));
                 }

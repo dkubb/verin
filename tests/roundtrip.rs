@@ -205,28 +205,32 @@ fn numeric_float_index_and_decimal_text_round_trips() {
         assert_display_from_str_bidirectional(&Index::try_new(raw).unwrap());
         assert_display_from_str_wire_bidirectional::<Index>(&raw.to_string());
     }
-    for raw in [0.0_f32, -0.0_f32, 0.25, 0.5, 1.0] {
+    for raw in [0.0_f32, 0.25, 0.5, 1.0] {
         assert_display_from_str_bidirectional(&UnitF32::try_new(raw).unwrap());
     }
-    for text in ["0", "-0", "0.25", "0.5", "1"] {
+    assert_eq!(UnitF32::try_new(-0.0_f32), Err(UnitF32Error::IsNegZero));
+    for text in ["0", "0.25", "0.5", "1"] {
         assert_display_from_str_wire_bidirectional::<UnitF32>(text);
     }
-    for raw in [-1000.0_f64, -0.125, -0.0, 0.0, 42.5, 1000.0] {
+    for raw in [-1000.0_f64, -0.125, 0.0, 42.5, 1000.0] {
         assert_display_from_str_bidirectional(&BoundedF64::try_new(raw).unwrap());
     }
-    for text in ["-1000", "-0", "0", "42.5", "1000"] {
+    assert_eq!(BoundedF64::try_new(-0.0_f64), Err(BoundedF64Error::IsNegZero));
+    for text in ["-1000", "0", "42.5", "1000"] {
         assert_display_from_str_wire_bidirectional::<BoundedF64>(text);
     }
-    for raw in [f32::MIN, -0.0_f32, 0.0_f32, f32::from_bits(1), f32::MAX] {
+    for raw in [f32::MIN, 0.0_f32, f32::from_bits(1), f32::MAX] {
         assert_display_from_str_bidirectional(&FiniteF32::try_new(raw).unwrap());
     }
-    for text in ["-0", "0", "1.5"] {
+    assert_eq!(FiniteF32::try_new(-0.0_f32), Err(FiniteF32Error::IsNegZero));
+    for text in ["0", "1.5"] {
         assert_display_from_str_wire_bidirectional::<FiniteF32>(text);
     }
-    for raw in [f64::MIN, -0.0_f64, 0.0_f64, f64::from_bits(1), f64::MAX] {
+    for raw in [f64::MIN, 0.0_f64, f64::from_bits(1), f64::MAX] {
         assert_display_from_str_bidirectional(&FiniteF64::try_new(raw).unwrap());
     }
-    for text in ["-0", "0", "3.25"] {
+    assert_eq!(FiniteF64::try_new(-0.0_f64), Err(FiniteF64Error::IsNegZero));
+    for text in ["0", "3.25"] {
         assert_display_from_str_wire_bidirectional::<FiniteF64>(text);
     }
 
@@ -317,7 +321,7 @@ fn all_integer_widths_index_and_float_json_and_display_round_trips() {
     #[verin::domain(finite)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct F64Dom(f64);
-    for raw in [-0.0_f32, 0.0_f32, -12.5_f32, 12.5_f32] {
+    for raw in [0.0_f32, -12.5_f32, 12.5_f32] {
         let val = F32Dom::try_new(raw).unwrap();
         let parsed: F32Dom = val.to_string().parse().unwrap();
         assert_eq!(parsed.as_inner().to_bits(), raw.to_bits());
@@ -328,7 +332,10 @@ fn all_integer_widths_index_and_float_json_and_display_round_trips() {
             assert_eq!(decoded.as_inner().to_bits(), raw.to_bits());
         }
     }
-    for raw in [-0.0_f64, 0.0_f64, -12.5_f64, 12.5_f64] {
+    assert_eq!(F32Dom::try_new(-0.0_f32), Err(F32DomError::IsNegZero));
+    #[cfg(feature = "serde")]
+    assert!(serde_json::from_str::<F32Dom>("-0.0").is_err());
+    for raw in [0.0_f64, -12.5_f64, 12.5_f64] {
         let val = F64Dom::try_new(raw).unwrap();
         let parsed: F64Dom = val.to_string().parse().unwrap();
         assert_eq!(parsed.as_inner().to_bits(), raw.to_bits());
@@ -339,6 +346,9 @@ fn all_integer_widths_index_and_float_json_and_display_round_trips() {
             assert_eq!(decoded.as_inner().to_bits(), raw.to_bits());
         }
     }
+    assert_eq!(F64Dom::try_new(-0.0_f64), Err(F64DomError::IsNegZero));
+    #[cfg(feature = "serde")]
+    assert!(serde_json::from_str::<F64Dom>("-0.0").is_err());
 }
 
 #[cfg(feature = "serde")]
@@ -783,9 +793,7 @@ mod decimal_zero {
 
     mod tests {
         mod deserialize {
-            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-
-            use super::super::{Decimal, Price};
+            use super::super::{Decimal, Price, PriceError};
 
             impl Price {
                 fn sign_key(&self) -> &bool {
@@ -809,63 +817,44 @@ mod decimal_zero {
             }
 
             #[test]
-            fn negative_zero_compares_equal_but_changes_text() {
+            fn negative_zero_is_rejected_at_construction() {
                 let zero = Decimal::new(0, 2);
                 let mut negative = zero;
                 negative.set_sign_negative(true);
-                assert_eq!(negative, zero);
-                assert_eq!(negative.cmp(&zero), std::cmp::Ordering::Equal);
-                let hash = BuildHasherDefault::<DefaultHasher>::default();
-                assert_eq!(hash.hash_one(negative), hash.hash_one(zero));
-                assert_eq!(negative.to_string(), "-0.00");
-                assert!(!"-0.00".parse::<Decimal>().unwrap().is_sign_negative());
+                assert_eq!(Price::try_new(negative), Err(PriceError::IsNegZero));
 
-                let price = Price::try_new(negative).unwrap();
-                assert!(price.as_inner().is_sign_negative());
-                assert_eq!(price.to_string(), "-0.00");
+                let price = Price::try_new(zero).unwrap();
+                assert!(!price.as_inner().is_sign_negative());
+                assert_eq!(price.to_string(), "0.00");
                 let parsed = price.to_string().parse::<Price>().unwrap();
-                assert!(!parsed.as_inner().is_sign_negative());
+                assert_eq!(parsed, price);
                 assert_eq!(parsed.to_string(), "0.00");
 
                 let wire = serde_json::to_string(&price).unwrap();
-                assert_eq!(wire, r#""-0.00""#);
+                assert_eq!(wire, r#""0.00""#);
                 let decoded: Price = serde_json::from_str(&wire).unwrap();
                 assert_eq!(decoded, price);
-                assert!(!decoded.as_inner().is_sign_negative());
                 assert_eq!(serde_json::to_string(&decoded).unwrap(), r#""0.00""#);
             }
 
             #[test]
-            fn only_negative_cent_survives_sign_dependent_checks() {
-                for cents in [0, 1] {
-                    let positive = Decimal::new(cents, 2);
-                    let mut negative = positive;
-                    negative.set_sign_negative(true);
-                    let price = Price::try_new(negative).unwrap();
-                    let pair =
-                        Pair::try_new(vec![price, Price::try_new(positive).unwrap()]).unwrap();
-                    let debit = Debit::try_new(price).unwrap();
-                    let pair_wire = serde_json::to_string(&pair).unwrap();
-                    let debit_wire = serde_json::to_string(&debit).unwrap();
-                    assert_eq!(pair_wire, format!(r#"["-0.0{cents}","0.0{cents}"]"#));
-                    assert_eq!(debit_wire, format!(r#"{{"price":"-0.0{cents}"}}"#));
-                    let prices = serde_json::from_str::<Pair>(&pair_wire);
-                    let model = serde_json::from_str::<Debit>(&debit_wire);
-                    if cents == 0 {
-                        assert!(
-                            prices.unwrap_err().to_string().contains("duplicate entry at index 1")
-                        );
-                        assert!(
-                            model
-                                .unwrap_err()
-                                .to_string()
-                                .contains("debit must be marked negative")
-                        );
-                    } else {
-                        assert_eq!(prices.unwrap(), pair);
-                        assert_eq!(model.unwrap(), debit);
-                    }
-                }
+            fn negative_cent_survives_sign_dependent_checks_while_neg_zero_is_refused() {
+                let mut neg_zero = Decimal::new(0, 2);
+                neg_zero.set_sign_negative(true);
+                assert_eq!(Price::try_new(neg_zero), Err(PriceError::IsNegZero));
+
+                let positive = Decimal::new(1, 2);
+                let mut negative = positive;
+                negative.set_sign_negative(true);
+                let price = Price::try_new(negative).unwrap();
+                let pair = Pair::try_new(vec![price, Price::try_new(positive).unwrap()]).unwrap();
+                let debit = Debit::try_new(price).unwrap();
+                let pair_wire = serde_json::to_string(&pair).unwrap();
+                let debit_wire = serde_json::to_string(&debit).unwrap();
+                assert_eq!(pair_wire, r#"["-0.01","0.01"]"#);
+                assert_eq!(debit_wire, r#"{"price":"-0.01"}"#);
+                assert_eq!(serde_json::from_str::<Pair>(&pair_wire).unwrap(), pair);
+                assert_eq!(serde_json::from_str::<Debit>(&debit_wire).unwrap(), debit);
             }
         }
     }
@@ -875,10 +864,10 @@ mod decimal_zero {
         mod deserialize {
             use proptest::test_runner::{Config, TestRunner};
 
-            use super::super::{Decimal, Price};
+            use super::super::{Decimal, Price, PriceError};
 
             #[test]
-            fn zero_keeps_scale_and_decodes_positive() {
+            fn positive_zero_keeps_scale_and_negative_zero_is_rejected() {
                 let mut runner = TestRunner::new(Config {
                     cases: 128,
                     max_local_rejects: 0,
@@ -889,22 +878,22 @@ mod decimal_zero {
                 runner
                     .run(&(0..=28_u32), |scale| {
                         let text = format!("{:.*}", scale as usize, 0.0_f64);
-                        for sign in [false, true] {
-                            let mut zero = Decimal::new(0, scale);
-                            zero.set_sign_negative(sign);
-                            let price = Price::try_new(zero).unwrap();
-                            assert_eq!(price.as_inner().is_sign_negative(), sign);
-                            let prefix = if sign { "-" } else { "" };
-                            let wire = serde_json::to_string(&price).unwrap();
-                            assert_eq!(wire, format!(r#""{prefix}{text}""#));
-                            let decoded: Price = serde_json::from_str(&wire).unwrap();
-                            assert!(!decoded.as_inner().is_sign_negative());
-                            assert_eq!(decoded.as_inner().scale(), scale);
-                            assert_eq!(
-                                serde_json::to_string(&decoded).unwrap(),
-                                format!(r#""{text}""#)
-                            );
-                        }
+                        let pos_zero = Decimal::new(0, scale);
+                        let price = Price::try_new(pos_zero).unwrap();
+                        assert!(!price.as_inner().is_sign_negative());
+                        let wire = serde_json::to_string(&price).unwrap();
+                        assert_eq!(wire, format!(r#""{text}""#));
+                        let decoded: Price = serde_json::from_str(&wire).unwrap();
+                        assert!(!decoded.as_inner().is_sign_negative());
+                        assert_eq!(decoded.as_inner().scale(), scale);
+                        assert_eq!(
+                            serde_json::to_string(&decoded).unwrap(),
+                            format!(r#""{text}""#)
+                        );
+
+                        let mut neg_zero = Decimal::new(0, scale);
+                        neg_zero.set_sign_negative(true);
+                        assert_eq!(Price::try_new(neg_zero), Err(PriceError::IsNegZero));
                         Ok(())
                     })
                     .unwrap();

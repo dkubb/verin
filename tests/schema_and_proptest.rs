@@ -146,13 +146,14 @@ fn three_way_differential_oracle_floats_slugs_and_collections() {
     let fin_schema = FiniteF64::schema();
     let fin_json = serde_json::to_value(schemars::schema_for!(FiniteF64)).unwrap();
     let fin_validator = jsonschema::validator_for(&fin_json).unwrap();
-    for x in [-1.0e100_f64, -0.0, 0.0, 42.5, 1.0e100] {
+    for x in [-1.0e100_f64, 0.0, 42.5, 1.0e100] {
         let rt = FiniteF64::try_new(x).is_ok();
         let sc = fin_schema.denotes_f64(x);
         let js = fin_validator.is_valid(&json!(x));
         assert_eq!(rt, sc, "finite float runtime vs schema mismatch for {x}");
         assert_eq!(rt, js, "finite float runtime vs jsonschema mismatch for {x}");
     }
+    assert!(FiniteF64::try_new(-0.0).is_err() && !fin_schema.denotes_f64(-0.0));
 
     #[verin::domain(finite)]
     #[derive(Debug, Clone, Copy, PartialEq)]

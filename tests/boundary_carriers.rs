@@ -242,10 +242,7 @@ fn decimal_max_scale_ignores_trailing_zeros() {
     assert_eq!(zero_trailing.as_inner().scale(), 4);
     let mut neg_zero = Decimal::new(0, 3);
     neg_zero.set_sign_negative(true);
-    let accepted_neg_zero = CentsDecimal::try_new(neg_zero).unwrap();
-    assert!(accepted_neg_zero.as_inner().is_sign_negative());
-    assert_eq!(*accepted_neg_zero.as_inner(), Decimal::ZERO);
-    assert_eq!(accepted_neg_zero.as_inner().scale(), 3);
+    assert_eq!(CentsDecimal::try_new(neg_zero), Err(CentsDecimalError::IsNegZero));
     assert_eq!(
         CentsDecimal::try_new("1.234".parse().unwrap()),
         Err(CentsDecimalError::ScaleExceedsMax { actual: 3 })
@@ -1051,7 +1048,7 @@ fn seeded_numeric_runner() -> proptest::test_runner::TestRunner {
 
 #[cfg(feature = "proptest")]
 #[test]
-fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero() {
+fn numeric_strategies_cover_i128_min_singleton_near_zero_and_subnormals() {
     use proptest::arbitrary::any;
     use proptest::strategy::{Strategy, ValueTree};
     use verin::testing::FloatSample;
@@ -1076,14 +1073,17 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct UnitF32(f32);
 
-    fn assert_float_bits<B: Ord + core::fmt::Debug, const N: usize>(
+    fn assert_float_bits<B: Ord + Copy + core::fmt::Debug, const N: usize>(
         strategy: impl Strategy<Value = B>,
+        forbidden: B,
         expected: [B; N],
     ) {
         let mut runner = seeded_numeric_runner();
         let mut missing = std::collections::BTreeSet::from(expected);
         for _ in 0..512 {
-            missing.remove(&strategy.new_tree(&mut runner).unwrap().current());
+            let bits = strategy.new_tree(&mut runner).unwrap().current();
+            assert_ne!(bits, forbidden, "unexpected forbidden float bits {forbidden:x?}");
+            missing.remove(&bits);
             if missing.is_empty() {
                 break;
             }
@@ -1112,37 +1112,44 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
     }
     assert!(saw_neg1 && saw_zero && saw_pos1);
 
-    // 3. Asymmetric -1..=2 keeps midpoint (0.5) distinct from both zeros and subnormals.
+    // 3. Asymmetric -1..=2 keeps midpoint (0.5) distinct from positive zero and subnormals,
+    // while never emitting negative zero.
     let tiny32 = f32::from_bits(1);
+    let neg_zero32 = (-0.0_f32).to_bits();
     assert_float_bits(
         any::<SignedF32>().prop_map(|v| v.as_inner().to_bits()),
-        [-1.0, 2.0, 0.5, 0.0, -0.0, tiny32, -tiny32].map(f32::to_bits),
+        neg_zero32,
+        [-1.0, 2.0, 0.5, 0.0, tiny32, -tiny32].map(f32::to_bits),
     );
     let tiny64 = f64::from_bits(1);
+    let neg_zero64 = (-0.0_f64).to_bits();
     assert_float_bits(
         any::<SignedF64>().prop_map(|v| v.as_inner().to_bits()),
-        [-1.0, 2.0, 0.5, 0.0, -0.0, tiny64, -tiny64].map(f64::to_bits),
+        neg_zero64,
+        [-1.0, 2.0, 0.5, 0.0, tiny64, -tiny64].map(f64::to_bits),
     );
-
-    // Ranges starting or ending at +0.0 still sample -0.0 and the in-range subnormal.
     assert_float_bits(
         any::<UnitF32>().prop_map(|v| v.as_inner().to_bits()),
-        [-0.0, tiny32].map(f32::to_bits),
+        neg_zero32,
+        [0.0, tiny32].map(f32::to_bits),
     );
     assert_float_bits(
         any::<UnitFloat>().prop_map(|v| v.as_inner().to_bits()),
-        [-0.0, tiny64].map(f64::to_bits),
+        neg_zero64,
+        [0.0, tiny64].map(f64::to_bits),
     );
     assert_float_bits(
         f32::range_strategy(-1.0, 0.0).prop_map(f32::to_bits),
-        [-0.0, -tiny32].map(f32::to_bits),
+        neg_zero32,
+        [0.0, -tiny32].map(f32::to_bits),
     );
     assert_float_bits(
         f64::range_strategy(-1.0, 0.0).prop_map(f64::to_bits),
-        [-0.0, -tiny64].map(f64::to_bits),
+        neg_zero64,
+        [0.0, -tiny64].map(f64::to_bits),
     );
 
-    // 4. Decimal zero-only range reaches both +0 and -0.
+    // 4. Decimal zero-only range emits only non-negative zero.
     #[cfg(feature = "decimal")]
     {
         use rust_decimal::Decimal;
@@ -1151,18 +1158,12 @@ fn numeric_strategies_cover_i128_min_singleton_near_zero_subnormals_and_neg_zero
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         struct ZeroDec(Decimal);
 
-        let (mut saw_pos, mut saw_neg) = (false, false);
         for _ in 0..128 {
             let v = *any::<ZeroDec>().new_tree(&mut runner).unwrap().current().as_inner();
             assert!(v.is_zero());
+            assert!(!v.is_sign_negative());
             assert!(v.normalize().scale() <= 2);
-            if v.is_sign_negative() {
-                saw_neg = true;
-            } else {
-                saw_pos = true;
-            }
         }
-        assert!(saw_pos && saw_neg);
     }
 }
 

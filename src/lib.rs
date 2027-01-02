@@ -57,7 +57,9 @@ pub use verin_core::{
     check_distinct_by, check_distinct_last_by,
 };
 #[cfg(feature = "decimal")]
-pub use verin_core::{DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalScaleError};
+pub use verin_core::{
+    DECIMAL_MAX_SCALE, DecimalInRange, DecimalMaxScale, DecimalRangeError, DecimalScaleError,
+};
 #[cfg(feature = "chrono")]
 pub use verin_core::{
     DateAtLeast, DateAtMost, DateInRange, DateParseError, NAIVE_DATE_MAX_WIRE_LEN,

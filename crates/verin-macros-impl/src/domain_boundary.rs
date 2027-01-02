@@ -921,6 +921,8 @@ fn expand_float_range(
             IsNan,
             /// Value was positive or negative infinity.
             IsInfinite,
+            /// Value was IEEE-754 negative zero (`-0.0`).
+            IsNegZero,
             /// Value fell below the allowed inclusive minimum.
             BelowMin {
                 /// Rejected value.
@@ -942,6 +944,7 @@ fn expand_float_range(
                     let #err_var: ::verin::FloatRangeError<#raw_ty> = match *self {
                         Self::IsNan => ::verin::FloatRangeError::IsNan,
                         Self::IsInfinite => ::verin::FloatRangeError::IsInfinite,
+                        Self::IsNegZero => ::verin::FloatRangeError::IsNegZero,
                         Self::BelowMin { value: #val_var } => ::verin::FloatRangeError::BelowMin {
                             value: #val_var,
                             bound: <#range_gate_ty>::MIN_F64,
@@ -961,7 +964,7 @@ fn expand_float_range(
 
             #[allow(clippy::same_name_method)]
             impl #name {
-                /// Validate `raw` (rejecting `NaN`, `±inf`, and out-of-range values).
+                /// Validate `raw` (rejecting `NaN`, `±inf`, `-0.0`, and out-of-range values).
                 ///
                 /// # Errors
                 ///
@@ -975,6 +978,9 @@ fn expand_float_range(
                         }
                         ::core::result::Result::Err(::verin::FloatRangeError::IsInfinite) => {
                             ::core::result::Result::Err(#err_name::IsInfinite)
+                        }
+                        ::core::result::Result::Err(::verin::FloatRangeError::IsNegZero) => {
+                            ::core::result::Result::Err(#err_name::IsNegZero)
                         }
                         ::core::result::Result::Err(::verin::FloatRangeError::BelowMin { value: #val_var, .. }) => {
                             ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
@@ -1064,6 +1070,8 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
             IsNan,
             /// Value was positive or negative infinity.
             IsInfinite,
+            /// Value was IEEE-754 negative zero (`-0.0`).
+            IsNegZero,
         }
 
         #allow_dep
@@ -1079,6 +1087,9 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
                         Self::IsInfinite => {
                             ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must be finite")
                         }
+                        Self::IsNegZero => {
+                            ::core::fmt::Formatter::write_str(#fmt_var, "floating-point value must not be negative zero")
+                        }
                     }
                 }
             }
@@ -1087,11 +1098,11 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
 
             #[allow(clippy::same_name_method)]
             impl #name {
-                /// Validate `raw` is neither `NaN` nor infinite.
+                /// Validate `raw` is finite and not negative zero (`-0.0`).
                 ///
                 /// # Errors
                 ///
-                /// Returns `IsNan` or `IsInfinite` when `raw` is non-finite.
+                /// Returns `IsNan`, `IsInfinite`, or `IsNegZero` when `raw` is rejected.
                 #[inline]
                 #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
                     match ::verin::Refined::<#raw_ty, #pred_ty>::try_new(#raw_var) {
@@ -1101,6 +1112,9 @@ fn expand_float_finite(header: BoundaryHeader<'_>, emit: &crate::EmitControls) -
                         }
                         ::core::result::Result::Err(::verin::FiniteError::IsInfinite) => {
                             ::core::result::Result::Err(#err_name::IsInfinite)
+                        }
+                        ::core::result::Result::Err(::verin::FiniteError::IsNegZero) => {
+                            ::core::result::Result::Err(#err_name::IsNegZero)
                         }
                     }
                 }
@@ -1168,8 +1182,15 @@ fn expand_decimal(
         &str_var,
     ]);
     let mut gates = Vec::new();
-    let mut err_variants = Vec::new();
-    let mut display_arms = Vec::new();
+    let mut err_variants = vec![quote! {
+        /// Value was negative zero (`-0`, `-0.00`, etc.).
+        IsNegZero,
+    }];
+    let mut display_arms = vec![quote! {
+        Self::IsNegZero => {
+            ::core::fmt::Formatter::write_str(#fmt_var, "decimal value must not be negative zero")
+        }
+    }];
 
     let push_range = |min: DecimalLit,
                       max: DecimalLit,
@@ -1251,13 +1272,17 @@ fn expand_decimal(
                 quote! { ::verin::And<#rp, #sp> },
                 quote! {
                     match #err_var {
-                        ::verin::Either::Left(::verin::RangeError::BelowMin { value: #val_var }) => {
+                        ::verin::Either::Left(::verin::DecimalRangeError::IsNegZero)
+                        | ::verin::Either::Right(::verin::DecimalScaleError::IsNegZero) => {
+                            #err_name::IsNegZero
+                        }
+                        ::verin::Either::Left(::verin::DecimalRangeError::BelowMin { value: #val_var }) => {
                             #err_name::BelowMin { value: #val_var }
                         }
-                        ::verin::Either::Left(::verin::RangeError::AboveMax { value: #val_var }) => {
+                        ::verin::Either::Left(::verin::DecimalRangeError::AboveMax { value: #val_var }) => {
                             #err_name::AboveMax { value: #val_var }
                         }
-                        ::verin::Either::Right(::verin::DecimalScaleError { actual: #actual_var }) => {
+                        ::verin::Either::Right(::verin::DecimalScaleError::ScaleExceedsMax { actual: #actual_var }) => {
                             #err_name::ScaleExceedsMax { actual: #actual_var }
                         }
                     }
@@ -1270,10 +1295,11 @@ fn expand_decimal(
                 rp,
                 quote! {
                     match #err_var {
-                        ::verin::RangeError::BelowMin { value: #val_var } => {
+                        ::verin::DecimalRangeError::IsNegZero => #err_name::IsNegZero,
+                        ::verin::DecimalRangeError::BelowMin { value: #val_var } => {
                             #err_name::BelowMin { value: #val_var }
                         }
-                        ::verin::RangeError::AboveMax { value: #val_var } => {
+                        ::verin::DecimalRangeError::AboveMax { value: #val_var } => {
                             #err_name::AboveMax { value: #val_var }
                         }
                     }
@@ -1286,7 +1312,8 @@ fn expand_decimal(
                 sp,
                 quote! {
                     match #err_var {
-                        ::verin::DecimalScaleError { actual: #actual_var } => {
+                        ::verin::DecimalScaleError::IsNegZero => #err_name::IsNegZero,
+                        ::verin::DecimalScaleError::ScaleExceedsMax { actual: #actual_var } => {
                             #err_name::ScaleExceedsMax { actual: #actual_var }
                         }
                     }
@@ -1427,12 +1454,8 @@ fn expand_int_or_decimal_range(
     reserved.insert(crate::unraw_ident(name));
     crate::verus_emit::collect_token_idents(quote!(#inner_ty), &mut reserved);
     let raw_var = crate::fresh_hygienic_ident("__verin_raw", &reserved);
-    let refined_var = crate::fresh_hygienic_ident("__verin_refined", &reserved);
-    let val_var = crate::fresh_hygienic_ident("__verin_val", &reserved);
-    let fmt_var = crate::fresh_hygienic_ident("__verin_f", &reserved);
     let str_var = crate::fresh_hygienic_ident("__verin_s", &reserved);
-    let local_masks =
-        crate::emit_local_masks(&[&raw_var, &refined_var, &val_var, &fmt_var, &str_var]);
+    let local_masks = crate::emit_local_masks(&[&raw_var, &str_var]);
     let pred_ty = quote! {
         <#inner_ty as ::verin::__private::IntOrDecimalRange<#min, #max>>::Predicate
     };
@@ -1474,40 +1497,12 @@ fn expand_int_or_decimal_range(
         #vis struct #name(::verin::Refined<#inner_ty, #pred_ty>);
 
         /// Domain validation error returned when constructing this type.
-        #[::core::derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq, ::core::hash::Hash)]
         #allow_dep
-        #[allow(clippy::exhaustive_enums)]
-        #vis enum #err_name {
-            /// Value fell below the allowed inclusive minimum.
-            BelowMin {
-                /// Rejected value.
-                value: #inner_ty,
-            },
-            /// Value exceeded the allowed inclusive maximum.
-            AboveMax {
-                /// Rejected value.
-                value: #inner_ty,
-            },
-        }
+        #vis type #err_name = <#pred_ty as ::verin::Predicate<#inner_ty>>::Error;
 
         #allow_dep
         const _: () = {
             #local_masks
-
-            impl ::core::fmt::Display for #err_name {
-                fn fmt(&self, #fmt_var: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    match self {
-                        Self::BelowMin { value: #val_var } => {
-                            ::core::write!(#fmt_var, "value {} is below the allowed minimum", #val_var)
-                        }
-                        Self::AboveMax { value: #val_var } => {
-                            ::core::write!(#fmt_var, "value {} exceeds the allowed maximum", #val_var)
-                        }
-                    }
-                }
-            }
-
-            impl ::core::error::Error for #err_name {}
 
             #[allow(clippy::same_name_method)]
             impl #name {
@@ -1518,15 +1513,10 @@ fn expand_int_or_decimal_range(
                 /// Returns an error variant when `raw` violates the range bounds.
                 #[inline]
                 #vis fn try_new(#raw_var: #raw_ty) -> ::core::result::Result<Self, #err_name> {
-                    match ::verin::Refined::<#raw_ty, #pred_proj>::try_new(#raw_var) {
-                        ::core::result::Result::Ok(#refined_var) => ::core::result::Result::Ok(Self(#refined_var)),
-                        ::core::result::Result::Err(::verin::RangeError::BelowMin { value: #val_var }) => {
-                            ::core::result::Result::Err(#err_name::BelowMin { value: #val_var })
-                        }
-                        ::core::result::Result::Err(::verin::RangeError::AboveMax { value: #val_var }) => {
-                            ::core::result::Result::Err(#err_name::AboveMax { value: #val_var })
-                        }
-                    }
+                    ::core::result::Result::map(
+                        ::verin::Refined::<#raw_ty, #pred_proj>::try_new(#raw_var),
+                        Self,
+                    )
                 }
 
                 /// Zero-cost shared borrow of the underlying value.

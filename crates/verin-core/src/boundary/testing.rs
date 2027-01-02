@@ -1554,7 +1554,6 @@ impl FloatSample for f32 {
         proptest::prop_oneof![
             2 => proptest::sample::select(alloc::vec![
                 0.0_f32,
-                -0.0_f32,
                 1.0_f32,
                 -1.0_f32,
                 Self::MIN_POSITIVE,
@@ -1566,7 +1565,13 @@ impl FloatSample for f32 {
         ]
         .prop_ind_flat_map(|start| {
             FromTree(proptest::num::u32::BinarySearch::new_above(0, start.abs().to_bits()))
-                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+                .prop_map(move |magnitude| {
+                    if magnitude == 0 {
+                        0.0_f32
+                    } else {
+                        Self::from_bits(magnitude).copysign(start)
+                    }
+                })
         })
         .boxed()
     }
@@ -1577,16 +1582,12 @@ impl FloatSample for f32 {
             return rejecting_strategy("empty finite f32 interval");
         }
         if hi <= lo {
-            if lo.to_bits().trailing_zeros() >= 31 {
-                return proptest::sample::select(alloc::vec![0.0_f32, -0.0_f32])
-                    .no_shrink()
-                    .boxed();
-            }
-            return proptest::strategy::Just(lo).boxed();
+            let singleton = if lo == 0.0_f32 { 0.0_f32 } else { lo };
+            return proptest::strategy::Just(singleton).boxed();
         }
         let mid = lo.midpoint(hi);
         let mut edges = alloc::vec![lo, hi, mid];
-        for special in [0.0_f32, -0.0_f32, Self::from_bits(1), Self::from_bits(0x8000_0001)] {
+        for special in [0.0_f32, Self::from_bits(1), Self::from_bits(0x8000_0001)] {
             if (lo..=hi).contains(&special) {
                 edges.push(special);
             }
@@ -1599,7 +1600,13 @@ impl FloatSample for f32 {
         ]
         .prop_ind_flat_map(move |start| {
             FromTree(proptest::num::u32::BinarySearch::new_above(least, start.abs().to_bits()))
-                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+                .prop_map(move |magnitude| {
+                    if magnitude == 0 {
+                        0.0_f32
+                    } else {
+                        Self::from_bits(magnitude).copysign(start)
+                    }
+                })
         })
         .boxed()
     }
@@ -1615,7 +1622,6 @@ impl FloatSample for f64 {
         proptest::prop_oneof![
             2 => proptest::sample::select(alloc::vec![
                 0.0_f64,
-                -0.0_f64,
                 1.0_f64,
                 -1.0_f64,
                 Self::MIN_POSITIVE,
@@ -1627,7 +1633,13 @@ impl FloatSample for f64 {
         ]
         .prop_ind_flat_map(|start| {
             FromTree(proptest::num::u64::BinarySearch::new_above(0, start.abs().to_bits()))
-                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+                .prop_map(move |magnitude| {
+                    if magnitude == 0 {
+                        0.0_f64
+                    } else {
+                        Self::from_bits(magnitude).copysign(start)
+                    }
+                })
         })
         .boxed()
     }
@@ -1642,18 +1654,12 @@ impl FloatSample for f64 {
             return rejecting_strategy("empty finite f64 interval");
         }
         if hi <= lo {
-            if lo.to_bits().trailing_zeros() >= 63 {
-                return proptest::sample::select(alloc::vec![0.0_f64, -0.0_f64])
-                    .no_shrink()
-                    .boxed();
-            }
-            return proptest::strategy::Just(lo).boxed();
+            let singleton = if lo == 0.0_f64 { 0.0_f64 } else { lo };
+            return proptest::strategy::Just(singleton).boxed();
         }
         let mid = lo.midpoint(hi);
         let mut edges = alloc::vec![lo, hi, mid];
-        for special in
-            [0.0_f64, -0.0_f64, Self::from_bits(1), Self::from_bits(0x8000_0000_0000_0001)]
-        {
+        for special in [0.0_f64, Self::from_bits(1), Self::from_bits(0x8000_0000_0000_0001)] {
             if (lo..=hi).contains(&special) {
                 edges.push(special);
             }
@@ -1666,7 +1672,13 @@ impl FloatSample for f64 {
         ]
         .prop_ind_flat_map(move |start| {
             FromTree(proptest::num::u64::BinarySearch::new_above(least, start.abs().to_bits()))
-                .prop_map(move |magnitude| Self::from_bits(magnitude).copysign(start))
+                .prop_map(move |magnitude| {
+                    if magnitude == 0 {
+                        0.0_f64
+                    } else {
+                        Self::from_bits(magnitude).copysign(start)
+                    }
+                })
         })
         .boxed()
     }
@@ -1801,29 +1813,23 @@ fn decimal_range_raw_strategy(
                 1 => 0_u32..=(28 - s),
             ];
             let scale = FromTree(proptest::num::u32::BinarySearch::new(s));
-            (mant_strat, proptest::arbitrary::any::<bool>(), pad_strat, scale).prop_map(
-                move |(mut m, neg_zero, pad, target)| {
-                    let mut scale = s;
-                    if pad > 0 {
-                        let mut rem = pad;
-                        while rem > 0 && m.unsigned_abs() <= MAX_96_TENTH {
-                            m *= 10;
-                            scale += 1;
-                            rem -= 1;
-                        }
-                    } else {
-                        while scale > target && m % 10 == 0 {
-                            m /= 10;
-                            scale -= 1;
-                        }
+            (mant_strat, pad_strat, scale).prop_map(move |(mut m, pad, target)| {
+                let mut scale = s;
+                if pad > 0 {
+                    let mut rem = pad;
+                    while rem > 0 && m.unsigned_abs() <= MAX_96_TENTH {
+                        m *= 10;
+                        scale += 1;
+                        rem -= 1;
                     }
-                    let mut d = Decimal::from_i128_with_scale(m, scale);
-                    if m == 0 && neg_zero {
-                        d.set_sign_negative(true);
+                } else {
+                    while scale > target && m % 10 == 0 {
+                        m /= 10;
+                        scale -= 1;
                     }
-                    d
-                },
-            )
+                }
+                Decimal::from_i128_with_scale(m, scale)
+            })
         })
         .boxed()
 }
@@ -11270,9 +11276,9 @@ mod tests {
                 #[test]
                 fn generates_finite_f32_samples() {
                     let mut runner = TestRunner::new(Config {
-                        cases: 32,
+                        // Covers every non-negative-zero edge and both normal/subnormal signs.
+                        cases: 512,
                         rng_algorithm: RngAlgorithm::ChaCha,
-                        // This seed covers every signed edge in the fixed budget.
                         rng_seed: RngSeed::Fixed(36),
                         max_local_rejects: 0,
                         max_global_rejects: 0,
@@ -11286,8 +11292,11 @@ mod tests {
                         assert!(value.is_finite());
                         bits.insert(value.to_bits());
                     }
-                    // Keep signed zeros distinct and exclude edges from the broad sample check.
-                    for magnitude in [0.0_f32, 1.0, f32::MIN_POSITIVE, f32::MAX] {
+                    // Exclude positive zero and non-zero edges from the broad sample check,
+                    // and assert negative zero is never generated.
+                    assert!(!bits.contains(&(-0.0_f32).to_bits()));
+                    assert!(bits.remove(&0.0_f32.to_bits()), "missing 0.0");
+                    for magnitude in [1.0_f32, f32::MIN_POSITIVE, f32::MAX] {
                         for edge in [magnitude, -magnitude] {
                             assert!(bits.remove(&edge.to_bits()), "missing {edge:?}");
                         }
@@ -11310,7 +11319,7 @@ mod tests {
                 }
 
                 #[test]
-                fn negative_starts_stay_negative_through_zero() {
+                fn negative_starts_shrink_to_positive_zero() {
                     let strategy = f32::finite_strategy();
                     let mut saw_negative = false;
                     for seed in 0..64 {
@@ -11322,9 +11331,11 @@ mod tests {
                         );
                         let negative = tried[0].is_sign_negative();
                         saw_negative |= tried[0] < 0.0;
-                        assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
-                        assert_eq!(end.abs().to_bits(), 0);
-                        assert_eq!(end.is_sign_negative(), negative);
+                        assert!(tried.iter().all(|x| x.to_bits() != (-0.0_f32).to_bits()));
+                        assert!(
+                            tried.iter().all(|x| *x == 0.0 || x.is_sign_negative() == negative)
+                        );
+                        assert_eq!(end.to_bits(), 0.0_f32.to_bits());
                     }
                     assert!(saw_negative);
                 }
@@ -11364,7 +11375,6 @@ mod tests {
                     let weighted = proptest::prop_oneof![
                         2 => proptest::sample::select(alloc::vec![
                             0.0,
-                            -0.0,
                             1.0,
                             -1.0,
                             f32::MIN_POSITIVE,
@@ -11373,7 +11383,8 @@ mod tests {
                             f32::MAX,
                         ]),
                         6 => POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO,
-                    ];
+                    ]
+                    .prop_map(|v: f32| if v == 0.0 { 0.0_f32 } else { v });
 
                     let moved = super::super::super::super::test_support::first_moved_start(
                         &f32::finite_strategy().prop_map(f32::to_bits),
@@ -11390,7 +11401,7 @@ mod tests {
                 use super::super::super::super::FloatSample;
 
                 #[test]
-                fn singleton_zero_keeps_drawn_sign() {
+                fn singleton_zero_emits_only_positive_zero() {
                     let strategy = f32::range_strategy(-0.0, 0.0);
                     let mut starts = alloc::vec::Vec::new();
                     for seed in 0..32 {
@@ -11405,7 +11416,7 @@ mod tests {
                     }
                     starts.sort_unstable();
                     starts.dedup();
-                    assert_eq!(starts, [0, (-0.0_f32).to_bits()]);
+                    assert_eq!(starts, [0]);
                 }
 
                 #[test]
@@ -11604,9 +11615,9 @@ mod tests {
                 #[test]
                 fn generates_finite_f64_samples() {
                     let mut runner = TestRunner::new(Config {
-                        cases: 32,
+                        // Covers every non-negative-zero edge and both normal/subnormal signs.
+                        cases: 512,
                         rng_algorithm: RngAlgorithm::ChaCha,
-                        // This seed covers every signed edge in the fixed budget.
                         rng_seed: RngSeed::Fixed(280),
                         max_local_rejects: 0,
                         max_global_rejects: 0,
@@ -11620,8 +11631,11 @@ mod tests {
                         assert!(value.is_finite());
                         bits.insert(value.to_bits());
                     }
-                    // Keep signed zeros distinct and exclude edges from the broad sample check.
-                    for magnitude in [0.0_f64, 1.0, f64::MIN_POSITIVE, f64::MAX] {
+                    // Exclude positive zero and non-zero edges from the broad sample check,
+                    // and assert negative zero is never generated.
+                    assert!(!bits.contains(&(-0.0_f64).to_bits()));
+                    assert!(bits.remove(&0.0_f64.to_bits()), "missing 0.0");
+                    for magnitude in [1.0_f64, f64::MIN_POSITIVE, f64::MAX] {
                         for edge in [magnitude, -magnitude] {
                             assert!(bits.remove(&edge.to_bits()), "missing {edge:?}");
                         }
@@ -11644,7 +11658,7 @@ mod tests {
                 }
 
                 #[test]
-                fn negative_starts_stay_negative_through_zero() {
+                fn negative_starts_shrink_to_positive_zero() {
                     let strategy = f64::finite_strategy();
                     let mut saw_negative = false;
                     for seed in 0..64 {
@@ -11656,9 +11670,11 @@ mod tests {
                         );
                         let negative = tried[0].is_sign_negative();
                         saw_negative |= tried[0] < 0.0;
-                        assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
-                        assert_eq!(end.abs().to_bits(), 0);
-                        assert_eq!(end.is_sign_negative(), negative);
+                        assert!(tried.iter().all(|x| x.to_bits() != (-0.0_f64).to_bits()));
+                        assert!(
+                            tried.iter().all(|x| *x == 0.0 || x.is_sign_negative() == negative)
+                        );
+                        assert_eq!(end.to_bits(), 0.0_f64.to_bits());
                     }
                     assert!(saw_negative);
                 }
@@ -11698,7 +11714,6 @@ mod tests {
                     let weighted = proptest::prop_oneof![
                         2 => proptest::sample::select(alloc::vec![
                             0.0,
-                            -0.0,
                             1.0,
                             -1.0,
                             f64::MIN_POSITIVE,
@@ -11707,7 +11722,8 @@ mod tests {
                             f64::MAX,
                         ]),
                         6 => POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO,
-                    ];
+                    ]
+                    .prop_map(|v: f64| if v == 0.0 { 0.0_f64 } else { v });
 
                     let moved = super::super::super::super::test_support::first_moved_start(
                         &f64::finite_strategy().prop_map(f64::to_bits),
@@ -11725,7 +11741,7 @@ mod tests {
                 use super::super::super::super::FloatSample;
 
                 #[test]
-                fn singleton_zero_keeps_drawn_sign() {
+                fn singleton_zero_emits_only_positive_zero() {
                     let strategy = f64::range_strategy(-0.0, 0.0);
                     let mut starts = alloc::vec::Vec::new();
                     for seed in 0..32 {
@@ -11740,7 +11756,7 @@ mod tests {
                     }
                     starts.sort_unstable();
                     starts.dedup();
-                    assert_eq!(starts, [0, (-0.0_f64).to_bits()]);
+                    assert_eq!(starts, [0]);
                 }
 
                 #[test]
@@ -11753,9 +11769,7 @@ mod tests {
                 }
 
                 #[test]
-                fn reaches_negative_zero_between_smallest_normal_magnitudes() {
-                    // The midpoint of this symmetric interval is +0.0, so only explicit
-                    // negative-zero sampling can match its exact sign bit.
+                fn never_emits_negative_zero_between_smallest_normal_magnitudes() {
                     let strategy = f64::range_strategy(-f64::MIN_POSITIVE, f64::MIN_POSITIVE);
                     let mut runner = TestRunner::new_with_rng(
                         Config {
@@ -11766,10 +11780,10 @@ mod tests {
                         },
                         TestRng::from_seed(RngAlgorithm::ChaCha, &[42; 32]),
                     );
-                    assert!((0..256).any(|_| {
+                    for _ in 0..256 {
                         let value = strategy.new_tree(&mut runner).unwrap().current();
-                        value.to_bits() == (-0.0_f64).to_bits()
-                    }));
+                        assert_ne!(value.to_bits(), (-0.0_f64).to_bits());
+                    }
                 }
 
                 #[test]
@@ -12003,7 +12017,7 @@ mod tests {
         fn generates_ranged_f32_and_f64_domains() {
             let mut runner = TestRunner::new(Config {
                 rng_algorithm: RngAlgorithm::ChaCha,
-                // Reaches both endpoints of every interval and both signs of zero.
+                // Reaches both endpoints of every interval and positive zero.
                 rng_seed: RngSeed::Fixed(375),
                 max_local_rejects: 0,
                 max_global_rejects: 0,
@@ -12016,7 +12030,7 @@ mod tests {
                 float_range_strategy::<FloatRangeF32Dom>(0, 1, 0, 1),
                 float_range_strategy::<FloatRangeF32Dom>(3, 5, 2, 3),
             );
-            let samples = core::array::from_fn::<_, 16, _>(|_| {
+            let samples = core::array::from_fn::<_, 64, _>(|_| {
                 let sample = domains.new_tree(&mut runner).unwrap().current();
                 let (unit, middle, zero, ratio) = &sample;
                 assert!((0.0..=1.0).contains(unit.as_inner()));
@@ -12027,7 +12041,7 @@ mod tests {
                 assert!(x * 3.0 <= 2.0);
                 sample
             });
-            for edge in [0.0_f32, -0.0, f32::from_bits(1), 0.5, 1.0] {
+            for edge in [0.0_f32, f32::from_bits(1), 0.5, 1.0] {
                 assert!(
                     samples.iter().any(|(unit, ..)| unit.as_inner().to_bits() == edge.to_bits())
                 );
@@ -12039,13 +12053,11 @@ mod tests {
                         .any(|(_, middle, ..)| middle.as_inner().to_bits() == edge.to_bits())
                 );
             }
-            for edge in [0.0_f32, -0.0] {
-                assert!(
-                    samples
-                        .iter()
-                        .any(|(_, _, zero, _)| zero.as_inner().to_bits() == edge.to_bits())
-                );
-            }
+            assert!(
+                samples
+                    .iter()
+                    .all(|(_, _, zero, _)| zero.as_inner().to_bits() == 0.0_f32.to_bits())
+            );
             // Nearest representable endpoints inside [3/5, 2/3].
             let lo = f32::from_bits(0x3f19_999a);
             let hi = f32::from_bits(0x3f2a_aaaa);
@@ -12162,13 +12174,10 @@ mod tests {
                 assert_eq!(d, Decimal::MAX);
                 assert_eq!(d.scale(), 0);
             }
-            // Numeric equality discards the sign and scale of zero.
-            for encoding in [(0, false), (28, true)] {
-                assert!(
-                    samples
-                        .iter()
-                        .any(|(_, zero)| (zero.scale(), zero.is_sign_negative()) == encoding)
-                );
+            // Zero preserves scale variations while never carrying a negative sign bit.
+            assert!(samples.iter().all(|(_, zero)| !zero.is_sign_negative()));
+            for scale in [0, 28] {
+                assert!(samples.iter().any(|(_, zero)| zero.scale() == scale));
             }
 
             // Between grid points, and inverted at a scale whose power of ten overflows i128.
@@ -12245,13 +12254,13 @@ mod tests {
                     1 => proptest::strategy::Just(0_u32),
                     1 => 0_u32..=(28 - scale),
                 ];
-                (mantissas, any::<bool>(), pad_strat).prop_map(move |(mut m, negative, pad)| {
+                (mantissas, pad_strat).prop_map(move |(mut m, pad)| {
                     let mut out_scale = scale;
                     for _ in 0..pad {
                         m *= 10;
                         out_scale += 1;
                     }
-                    (m, out_scale, m == 0 && negative)
+                    (m, out_scale, false)
                 })
             });
             let moved = first_moved_start(&(decimals, any::<u64>()), &(weighted, any::<u64>()));
@@ -17756,9 +17765,11 @@ mod proptests {
                                 |_| false,
                             );
                             let negative = tried[0].is_sign_negative();
-                            prop_assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
-                            prop_assert_eq!(end.abs().to_bits(), 0);
-                            prop_assert_eq!(end.is_sign_negative(), negative);
+                            prop_assert!(tried.iter().all(|x| x.to_bits() != (-0.0_f32).to_bits()));
+                            prop_assert!(
+                                tried.iter().all(|x| *x == 0.0 || x.is_sign_negative() == negative)
+                            );
+                            prop_assert_eq!(end.to_bits(), 0.0_f32.to_bits());
                             let lost = super::super::super::super::test_support::witnessed_minimum(
                                 seed,
                                 &f32::finite_strategy(),
@@ -17844,7 +17855,10 @@ mod proptests {
                                 );
 
                             prop_assert!(tried.iter().all(|x| (lo..=hi).contains(x)));
-                            let expected = 0.0_f32.clamp(lo, hi).copysign(tried[0]);
+                            prop_assert!(tried.iter().all(|x| x.to_bits() != (-0.0_f32).to_bits()));
+                            let clamped = 0.0_f32.clamp(lo, hi);
+                            let expected =
+                                if clamped == 0.0 { 0.0_f32 } else { clamped.copysign(tried[0]) };
                             prop_assert_eq!(returned.to_bits(), expected.to_bits());
                             Ok(())
                         },
@@ -17946,9 +17960,11 @@ mod proptests {
                                 |_| false,
                             );
                             let negative = tried[0].is_sign_negative();
-                            prop_assert!(tried.iter().all(|x| x.is_sign_negative() == negative));
-                            prop_assert_eq!(end.abs().to_bits(), 0);
-                            prop_assert_eq!(end.is_sign_negative(), negative);
+                            prop_assert!(tried.iter().all(|x| x.to_bits() != (-0.0_f64).to_bits()));
+                            prop_assert!(
+                                tried.iter().all(|x| *x == 0.0 || x.is_sign_negative() == negative)
+                            );
+                            prop_assert_eq!(end.to_bits(), 0.0_f64.to_bits());
                             let lost = super::super::super::super::test_support::witnessed_minimum(
                                 seed,
                                 &f64::finite_strategy(),
@@ -18030,7 +18046,10 @@ mod proptests {
                                 );
 
                             prop_assert!(tried.iter().all(|x| (lo..=hi).contains(x)));
-                            let expected = 0.0_f64.clamp(lo, hi).copysign(tried[0]);
+                            prop_assert!(tried.iter().all(|x| x.to_bits() != (-0.0_f64).to_bits()));
+                            let clamped = 0.0_f64.clamp(lo, hi);
+                            let expected =
+                                if clamped == 0.0 { 0.0_f64 } else { clamped.copysign(tried[0]) };
                             prop_assert_eq!(returned.to_bits(), expected.to_bits());
                             Ok(())
                         },

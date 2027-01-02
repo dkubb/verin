@@ -420,12 +420,11 @@ Skipping a field used by `Ord` can produce repeated names. When reading text,
 keep the last value. Going through `serde_json::Value` merges repeated names
 before Verin sees them.
 
-**Decimal signed zero:** `try_new` preserves a negative zero, which compares
-and hashes equal to positive zero. With `rust_decimal`'s default string codec,
-`-0.00` displays and serializes with the minus sign, but parsing or decoding
-yields `0.00`. Treat both zeros identically in model checks and `distinct_by`
-keys, or store the sign separately, so models never reject their own output and
-sign keys never violate `wire_key_preserving`.
+**Signed zero (`-0.0` / `-0.00`):** Float (`f32`/`f64`) and `Decimal` domains
+strictly reject negative zero across `try_new`, `FromStr`, `serde`, and
+`proptest` generators (`IsNegZero`). Only canonical non-negative zero (`0`,
+`0.0`, `0.00`, etc.) is admitted, keeping construction, formatting, parsing,
+and wire round-tripping coherent.
 
 **Required `Option` fields and TOML:** `#[verin::model]` requires every field
 key to appear on the wire, including `Option<T>` fields, so an omitted key
