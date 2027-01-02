@@ -198,7 +198,7 @@ pub fn emit_str_normalized_json_schema(
 }
 
 /// Emit `impl schemars::JsonSchema` for a `core::time::Duration` domain
-/// preserving conservative `{secs, nanos}` object / `[secs, nanos]` array shapes.
+/// preserving the canonical `{"secs": u64, "nanos": 0..=999_999_999}` object shape.
 #[cfg(feature = "schemars")]
 pub fn emit_duration_json_schema(name: &Ident) -> TokenStream {
     emit_json_schema_impl(name, None, &quote!(::verin::__private::duration_domain_schemars()), true)

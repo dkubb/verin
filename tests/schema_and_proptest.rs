@@ -3624,13 +3624,15 @@ fn json_schema_soundness_and_precision_regressions() {
     assert!(nao_validator.is_valid(&json!("é")));
     assert!(!nao_validator.is_valid(&json!("z")));
 
-    // 5. Duration domain schema accepts {secs, nanos} and [secs, nanos], rejects primitives/null/{}.
+    // 5. Duration domain schema accepts only canonical {secs, nanos} with nanos < 1_000_000_000.
     #[verin::domain(1s..=60s)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     struct Timeout(Duration);
     let dur_validator = compile(schemars::schema_for!(Timeout));
     assert!(dur_validator.is_valid(&json!({"secs": 5, "nanos": 0})));
-    assert!(dur_validator.is_valid(&json!([5, 0])));
+    assert!(dur_validator.is_valid(&json!({"secs": 5, "nanos": 999_999_999})));
+    assert!(!dur_validator.is_valid(&json!({"secs": 0, "nanos": 1_000_000_000})));
+    assert!(!dur_validator.is_valid(&json!([5, 0])));
     assert!(!dur_validator.is_valid(&json!(null)));
     assert!(!dur_validator.is_valid(&json!({})));
     assert!(!dur_validator.is_valid(&json!(5)));

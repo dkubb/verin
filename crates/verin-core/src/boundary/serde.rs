@@ -2028,6 +2028,93 @@ impl<'de, const N: usize> DeserializeRule<'de, usize> for IndexBelow<N> {
     }
 }
 
+fn deserialize_canonical_duration<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    label: FieldLabel<'_>,
+) -> Result<Duration, D::Error> {
+    enum DurationField {
+        Secs,
+        Nanos,
+    }
+
+    struct DurationFieldVisitor;
+
+    impl Visitor<'_> for DurationFieldVisitor {
+        type Value = DurationField;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("`secs` or `nanos`")
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            match value {
+                "secs" => Ok(DurationField::Secs),
+                "nanos" => Ok(DurationField::Nanos),
+                other => Err(de::Error::unknown_field(other, &["secs", "nanos"])),
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for DurationField {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_identifier(DurationFieldVisitor)
+        }
+    }
+
+    struct CanonicalDurationVisitor;
+
+    impl<'de> Visitor<'de> for CanonicalDurationVisitor {
+        type Value = Duration;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a canonical duration object with `secs` and `nanos` (< 1_000_000_000)")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut secs: Option<u64> = None;
+            let mut nanos: Option<u32> = None;
+            while let Some(key) = map.next_key::<DurationField>()? {
+                match key {
+                    DurationField::Secs => {
+                        if secs.is_some() {
+                            return Err(de::Error::duplicate_field("secs"));
+                        }
+                        secs = Some(map.next_value()?);
+                    }
+                    DurationField::Nanos => {
+                        if nanos.is_some() {
+                            return Err(de::Error::duplicate_field("nanos"));
+                        }
+                        let n: u32 = map.next_value()?;
+                        if n >= 1_000_000_000 {
+                            return Err(de::Error::custom(
+                                "duration nanos must be < 1_000_000_000",
+                            ));
+                        }
+                        nanos = Some(n);
+                    }
+                }
+            }
+            let secs = secs.ok_or_else(|| de::Error::missing_field("secs"))?;
+            let nanos = nanos.ok_or_else(|| de::Error::missing_field("nanos"))?;
+            Ok(Duration::new(secs, nanos))
+        }
+    }
+
+    struct CanonicalDuration(Duration);
+
+    impl<'de> Deserialize<'de> for CanonicalDuration {
+        #[inline]
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer
+                .deserialize_struct("Duration", &["secs", "nanos"], CanonicalDurationVisitor)
+                .map(Self)
+        }
+    }
+
+    deserialize_with_label::<CanonicalDuration, D>(deserializer, label).map(|d| d.0)
+}
+
 impl<'de, const MIN_NANOS: u128, const MAX_NANOS: u128> DeserializeRule<'de, Duration>
     for DurationInRange<MIN_NANOS, MAX_NANOS>
 {
@@ -2035,7 +2122,7 @@ impl<'de, const MIN_NANOS: u128, const MAX_NANOS: u128> DeserializeRule<'de, Dur
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
-        Duration::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
     }
 
     #[inline]
@@ -2043,7 +2130,7 @@ impl<'de, const MIN_NANOS: u128, const MAX_NANOS: u128> DeserializeRule<'de, Dur
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Duration, D::Error> {
-        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -2051,7 +2138,7 @@ impl<'de, const MIN_NANOS: u128, const MAX_NANOS: u128> DeserializeRule<'de, Dur
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Duration, D::Error> {
-        Duration::deserialize_labeled(deserializer, label)
+        deserialize_canonical_duration(deserializer, label)
     }
 }
 
@@ -2060,7 +2147,7 @@ impl<'de, const MIN_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtLe
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
-        Duration::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
     }
 
     #[inline]
@@ -2068,7 +2155,7 @@ impl<'de, const MIN_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtLe
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Duration, D::Error> {
-        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -2076,7 +2163,7 @@ impl<'de, const MIN_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtLe
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Duration, D::Error> {
-        Duration::deserialize_labeled(deserializer, label)
+        deserialize_canonical_duration(deserializer, label)
     }
 }
 
@@ -2085,7 +2172,7 @@ impl<'de, const MAX_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtMo
 
     #[inline]
     fn deserialize_raw<D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
-        Duration::deserialize(deserializer)
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::None)
     }
 
     #[inline]
@@ -2093,7 +2180,7 @@ impl<'de, const MAX_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtMo
         deserializer: D,
         label: Option<&'static str>,
     ) -> Result<Duration, D::Error> {
-        Duration::deserialize_labeled(deserializer, FieldLabel::from_opt(label))
+        Self::deserialize_raw_field_label(deserializer, FieldLabel::from_opt(label))
     }
 
     #[inline]
@@ -2101,7 +2188,7 @@ impl<'de, const MAX_NANOS: u128> DeserializeRule<'de, Duration> for DurationAtMo
         deserializer: D,
         label: FieldLabel<'_>,
     ) -> Result<Duration, D::Error> {
-        Duration::deserialize_labeled(deserializer, label)
+        deserialize_canonical_duration(deserializer, label)
     }
 }
 
@@ -2972,6 +3059,7 @@ macro_rules! impl_deserialize_labeled_leaf {
     };
 }
 
+#[cfg(any(feature = "url", feature = "uuid", feature = "chrono"))]
 macro_rules! impl_deserialize_labeled_wrapped {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -3022,7 +3110,15 @@ impl_deserialize_labeled_leaf!(
     NonZeroUsize,
 );
 
-impl_deserialize_labeled_wrapped!(Duration);
+impl<'de> DeserializeLabeled<'de> for Duration {
+    #[inline]
+    fn deserialize_labeled<D: Deserializer<'de>>(
+        deserializer: D,
+        label: FieldLabel<'_>,
+    ) -> Result<Self, D::Error> {
+        deserialize_canonical_duration(deserializer, label)
+    }
+}
 
 impl<'de, T: ?Sized> DeserializeLabeled<'de> for PhantomData<T> {
     #[inline]
@@ -6254,8 +6350,14 @@ pub(super) mod test_support {
     pub fn duration_de(
         secs: u64,
         nanos: u32,
-    ) -> serde::de::value::SeqDeserializer<core::array::IntoIter<u64, 2>, TestErr> {
-        serde::de::value::SeqDeserializer::new([secs, u64::from(nanos)].into_iter())
+    ) -> serde::de::value::MapDeserializer<
+        'static,
+        core::array::IntoIter<(&'static str, u64), 2>,
+        TestErr,
+    > {
+        serde::de::value::MapDeserializer::new(
+            [("secs", secs), ("nanos", u64::from(nanos))].into_iter(),
+        )
     }
 
     #[cfg(feature = "schemars")]
@@ -8521,15 +8623,95 @@ mod tests {
 
                     #[test]
                     fn deserializes_raw_duration() {
+                        type Rule = DurationInRange<1, 5_000_000_000>;
+
                         assert_eq!(
-                            <DurationInRange<1, 5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
-                                duration_de(2, 0)
-                            )
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(duration_de(
+                                2, 0
+                            ))
                             .unwrap(),
                             Duration::from_secs(2)
                         );
+                        assert_eq!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(duration_de(
+                                2,
+                                999_999_999
+                            ))
+                            .unwrap(),
+                            Duration::new(2, 999_999_999)
+                        );
                         assert!(
-                            <DurationInRange<1, 5_000_000_000> as DeserializeRule<'_, Duration>>::deserialize_raw(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(duration_de(
+                                0,
+                                1_000_000_000
+                            ))
+                            .is_err()
+                        );
+                        assert!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                serde::de::value::SeqDeserializer::<_, TestErr>::new(
+                                    [1_u64, 0_u64].into_iter()
+                                )
+                            )
+                            .is_err()
+                        );
+                        for bad in [
+                            [("secs", 0_u64), ("secs", 1_u64)],
+                            [("nanos", 0_u64), ("nanos", 1_u64)],
+                        ] {
+                            assert!(
+                                <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                    serde::de::value::MapDeserializer::<_, TestErr>::new(
+                                        bad.into_iter()
+                                    )
+                                )
+                                .is_err()
+                            );
+                        }
+                        for bad in [[("secs", 0_u64)], [("nanos", 0_u64)], [("extra", 0_u64)]] {
+                            assert!(
+                                <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                    serde::de::value::MapDeserializer::<_, TestErr>::new(
+                                        bad.into_iter()
+                                    )
+                                )
+                                .is_err()
+                            );
+                        }
+                        assert!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                serde::de::value::MapDeserializer::<_, TestErr>::new(
+                                    [(1_u64, 0_u64)].into_iter()
+                                )
+                            )
+                            .is_err()
+                        );
+                        assert_eq!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                &mut serde_json::Deserializer::from_str(r#"{"secs":1,"nanos":5}"#)
+                            )
+                            .unwrap(),
+                            Duration::new(1, 5)
+                        );
+                        for bad in [
+                            r#"{"secs":1,"secs":2,"nanos":0}"#,
+                            r#"{"secs":1,"nanos":0,"nanos":1}"#,
+                            r#"{"secs":0,"nanos":1000000000}"#,
+                            r#"{"nanos":0}"#,
+                            r#"{"secs":1}"#,
+                            r#"{"secs":"bad","nanos":0}"#,
+                            r#"{"secs":1,"nanos":"bad"}"#,
+                            r#"{"extra":0}"#,
+                        ] {
+                            assert!(
+                                <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                    &mut serde_json::Deserializer::from_str(bad)
+                                )
+                                .is_err()
+                            );
+                        }
+                        assert!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
                                 IntoDeserializer::<TestErr>::into_deserializer("bad")
                             )
                             .is_err()

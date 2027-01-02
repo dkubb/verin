@@ -1893,10 +1893,10 @@ pub fn str_normalized_schemars(
     JsonSchemaVal::from(obj)
 }
 
-/// Build a conservative JSON Schema for `core::time::Duration` domains
-/// admitting both canonical `{"secs": u64, "nanos": u32}` objects and
-/// `[secs, nanos]` 2-element sequences accepted by `serde`, while rejecting
-/// primitives, `null`, empty objects, and unknown fields.
+/// Build a canonical JSON Schema for `core::time::Duration` domains accepting
+/// only `{"secs": u64, "nanos": 0..=999_999_999}` objects, while rejecting
+/// `[secs, nanos]` arrays, overflow `nanos`, primitives, `null`, empty objects,
+/// and unknown fields.
 #[must_use]
 pub fn duration_domain_schemars() -> JsonSchemaVal {
     let mut secs = Map::new();
@@ -1907,37 +1907,21 @@ pub fn duration_domain_schemars() -> JsonSchemaVal {
     let mut nanos = Map::new();
     nanos.insert(String::from("type"), Value::from("integer"));
     nanos.insert(String::from("minimum"), Value::from(0_u64));
-    nanos.insert(String::from("maximum"), Value::from(u32::MAX));
+    nanos.insert(String::from("maximum"), Value::from(999_999_999_u32));
 
     let mut props = Map::new();
-    props.insert(String::from("secs"), Value::Object(secs.clone()));
-    props.insert(String::from("nanos"), Value::Object(nanos.clone()));
+    props.insert(String::from("secs"), Value::Object(secs));
+    props.insert(String::from("nanos"), Value::Object(nanos));
 
-    let mut obj_branch = Map::new();
-    obj_branch.insert(String::from("type"), Value::from("object"));
-    obj_branch.insert(String::from("properties"), Value::Object(props));
-    obj_branch.insert(
+    let mut obj = Map::new();
+    obj.insert(String::from("type"), Value::from("object"));
+    obj.insert(String::from("properties"), Value::Object(props));
+    obj.insert(
         String::from("required"),
         Value::Array(alloc::vec![Value::from("secs"), Value::from("nanos")]),
     );
-    obj_branch.insert(String::from("additionalProperties"), Value::Bool(false));
-
-    let mut seq_branch = Map::new();
-    seq_branch.insert(String::from("type"), Value::from("array"));
-    seq_branch.insert(
-        String::from("prefixItems"),
-        Value::Array(alloc::vec![Value::Object(secs), Value::Object(nanos)]),
-    );
-    seq_branch.insert(String::from("minItems"), Value::from(2_u64));
-    seq_branch.insert(String::from("maxItems"), Value::from(2_u64));
-    seq_branch.insert(String::from("items"), Value::Bool(false));
-
-    let mut out = Map::new();
-    out.insert(
-        String::from("anyOf"),
-        Value::Array(alloc::vec![Value::Object(obj_branch), Value::Object(seq_branch)]),
-    );
-    JsonSchemaVal::from(out)
+    obj.insert(String::from("additionalProperties"), Value::Bool(false));
+    JsonSchemaVal::from(obj)
 }
 
 /// Build a conservative JSON Schema for `rust_decimal::Decimal` domains
@@ -2869,12 +2853,9 @@ mod tests {
         use super::super::duration_domain_schemars;
 
         #[test]
-        fn emits_closed_object_and_two_tuple_array_branches() {
+        fn emits_canonical_closed_object_schema() {
             let val = Value::from(duration_domain_schemars());
-            let any_of = val.as_object().unwrap().get("anyOf").unwrap().as_array().unwrap();
-            assert_eq!(any_of.len(), 2);
-
-            let obj = any_of[0].as_object().unwrap();
+            let obj = val.as_object().unwrap();
             assert_eq!(obj.get("type"), Some(&Value::from("object")));
             assert_eq!(obj.get("additionalProperties"), Some(&Value::from(false)));
             assert_eq!(
@@ -2887,17 +2868,7 @@ mod tests {
             assert_eq!(props["secs"]["maximum"], Value::from(u64::MAX));
             assert_eq!(props["nanos"]["type"], Value::from("integer"));
             assert_eq!(props["nanos"]["minimum"], Value::from(0_u64));
-            assert_eq!(props["nanos"]["maximum"], Value::from(u32::MAX));
-
-            let seq = any_of[1].as_object().unwrap();
-            assert_eq!(seq.get("type"), Some(&Value::from("array")));
-            assert_eq!(seq.get("minItems"), Some(&Value::from(2_u64)));
-            assert_eq!(seq.get("maxItems"), Some(&Value::from(2_u64)));
-            assert_eq!(seq.get("items"), Some(&Value::from(false)));
-            let prefix = seq.get("prefixItems").unwrap().as_array().unwrap();
-            assert_eq!(prefix.len(), 2);
-            assert_eq!(prefix[0]["maximum"], Value::from(u64::MAX));
-            assert_eq!(prefix[1]["maximum"], Value::from(u32::MAX));
+            assert_eq!(props["nanos"]["maximum"], Value::from(999_999_999_u32));
         }
     }
 
@@ -4832,10 +4803,28 @@ mod tests {
             ));
             assert_eq!(dur_map["propertyNames"], Value::Bool(false));
 
-            // `oneOf` object branches (e.g. `Result<u8, u8>`) and recursive active-model refs emit `propertyNames: false`,
+            // `anyOf` and `oneOf` object branches (e.g. `Result<u8, u8>`) and recursive active-model refs emit `propertyNames: false`,
             // while legitimate user `true` schemas remain permissible.
             let mut obj_branch = Map::new();
             obj_branch.insert(String::from("type"), Value::from("object"));
+            let mut any_of_obj = Map::new();
+            any_of_obj.insert(
+                String::from("anyOf"),
+                Value::Array(alloc::vec![
+                    Value::Object(obj_branch.clone()),
+                    Value::Object(obj_branch.clone())
+                ]),
+            );
+            assert_eq!(
+                Value::from(model_map_schemars(
+                    0,
+                    2,
+                    &JsonSchemaVal::from(any_of_obj),
+                    &empty_defs,
+                    JsonSchemaVal::from(true),
+                ))["propertyNames"],
+                Value::Bool(false)
+            );
             let mut one_of_obj = Map::new();
             one_of_obj.insert(
                 String::from("oneOf"),
@@ -7942,6 +7931,22 @@ mod proptests {
 
                 let mut obj_branch = Map::new();
                 obj_branch.insert(String::from("type"), Value::from("object"));
+                let mut any_of_obj = Map::new();
+                any_of_obj.insert(
+                    String::from("anyOf"),
+                    Value::Array(alloc::vec![
+                        Value::Object(obj_branch.clone()),
+                        Value::Object(obj_branch.clone()),
+                    ]),
+                );
+                let any_of_v = Value::from(model_map_schemars(
+                    min,
+                    max,
+                    &JsonSchemaVal::from(any_of_obj),
+                    &empty_defs,
+                    JsonSchemaVal::from(flag),
+                ));
+                prop_assert_eq!(&any_of_v["propertyNames"], &Value::Bool(false));
                 let mut one_of_obj = Map::new();
                 one_of_obj.insert(
                     String::from("oneOf"),

@@ -679,13 +679,45 @@ fn duration_model_field_preserves_labels_and_bounds_unknown_fields() {
         ),
         (
             r#"{"du":{"secs":18446744073709551615,"nanos":1000000000}}"#,
-            "field `du`: overflow deserializing Duration",
+            "field `du`: duration nanos must be < 1_000_000_000",
         ),
+        (
+            r#"{"du":{"secs":0,"nanos":1000000000}}"#,
+            "field `du`: duration nanos must be < 1_000_000_000",
+        ),
+        (
+            r#"{"du":{"secs":0,"nanos":2500000000}}"#,
+            "field `du`: duration nanos must be < 1_000_000_000",
+        ),
+        (r#"{"du":[1,0]}"#, "field `du`: invalid type: sequence"),
+        (r#"{"du":[0,1500000000]}"#, "field `du`: invalid type: sequence"),
         (r#"{"du":{"secs":0,"nanos":0}}"#, "field `du`: duration 0ns is below the allowed minimum"),
         (r#"{"du":{"secs":"bad","nanos":0}}"#, "field `du`: invalid type: string \"bad\""),
     ] {
         let err = serde_json::from_str::<Job>(input).unwrap_err().to_string();
         assert!(err.starts_with(expected_prefix), "input {input}: got `{err}`");
+    }
+    let ok_max_nanos: Job = serde_json::from_str(r#"{"du":{"secs":1,"nanos":999999999}}"#).unwrap();
+    assert_eq!(*ok_max_nanos.du().as_inner(), Duration::new(1, 999_999_999));
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PlainDurJob {
+        du: Duration,
+    }
+    let plain_ok: PlainDurJob =
+        serde_json::from_str(r#"{"du":{"secs":0,"nanos":999999999}}"#).unwrap();
+    assert_eq!(*plain_ok.du(), Duration::new(0, 999_999_999));
+    for bad in [
+        r#"{"du":{"secs":0,"nanos":1000000000}}"#,
+        r#"{"du":{"secs":0,"nanos":2500000000}}"#,
+        r#"{"du":[1,0]}"#,
+        r#"{"du":[0,1500000000]}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<PlainDurJob>(bad).is_err(),
+            "plain Duration model accepted non-canonical payload: {bad}"
+        );
     }
     let dur_eof = serde_json::from_str::<Job>(r#"{"du":{"secs":1"#).unwrap_err();
     assert!(dur_eof.is_eof(), "expected EOF error, got `{dur_eof}`");
