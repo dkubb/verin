@@ -2061,13 +2061,32 @@ fn deserialize_canonical_duration<'de, D: Deserializer<'de>>(
         }
     }
 
-    struct CanonicalDurationVisitor;
+    struct CanonicalDurationVisitor {
+        human_readable: bool,
+    }
 
     impl<'de> Visitor<'de> for CanonicalDurationVisitor {
         type Value = Duration;
 
         fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_str("a canonical duration object with `secs` and `nanos` (< 1_000_000_000)")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            if self.human_readable {
+                return Err(de::Error::invalid_type(de::Unexpected::Seq, &self));
+            }
+            let secs: u64 =
+                seq.next_element()?.ok_or_else(|| de::Error::invalid_length(0, &self))?;
+            let nanos: u32 =
+                seq.next_element()?.ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::invalid_length(3, &self));
+            }
+            if nanos >= 1_000_000_000 {
+                return Err(de::Error::custom("duration nanos must be < 1_000_000_000"));
+            }
+            Ok(Duration::new(secs, nanos))
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -2106,8 +2125,13 @@ fn deserialize_canonical_duration<'de, D: Deserializer<'de>>(
     impl<'de> Deserialize<'de> for CanonicalDuration {
         #[inline]
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let human_readable = deserializer.is_human_readable();
             deserializer
-                .deserialize_struct("Duration", &["secs", "nanos"], CanonicalDurationVisitor)
+                .deserialize_struct(
+                    "Duration",
+                    &["secs", "nanos"],
+                    CanonicalDurationVisitor { human_readable },
+                )
                 .map(Self)
         }
     }
@@ -8716,6 +8740,67 @@ mod tests {
                             )
                             .is_err()
                         );
+                    }
+
+                    #[test]
+                    fn deserializes_compact_duration_sequences_only_when_non_human_readable() {
+                        type Rule = DurationInRange<1, 5_000_000_000>;
+
+                        struct NonHumanReadable<D>(D);
+
+                        impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for NonHumanReadable<D> {
+                            type Error = D::Error;
+
+                            fn is_human_readable(&self) -> bool {
+                                false
+                            }
+
+                            serde::forward_to_deserialize_any! {
+                                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
+                                string bytes byte_buf option unit unit_struct newtype_struct seq
+                                tuple tuple_struct map struct enum identifier ignored_any
+                            }
+
+                            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                                self,
+                                visitor: V,
+                            ) -> Result<V::Value, Self::Error> {
+                                self.0.deserialize_any(visitor)
+                            }
+                        }
+
+                        assert!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                &mut serde_json::Deserializer::from_str("[1,0]")
+                            )
+                            .is_err()
+                        );
+                        assert_eq!(
+                            <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                NonHumanReadable(&mut serde_json::Deserializer::from_str(
+                                    "[1,999999999]"
+                                ))
+                            )
+                            .unwrap(),
+                            Duration::new(1, 999_999_999)
+                        );
+                        for bad in [
+                            "[]",
+                            r#"["bad",0]"#,
+                            "[1]",
+                            r#"[1,"bad"]"#,
+                            "[1,0,2]",
+                            "[1,0,",
+                            "[0,1000000000]",
+                        ] {
+                            assert!(
+                                <Rule as DeserializeRule<'_, Duration>>::deserialize_raw(
+                                    NonHumanReadable(&mut serde_json::Deserializer::from_str(bad))
+                                )
+                                .is_err(),
+                                "compact Duration accepted {bad}"
+                            );
+                        }
                     }
                 }
             }

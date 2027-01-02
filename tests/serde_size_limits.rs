@@ -736,6 +736,123 @@ fn duration_model_field_preserves_labels_and_bounds_unknown_fields() {
     );
 }
 
+fn from_compact_non_human_readable<T: serde::de::DeserializeOwned>(
+    json: &str,
+) -> Result<T, serde_json::Error> {
+    struct CompactNonHumanReadable<D>(D);
+    struct CompactVisitor<V>(V);
+    struct CompactSeq<A>(A);
+    struct CompactSeed<T>(T);
+
+    impl<'de, T: serde::de::DeserializeSeed<'de>> serde::de::DeserializeSeed<'de> for CompactSeed<T> {
+        type Value = T::Value;
+
+        fn deserialize<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            self.0.deserialize(CompactNonHumanReadable(deserializer))
+        }
+    }
+
+    impl<'de, A: serde::de::SeqAccess<'de>> serde::de::SeqAccess<'de> for CompactSeq<A> {
+        type Error = A::Error;
+
+        fn next_element_seed<T: serde::de::DeserializeSeed<'de>>(
+            &mut self,
+            seed: T,
+        ) -> Result<Option<T::Value>, Self::Error> {
+            self.0.next_element_seed(CompactSeed(seed))
+        }
+    }
+
+    impl<'de, V: serde::de::Visitor<'de>> serde::de::Visitor<'de> for CompactVisitor<V> {
+        type Value = V::Value;
+
+        fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            self.0.expecting(f)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            self.0.visit_u64(v)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            self.0.visit_seq(CompactSeq(seq))
+        }
+    }
+
+    impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for CompactNonHumanReadable<D> {
+        type Error = D::Error;
+
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0.deserialize_any(CompactVisitor(visitor))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(json);
+    let value = T::deserialize(CompactNonHumanReadable(&mut de))?;
+    de.end()?;
+    Ok(value)
+}
+
+#[test]
+fn duration_compact_sequence_round_trips_for_non_human_readable_codecs() {
+    use core::time::Duration;
+
+    #[verin::domain(1s..=5s)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Timeout(Duration);
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Job {
+        du: Timeout,
+    }
+
+    #[verin::model]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PlainDurJob {
+        du: Duration,
+    }
+
+    assert_eq!(
+        from_compact_non_human_readable::<Timeout>("[1,999999999]").unwrap().into_inner(),
+        Duration::new(1, 999_999_999)
+    );
+    for bad in ["[]", "[1]", "[1,0,2]", "[0,1000000000]", "[0,0]"] {
+        assert!(
+            from_compact_non_human_readable::<Timeout>(bad).is_err(),
+            "compact Timeout accepted {bad}"
+        );
+    }
+
+    let job: Job = from_compact_non_human_readable("[[1,500]]").unwrap();
+    assert_eq!(*job.du().as_inner(), Duration::new(1, 500));
+    let plain: PlainDurJob = from_compact_non_human_readable("[[0,999999999]]").unwrap();
+    assert_eq!(*plain.du(), Duration::new(0, 999_999_999));
+
+    let err =
+        from_compact_non_human_readable::<PlainDurJob>("[[0,1000000000]]").unwrap_err().to_string();
+    assert!(
+        err.starts_with("field `du`: duration nanos must be < 1_000_000_000"),
+        "expected labeled overflow error, got: {err}"
+    );
+}
+
 #[test]
 fn sequence_domains_report_domain_length_error_past_max_without_decoding_excess() {
     #[verin::domain(3..=200)]
